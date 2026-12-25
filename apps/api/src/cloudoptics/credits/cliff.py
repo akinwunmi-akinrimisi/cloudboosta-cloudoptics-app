@@ -2,7 +2,9 @@
 AC4; ADR-030 §4, §5).
 
 - ``month``: the first calendar month with no credits at all, the one after the month they run
-  out in (``runout.first_full_month``).
+  out in (``runout.first_full_month``). None when the date is not known well enough: no balance,
+  one out of date, or credits without an expiry date that do not end within 90 days
+  (``expiry_unknown``: they may end sooner).
 - ``bill``: that month's bill with no credits applied, forecast by ``trends.forecast``'s months-
   ahead method on the spend before credits (``forecast.month_without_credits``), with its range.
 - ``cuts``: from 90 days before the run-out (status ``ending_soon``), the open recommendations
@@ -49,7 +51,7 @@ class Cliff:
         """The first full month's bill with every cut listed done, never below zero."""
         if self.bill is None or not self.cuts:
             return None
-        return max(Decimal(str(self.bill.amount)) - self.cuts_total, Decimal(0))
+        return max(self.bill.exact_amounts()[0] - self.cuts_total, Decimal(0))
 
 
 async def cliff(session: AsyncSession, today: date, r: service.Runway | None = None) -> Cliff:

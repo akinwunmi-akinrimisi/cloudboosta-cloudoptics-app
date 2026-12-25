@@ -119,6 +119,14 @@ class MonthForecast:
     low: float
     high: float
     method: Method
+    #: ``amount``, ``low`` and ``high`` before rounding (``project``), so a conversion to
+    #: another currency rounds once (CUR AC7; PRD v2 CRD AC3).
+    exact: tuple[Decimal, Decimal, Decimal] | None = None
+
+    def exact_amounts(self) -> tuple[Decimal, Decimal, Decimal]:
+        if self.exact is not None:
+            return self.exact
+        return (Decimal(str(self.amount)), Decimal(str(self.low)), Decimal(str(self.high)))
 
 
 def project(
@@ -130,8 +138,14 @@ def project(
     offset = (month - window_first).days
     usd = (sum(line.daily(offset + i) for i in range(n)) + monthly) * (1 + tax_share)
     width = spread(usd, line.sigma, n, ahead)
+    exact, half = Decimal(repr(usd)), Decimal(repr(width))
     return MonthForecast(
-        month, round(usd, 2), round(max(usd - width, 0.0), 2), round(usd + width, 2), line.method
+        month,
+        round(usd, 2),
+        round(max(usd - width, 0.0), 2),
+        round(usd + width, 2),
+        line.method,
+        (exact, max(exact - half, Decimal(0)), exact + half),
     )
 
 

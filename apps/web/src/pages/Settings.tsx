@@ -1089,6 +1089,12 @@ const NOTIFICATION_KINDS: { key: keyof NotificationChoices; label: string; detai
     detail: 'When a Savings Plan or Reserved Instance ends in 60, 30 and 15 days.',
     roles: ['admin', 'member'],
   },
+  {
+    key: 'creditsAlert',
+    label: 'Credits countdown',
+    detail: 'When your AWS credits are 90, 30 and 7 days from running out, with what to cut first.',
+    roles: ['admin'],
+  },
 ]
 
 function NotificationsCard({ tenantId, role }: { tenantId: string; role: Role }) {

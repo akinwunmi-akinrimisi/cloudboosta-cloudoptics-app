@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -493,6 +493,9 @@ describe('Cloudoptics web app', () => {
     await user.click(await screen.findByRole('link', { name: /Settings/ }))
     const digest = await screen.findByRole('checkbox', { name: /Monday from 07:00/ })
     expect(digest).toHaveProperty('checked', true)
+    // Review 5: the credits alert is an optional email for admins, on by default.
+    expect(screen.getByRole('checkbox', { name: /days from running out/ })).toHaveProperty('checked', true)
+    expect(screen.getByLabelText('Credits countdown by default')).toHaveProperty('checked', true)
     await user.click(digest)
     await waitFor(async () => expect((await api.getNotificationPreferences(tenant.id)).mine.weeklyDigest).toBe(false))
     await user.click(screen.getByLabelText('Anomaly alerts by default'))
@@ -502,6 +505,7 @@ describe('Cloudoptics web app', () => {
         anomalyAlert: false,
         monthlyReport: true,
         commitmentExpiry: true,
+        creditsAlert: true,
       }),
     )
     await user.click(screen.getByRole('button', { name: 'Preview last week’s digest' }))
@@ -564,15 +568,31 @@ describe('Cloudoptics web app', () => {
     await user.click(await screen.findByRole('link', { name: /Cost Explorer/ }))
     expect(await screen.findByText(/AWS does not report the balance left/)).toBeTruthy()
     await user.click(screen.getByRole('button', { name: 'Enter the balance' }))
-    await user.type(screen.getByLabelText('Credit 1: amount left (USD)'), '1000')
+    // Review 1: AWS's "Amount remaining" is as of the last billing cycle, so the date starts at
+    // the last day of last month; "Estimated amount remaining" is today's.
+    const now = new Date()
+    const lastMonthEnd = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 0)).toISOString().slice(0, 10)
+    expect(screen.getByLabelText('Amounts as of')).toHaveProperty('value', lastMonthEnd)
+    expect(screen.getByText(/“Estimated amount remaining” instead, it is today’s figure/)).toBeTruthy()
+    // Review 3: no Paused credits; a credit for some services only can end sooner.
+    expect(screen.getByText(/Leave out Paused credits/)).toBeTruthy()
+    expect(screen.getByText(/limited to some services \(see Applicable products\) can make the date earlier/)).toBeTruthy()
+    await user.type(screen.getByLabelText('Credit 1: Amount remaining (USD)'), '1000')
+    // Review 2: every AWS credit has an expiry date, so it is required.
+    expect(screen.getByLabelText('Credit 1: expires on')).toHaveProperty('required', true)
+    fireEvent.change(screen.getByLabelText('Credit 1: expires on'), { target: { value: '2099-06-30' } })
     await user.click(screen.getByRole('button', { name: 'Save balance' }))
     expect(await screen.findByText(/in about \d+ days/)).toBeTruthy()
     const runway = await api.getCredits(tenant.id)
     expect(runway.status).toBe('ending_soon')
-    expect(runway.remainingUsd).toBe(1000)
+    // Dated the last day of last month, so the credits applied since then are already taken off.
+    expect(runway.balance!.asOf).toBe(lastMonthEnd)
+    expect(runway.remainingUsd).toBeLessThan(1000)
     // PRD v2 CRD AC3, AC4: the first full month without credits, and what to cut before it.
     expect(await screen.findByText(/The first full month without them, \w+ \d{4}, is likely to cost about \$/)).toBeTruthy()
     expect(screen.getByText(/First full month without credits, \w+ \d{4}: about \$[\d,.]+ \(between \$/)).toBeTruthy()
+    // Review 7: one figure for the bill without credits, the forecast month's.
+    expect(screen.queryByText('Bill without credits')).toBeNull()
     expect(await screen.findByRole('heading', { name: 'Cut before the cliff' })).toBeTruthy()
     const cliff = await api.getCreditsCliff(tenant.id)
     expect(cliff.cuts!.length).toBeGreaterThan(0)
@@ -581,16 +601,19 @@ describe('Cloudoptics web app', () => {
     // Each credit with its own expiry date.
     await user.click(screen.getByRole('button', { name: 'Update the balance' }))
     await user.click(screen.getByRole('button', { name: 'Add another credit' }))
-    await user.clear(screen.getByLabelText('Credit 1: amount left (USD)'))
-    await user.type(screen.getByLabelText('Credit 1: amount left (USD)'), '400')
-    await user.type(screen.getByLabelText('Credit 2: amount left (USD)'), '5000')
+    await user.clear(screen.getByLabelText('Credit 1: Amount remaining (USD)'))
+    await user.type(screen.getByLabelText('Credit 1: Amount remaining (USD)'), '400')
+    expect(screen.getByLabelText('Credit 1: expires on')).toHaveProperty('value', '2099-06-30') // kept
+    await user.type(screen.getByLabelText('Credit 2: Amount remaining (USD)'), '5000')
+    fireEvent.change(screen.getByLabelText('Credit 2: expires on'), { target: { value: '2099-12-31' } })
     await user.click(screen.getByRole('button', { name: 'Save balance' }))
     expect(await screen.findByText(/in 2 credits/)).toBeTruthy()
     const two = await api.getCredits(tenant.id)
     expect(two.balance!.credits.map((p) => p.amountUsd).sort()).toEqual([400, 5000])
     expect(two.status).toBe('ok')
 
-    await api.setCreditBalance(tenant.id, { amountUsd: 1000 })
+    await expect(api.setCreditBalance(tenant.id, { amountUsd: 1000 })).rejects.toThrow(/expir/)
+    await api.setCreditBalance(tenant.id, { amountUsd: 1000, expiresOn: '2099-06-30' })
     await user.click(screen.getByRole('link', { name: /Overview/ }))
     expect(await screen.findByText(/Your AWS credits run out around \d+ \w+ \d{4}, in about \d+ days/)).toBeTruthy()
   })

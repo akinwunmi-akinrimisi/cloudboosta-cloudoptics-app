@@ -140,6 +140,7 @@
   "daysLeft": 71,
   "depletionDate": "2026-12-10",
   "expiresFirst": false,
+  "expiryUnknown": false,
   "method": "trend",
   "month": "2027-01-01",
   "status": "ending_soon"

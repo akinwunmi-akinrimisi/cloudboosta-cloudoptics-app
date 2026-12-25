@@ -80,14 +80,17 @@ async def test_runway_from_the_bills_and_the_entered_balance(
     # 27 Sep is (3 x 5 + 27 x 15) / 30 = 14 a day.
     assert (
         "Ending soon. USD 895.00 of credits left at USD 14.00 a day: they expire around "
-        "31 Oct 2026 (about 34 days); the bill is then about USD 600.00 a month." in text_
+        "31 Oct 2026 (about 34 days)." in text_
     )
+    # One figure for the bill without credits (review 7): the first full month's forecast, not
+    # also 30 days of the spend before credits.
+    assert "The first full month without credits, November 2026" in text_
+    assert "the bill is then about" not in text_
     report = (await client.get(f"/v1/tenants/{tid}/reports/2026-09", headers=viewer)).json()
     assert report["report"]["credits"].startswith("Ending soon. USD 850.00 of credits left")
 
     # 150 applied since a balance of 100: more credits arrived since it was read.
-    c = (await client.put(balance, json={"amountUsd": 100, "asOf": "2026-09-20"},
-                          headers=admin)).json()  # fmt: skip
+    c = (await client.put(balance, json={**body, "amountUsd": 100}, headers=admin)).json()
     assert (c["status"], c["remainingUsd"], c["daysLeft"]) == ("balance_outdated", 0, None)
 
     for bad in (

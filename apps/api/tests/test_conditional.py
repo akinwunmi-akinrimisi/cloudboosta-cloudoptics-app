@@ -23,6 +23,7 @@ HEAVY = (
     "/costs/breakdown",
     "/costs/months",
     "/costs/credits",
+    "/costs/credits/cliff",
     "/costs/forecast",
     "/costs/changes",
     "/recommendations",

@@ -11,12 +11,14 @@ import logging
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from typing import Any
 
 import pytest
 from httpx import AsyncClient
+from test_anomalies import cost
 from test_budgets import workspace
-from test_crd import bills
+from test_crd import LEGACY_BALANCE, bills
 from test_digest import member, recommendation
 from test_invites import Outbox
 
@@ -117,6 +119,9 @@ async def test_crd_ac5_one_email_per_threshold_to_admins_only(
     assert "Cut before the cliff" not in mine.text  # no open recommendations
     assert "/costs" in mine.text and "Amounts in USD, as billed." in mine.text
     assert "as an admin of" in mine.text and "90, 30 and 7 days" in mine.text
+    # Review 5: an optional email, so it says how to turn it off, as the digest does.
+    assert "Turn it off under Settings, Email notifications: " in mine.text
+    assert mine.text.rstrip().endswith("/settings") and '/settings">' in mine.html
     (theirs,) = mailbox.to(other)
     # Future amounts at today's rate (CUR AC7).
     assert "(GBP 12.00 a day)" in theirs.text and "GBP 496.00" in theirs.text
@@ -240,7 +245,7 @@ async def test_crd_ac5_an_alert_whose_runway_can_no_longer_be_read_is_dropped(
     mailbox.down = {me["email"].lower()}
     assert (await alerts.run(t, SEP30)).failed == 1
     # Before the next try, a balance the bills have already overtaken: no countdown to send.
-    body = {"amountUsd": 1, "asOf": "2026-09-20"}
+    body = {"amountUsd": 1, "asOf": "2026-09-20", "expiresOn": "2027-06-30"}
     assert (await client.put(url, json=body, headers=admin)).is_success
     mailbox.down = set()
     done = await alerts.run(t, SEP30 + timedelta(hours=1))
@@ -304,11 +309,14 @@ async def test_crd_ac5_a_new_balance_re_arms_and_stale_alerts_are_dropped(
     body = {"amountUsd": 5000, "asOf": "2026-09-30", "expiresOn": "2027-06-30"}
     assert (await client.put(url, json=body, headers=admin)).is_success
     assert (await alerts.run(t, SEP30 + timedelta(days=2))).sent == 0
+    # Review 9: not yet; the far date has to hold for a day.
+    assert [r[:3] for r in rows(owner_sql, tid)][:2] == [(90, 1, "sent"), (30, 1, "armed")]
+    assert (await alerts.run(t, SEP30 + timedelta(days=3))).sent == 0
     assert [r[:3] for r in rows(owner_sql, tid)][:2] == [(90, 1, "sent"), (90, 2, "armed")]
     # The new episode crosses 90 like the first did: one more email.
     body = {"amountUsd": 1200, "asOf": "2026-09-30", "expiresOn": "2027-06-30"}
     assert (await client.put(url, json=body, headers=admin)).is_success  # 80 days
-    assert (await alerts.run(t, SEP30 + timedelta(days=3))).sent == 1
+    assert (await alerts.run(t, SEP30 + timedelta(days=3, hours=1))).sent == 1
     assert [r[:3] for r in rows(owner_sql, tid)][:2] == [(90, 1, "sent"), (90, 2, "sent")]
     assert len(mailbox.sent) == 2
 
@@ -316,14 +324,15 @@ async def test_crd_ac5_a_new_balance_re_arms_and_stale_alerts_are_dropped(
     mailbox.down = {m.to[0] for m in mailbox.sent}
     body = {"amountUsd": 5000, "asOf": "2026-09-30", "expiresOn": "2027-06-30"}
     assert (await client.put(url, json=body, headers=admin)).is_success
-    await alerts.run(t, SEP30 + timedelta(days=4))  # re-arms 90 (episode 3)
+    await alerts.run(t, SEP30 + timedelta(days=4))  # far: held from now
+    await alerts.run(t, SEP30 + timedelta(days=5))  # held a day: re-arms 90 (episode 3)
     body = {"amountUsd": 1200, "asOf": "2026-09-30", "expiresOn": "2027-06-30"}
     assert (await client.put(url, json=body, headers=admin)).is_success
-    assert (await alerts.run(t, SEP30 + timedelta(days=5))).failed == 1  # 90 failed
+    assert (await alerts.run(t, SEP30 + timedelta(days=5, hours=1))).failed == 1  # 90 failed
     body = {"amountUsd": 300, "asOf": "2026-09-30", "expiresOn": "2027-06-30"}
     assert (await client.put(url, json=body, headers=admin)).is_success  # 20 days
     mailbox.down = set()
-    done = await alerts.run(t, SEP30 + timedelta(days=5, hours=2))
+    done = await alerts.run(t, SEP30 + timedelta(days=5, hours=3))
     assert (done.sent, done.finished) == (1, {"sent": 1})
     assert mailbox.sent[-1].subject == "Your AWS credits run out in about 15 days"
     assert [r[:3] for r in rows(owner_sql, tid) if r[0] == 90][-1] == (90, 3, "skipped")
@@ -331,10 +340,119 @@ async def test_crd_ac5_a_new_balance_re_arms_and_stale_alerts_are_dropped(
 
     # A balance out of date changes nothing.
     before = rows(owner_sql, tid)
-    body = {"amountUsd": 1, "asOf": "2026-09-20"}
+    body = {"amountUsd": 1, "asOf": "2026-09-20", "expiresOn": "2027-06-30"}
     assert (await client.put(url, json=body, headers=admin)).is_success
     assert (await alerts.run(t, SEP30 + timedelta(days=6))).sent == 0
     assert rows(owner_sql, tid) == before
+
+
+async def test_crd_ac5_a_typo_corrected_within_the_day_never_re_arms(
+    client: AsyncClient, login, owner_sql, mailbox: Mailbox
+) -> None:
+    """Review 9: a far run-out date re-arms a fired threshold only once it has held for 24
+    hours, so a balance typed wrong and put right within the hour sends no second email."""
+    tenant, admin, url = await setup(client, login, owner_sql)
+    tid, t = tenant["id"], uuid.UUID(tenant["id"])
+    right = {"amountUsd": 1500, "asOf": "2026-09-20", "expiresOn": "2027-06-30"}
+    typo = {**right, "amountUsd": 15000}
+    assert (await alerts.run(t, SEP30)).sent == 1  # 90 days
+    assert (await client.put(url, json=typo, headers=admin)).is_success
+    assert (await alerts.run(t, SEP30 + timedelta(minutes=5))).sent == 0
+    assert rows(owner_sql, tid)[0][:3] == (90, 1, "sent")
+    assert (await client.put(url, json=right, headers=admin)).is_success
+    for later in (timedelta(minutes=50), timedelta(days=2)):
+        assert (await alerts.run(t, SEP30 + later)).sent == 0
+    assert [r[:3] for r in rows(owner_sql, tid)] == [
+        (90, 1, "sent"),
+        (30, 1, "armed"),
+        (7, 1, "armed"),
+    ]
+    # Far for a whole day: re-armed, so the next crossing is a new email.
+    assert (await client.put(url, json=typo, headers=admin)).is_success
+    assert (await alerts.run(t, SEP30 + timedelta(days=2, hours=1))).sent == 0
+    assert (await alerts.run(t, SEP30 + timedelta(days=3, hours=1))).sent == 0
+    assert rows(owner_sql, tid)[1][:3] == (90, 2, "armed")
+    assert (await client.put(url, json=right, headers=admin)).is_success
+    assert (await alerts.run(t, SEP30 + timedelta(days=3, hours=2))).sent == 1
+    assert len(mailbox.sent) == 2
+
+
+async def test_crd_ac5_a_balance_without_an_expiry_never_re_arms(
+    client: AsyncClient, login, owner_sql, mailbox: Mailbox
+) -> None:
+    """Review 2: a v1 balance with no expiry date may run out sooner than its burn says, so a
+    far date read from it is never far enough to re-arm (and is never ``ok``)."""
+    tenant, _, _ = await setup(client, login, owner_sql)
+    tid, t = tenant["id"], uuid.UUID(tenant["id"])
+    assert (await alerts.run(t, SEP30)).sent == 1
+    owner_sql(LEGACY_BALANCE, tid, 15000, "2026-09-20")
+    for later in (timedelta(days=1), timedelta(days=3)):
+        assert (await alerts.run(t, SEP30 + later)).sent == 0
+    assert [r[:3] for r in rows(owner_sql, tid)] == [
+        (90, 1, "sent"),
+        (30, 1, "armed"),
+        (7, 1, "armed"),
+    ]
+
+
+async def test_crd_ac5_the_email_shows_the_figures_the_app_shows(
+    client: AsyncClient, login, owner_sql, mailbox: Mailbox
+) -> None:
+    """Review 4: the email converts the same exact amounts as the app, rounding once. A burn of
+    USD 15.004 a day at NGN 1,550.25 is NGN 23,259.95 in both (23,259.951), not NGN 23,253.75
+    (the USD rounded to 15.00 first)."""
+    tenant, admin, connection = await workspace(client, login, owner_sql)
+    tid, t = tenant["id"], uuid.UUID(tenant["id"])
+    day = date(2026, 9, 1)
+    while day <= SEP30.date():
+        cost(owner_sql, tenant, connection, day, 20)
+        cost(owner_sql, tenant, connection, day, -15.004, category="Credit")
+        day += timedelta(days=1)
+    me = (await client.get("/v1/me", headers=admin)).json()
+    assert (await client.patch("/v1/me", json={"currency": "NGN"}, headers=admin)).is_success
+    owner_sql(
+        "INSERT INTO fx_rate (id, currency, rate_date, basis, rate, source, entered_by) "
+        "SELECT gen_random_uuid(), 'NGN', d, 'official', 1550.25, 'manual', %s "
+        "FROM generate_series('2026-09-01'::date, '2026-09-30'::date, interval '1 day') AS d",
+        me["id"],
+    )
+    # 1,350.40 left at 15.004 a day: 90 days.
+    body = {"amountUsd": 1350.4, "asOf": "2026-09-30", "expiresOn": "2027-06-30"}
+    url = f"/v1/tenants/{tid}/costs/credits"
+    assert (await client.put(f"{url}/balance", json=body, headers=admin)).is_success
+    app = (await client.get(f"{url}?today=2026-09-30", headers=admin)).json()
+    assert (app["burnShown"]["amount"], app["burnShown"]["currency"]) == ("23259.95", "NGN")
+    assert app["burnUsdDay"] == 15.0  # the USD figure beside it, to the cent
+    assert app["remainingShown"]["amount"] == "2093457.60"
+    cliff = (await client.get(f"{url}/cliff?today=2026-09-30", headers=admin)).json()
+    assert (await alerts.run(t, SEP30)).sent == 1
+    (mail,) = mailbox.to(me["email"])
+    assert "(NGN 23,259.95 a day)" in mail.text and "(NGN 2,093,457.60 left)" in mail.text
+    assert f"about NGN {Decimal(cliff['billShown']['amount']):,.2f}" in mail.text
+
+
+async def test_crd_ac5_an_admin_can_turn_the_credits_alert_off(
+    client: AsyncClient, login, owner_sql, mailbox: Mailbox
+) -> None:
+    """Review 5 (PRD v1 FR-NOT-02, 03, 06): the credits alert is one of the optional emails
+    (``credits_alert``), on by default for admins, read through the same preferences."""
+    tenant, admin, _ = await setup(client, login, owner_sql)
+    tid, t = tenant["id"], uuid.UUID(tenant["id"])
+    me = (await client.get("/v1/me", headers=admin)).json()
+    other, other_headers = await member(client, login, owner_sql, tenant, "admin")
+    prefs = f"/v1/tenants/{tid}/notification-preferences"
+    mine = (await client.get(prefs, headers=admin)).json()
+    assert (mine["mine"]["creditsAlert"], mine["defaults"]["creditsAlert"]) == (True, True)
+    r = await client.put(f"{prefs}/me", json={"creditsAlert": False}, headers=other_headers)
+    assert r.json()["mine"]["creditsAlert"] is False
+    assert (await alerts.run(t, SEP30)).sent == 1
+    assert mailbox.to(me["email"]) and not mailbox.to(other)
+    # The workspace default off: an admin who has not chosen gets none either.
+    r = await client.put(f"{prefs}/defaults", json={"creditsAlert": False}, headers=admin)
+    assert r.json()["defaults"]["creditsAlert"] is False
+    done = await alerts.run(t, datetime(2026, 11, 29, 8, tzinfo=UTC))  # 30 days
+    assert (done.sent, done.finished) == (0, {"skipped": 1})
+    assert len(mailbox.sent) == 1
 
 
 async def test_crd_ac5_the_hourly_poll_queues_each_connected_workspace(

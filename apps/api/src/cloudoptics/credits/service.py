@@ -17,7 +17,11 @@
 Status: ``ending_soon`` with 90 days or fewer left (shown as a warning, in the weekly digest,
 the monthly report and the alerts); ``used_up`` once the credits entered are gone and the bills
 show no more applied; ``balance_outdated`` when the bills show more credits applied since the
-balance than it held (credits were added since it was read): enter it again.
+balance than it held (credits were added since it was read): enter it again;
+``expiry_unknown`` instead of ``ok`` when a credit has no expiry date (a v1 balance: the API now
+requires it, as every AWS credit has one). Such credits may end sooner than the burn says, so
+the date is the latest they could last (``expiry_unknown`` is set on every status), and they
+are never read as safe.
 """
 
 from __future__ import annotations
@@ -38,7 +42,10 @@ from cloudoptics.providers import naming
 
 BURN_DAYS = 30
 WARN_DAYS = 90
-Status = Literal["no_credits", "no_balance", "ok", "ending_soon", "used_up", "balance_outdated"]
+Status = Literal[
+    "no_credits", "no_balance", "ok", "ending_soon", "used_up", "balance_outdated",
+    "expiry_unknown",
+]  # fmt: skip
 
 LATEST_BALANCE = text(
     "SELECT b.amount_usd, b.as_of, b.expires_on, b.note, b.created_at, b.parts, "
@@ -85,6 +92,8 @@ class Runway:
     #: The burn and what is left, exact, for the reader's currency at today's rate.
     burn_exact: Decimal = Decimal(0)
     remaining_exact: Decimal | None = None
+    #: A credit has no expiry date (a v1 balance): the run-out date may be earlier.
+    expiry_unknown: bool = False
 
     @property
     def expiring_unused_usd(self) -> float:
@@ -172,6 +181,7 @@ async def runway(session: AsyncSession, today: date) -> Runway:
             depletion, expires_first, unused = end.on, end.expires_first, end.expiring_unused
             days_left = runout.days_left(depletion, today)
 
+    unknown = balance is not None and any(c.expires_on is None for c in balance.credits)
     status: Status
     if balance is None:
         status = "no_balance" if burn > runout.NOTHING or applied_month > 0.005 else "no_credits"
@@ -183,7 +193,7 @@ async def runway(session: AsyncSession, today: date) -> Runway:
     elif days_left is not None and days_left <= WARN_DAYS:
         status = "ending_soon"
     else:
-        status = "ok"
+        status = "expiry_unknown" if unknown else "ok"
     return Runway(
         status=status,
         data_through=last,
@@ -207,15 +217,21 @@ async def runway(session: AsyncSession, today: date) -> Runway:
         expiring_unused=unused,
         burn_exact=burn,
         remaining_exact=remaining,
+        expiry_unknown=unknown,
     )
 
 
-def describe(r: Runway, money: Callable[[float], str]) -> str | None:
+def describe(
+    r: Runway, money: Callable[[Decimal | float], str], *, with_bill: bool = True
+) -> str | None:
     """One sentence about the runway for the digest and the monthly report, or ``None``
-    without credits."""
+    without credits. Amounts are the exact ones, so ``money`` rounds once (CUR AC7).
+    ``with_bill`` False: the caller gives the first full month's bill (the digest), so this
+    gives no other figure for it."""
     if r.status == "no_credits":
         return None
     after = f"the bill is then about {money(r.spend_before_credits_usd_month)} a month"
+    left = money(r.remaining_exact if r.remaining_exact is not None else Decimal(0))
     if r.status == "no_balance":
         return (
             f"{money(r.applied_month_usd)} of credits applied this month. Enter the remaining "
@@ -227,12 +243,21 @@ def describe(r: Runway, money: Callable[[float], str]) -> str | None:
             "arrived. Enter the balance again (Costs page) to see when they run out."
         )
     if r.status == "used_up":
-        return f"Credits are used up: {after}."
+        return f"Credits are used up: {after}." if with_bill else "Credits are used up."
+    unknown = (
+        " A credit was entered without its expiry date, so they may end sooner: enter the "
+        "balance again with each credit's expiry date (Costs page)."
+        if r.expiry_unknown
+        else ""
+    )
     if r.days_left is None or r.depletion_date is None:
-        return f"{money(r.remaining_usd or 0)} of credits left; none applied in the last 30 days."
+        return f"{left} of credits left; none applied in the last 30 days.{unknown}"
     end = "expire" if r.expires_first else "run out"
+    when = "at the latest " if r.expiry_unknown else ""
     text_ = (
-        f"{money(r.remaining_usd or 0)} of credits left at {money(r.burn_usd_day)} a day: "
-        f"they {end} around {r.depletion_date:%d %b %Y} (about {r.days_left} days); {after}."
+        f"{left} of credits left at {money(r.burn_exact)} a day: they {end} {when}around "
+        f"{r.depletion_date:%d %b %Y} (about {r.days_left} days)"
+        + (f"; {after}." if with_bill else ".")
+        + unknown
     )
     return f"Ending soon. {text_}" if r.status == "ending_soon" else text_

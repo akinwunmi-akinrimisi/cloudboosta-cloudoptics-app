@@ -1278,9 +1278,10 @@ items:
     tests:
       - "apps/api/tests/test_crd.py::test_crd_ac2_ac3_several_credits_in_the_readers_currency"
       - "apps/api/tests/test_crd.py::test_crd_ac2_refunds_arrive_as_credits_and_count_as_used"
+      - "apps/api/tests/test_crd.py::test_crd_ac2_only_aws_credits_count_down"
       - "apps/api/tests/test_credits.py::test_runway_from_the_bills_and_the_entered_balance"
       - "apps/api/tests/test_cost_explorer.py::test_fetch_snapshot_sums_pages_and_splits_credits"
-    note: "AWS: the burn is the credits the bills apply (CUR 2.0 line items Credit and Refund, both the charge category Credit); the balance is what the AWS Billing console's Credits page shows, as one total or credit by credit with each expiry (AWS applies the soonest expiry first, and a credit covers its whole expiry month). Not yet checked against a real credit bill. Google Cloud, Azure and DigitalOcean are 7a-4 (phase7)."
+    note: "AWS: the burn is the credits the bills apply (CUR 2.0 line items Credit and Refund, both the charge category Credit); the balance is what the AWS Billing console's Credits page shows (\"Amount remaining\", as of the last billing cycle, so dated the last day of last month by default), as one total or credit by credit, each with its expiry date, which is required (AWS applies the soonest expiry first, and a credit covers its whole expiry month). Only AWS's credits count (provider aws). Not yet checked against a real credit bill. Google Cloud, Azure and DigitalOcean are 7a-4 (phase7)."
   - id: CRD-AC3
     text: "Shows days left, the run-out date and the first full month's bill after credits, in the viewer's currency."
     status: done
@@ -1302,6 +1303,7 @@ items:
       - "apps/api/tests/test_crd.py::test_crd_ac2_ac3_several_credits_in_the_readers_currency"
       - "apps/api/tests/test_crd.py::test_crd_ac3_the_balance_takes_one_total_or_each_credit"
       - "apps/api/tests/test_crd.py::test_crd_ac3_used_up_zero_burn_and_an_outdated_balance"
+      - "apps/api/tests/test_crd.py::test_crd_ac3_a_balance_without_an_expiry_is_never_read_as_safe"
       - "apps/web/src/app/App.test.tsx::shows the credits runway and warns on the overview when they end soon"
       - "apps/web/src/api/creditsCaptures.test.ts::parse as the declared types"
     note: "The first full month's bill is the Forecast page's months-ahead method on the spend before credits (trends/forecast.py month_without_credits), tax at its share, with its range. Amounts left, the burn and the bill look ahead, so they are at today's rate in the reader's currency; credits applied convert day by day (CUR AC7). Run-out method and edge cases: ADR-030 §3, §4."
@@ -1311,6 +1313,7 @@ items:
     tests:
       - "apps/api/tests/test_crd.py::test_crd_ac2_ac3_several_credits_in_the_readers_currency"
       - "apps/api/tests/test_crd.py::test_crd_ac4_the_digest_carries_the_cut_list_until_rev"
+      - "apps/api/tests/test_crd.py::test_crd_ac4_overlapping_recommendations_count_once"
       - "apps/web/src/app/App.test.tsx::shows the credits runway and warns on the overview when they end soon"
     note: "The list (credits/cliff.py: the open recommendations, biggest monthly saving first, at most five) is in the API (/costs/credits/cliff, cuts), on the Costs page and in the weekly digest. The weekly review itself is REV, not built yet: it reads cuts from the same service."
   - id: CRD-AC5
@@ -1323,6 +1326,7 @@ items:
       - "apps/api/tests/test_crd_alert_rules.py::test_crd_ac5_no_alert_for_a_crossing_from_before_alerts_existed"
       - "apps/api/tests/test_crd_alert_rules.py::test_crd_ac5_a_first_balance_entered_after_this_shipped_counts"
       - "apps/api/tests/test_crd_alert_rules.py::test_crd_ac5_rearm_needs_the_date_to_move_out_past_one_and_a_half_times"
+      - "apps/api/tests/test_crd_alert_rules.py::test_crd_ac5_a_re_arm_waits_until_the_far_date_has_held_a_day"
       - "apps/api/tests/test_crd_alert_rules.py::test_crd_ac5_a_wobbling_burn_sends_each_threshold_once_over_sixty_days"
       - "apps/api/tests/test_crd_alerts.py::test_crd_ac5_one_email_per_threshold_to_admins_only"
       - "apps/api/tests/test_crd_alerts.py::test_crd_ac5_a_failed_email_is_tried_again_and_never_sent_twice"
@@ -1330,11 +1334,15 @@ items:
       - "apps/api/tests/test_crd_alerts.py::test_crd_ac5_an_alert_whose_runway_can_no_longer_be_read_is_dropped"
       - "apps/api/tests/test_crd_alerts.py::test_crd_ac5_crossings_from_before_the_feature_are_never_sent"
       - "apps/api/tests/test_crd_alerts.py::test_crd_ac5_a_new_balance_re_arms_and_stale_alerts_are_dropped"
+      - "apps/api/tests/test_crd_alerts.py::test_crd_ac5_a_typo_corrected_within_the_day_never_re_arms"
+      - "apps/api/tests/test_crd_alerts.py::test_crd_ac5_a_balance_without_an_expiry_never_re_arms"
+      - "apps/api/tests/test_crd_alerts.py::test_crd_ac5_the_email_shows_the_figures_the_app_shows"
+      - "apps/api/tests/test_crd_alerts.py::test_crd_ac5_an_admin_can_turn_the_credits_alert_off"
       - "apps/api/tests/test_crd_alerts.py::test_crd_ac5_the_hourly_poll_queues_each_connected_workspace"
       - "apps/api/tests/test_crd_alerts.py::test_crd_ac5_the_jobs_are_registered"
       - "apps/api/tests/test_crd_migration.py::test_crd_0083_as_a_plain_owner"
       - "apps/api/tests/test_crd_migration.py::test_crd_0083_round_trip"
-    note: "Email to admins only, in each admin's currency, from an outbox (credit_alert, migration 0083) polled hourly: one email per threshold per episode, the tightest when several are crossed at once, re-armed when the run-out moves out past 1.5 times the threshold, never for a crossing from before the feature (0083 seeds those workspaces unseen). There is no in-app inbox; in the app the Overview and the Costs page warn from 90 days (ADR-030 §6)."
+    note: "Email to admins (an optional email, credits_alert, on by default, under Settings, Email notifications; FR-NOT-02, 03, 06), in each admin's currency, with the app's exact figures, from an outbox (credit_alert, migration 0083) polled hourly: one email per threshold per episode, the tightest when several are crossed at once, re-armed when the run-out moves out past 1.5 times the threshold and stays there 24 hours, never for a crossing from before the feature (0083 seeds those workspaces unseen). There is no in-app inbox; in the app the Overview and the Costs page warn from 90 days (ADR-030 §6)."
   - id: REV-AC1
     text: "Replaces the current weekly digest. Sent Monday morning, workspace time zone."
     status: partial

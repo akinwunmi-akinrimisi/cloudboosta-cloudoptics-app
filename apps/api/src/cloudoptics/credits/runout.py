@@ -15,6 +15,11 @@ The method (ADR-030 §3; AWS sources there, read 25 Dec 2026):
   order. The run-out date is the last day the credits fully cover: a fraction of a day rounds
   down, so the date is never late. A burn under half a cent a day uses nothing, so the credits
   end when the last one expires, or never. Over ten years away is never.
+- A credit with no expiry date: every AWS credit has one, and the API requires it; only a
+  balance entered before (v1) lacks it. The maths then treats it as never expiring, which gives
+  the latest the credits could last: the runway says so (``expiry_unknown``), never "safe".
+- ``last_cycle_end``: AWS updates "Amount remaining" at the end of each billing cycle, so a
+  balance read from it is as of the last day of last month.
 """
 
 from __future__ import annotations
@@ -37,10 +42,16 @@ ZERO = Decimal(0)
 @dataclass(frozen=True)
 class Credit:
     """One credit as an admin entered it from the AWS Billing console: what was left on the
-    balance date, and its expiry date (None: none shown)."""
+    balance date, and its expiry date (None: a v1 balance entered without one)."""
 
     amount: Decimal
     expires_on: date | None = None
+
+
+def last_cycle_end(today: date) -> date:
+    """The day AWS's "Amount remaining" is as of: the end of the last billing cycle (AWS
+    Billing User Guide, "View your credit balance and credit details")."""
+    return today.replace(day=1) - timedelta(days=1)
 
 
 def covers_until(expires_on: date | None, whole_month: bool = True) -> date | None:

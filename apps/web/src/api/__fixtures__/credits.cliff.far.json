@@ -36,6 +36,7 @@
   "daysLeft": 323,
   "depletionDate": "2027-08-19",
   "expiresFirst": false,
+  "expiryUnknown": false,
   "method": "trend",
   "month": "2027-09-01",
   "status": "ok"

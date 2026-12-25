@@ -177,6 +177,7 @@
     "rateDate": "2026-09-30"
   },
   "expiringUnusedUsd": 385.0,
+  "expiryUnknown": false,
   "remainingShown": {
     "amount": "1160.00",
     "basis": "official",

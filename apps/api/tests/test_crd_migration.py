@@ -31,6 +31,11 @@ OLD_BALANCE = (
     "SELECT gen_random_uuid(), id, %s, '2026-09-20', '2027-06-30' FROM tenant WHERE name = %s"
 )
 
+CREDITS_PREFERENCE = (
+    "INSERT INTO notification_preference (tenant_id, kind, email) "
+    "SELECT id, 'credits_alert', false FROM tenant WHERE name = %s"
+)
+
 NEW_ALERT = (
     "INSERT INTO credit_alert (id, tenant_id, threshold, episode, status) "
     "SELECT gen_random_uuid(), id, %s, %s, %s FROM tenant WHERE name = 'Lagos'"
@@ -117,11 +122,24 @@ def test_crd_0083_as_a_plain_owner(plain_owner: tuple[Config, str, str]) -> None
             "UPDATE credit_balance SET parts = %s::jsonb WHERE amount_usd = 100",
             ('[{"amountUsd": "100.00", "expiresOn": "2027-06-30"}]',),
         )
-        for bad in ("[]", "{}", "[" + ",".join(["{}"] * 21) + "]"):
+        # Review 10: each credit needs its amount and its expiry (every AWS credit has one).
+        no_expiry = '[{"amountUsd": "5.00"}]'
+        null_expiry = '[{"amountUsd": "5.00", "expiresOn": null}]'
+        no_amount = '[{"expiresOn": "2027-01-31"}]'
+        part = '{"amountUsd": "1", "expiresOn": "2027-01-31"}'
+        too_many = "[" + ",".join([part] * 21) + "]"
+        for bad in ("[]", "{}", "[{}]", "[1]", no_expiry, null_expiry, no_amount, too_many):
             with pytest.raises(psycopg.errors.CheckViolation):
                 conn.execute(
                     "UPDATE credit_balance SET parts = %s::jsonb WHERE amount_usd = 100", (bad,)
                 )
+        # Review 9: the time a re-arm's far date was first seen (held 24 hours before it counts).
+        assert conn.execute(
+            "SELECT data_type FROM information_schema.columns "
+            "WHERE table_name = 'credit_alert' AND column_name = 'far_since'"
+        ).fetchone() == ("timestamp with time zone",)
+        # Review 5: the credits alert is an optional email, with its own preference.
+        conn.execute(CREDITS_PREFERENCE, ("Lagos",))
         # A crossing needs its date, run-out and days; an unseen or armed row has none.
         for threshold, episode, status, error in (
             (90, 2, "due", psycopg.errors.CheckViolation),
@@ -142,7 +160,14 @@ def test_crd_0083_round_trip(plain_owner: tuple[Config, str, str]) -> None:
     command.upgrade(cfg, "0083")
     with psycopg.connect(_with_db(ADMIN_URL, name), autocommit=True) as conn:
         assert len(_alerts(conn)) == 3
+        conn.execute(CREDITS_PREFERENCE, ("Lagos",))
         command.downgrade(cfg, PREVIOUS)
+        # The kind goes with its preferences (FORCE lifted for that, as for the seed).
+        assert conn.execute(
+            "SELECT count(*) FROM notification_preference WHERE kind = 'credits_alert'"
+        ).fetchone() == (0,)
+        with pytest.raises(psycopg.errors.CheckViolation):
+            conn.execute(CREDITS_PREFERENCE, ("Lagos",))
         assert conn.execute("SELECT to_regclass('credit_alert')").fetchone() == (None,)
         parts = conn.execute(
             "SELECT count(*) FROM information_schema.columns "

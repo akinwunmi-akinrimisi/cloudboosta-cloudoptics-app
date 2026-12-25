@@ -13,7 +13,7 @@ import { SHOWN_OR_NULL } from './deployShapes'
 import { DemoApi } from './demo'
 import { HttpApi } from './http'
 
-const STATUS: Shape = { oneOf: ['no_credits', 'no_balance', 'ok', 'ending_soon', 'used_up', 'balance_outdated'] }
+const STATUS: Shape = { oneOf: ['no_credits', 'no_balance', 'ok', 'ending_soon', 'used_up', 'balance_outdated', 'expiry_unknown'] }
 const PART: Shape = { amountUsd: 'number', expiresOn: 'string|null' }
 const SHOWN: Shape = (SHOWN_OR_NULL as { either: Shape[] }).either[1]!
 
@@ -42,6 +42,7 @@ const CREDITS: Shape = {
   remainingShown: SHOWN_OR_NULL,
   burnShown: SHOWN_OR_NULL,
   expiringUnusedShown: SHOWN_OR_NULL,
+  expiryUnknown: 'boolean',
 }
 
 const CLIFF: Shape = {
@@ -49,6 +50,7 @@ const CLIFF: Shape = {
   depletionDate: 'string|null',
   daysLeft: 'number|null',
   expiresFirst: 'boolean',
+  expiryUnknown: 'boolean',
   month: 'string|null',
   method: { oneOf: ['trend', 'run_rate', null] },
   billUsd: 'number|null',
@@ -60,11 +62,11 @@ const CLIFF: Shape = {
   billAfterCutsShown: SHOWN_OR_NULL,
 }
 
-async function demoWithBills(): Promise<{ api: DemoApi; tenantId: string }> {
+async function demoWithBills(account = '210987654326'): Promise<{ api: DemoApi; tenantId: string }> {
   const api = new DemoApi(0)
   await api.signIn('ada@example.com')
   const tenant = await api.createTenant({ name: 'Lagos Labs', countryCode: 'NG' })
-  const setup = await api.createConnection(tenant.id, { awsAccountId: '210987654326', accountType: 'standalone', createCurExport: true })
+  const setup = await api.createConnection(tenant.id, { awsAccountId: account, accountType: 'standalone', createCurExport: true })
   await api.validateConnection(tenant.id, setup.connection.id)
   return { api, tenantId: tenant.id }
 }
@@ -104,21 +106,43 @@ describe("PRD v2 CRD's captures", () => {
     const { api, tenantId } = await demoWithBills()
     const today = new Date().toISOString().slice(0, 10)
     const next = new Date(Date.now() + 40 * 86_400_000).toISOString().slice(0, 10)
+    const later = new Date(Date.now() + 4000 * 86_400_000).toISOString().slice(0, 10)
     const r = await api.setCreditBalance(tenantId, {
       asOf: today,
       credits: [
-        { amountUsd: 600, expiresOn: null },
+        { amountUsd: 600, expiresOn: later },
         { amountUsd: 2000, expiresOn: next },
       ],
     })
     expect(mismatch(r, CREDITS)).toBeNull()
-    // Soonest expiry first; the open-ended credit last.
+    // Soonest expiry first.
     expect(r.balance!.credits).toEqual([
       { amountUsd: 2000, expiresOn: next },
-      { amountUsd: 600, expiresOn: null },
+      { amountUsd: 600, expiresOn: later },
     ])
     expect(r.expiringUnusedUsd).toBeGreaterThan(0)
+    expect(r.expiryUnknown).toBe(false)
     expect(mismatch(await api.getCreditsCliff(tenantId), CLIFF)).toBeNull()
-    await expect(api.setCreditBalance(tenantId, { amountUsd: 10, credits: [{ amountUsd: 10 }] })).rejects.toThrow(/either/)
+    await expect(api.setCreditBalance(tenantId, { amountUsd: 10, expiresOn: later, credits: [{ amountUsd: 10, expiresOn: later }] })).rejects.toThrow(/either/)
+    // Review 2: every credit's expiry date is required, as by the API.
+    await expect(api.setCreditBalance(tenantId, { amountUsd: 10 })).rejects.toThrow(/expir/)
+    await expect(api.setCreditBalance(tenantId, { credits: [{ amountUsd: 10, expiresOn: '' }] })).rejects.toThrow(/expir/)
+    // Review 1: with no date, the amounts are as of the last day of last month.
+    const undated = await api.setCreditBalance(tenantId, { amountUsd: 10, expiresOn: later })
+    const now = new Date()
+    expect(undated.balance!.asOf).toBe(new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 0)).toISOString().slice(0, 10))
+  })
+
+  it('a balance kept from before the expiry date was required is never read as safe', async () => {
+    const { api, tenantId } = await demoWithBills('210987654327')
+    const today = new Date().toISOString().slice(0, 10)
+    // A demo state saved by an earlier version: one total, no expiry date.
+    const state = (api as unknown as { state: { creditBalances?: Record<string, object[]> } }).state
+    ;(state.creditBalances ??= {})[tenantId] = [{ amountUsd: 50000, asOf: today, expiresOn: null, enteredAt: new Date().toISOString() }]
+    const r = await api.getCredits(tenantId)
+    expect(mismatch(r, CREDITS)).toBeNull()
+    expect([r.status, r.expiryUnknown]).toEqual(['expiry_unknown', true])
+    const c = await api.getCreditsCliff(tenantId)
+    expect([c.status, c.expiryUnknown, c.month, c.cuts]).toEqual(['expiry_unknown', true, null, null])
   })
 })

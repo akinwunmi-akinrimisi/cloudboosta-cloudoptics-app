@@ -3759,6 +3759,7 @@ export class DemoApi implements Api {
       anomalyAlert: true,
       monthlyReport: true,
       commitmentExpiry: true,
+      creditsAlert: true,
       ...this.state.notificationDefaults?.[tenantId],
     }
     return { mine: { ...defaults, ...this.state.notificationsMine?.[tenantId] }, defaults }
@@ -3991,7 +3992,8 @@ export class DemoApi implements Api {
    * The demo estate burns about USD 18 a day of Activate credits. As the API (credits/runout.py):
    * the days since the balance come off the soonest-expiring credit first; an AWS credit covers
    * its whole expiry month; the run-out date is the last day fully covered, days left count from
-   * today; a balance the bills have overtaken (by more than USD 1 or 1%) is out of date.
+   * today; a balance the bills have overtaken (by more than USD 1 or 1%) is out of date. A credit kept
+   * from before the expiry date was required has none: the date may be earlier, never `ok`.
    */
   async getCredits(tenantId: string): Promise<CreditsRunway> {
     await this.tick()
@@ -4000,6 +4002,7 @@ export class DemoApi implements Api {
       status: 'no_credits', dataThrough: null, appliedMonthUsd: 0, burnUsdDay: 0, burnDays: 0,
       spendBeforeCreditsUsdMonth: 0, balance: null, usedSinceBalanceUsd: null, remainingUsd: null,
       daysLeft: null, depletionDate: null, expiresFirst: false, daily: [], expiringUnusedUsd: 0,
+      expiryUnknown: false,
     }
     if (!this.hasData(tenantId)) return empty
     const last = isoDaysAgo(1)
@@ -4059,9 +4062,19 @@ export class DemoApi implements Api {
     }
     const depletion = remaining <= 0.005 ? last : addDays(from, Math.floor(t))
     const daysLeft = remaining <= 0.005 ? 0 : Math.max(dayCount(isoDaysAgo(0), depletion), 0)
+    const unknown = parts.some((c) => !c.expiresOn)
     return {
       ...base,
-      status: outdated ? 'balance_outdated' : remaining <= 0.005 ? 'used_up' : daysLeft <= 90 ? 'ending_soon' : 'ok',
+      expiryUnknown: unknown,
+      status: outdated
+        ? 'balance_outdated'
+        : remaining <= 0.005
+          ? 'used_up'
+          : daysLeft <= 90
+            ? 'ending_soon'
+            : unknown
+              ? 'expiry_unknown'
+              : 'ok',
       balance: {
         amountUsd: total,
         asOf: latest.asOf,
@@ -4115,6 +4128,7 @@ export class DemoApi implements Api {
       depletionDate: r.depletionDate,
       daysLeft: r.daysLeft,
       expiresFirst: r.expiresFirst,
+      expiryUnknown: r.expiryUnknown,
       month,
       method: bill === null ? null : 'run_rate',
       billUsd: bill,
@@ -4130,10 +4144,12 @@ export class DemoApi implements Api {
   async setCreditBalance(tenantId: string, body: CreditBalanceInput): Promise<CreditsRunway> {
     this.tenant(tenantId)
     const today = isoDaysAgo(0)
-    const asOf = body.asOf || today
-    const parts = body.credits ?? (body.amountUsd === undefined ? [] : [{ amountUsd: body.amountUsd, expiresOn: body.expiresOn ?? null }])
+    // As the API: AWS's "Amount remaining" is as of the last billing cycle, the last day of last month.
+    const asOf = body.asOf || addDays(`${today.slice(0, 8)}01`, -1)
+    const parts = body.credits ?? (body.amountUsd === undefined ? [] : [{ amountUsd: body.amountUsd, expiresOn: body.expiresOn ?? '' }])
     if ((body.amountUsd === undefined) === (body.credits === undefined)) throw new ApiError(422, 'Give either amountUsd or credits.')
     if (parts.length < 1 || parts.length > 20) throw new ApiError(422, 'Give 1 to 20 credits.')
+    if (parts.some((c) => !c.expiresOn)) throw new ApiError(422, 'Give the date each credit expires.')
     if (parts.some((c) => !(c.amountUsd >= 0))) throw new ApiError(422, 'The balance cannot be negative.')
     if (asOf > today) throw new ApiError(422, 'The balance date cannot be in the future.')
     if (parts.some((c) => c.expiresOn && c.expiresOn < asOf)) throw new ApiError(422, 'Credits cannot expire before the balance date.')

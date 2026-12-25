@@ -56,9 +56,12 @@ class DayCredits(ApiModel):
 class Credits(ApiModel):
     """The credits runway, in USD. ``status``: ``no_credits`` (none applied, no balance),
     ``no_balance`` (credits applied but no balance entered, so no runway), ``ok``,
-    ``ending_soon`` (90 days or fewer left), ``used_up`` or ``balance_outdated`` (the bills show
-    more credits applied since the balance than it held: enter it again). ``daysLeft`` count
-    from today; ``depletionDate`` is the last day the credits fully cover."""
+    ``ending_soon`` (90 days or fewer left), ``used_up``, ``balance_outdated`` (the bills show
+    more credits applied since the balance than it held: enter it again) or ``expiry_unknown``
+    (in place of ``ok``: a credit entered without its expiry date, so the run-out date may be
+    earlier; ``expiryUnknown`` says so on every status). ``daysLeft`` count from today;
+    ``depletionDate`` is the last day the credits fully cover (with ``expiryUnknown``, the
+    latest it could be)."""
 
     status: service.Status
     data_through: date | None
@@ -83,6 +86,9 @@ class Credits(ApiModel):
     remaining_shown: ShownMoney | None = None
     burn_shown: ShownMoney | None = None
     expiring_unused_shown: ShownMoney | None = None
+    #: A credit has no expiry date (a balance entered before it was required): the run-out date
+    #: may be earlier than ``depletionDate``.
+    expiry_unknown: bool = False
 
 
 def _out(r: service.Runway) -> Credits:
@@ -115,6 +121,7 @@ def _out(r: service.Runway) -> Credits:
         expires_first=r.expires_first,
         daily=[DayCredits(date=d, amount=a) for d, a in r.daily],
         expiring_unused_usd=r.expiring_unused_usd,
+        expiry_unknown=r.expiry_unknown,
     )
 
 
@@ -175,6 +182,8 @@ class Cliff(ApiModel):
     depletion_date: date | None
     days_left: int | None
     expires_first: bool
+    #: As on ``/costs/credits``: no month or bill then unless ending soon or used up.
+    expiry_unknown: bool
     month: date | None
     method: Literal["trend", "run_rate"] | None
     bill_usd: float | None
@@ -195,6 +204,7 @@ async def get_cliff(
     c = await cliffs.cliff(session, day)
     shower = await fx_view.reader_shower(session, access.tenant_id, access.user.id, [], day)
     r, bill, after = c.runway, c.bill, c.bill_after_cuts
+    exact = bill.exact_amounts() if bill else None
 
     def at_today(usd: float | Decimal) -> ShownMoney:
         return ShownMoney.of(shower.latest(usd))
@@ -204,12 +214,13 @@ async def get_cliff(
         depletion_date=r.depletion_date,
         days_left=r.days_left,
         expires_first=r.expires_first,
+        expiry_unknown=r.expiry_unknown,
         month=c.month,
         method=bill.method if bill else None,
         bill_usd=bill.amount if bill else None,
-        bill_shown=at_today(bill.amount) if bill else None,
-        bill_low_shown=at_today(bill.low) if bill else None,
-        bill_high_shown=at_today(bill.high) if bill else None,
+        bill_shown=at_today(exact[0]) if exact else None,
+        bill_low_shown=at_today(exact[1]) if exact else None,
+        bill_high_shown=at_today(exact[2]) if exact else None,
         cuts=None
         if c.cuts is None
         else [
@@ -229,15 +240,19 @@ async def get_cliff(
 
 
 class CreditIn(ApiModel):
-    """One credit as the AWS Billing console's Credits page shows it."""
+    """One credit as the AWS Billing console's Credits page shows it: its "Amount remaining"
+    and the date it expires (every AWS credit has one; its Duration ends on it)."""
 
     amount_usd: float = Field(ge=0, le=1e9)
-    expires_on: date | None = None
+    expires_on: date
 
 
 class BalanceIn(ApiModel):
-    """The remaining balance shown in the AWS Billing console (Credits page) on ``asOf``: one
-    total (``amountUsd``, ``expiresOn``), or each credit with its own expiry (``credits``)."""
+    """The balance shown in the AWS Billing console (Credits page): one total (``amountUsd``,
+    ``expiresOn``), or each credit with its own expiry (``credits``). Every credit's expiry date
+    is required. ``asOf``: the day the amounts are as of; by default the last day of last month,
+    as AWS's "Amount remaining" is as of the last billing cycle ("Estimated amount remaining"
+    is today's)."""
 
     amount_usd: float | None = Field(default=None, ge=0, le=1e9)
     as_of: date | None = None
@@ -253,12 +268,16 @@ class BalanceIn(ApiModel):
             raise ValueError("Give either amountUsd or credits.")
         if self.credits is not None and self.expires_on is not None:
             raise ValueError("With credits, give each credit's own expiresOn.")
+        if self.amount_usd is not None and self.expires_on is None:
+            raise ValueError("Give the date the credits expire (expiresOn).")
         return self
 
-    def parts(self) -> list[tuple[Decimal, date | None]]:
-        if self.credits is None:
-            return [(_cents(self.amount_usd or 0), self.expires_on)]
-        return [(_cents(c.amount_usd), c.expires_on) for c in self.credits]
+    def parts(self) -> list[tuple[Decimal, date]]:
+        if self.credits is not None:
+            return [(_cents(c.amount_usd), c.expires_on) for c in self.credits]
+        if self.expires_on is None:  # refused by _check already
+            raise ValueError("Give the date the credits expire (expiresOn).")
+        return [(_cents(self.amount_usd or 0), self.expires_on)]
 
 
 def _cents(value: float) -> Decimal:
@@ -270,13 +289,13 @@ async def put_balance(
     body: BalanceIn, request: Request, access: AdminAccess, session: Session
 ) -> Credits:
     today = datetime.now(UTC).date()
-    as_of = body.as_of or today
+    as_of = body.as_of or runout.last_cycle_end(today)
     if as_of > today:
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT, "The balance date cannot be in the future."
         )
     parts = body.parts()
-    expiries = [e for _, e in parts if e is not None]
+    expiries = [e for _, e in parts]
     if any(e < as_of for e in expiries):
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT, "Credits cannot expire before the balance date."
@@ -287,9 +306,7 @@ async def put_balance(
     # The total and the earliest expiry too, so the previous release reads one figure (0083).
     stored = None
     if body.credits is not None:
-        stored = json.dumps(
-            [{"amountUsd": str(a), "expiresOn": e.isoformat() if e else None} for a, e in parts]
-        )
+        stored = json.dumps([{"amountUsd": str(a), "expiresOn": e.isoformat()} for a, e in parts])
     await session.execute(
         INSERT_BALANCE,
         {
@@ -297,7 +314,7 @@ async def put_balance(
             "t": access.tenant_id,
             "amount": total,
             "as_of": as_of,
-            "expires": min(expiries) if expiries else None,
+            "expires": min(expiries),
             "note": body.note,
             "by": access.user.id,
             "parts": stored,
@@ -313,7 +330,7 @@ async def put_balance(
         after={
             "amountUsd": float(total),
             "asOf": as_of.isoformat(),
-            "expiresOn": min(expiries).isoformat() if expiries else None,
+            "expiresOn": min(expiries).isoformat(),
             "credits": len(parts),
         },
     )

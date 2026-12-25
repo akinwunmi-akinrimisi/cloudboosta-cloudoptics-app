@@ -11,7 +11,8 @@ then one of the fired states. The rules:
   passed are ``baseline``: recorded, never emailed (no alert for a crossing from before alerts
   existed). A workspace with no rows at all got its first balance after: its first look counts.
 - A fired threshold re-arms (a new episode) only once the run-out date moves back out past one
-  and a half times it (over 135, 45 or 10 days), so a burn that wobbles around a threshold never
+  and a half times it (over 135, 45 or 10 days), and has stayed there for 24 hours (``held``),
+  so a burn that wobbles around a threshold, or a balance typed wrong and put right, never
   sends twice. A run-out that is "not at this rate" (no credits applied for 30 days, or over ten
   years away) is as far as it gets: it re-arms. The burn is a 30-day average, so it cannot flip
   between "not at this rate" and a near date from one day to the next.
@@ -85,6 +86,24 @@ def test_crd_ac5_rearm_needs_the_date_to_move_out_past_one_and_a_half_times() ->
     assert (dict(d.actions), d.stale) == ({90: "arm"}, frozenset({90}))
     # Burn stopped (no run-out at this rate): as far as it gets.
     assert dict(decide(fired, None).actions) == {90: "arm", 30: "arm", 7: "arm"}
+
+
+def test_crd_ac5_a_re_arm_waits_until_the_far_date_has_held_a_day() -> None:
+    """Review 9: a far date re-arms only once it has held for 24 hours (``held``), so a balance
+    typed wrong and put right within the day changes nothing. Until then the threshold is on
+    ``hold``, and an email of it not out yet is kept, not dropped."""
+    fired = {90: "sent", 30: "sent", 7: "sent"}
+    d = decide(fired, 200, held=frozenset())
+    assert (dict(d.actions), d.stale) == ({90: "hold", 30: "hold", 7: "hold"}, frozenset())
+    assert dict(decide(fired, 200, held=frozenset({90})).actions) == {
+        90: "arm",
+        30: "hold",
+        7: "hold",
+    }
+    d = decide({90: "failed", 30: "armed", 7: "armed"}, 140, held=frozenset())
+    assert (dict(d.actions), d.stale) == ({90: "hold"}, frozenset())
+    # A date that is far for none of them (10 days: not over 10.5) holds nothing.
+    assert decide(fired, 10, held=frozenset()) == Decision({}, frozenset())
 
 
 def test_crd_ac5_a_wobbling_burn_sends_each_threshold_once_over_sixty_days() -> None:

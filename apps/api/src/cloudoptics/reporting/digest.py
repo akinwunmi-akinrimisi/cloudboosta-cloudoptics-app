@@ -310,14 +310,17 @@ def render(d: Digest, app_url: str, words: fx_view.Wording | None = None) -> tup
         ]
         sections.append((DRIFT_TITLE, lines, f"{app}/applications"))
 
-    runway = credits.describe(d.credits, m.latest)
+    c = d.cliff
+    month_bill = c is not None and c.bill is not None and c.month is not None
+    # One figure for the bill without credits (review 7): the first full month's forecast when
+    # there is one, not also 30 days of the spend before credits.
+    runway = credits.describe(d.credits, m.latest, with_bill=not month_bill)
     if runway:
         lines = [runway]
-        c = d.cliff
         if c is not None and c.bill is not None and c.month is not None:
             lines.append(
                 f"The first full month without credits, {c.month:%B %Y}, is likely to cost about "
-                f"{m.latest(c.bill.amount)}."
+                f"{m.latest(c.bill.exact_amounts()[0])}."
             )
         sections.append((naming.credits_title(d.providers), lines, f"{app}/costs"))
     summary = None if d.cliff is None else cliffs.cut_summary(d.cliff, m.latest)
