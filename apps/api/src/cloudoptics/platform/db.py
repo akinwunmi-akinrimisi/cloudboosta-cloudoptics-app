@@ -63,8 +63,10 @@ CONTEXT_SETTINGS = (
 REQUEST_KEY = "cloudoptics.request"
 SCOPE_KEY = "cloudoptics.scope"
 READ_ONLY_KEY = "cloudoptics.read_only"
+#: The context settings still set on a connection (their names), at most all of them.
 _CONTEXT_LEFT = text(
-    "SELECT " + ", ".join(f"current_setting('{name}', true)" for name in CONTEXT_SETTINGS)
+    "SELECT n FROM unnest(CAST(:names AS text[])) AS n "
+    "WHERE coalesce(current_setting(n, true), '') <> ''"
 )
 
 log = logging.getLogger(__name__)
@@ -233,7 +235,7 @@ async def resume(session: AsyncSession) -> None:
     if event.contains(session.sync_session, "after_begin", _refuse_while_released):
         event.remove(session.sync_session, "after_begin", _refuse_while_released)
     await _take_connection(session)
-    if any((await session.execute(_CONTEXT_LEFT)).one()):
+    if (await session.execute(_CONTEXT_LEFT, {"names": list(CONTEXT_SETTINGS)})).first():
         # Never run under it, and never hand it out again: the pool drops it.
         await (await session.connection()).invalidate()
         raise ContextLeftOverError("a pooled connection still carries a context setting")
