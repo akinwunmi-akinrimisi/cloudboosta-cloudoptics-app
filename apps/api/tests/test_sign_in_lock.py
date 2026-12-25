@@ -28,6 +28,10 @@ from test_deploy_review_migration import OWN_ALL
 from cloudoptics.identity import routes as identity_routes
 from cloudoptics.platform import db
 
+# Wall-clock bounds on parallel sign-ins (3a-3).
+# CI runs this module's tests alone in the timing shard (docs/11f §1.7).
+pytestmark = pytest.mark.timing
+
 HANDLER_S = 0.4  # stands in for a request's own SQL time, inside its transaction
 SIGN_IN = (
     "SELECT id, email, display_name, outcome, released, created "

@@ -574,6 +574,7 @@ def test_progress_estimates_accounts_not_reached_yet() -> None:
     assert progress.snapshot() == {"regionsDone": 5, "regionsTotal": 40}
 
 
+@pytest.mark.timing
 async def test_a_running_scan_shows_its_progress_until_it_finishes(
     client: AsyncClient, login, owner_sql, monkeypatch, world
 ) -> None:

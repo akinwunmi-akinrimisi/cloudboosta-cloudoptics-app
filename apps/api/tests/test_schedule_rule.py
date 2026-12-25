@@ -264,6 +264,7 @@ def test_ordinary_patterns_still_pass() -> None:
         assert pattern_problem(ok) is None, ok
 
 
+@pytest.mark.timing
 def test_a_match_that_runs_out_of_time_stops_the_pattern(monkeypatch) -> None:  # type: ignore[no-untyped-def]
     matcher = NonprodMatcher("(a|a)*$")  # as if stored and never checked
     monkeypatch.setattr(settings_module, "MATCH_TIMEOUT", 0.01)

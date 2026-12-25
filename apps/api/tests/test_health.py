@@ -74,6 +74,7 @@ async def _hold(engine_count: int) -> list[AsyncConnection]:
     return held
 
 
+@pytest.mark.timing
 async def test_3a_3_readyz_stays_ready_while_every_request_connection_is_busy(
     app, every_readyz_checks
 ) -> None:  # type: ignore[no-untyped-def]
@@ -112,6 +113,7 @@ async def black_hole() -> AsyncIterator[str]:
     await server.wait_closed()
 
 
+@pytest.mark.timing
 async def test_3a_3_readyz_answers_503_within_its_timeout_when_the_database_hangs(
     monkeypatch, black_hole, every_readyz_checks
 ) -> None:  # type: ignore[no-untyped-def]
@@ -200,6 +202,9 @@ async def test_3a_3_a_full_job_queue_answers_503_busy(app, login, monkeypatch) -
 # --- /readyz under a flood (ADR-029 §5) ----------------------------------------------------
 
 
+# A wall-clock bound held by the app: the 50 calls must all land inside READY_CACHE_S (0.5 s)
+# and readyz's own 1.5 s check (it answered 503 on a slow machine in a shard, CI-SPEED).
+@pytest.mark.timing
 async def test_3a_3_a_flood_of_readyz_calls_runs_one_query_a_second(monkeypatch) -> None:  # type: ignore[no-untyped-def]
     """/api/readyz is public: 50 calls at once run one check, and its answer serves them all
     for ``READY_CACHE_S``, so a flood cannot crowd out App Platform's own check."""

@@ -566,6 +566,9 @@ def _xl_first(monkeypatch: pytest.MonkeyPatch) -> tuple[list[s.Workspace], list[
     return planned, [(str(w.tenant_id), m) for w in written for m in s.month_starts(TODAY)]
 
 
+# Writer and job threads paced by sleeps: a made month must wait for the slower writer
+# (1 <= most_waiting), which depends on how the threads are scheduled (CI-SPEED).
+@pytest.mark.timing
 def test_3a_2c_one_connection_writes_every_cost_row_in_a_fixed_order_xl_first(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

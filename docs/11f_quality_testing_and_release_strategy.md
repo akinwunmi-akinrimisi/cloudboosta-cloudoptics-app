@@ -88,6 +88,42 @@ Run on Chromium + WebKit (desktop) and a mobile viewport (Pixel/Android emulatio
 | Penetration test | External firm (web app, API, tenancy, AWS access path) | Before v1 paid launch (S11) |
 | Threat model review | Update Phase 10 threat model | Each increment + new integrations |
 
+### 1.7 Backend tests in CI: shards and combined coverage
+
+**As built 25 Dec 2026 (CI-SPEED).** One job used to run lint, types, the whole suite with coverage and judge (d), one after another: 22 minutes on main at 98328dd against a 25-minute limit, and PR #222 was cancelled at the limit with all 3,990 tests passed. The backend's checks now run side by side in `.github/workflows/ci.yml`:
+
+| Job | What it runs |
+|---|---|
+| Backend lint, types and audits | `ruff check`, `ruff format --check`, `mypy`, `cfn-lint`, `pip-audit`, once |
+| Backend tests (1) to (4) | The suite without judge (d) and without the timing tests, split four ways by the durations recorded in `.test_durations` (pytest-split, `least_duration`) |
+| Backend tests (timing) | Only the tests marked `timing`, on a runner of their own |
+| Backend judge (d) | `test_judge_d.py` with 10,000 examples per property (no database) |
+| **Backend (lint, types, tests)** | Runs after all of the above whatever they did, and fails unless each one passed. Then it combines the five shards' coverage data (`coverage combine`, paths mapped by `[tool.coverage.paths]` in `pyproject.toml`), fails if any shard's data is missing, unreadable or holds no executed line, and prints the same report as before with the same 80% gate (`coverage report --fail-under=80`) |
+
+On PR #230's CI (main f0dbcffd underneath) the whole workflow took 6m32s and 6m30s from start to finish in two runs (51796842067, 51799481467), against 19m27s for the single Backend job on main at the same commit. Each numbered shard's tests ran in 3m24s to 5m39s and the timing shard's in 1m26s and 1m03s; the combined coverage was 91.04% against the single job's 91.03% (3 to 4 statements apart). The last job keeps the name that README.md's branch-protection setup requires (`main` has no protection rule yet). Each shard has its own runner and its own PostgreSQL, runs its tests one at a time (no in-process parallelism), and uploads only its coverage data file (artifact `backend-coverage-<shard>`, kept 7 days). `apps/api/tests/test_ci_backend_shards.py` holds the workflow to all of this; change the matrix, `SPLITS` and `SHARDS` together (the test checks that they agree).
+
+**Same shard every time.** For a given `.test_durations` the split is the same on every run. A test with no recorded duration counts as the average and still runs, in exactly one shard, so new tests need no refresh first.
+
+**Timing tests.** A test that asserts a wall-clock bound (an elapsed time under a limit, or a short wait that must not run out) carries `@pytest.mark.timing` (on the test, on its class, or in the module's `pytestmark`) and runs in the timing shard, away from the heavy tests. The guard test (`test_every_test_that_times_itself_runs_in_the_timing_shard`) finds a test that times itself when it:
+- reads an elapsed-time clock: `time.monotonic()`, `time.perf_counter()` and their `_ns` forms, or an event loop's `loop.time()`, however it is imported or aliased (`from time import monotonic`, `clock = time.perf_counter`, a clock as a default argument), directly or through a function, method or lambda of its own module, or a function imported from a module beside the tests;
+- asserts an order (`<`, `>`) on any clock reading (`time.time()`, `datetime.now()` and `datetime.datetime.now()` included) or on a name computed from one (`took = end - start`);
+- waits with `asyncio.wait_for` or `asyncio.timeout` for less than 10 s, given as a number or a module constant (10 s or more counts as a guard against a hang).
+
+Such a test without the mark fails the guard unless `CLOCK_WITHOUT_BOUND` lists it with the reason it asserts no bound a slow runner could break; a helper that reads a clock only for a deadline far away is listed in `HELPER_CLOCK_WITHOUT_BOUND`. Every other `timing` mark must be listed in `TIMING_BY_HAND` with its reason, so no mark is added or dropped silently. Two are listed today: `test_health.py`'s readyz flood test (the app holds the bound, `READY_CACHE_S` and readyz's own check; it answered 503 on a cold connection in a local shard) and `test_perf_seed.py`'s writer test (thread scheduling).
+
+What the guard cannot see, so the author marks it by hand: a bound the app or the database holds (a cache window, a pool or lookup timeout the test sets); waits outside asyncio (`threading.Event.wait`, `queue.get(timeout=...)`, `subprocess.run(timeout=...)`, `Future.result(timeout=...)`); a timeout passed in a local variable or an argument; a clock read in a fixture or `conftest.py`; a clock reached through more than one module; and a test that hangs on thread or task scheduling without reading a clock.
+
+**A cancelled run shows Backend red.** When a run is cancelled, for example when a newer push to the same branch supersedes it (`cancel-in-progress`), the Backend check still runs and fails at its first step, so it shows red (failed) instead of grey (cancelled). That is on purpose: the check never passes or goes missing unless every backend job passed.
+
+**Re-running a flaky shard.** "Re-run failed jobs" re-runs the failed shard and, because it needs that shard, the Backend job (GitHub docs, "Re-running workflows and jobs"). The re-run Backend job still finds every shard's data: the shards that passed keep their artifacts from the earlier attempt, and a re-run shard replaces its own. Checked on PR #230, run 51811395899: in attempt 1 the timing shard failed on purpose and Backend failed; "Re-run failed jobs" (attempt 2) re-ran the timing shard and Backend, which downloaded four shards' data from attempt 1 and the timing shard's from attempt 2, combined 5 files and passed; "Re-run all jobs" (attempt 3) re-uploaded all five under the same names and passed too. actions/upload-artifact issue #526 (only the latest attempt's artifacts are merged) is about `upload-artifact/merge`, which this workflow does not use. A shard's data that is still missing fails the check with "No coverage data from test shard N".
+
+**Refreshing `.test_durations`.** Refresh when the same numbered shard's test step runs about two minutes longer than the others in several runs in a row, or after a large change to the suite. One slow run is not a reason: runners differ in speed, and in PR #230's runs a different shard was the slowest each time. Two ways:
+1. On Linux with PostgreSQL 16 (the devcontainer), from the repository root, run the suite the way the shards do and record every test's time:
+   `CLOUDOPTICS_REQUIRE_DB=1 uv run pytest --cov=cloudoptics --cov=cur_fixture --cov-report= -m "not timing" --ignore=apps/api/tests/test_judge_d.py --store-durations --clean-durations --durations-path .test_durations` (with coverage on, as in the shards, which it slows)
+2. On CI's own runners (the timings the split is for), in a draft PR: add `--store-durations --clean-durations` to the shard's pytest command, and an `upload-artifact` step for `.test_durations` (`include-hidden-files: true`). Download the shards' files, merge them into one JSON object (keys sorted, indent 4, as pytest-split writes it), commit that, and drop the temporary commit. PR CI-SPEED made the first file this way.
+
+Commit the refreshed file in a PR of its own.
+
 ---
 
 ## 2. Environments & Release Flow
