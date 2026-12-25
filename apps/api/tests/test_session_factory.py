@@ -283,8 +283,9 @@ class RefusingSession(FakeSession):
 
         class No:
             def assume_role(self, **_: Any) -> Any:
-                if cls.meet is not None:
-                    cls.meet.wait()
+                meet, cls.meet = cls.meet, None  # only the first refusal waits
+                if meet is not None:
+                    meet.wait()
                 raise client_error("AccessDenied", "AssumeRole")
 
         return No()
@@ -312,13 +313,13 @@ def test_3a_3_a_refused_renewal_keeps_using_the_current_credentials(
     factory = SessionFactory(broker_role_arn=BROKER, make_session=refusing, clock=lambda: now[0])
     factory.assume(CUSTOMER, "ext-0", "a")
     now[0] = NOW + timedelta(minutes=56)  # renewal due, current credentials valid 4 more minutes
-    refusing.meet = threading.Barrier(2, timeout=5)
+    meet = refusing.meet = threading.Barrier(2, timeout=5)
     refusing.refuse.set()
     results: dict[str, Any] = {}
 
     def check(account: str, first: bool) -> None:
         if not first:
-            refusing.meet.wait()  # the renewer is in STS now
+            meet.wait()  # the renewer is in STS now
         try:
             results[account] = scanner.check_access(factory, account, "ext", uuid.uuid4())
         except Exception as exc:  # the test reports it
@@ -334,10 +335,10 @@ def test_3a_3_a_refused_renewal_keeps_using_the_current_credentials(
         t.join(10)
     assert results == {"111122223333": None, "444455556666": None}
     said = [r.getMessage() for r in caplog.records if r.name == "cloudoptics.connectors.aws"]
-    # AWS's code only, never the exception's message.
-    assert said == [
-        "broker credentials not renewed, the current ones are used until they expire: AccessDenied"
-    ], said
+    # AWS's code only, never the exception's message. The other caller may find the renewal
+    # over and try again itself (refused too): one line, or two alike.
+    line = "broker credentials not renewed, the current ones are used until they expire: "
+    assert said and set(said) == {line + "AccessDenied"}, said
 
 
 def test_3a_3_a_refused_renewal_with_nothing_usable_is_no_answer(refusing: Any) -> None:
