@@ -19,9 +19,11 @@ from conftest import ADMIN_URL, _with_db
 from httpx import AsyncClient
 from psycopg import sql
 from sqlalchemy import text
+from test_invites import Outbox
 
 from cloudoptics.identity import account
 from cloudoptics.identity.auth import ProviderError
+from cloudoptics.notifications.email import set_mailer
 from cloudoptics.platform import keys
 from cloudoptics.platform.db import get_sessionmaker, scope
 from cloudoptics.platform.settings import get_settings
@@ -209,6 +211,155 @@ async def test_3a_4_deleting_an_account_does_not_deadlock_with_the_persons_other
     assert r.status_code == 204, r.text
     assert owner_sql("SELECT deleted_at IS NOT NULL FROM app_user WHERE id = %s", me["id"]) == [
         (True,)
+    ]
+
+
+# Holding the workspace's membership rows pauses DELETE /v1/me after it has locked the person's
+# row and before its first audit entry: its next step locks them (LOCK_ROLES, FOR UPDATE).
+HOLD_ROLES = "SELECT 1 FROM membership WHERE tenant_id = %s FOR SHARE"
+
+
+async def _until_waiting(watch: psycopg.AsyncConnection, n: int, what: str) -> None:
+    for _ in range(250):
+        row = await (await watch.execute(WAITING_ON_A_LOCK)).fetchone()
+        if row and row[0] >= n:
+            return
+        await asyncio.sleep(0.02)
+    pytest.fail(f"{what} never waited for a lock")
+
+
+async def _race_the_deletion(  # type: ignore[no-untyped-def]
+    client: AsyncClient,
+    database: dict[str, str],
+    tenant: str,
+    headers: dict,
+    email: str,
+    request,
+) -> tuple[httpx.Response, httpx.Response]:
+    """DELETE /v1/me locks the person's row and waits (HOLD_ROLES); ``request`` then runs
+    until it waits for that row too (a foreign key check); then the deletion goes on. Both
+    responses, or the exception either request raised (DeadlockDetected)."""
+    owner_url = _with_db(ADMIN_URL, database["name"])
+    async with (
+        await psycopg.AsyncConnection.connect(owner_url) as hold,
+        await psycopg.AsyncConnection.connect(owner_url, autocommit=True) as watch,
+    ):
+        await hold.execute("SET statement_timeout = '10s'")
+        await hold.execute(HOLD_ROLES, (tenant,))
+        deleting = asyncio.create_task(_delete(client, headers, email))
+        await _until_waiting(watch, 1, "the deletion")
+        other = asyncio.create_task(request())
+        await _until_waiting(watch, 2, "the other request")
+        await hold.commit()
+        done = await asyncio.gather(deleting, other, return_exceptions=True)
+    for outcome in done:
+        if isinstance(outcome, BaseException):
+            raise outcome
+    return done[0], done[1]  # type: ignore[return-value]
+
+
+def _recommendation(owner_sql: Sql, tenant: str, assignee: str | None = None) -> str:
+    rec = str(uuid.uuid4())
+    owner_sql(
+        "INSERT INTO recommendation (id, tenant_id, fingerprint, type, rule_id, rule_version, "
+        "rule_config, generation_id, provider_account_id, region_id, resource_id, title, "
+        "cost_now_usd_month, cost_after_usd_month, savings_basis, effort, reversibility, "
+        "risk_score, risk_level, confidence, priority_score, engine_version, status, "
+        "assignee_id) VALUES (%s, %s, %s, 'delete_unattached_volume', 'R1_unattached_ebs', 1, "
+        "'{}', 1, '111122223333', 'eu-west-2', %s, 'Delete a volume', 10, 0, 'list_price', "
+        "'S', 'with_snapshot', 10, 'low', 'high', 10, 'test', %s, %s)",
+        rec,
+        tenant,
+        rec,
+        f"vol-{rec[:8]}",
+        "assigned" if assignee else "new",
+        assignee,
+    )
+    return rec
+
+
+async def test_3a_4_deleting_an_account_does_not_deadlock_with_a_bulk_assignment_to_them(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql: Sql, database: dict[str, str]
+) -> None:
+    """Review of PR #200 (c153fc1): an admin's bulk change gave the first recommendation (already
+    the person's) only a new status and wrote its audit entry (the workspace's chain lock), then
+    set the second one's assignee to the person (a foreign key check on their row). Against the
+    deletion's order (the row, then ``member.left``'s chain lock) PostgreSQL aborted one of the
+    two (40P01). The bulk change now writes its audit entries after every item's own writes."""
+    admin, _ = await _person(client, login)
+    tenant = await _workspace(client, admin, "Bulk Order Ltd")
+    headers, me = await _person(client, login)
+    _join(owner_sql, tenant, me["id"], "member")
+    first = _recommendation(owner_sql, tenant, assignee=me["id"])
+    second = _recommendation(owner_sql, tenant)
+
+    async def bulk() -> httpx.Response:
+        return await client.post(
+            f"/v1/tenants/{tenant}/recommendations/bulk",
+            json={"ids": [first, second], "assigneeId": me["id"], "status": "in_progress"},
+            headers=admin,
+        )
+
+    deleted, changed = await _race_the_deletion(
+        client, database, tenant, headers, me["email"], bulk
+    )
+
+    assert deleted.status_code == 204, deleted.text
+    assert changed.status_code == 200, changed.text
+    assert changed.json() == {"updated": 2}
+    assert owner_sql("SELECT deleted_at IS NOT NULL FROM app_user WHERE id = %s", me["id"]) == [
+        (True,)
+    ]
+    assert owner_sql(
+        "SELECT action, target_id FROM audit_log WHERE tenant_id = %s "
+        "AND action LIKE 'recommendation.%%' ORDER BY id",
+        tenant,
+    ) == [
+        ("recommendation.status_changed", first),
+        ("recommendation.assigned", second),
+        ("recommendation.status_changed", second),
+    ]
+
+
+async def test_3a_4_deleting_an_account_does_not_deadlock_with_replacing_a_connect_invite(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql: Sql, database: dict[str, str]
+) -> None:
+    """The same order in the person's own request: sending a cloud's connect request to an
+    address that has an open one revoked it and wrote ``connect_invite.revoked`` (the chain
+    lock), then inserted the new request with ``invited_by`` = the person (a foreign key check
+    on their row), while their DELETE /v1/me held the row and waited for the chain lock. The
+    revocations are now written after the new request's row."""
+    other_admin, _ = await _person(client, login)
+    tenant = await _workspace(client, other_admin, "Invite Order Ltd")
+    headers, me = await _person(client, login)
+    _join(owner_sql, tenant, me["id"], "admin")
+    box = Outbox()
+    set_mailer(box)
+    try:
+        url = f"/v1/tenants/{tenant}/connect-invites"
+        to = f"cloud-admin-{uuid.uuid4().hex[:6]}@example.com"
+        sent = await client.post(url, json={"email": to, "provider": "aws"}, headers=headers)
+        assert sent.status_code == 201, sent.text
+
+        async def again() -> httpx.Response:
+            return await client.post(url, json={"email": to, "provider": "aws"}, headers=headers)
+
+        deleted, replaced = await _race_the_deletion(
+            client, database, tenant, headers, me["email"], again
+        )
+    finally:
+        set_mailer(None)
+
+    assert deleted.status_code == 204, deleted.text
+    assert replaced.status_code == 201, replaced.text
+    assert owner_sql(
+        "SELECT action, target_id FROM audit_log WHERE tenant_id = %s "
+        "AND action LIKE 'connect_invite.%%' ORDER BY id",
+        tenant,
+    ) == [
+        ("connect_invite.sent", sent.json()["id"]),
+        ("connect_invite.revoked", sent.json()["id"]),
+        ("connect_invite.sent", replaced.json()["id"]),
     ]
 
 

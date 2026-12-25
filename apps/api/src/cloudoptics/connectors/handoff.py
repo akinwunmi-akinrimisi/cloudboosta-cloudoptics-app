@@ -463,18 +463,8 @@ async def send_invite(
         raise _too_many(sent.oldest)
     actor = user_actor(request, access.user.id)
     # Sending the same cloud to the same address again replaces the open request.
-    for (old,) in (
-        await session.execute(REPLACE_OPEN, {"t": access.tenant_id, "p": body.provider, "e": email})
-    ).all():
-        await audit.record(
-            session,
-            tenant_id=access.tenant_id,
-            actor=actor,
-            action="connect_invite.revoked",
-            target_type="connect_invite",
-            target_id=str(old),
-            after={"reason": "replaced"},
-        )
+    open_ones = {"t": access.tenant_id, "p": body.provider, "e": email}
+    replaced = (await session.execute(REPLACE_OPEN, open_ones)).scalars().all()
     token = secrets.token_urlsafe(32)
     invite_id = uuid7()
     await session.execute(
@@ -490,6 +480,19 @@ async def send_invite(
         },
     )
     row = await _load(session, invite_id)
+    # The audit entries after the new row: its ``invited_by`` foreign key check waits for the
+    # sender's own row while their DELETE /v1/me holds it, and that deletion then waits for this
+    # workspace's chain lock, so this request must not hold the lock yet (40P01; ADR-027).
+    for old in replaced:
+        await audit.record(
+            session,
+            tenant_id=access.tenant_id,
+            actor=actor,
+            action="connect_invite.revoked",
+            target_type="connect_invite",
+            target_id=str(old),
+            after={"reason": "replaced"},
+        )
     await audit.record(
         session,
         tenant_id=access.tenant_id,

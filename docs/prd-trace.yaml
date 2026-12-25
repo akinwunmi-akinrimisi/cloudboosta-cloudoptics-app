@@ -143,6 +143,7 @@ items:
     tests:
       - "apps/api/tests/test_recommendation_workflow.py::test_assign_comment_and_history"
       - "apps/api/tests/test_recommendation_workflow.py::test_filters_and_bulk_changes"
+      - "apps/api/tests/test_recommendation_workflow.py::test_changes_keep_their_audit_entries_and_order"
       - "apps/api/tests/test_verification.py::test_done_is_verified_with_events_and_audit"
       - "apps/api/tests/test_verification.py::test_realised_savings_from_the_bills"
       - "apps/web/src/app/App.test.tsx::lists recommendations best first and walks one to done"
@@ -441,6 +442,8 @@ items:
       - "apps/api/tests/test_account_deletion.py::test_3a_4_a_session_begun_just_after_the_confirmation_is_refused_for_clock_skew"
       - "apps/api/tests/test_account_deletion.py::test_3a_4_a_sign_in_racing_the_erasure_does_not_recreate_the_account"
       - "apps/api/tests/test_account_deletion.py::test_3a_4_deleting_an_account_does_not_deadlock_with_the_persons_other_requests"
+      - "apps/api/tests/test_account_deletion.py::test_3a_4_deleting_an_account_does_not_deadlock_with_a_bulk_assignment_to_them"
+      - "apps/api/tests/test_account_deletion.py::test_3a_4_deleting_an_account_does_not_deadlock_with_replacing_a_connect_invite"
       - "apps/api/tests/test_account_deletion.py::test_3a_4_a_refreshed_token_does_not_recreate_the_account"
       - "apps/api/tests/test_account_deletion.py::test_3a_4_an_owner_step_waits_for_an_owner_and_is_not_settled"
       - "apps/api/tests/test_account_deletion.py::test_3a_4_staff_erase_an_account_at_a_verified_request"
