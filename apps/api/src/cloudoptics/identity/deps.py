@@ -55,18 +55,26 @@ class CurrentUser:
     mfa: bool | None = False
 
 
-def is_platform_admin(user: CurrentUser) -> bool:
+def is_platform_admin(user: CurrentUser | Claims) -> bool:
     """Cloudoptics staff (``CLOUDOPTICS_PLATFORM_ADMIN_EMAILS``), with the email confirmed:
-    anyone can sign up with an address they do not own."""
+    anyone can sign up with an address they do not own. Reads the email and whether it is
+    verified only, so it answers from the token's claims as well as from the user's row."""
     return user.email_verified and user.email.lower() in get_settings().platform_admins
 
 
 async def has_mfa(user: CurrentUser) -> bool:
     """Whether this session meets an MFA requirement (docs/06 FR-SEC-05)."""
-    if user.mfa is not None:
-        return user.mfa
+    return await mfa_met(user.mfa, user.auth_subject)
+
+
+async def mfa_met(mfa: bool | None, subject: str) -> bool:
+    """The token's answer (``mfa``), or, when it cannot say (None), the identity provider's
+    factor lookup for ``subject``: bounded, and failing closed (identity/auth.py
+    ``mfa_enrolled``, ADR-029 §8). Uses no database connection."""
+    if mfa is not None:
+        return mfa
     try:
-        return await get_verifier().mfa_enrolled(user.auth_subject)
+        return await get_verifier().mfa_enrolled(subject)
     except ProviderError as exc:
         log.error("MFA lookup failed: %s", exc)
         raise HTTPException(
@@ -238,17 +246,34 @@ MemberAccess = Annotated[TenantAccess, Depends(require_role("member"))]
 AdminAccess = Annotated[TenantAccess, Depends(require_role("admin"))]
 
 
-async def staff_with_mfa(user: User) -> CurrentUser:
+async def staff_with_mfa(claims: Annotated[Claims, Depends(rate_limited_claims)]) -> Claims:
     """Cloudoptics staff (``is_platform_admin``) signed in with multi-factor authentication:
     the check every ``/v1/admin`` route depends on (OWASP ASVS 4.0.3, 4.3.1). Anyone else gets
-    403; staff without MFA get ``401 mfa_required``. Each staff router adds its own scope on top
-    (analytics, support console, rate entry); a test walks the route table for this
-    dependency."""
+    403; staff without MFA get ``401 mfa_required``; a factor lookup that fails gets 503 (never
+    access without the check). It decides from the token's claims and takes no database
+    session, so the identity provider's factor lookup runs before the request holds a
+    connection (ADR-029 §8). Each staff router adds its own scope on top (analytics, support
+    console, rate entry); tests walk the route table for this dependency and its order."""
+    if not is_platform_admin(claims):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Cloudoptics staff only")
+    if not await mfa_met(claims.mfa, claims.subject):
+        raise mfa_required_problem()
+    return claims
+
+
+async def staff_member(
+    claims: Annotated[Claims, Depends(staff_with_mfa)], user: User
+) -> CurrentUser:
+    """The signed-in staff member's account, after ``staff_with_mfa``. The staff check is
+    declared before ``User`` on purpose: FastAPI solves a dependency's own dependencies in the
+    order they are declared, each before the dependency that needs it, so ``staff_with_mfa``
+    (and any factor lookup) finishes before ``current_user`` takes the request's connection
+    (``session_dependency``), the same pattern as ``rate_limited_claims`` (ADR-029 §4). The
+    staff check is repeated on the account's row, whose email sign-in has just matched to the
+    token's."""
     if not is_platform_admin(user):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Cloudoptics staff only")
-    if not await has_mfa(user):
-        raise mfa_required_problem()
     return user
 
 
-StaffUser = Annotated[CurrentUser, Depends(staff_with_mfa)]
+StaffUser = Annotated[CurrentUser, Depends(staff_member)]
