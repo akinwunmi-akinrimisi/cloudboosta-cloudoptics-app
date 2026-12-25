@@ -1,12 +1,13 @@
 """Cost map S5b PR 11b (3d-37b): each drift row keeps its last 28 margins.
 
 - ``map_drift_state.margins``: the margins of the item's last readings, oldest first, at most
-  28 (``rank.LONG_WINDOW``; ``drift.step`` keeps them across a run restart, and only more than
-  ``drift.WINDOW_GAP_DAYS`` days without a step or an N5 reset empty them). Two crossed options
-  swap at the report boundary only when the rival's mean over the last seven beats the
-  incumbent's by ``rank.SWAP_GAP`` and its mean over the incumbent's last 28 (fewer while its
-  window fills; the rival waits until it has as many) beats the incumbent's by
-  ``rank.LONG_BAND`` (ADR-024 X16 1(d), rounds 5 and 6, and the round 6 verify): a
+  28 (``rank.LONG_WINDOW``; ``drift.step`` keeps them across a run restart when the gap was
+  the workload's, and a gap only the item had, more than ``drift.WINDOW_GAP_DAYS`` days without
+  a step or an N5 reset empty them). Two crossed options swap at the report boundary only
+  when the rival's mean over the last seven beats the incumbent's by ``rank.SWAP_GAP`` and
+  its mean over the incumbent's last 28 (fewer while its window fills; the rival waits until
+  it has as many) beats the incumbent's by ``rank.LONG_BAND`` (ADR-024 X16 1(d), rounds 5 and
+  6, and the round 6 verify): a
   weekly traffic cycle averages out over a week of readings, a fortnightly, 4-weekly or
   month-end one over four weeks, where the last margin alone flipped the recommendation twice
   a week and the week's mean twice a cycle. ``last_margin`` stays (the route shows it) and is

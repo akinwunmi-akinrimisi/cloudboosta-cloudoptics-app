@@ -33,8 +33,10 @@ For each confirmed application with a ready report:
 3. In one scoped transaction, after the connection's lock (``build.lock_connection``, the order
    builds, regroups and the report job use): each item with a reading steps its state
    (``drift.step``), with ``shown`` true when the latest ready report recommends it (sticky in
-   the state). The upsert is guarded on ``updated_at`` and ``data_end``, so a second run the
-   same day, or on the same data, changes nothing (idempotent).
+   the state) and ``others`` the days the workload's other rows were last stepped, read once
+   before the day's steps (a run restart keeps the margin window only across a gap the
+   workload shared). The upsert is guarded on ``updated_at`` and ``data_end``, so a second run
+   the same day, or on the same data, changes nothing (idempotent).
 4. After the commit: a report is queued (``defer_once``) for each application with an item
    newly ``crossed`` or newly withdrawn; the report applies the state at its boundary
    (``rank.Boundary``) and a withdrawal through the review and build-request rules
@@ -291,6 +293,10 @@ async def _write(
         (r.workload_id, r.option_id): r
         for r in await db.execute(DRIFT_ROWS, {"c": connection_id, "w": sorted(got)})
     }
+    # Each workload's rows and their last step days, as they were before today's steps.
+    last: dict[str, dict[str, date]] = {}
+    for (row_wid, row_item), r in prev.items():
+        last.setdefault(row_wid, {})[row_item] = utc(r.updated_at).date()
     queue = False
     for wid, found in sorted(got.items()):
         end = ends[wid]
@@ -300,7 +306,15 @@ async def _write(
                 continue  # stepped today, or no new data since: a second run changes nothing
             before = None if row is None else _state(row)
             shown = reading.item_id in targets.recommended.get(wid, set())
-            after = step(before, reading.margin, reading.p10_saving_positive, today, shown=shown)
+            others = [d for item, d in last.get(wid, {}).items() if item != reading.item_id]
+            after = step(
+                before,
+                reading.margin,
+                reading.p10_saving_positive,
+                today,
+                shown=shown,
+                others=others,
+            )
             await db.execute(
                 UPSERT_DRIFT,
                 {

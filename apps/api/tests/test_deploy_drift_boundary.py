@@ -553,14 +553,22 @@ def simulate(
                     withdraw_days=kept,
                     margins=(),
                 )
+        # The rows' last step days as the job reads them, once, before the day's steps.
+        last = {o: s.updated for o, s in world.states.items() if s.updated is not None}
         for option, _ in got.pairs.get(WL, []):
             if unreadable(k, option) or reset(k, option):
                 continue
             t = today[option]
             before = world.states.get(option)
             shown = item_of(option, "x86_64") in got.recommended.get(WL, set())
+            others = [d for o, d in last.items() if o != option]
             after = step(
-                before, Decimal(t.m), Decimal(t.p10) > 0, D1 + timedelta(days=k), shown=shown
+                before,
+                Decimal(t.m),
+                Decimal(t.p10) > 0,
+                D1 + timedelta(days=k),
+                shown=shown,
+                others=others,
             )
             world.states[option] = after
             if after.state == "crossed" and (before is None or before.state != "crossed"):
@@ -1228,7 +1236,8 @@ def test_a_short_outage_doesnt_reopen_the_fill_period(
     shifts that sum by at most k x 2a. Under the band's 1.40 (28 x 0.05) no swap can follow, so
     an outage of k < 0.70 / a days is harmless: 6 days at 0.10, 4 at 0.14, 3 at 0.20, 2 at 0.30
     (the last three rows; the round-6 code flipped 3 times on each). One day more can swap
-    (ADR-024 X16 1(d), the residual)."""
+    (ADR-024 X16 1(d), the residual), and repeated outages add up
+    (``test_unread_days_within_the_window_add_up``)."""
     cycles = {
         "4-weekly, 0.20 each way": blocks(14, "0.20"),
         "4-weekly, 0.10 each way": blocks(14, "0.10"),
@@ -1241,6 +1250,51 @@ def test_a_short_outage_doesnt_reopen_the_fill_period(
     assert (flips(world.status(A)), flips(world.status(B))) == (swaps, swaps)
     if first is not None:
         assert world.first(A, "recommended") == first
+
+
+UNREAD_EVERY: dict[str, Callable[[int], bool]] = {
+    "1 day in 10": lambda k: k % 10 != 0,
+    "2 days in 10": lambda k: k % 10 >= 2,
+    "3 days in 10": lambda k: k % 10 >= 3,
+    "2 days in 14": lambda k: k % 14 >= 2,
+    "weekends": lambda k: (D1 + timedelta(days=k)).weekday() < 5,
+}
+
+
+@pytest.mark.parametrize(
+    ("gap", "pattern", "under", "swaps"),
+    [
+        ("0.20", "1 day in 10", True, 0),
+        ("0.14", "1 day in 10", True, 0),
+        ("0.10", "2 days in 14", True, 0),
+        # Over the bound, repeated outages can swap: the residual (ADR-024 X16 1(d)).
+        ("0.30", "2 days in 10", False, 2),
+        ("0.20", "3 days in 10", False, 2),
+        # Weekends unread put up to 12 days in the span, yet swap nothing: a worst case.
+        ("0.30", "weekends", False, 0),
+    ],
+)
+def test_unread_days_within_the_window_add_up(
+    gap: str, pattern: str, under: bool, swaps: int
+) -> None:
+    """Round 6 verify 2: the outage bound is on the total. The days without a reading inside
+    the span of the last 28 readings (u) shift a 4-weekly cycle's 28-reading sum by at most
+    u x 2a (a gap of +a and -a), so while u x 2a stays under the band's 1.40 (28 x 0.05) no
+    swap can follow, however the unread days are spread (``under``: the most u over the 150
+    days is under it). Repeated outages add up: over it, 2 days in 10 at 0.30 and 3 days in 10
+    at 0.20 swap twice in 150 days, where the cycle alone never swaps; the bound is a worst
+    case, and weekends unread swap nothing."""
+    read = UNREAD_EVERY[pattern]
+    got: list[int] = []
+    most = 0
+    for k in range(1, 151):
+        if read(k):
+            got.append(k)
+            if len(got) >= LONG_WINDOW:
+                most = max(most, got[-1] - got[-LONG_WINDOW] + 1 - LONG_WINDOW)
+    assert (most * 2 * Decimal(gap) < LONG_WINDOW * LONG_BAND) is under
+    world = simulate(150, crossed_pair(blocks(14, gap)), read=read)
+    assert (flips(world.status(A)), flips(world.status(B))) == (swaps, swaps)
 
 
 RESTARTS: dict[str, dict[str, Any]] = {
