@@ -36,13 +36,13 @@ Expand only: six new tables and one lookup function; nothing existing changes.
   workspace's id and nothing else.
 
 Revision ID: 0085
-Revises: 0076
+Revises: 0083
 """
 
 from cloudoptics.platform.migration_sql import run_sql
 
 revision = "0085"
-down_revision = "0076"
+down_revision = "0083"
 branch_labels = None
 depends_on = None
 
