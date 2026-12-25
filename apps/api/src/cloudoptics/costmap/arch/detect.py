@@ -50,6 +50,18 @@ NOT_CACHED = "The price isn't in our copy of the AWS Price List yet; we're fetch
 NOT_LISTED = "AWS lists no price for this in the Region."
 NO_SPLIT = "This application's part of the NAT gateway's bill isn't known yet."
 NO_BILL = "The bill lines this figure needs weren't read for this resource."
+FETCHING = "{}'s price is still being fetched; it may be cheaper still."
+#: Why a detection is UNKNOWN, naming what wasn't read (#233 review minor 3).
+OTHERS_UNANSWERED = (
+    "Other applications on this NAT gateway haven't answered whether they're live and how long "
+    "they can be down."
+)
+MULTI_AZ_UNREAD = "Whether this database is Multi-AZ wasn't read."
+NAT_ZONE_UNREAD = "The Availability Zone of this NAT gateway wasn't read."
+EKS_SUBNETS_UNREAD = (
+    "The subnets of this application's EKS node groups weren't read, so the NAT gateways its "
+    "traffic leaves through couldn't be checked."
+)
 
 
 def q(amount: Decimal) -> Decimal:
@@ -88,6 +100,11 @@ class Candidate:
     rec: Rec | None = None
     #: Applied to the world when the move is kept as a recommendation.
     apply: Callable[[World], None] | None = None
+    #: The move changes nothing on the bill (M11 where each zone has a NAT gateway already):
+    #: shown without money, not "couldn't check".
+    free: bool = False
+    #: The node kinds whose IaC templates the card shows; none: its subject's kinds.
+    iac: tuple[str, ...] = ()
 
 
 class Ctx:
@@ -102,6 +119,9 @@ class Ctx:
             self.native.setdefault((x.account_id, x.region, x.native_id), x)
         self.tables = RouteTables(self.nodes)
         self.month = HOURS / (24 * max(inp.period_days, 1))
+        #: The application's own nodes. A share of 0 is a "possible" use the allocation did not
+        #: count (rule excluded_low_confidence): not the application's (#233 review B1).
+        self.members = frozenset(i for i, share in inp.shares.items() if share > 0)
 
     def mine(self, kinds: Iterable[str]) -> list[MapNodeRecord]:
         """The application's nodes of these kinds that no kept move removed."""
@@ -110,7 +130,7 @@ class Ctx:
             x
             for x in self.nodes
             if x.kind in wanted
-            and x.node_id in self.inp.shares
+            and x.node_id in self.members
             and x.node_id not in self.world.removed
             and x.region is not None
         ]
@@ -154,25 +174,32 @@ class Ctx:
         return out
 
     def app_subnets(self) -> list[MapNodeRecord]:
-        """The subnets the application's workloads run in (an ECS service's subnets included;
-        a NAT gateway's own public subnet is not one)."""
-        natives: set[tuple[str, str, str]] = set()
-        for x in self.nodes:
-            if x.node_id not in self.inp.shares or x.kind in ("subnet", "nat_gateway"):
-                continue
-            network = x.attrs.get("networkConfiguration")
-            config = (
-                network.get("awsvpcConfiguration") if isinstance(network, dict) else None
-            ) or {}
-            for sid in [x.subnet_id, *(config.get("subnets") or [])]:
-                if sid:
-                    natives.add((x.account_id, str(x.region), str(sid)))
+        """The subnets the application's workloads run in (an ECS service's and an EKS node
+        group's subnets included; a NAT gateway's own public subnet is not one)."""
+        natives = {
+            (x.account_id, str(x.region), sid)
+            for x in self.nodes
+            if x.node_id in self.members and x.kind not in ("subnet", "nat_gateway")
+            for sid in subnet_ids(x)
+        }
         found = [self.native.get(k) for k in sorted(natives)]
         return [s for s in found if s is not None and s.kind == "subnet"]
 
+    def unseen(self) -> tuple[str, ...]:
+        """The application's EKS node groups whose subnets weren't read or aren't in the
+        snapshot (#233 review minor 6): the network moves can't be checked for them."""
+        out = []
+        for x in self.mine({"eks_nodegroup"}):
+            ids = x.attrs.get("subnets")
+            if not isinstance(ids, list) or not ids:
+                out.append(x.node_id)
+                continue
+            found = [self.native.get((x.account_id, str(x.region), str(i))) for i in ids]
+            if any(s is None or s.kind != "subnet" for s in found):
+                out.append(x.node_id)
+        return tuple(out)
+
     def rec_for(self, node: MapNodeRecord, rules: Iterable[str], taken: set[str]) -> Rec | None:
-        last = (node.arn or node.native_id).rsplit("/", 1)[-1].rsplit(":", 1)[-1]
-        names = {n for n in (node.native_id, node.arn, node.name, last) if n}
         wanted = set(rules)
         hits = [
             r
@@ -181,11 +208,37 @@ class Ctx:
             and node.kind in RULE_KINDS.get(r.rule_id, frozenset())
             and r.account_id == node.account_id
             and r.region in (None, node.region)
-            and (r.resource_id in names or (r.arn is not None and r.arn == node.arn))
+            and same_resource(r, node)
             and r.id not in self.world.used_recs
             and r.id not in taken
         ]
         return min(hits, key=lambda r: r.id) if hits else None
+
+
+def subnet_ids(x: MapNodeRecord) -> list[str]:
+    """The subnets a node runs in: its own, an ECS service's awsvpc subnets and an EKS node
+    group's (``eks:DescribeNodegroup`` ``subnets``)."""
+    network = x.attrs.get("networkConfiguration")
+    config = (network.get("awsvpcConfiguration") if isinstance(network, dict) else None) or {}
+    group = x.attrs.get("subnets") if x.kind == "eks_nodegroup" else None
+    extra = [*(config.get("subnets") or []), *(group if isinstance(group, list) else [])]
+    return [str(i) for i in [x.subnet_id, *extra] if i]
+
+
+def same_resource(r: Rec, node: MapNodeRecord) -> bool:
+    """A recommendation is about this node by ARN when both have one, else by the id the
+    inventory keeps (#233 review I1): EC2, EBS and NAT gateway ids are the node's own id; an RDS
+    instance's is its identifier, the node's name. A name tag is never an id, and a load
+    balancer matches by ARN only: a Classic one has none, and its name may be an ALB's too."""
+    if r.arn and node.arn:
+        return r.arn == node.arn
+    if r.rule_id == "R2_idle_lb":
+        return False
+    last = (node.arn or node.native_id).rsplit("/", 1)[-1].rsplit(":", 1)[-1]
+    ids = {node.native_id, last}
+    if node.kind == "rds_instance" and node.name:
+        ids.add(node.name)
+    return r.resource_id in ids
 
 
 def _vpc(x: MapNodeRecord) -> str:
@@ -237,7 +290,7 @@ def linked(ctx: Ctx, move: Move) -> list[Candidate]:
             subject=(node.node_id,),
             keys=frozenset({node.node_id}),
             facts={"arch.rule_open": True},
-            money=Money("saves", rec.saving_usd, rec.saving_usd, "recommendation"),
+            money=Money("saves", q(rec.saving_usd), q(rec.saving_usd), "recommendation"),
             confidence=_confidence(rec.confidence),
             rec=rec,
         )
@@ -256,7 +309,21 @@ def linked(ctx: Ctx, move: Move) -> list[Candidate]:
     return out
 
 
+def _unseen(ctx: Ctx, facts: tuple[str, ...]) -> list[Candidate]:
+    """One "couldn't check" candidate for the node groups whose subnets weren't read: the
+    move's facts are left unread, so its detection is UNKNOWN (never "nothing to do")."""
+    groups = ctx.unseen()
+    if not groups:
+        return []
+    cand = Candidate(groups, frozenset(groups), dict.fromkeys(facts))
+    cand.reason = EKS_SUBNETS_UNREAD
+    return [cand]
+
+
 # --- M1 gateway endpoint --------------------------------------------------------------------------
+
+#: The node kind whose gateway endpoint template a missing service needs (``m1.yaml`` iac).
+STORE_KINDS = {"s3": "s3_bucket", "dynamodb": "dynamodb_table"}
 
 
 def m1(ctx: Ctx) -> list[Candidate]:
@@ -290,6 +357,7 @@ def m1(ctx: Ctx) -> list[Candidate]:
                 facts={"arch.nat_default_route": True, "arch.endpoint_missing": bool(missing)},
                 money=None if high is None else Money("saves", q(Decimal(0)), q(high), "bill"),
                 reason=reason,
+                iac=tuple(STORE_KINDS[m] for m in missing),
                 assumptions=(
                     f"Services without a gateway endpoint: {', '.join(missing) or 'none'}.",
                     "Without flow logs, the part of the NAT gateway's data processing that goes "
@@ -297,6 +365,8 @@ def m1(ctx: Ctx) -> list[Candidate]:
                 ),
             )
         )
+    if stores:
+        out += _unseen(ctx, ("arch.nat_default_route", "arch.endpoint_missing"))
     return out
 
 
@@ -330,8 +400,13 @@ def _graviton(
             amount = q((x86.usd - best.usd) * HOURS * factor)
             cand.money = Money("saves", amount, amount, "price_list")
             cand.prices = (prices.used(klass, x86), prices.used(name, best))
+            fetching = [
+                t for t, r in rates if isinstance(r, CouldntPrice) and not p.known_absent(r)
+            ]
             cand.assumptions = (
-                f"{klass} to {name}, the cheapest Graviton class of the same size here.",
+                f"{klass} to {name}, the cheapest Graviton class of the same size here"
+                + (" so far." if fetching else "."),
+                *(FETCHING.format(t) for t in fetching),
             )
             return cand
     if unknown:  # a price we haven't cached may yet be the cheaper one: UNKNOWN
@@ -475,6 +550,9 @@ def m7(ctx: Ctx) -> list[Candidate]:
         out.append(cand)
         if len(nats) < 2:
             continue
+        if facts["arch.all_users_tolerant"] is None:  # this one's own answers gate the move
+            cand.reason = OTHERS_UNANSWERED
+            continue
         region = _region_of(vpc)
         hourly, per_gb, xfer = (
             p.rate(r, region) for r in (prices.nat_hours(), prices.nat_bytes(), prices.inter_az())
@@ -495,11 +573,13 @@ def m7(ctx: Ctx) -> list[Candidate]:
             prices.used("Data transfer between zones, GB", xfer),
         )
         cand.assumptions = (
-            "The removed gateways' traffic crosses zones to the one kept and is charged going "
-            "out and coming in; its volume is their data processing on the bill.",
+            "The removed gateways' traffic crosses zones to the one kept and is charged twice, "
+            "going out of one zone and coming into the other (AWS's billing guide charges "
+            "transfer between zones in both directions); to be checked on a real bill. Its "
+            "volume is their data processing on the bill.",
         )
         cand.apply = _consolidate(gone, ordered[0].node_id)
-    return out
+    return out + _unseen(ctx, ("arch.nat_count", "arch.all_users_tolerant"))
 
 
 def _consolidate(gone: tuple[str, ...], kept: str) -> Callable[[World], None]:
@@ -510,7 +590,17 @@ def _consolidate(gone: tuple[str, ...], kept: str) -> Callable[[World], None]:
     return apply
 
 
+def _nat_az(ctx: Ctx, nat: MapNodeRecord) -> str | None:
+    if nat.az:
+        return nat.az
+    sn = ctx.native.get((nat.account_id, nat.region, str(nat.subnet_id)))
+    return sn.az if sn is not None and sn.kind == "subnet" else None
+
+
 def m11(ctx: Ctx) -> list[Candidate]:
+    """A NAT gateway for each of the application's zones that routes to a gateway in another
+    zone and has none of its own (#233 review minor 1); where the zone has one, only the route
+    changes and nothing is added to the bill."""
     out: list[Candidate] = []
     for nat_id, subnets in sorted(_routed(ctx).items()):
         nat = ctx.by_id[nat_id]
@@ -521,18 +611,39 @@ def m11(ctx: Ctx) -> list[Candidate]:
         out.append(cand)
         if len(azs) < 2:
             continue
+        here = _nat_az(ctx, nat)
+        if here is None:
+            cand.reason = NAT_ZONE_UNREAD
+            continue
+        others = {
+            _nat_az(ctx, x)
+            for x in ctx.nodes
+            if x.kind == "nat_gateway"
+            and _vpc(x) == _vpc(nat)
+            and x.node_id not in ctx.world.removed
+            and x.attrs.get("State") in (None, "available")
+        }
+        lacking = [z for z in azs if z != here and z not in others]
+        if not lacking:
+            cand.free = True
+            cand.assumptions = (
+                f"A NAT gateway already runs in {', '.join(z for z in azs if z != here)}: point "
+                "each zone's default route at the one in the same zone; no NAT gateway is "
+                "added, so the bill does not grow.",
+            )
+            continue
         hourly = ctx.pricer.rate(prices.nat_hours(), str(nat.region))
         if not isinstance(hourly, Rate):
             cand.reason = NOT_CACHED
             continue
-        amount = q((len(azs) - 1) * hourly.usd * HOURS)
+        amount = q(len(lacking) * hourly.usd * HOURS)
         cand.money = Money("costs_more", amount, amount, "price_list")
         cand.prices = (prices.used("NAT gateway hour", hourly),)
         cand.assumptions = (
-            f"One more NAT gateway in each of {len(azs) - 1} more zones; data processing is "
-            "charged per GB whichever gateway carries it.",
+            f"One more NAT gateway in each zone without one: {', '.join(lacking)}; data "
+            "processing is charged per GB whichever gateway carries it.",
         )
-    return out
+    return out + _unseen(ctx, ("arch.azs_on_one_nat",))
 
 
 # --- M12 Multi-AZ ---------------------------------------------------------------------------------
@@ -556,6 +667,9 @@ def m12(ctx: Ctx) -> list[Candidate]:
         cand = Candidate((db.node_id,), frozenset({db.node_id}), {"arch.multi_az": is_multi})
         cand.apply = _multi_az(db.node_id)
         out.append(cand)
+        if is_multi is None:
+            cand.reason = MULTI_AZ_UNREAD
+            continue
         engine, klass, storage = a.get("Engine"), a.get("DBInstanceClass"), a.get("StorageType")
         if engine not in prices.RDS_ENGINES or not klass:
             cand.reason = "This database engine's prices aren't read."

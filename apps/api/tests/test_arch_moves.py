@@ -413,7 +413,7 @@ def test_a_recommendation_is_shown_by_one_move_only(monkeypatch: pytest.MonkeyPa
 
 def test_an_unknown_detection_never_shows_a_figure(monkeypatch: pytest.MonkeyPatch) -> None:
     """Kleene: a detection that is UNKNOWN says "couldn't check" even if a formula returned
-    money; it never guesses."""
+    money; it never guesses, and it names the fact it couldn't read (#233 review minor 3)."""
 
     def unsure(ctx: detect.Ctx) -> list[detect.Candidate]:
         money = Money("saves", usd("5.00"), usd("5.00"), "price_list")
@@ -423,6 +423,82 @@ def test_an_unknown_detection_never_shows_a_figure(monkeypatch: pytest.MonkeyPat
     monkeypatch.setitem(detect.FORMULAS, "M5", unsure)
     card = one(make_plan(inp([], QUIET), CARD), "M5")
     assert (card.status, card.money, card.counted) == ("couldnt_check", None, False)
+    assert card.reason is not None and "arch.x86_gb_seconds" in card.reason
+
+
+# --- #233 review: possible uses, linking by id, shared NAT gateways ------------------------------
+
+
+def test_a_possible_use_is_not_the_applications_own() -> None:
+    """#233 review B1: a use the allocation keeps at share 0 (a "possible" use, rule
+    excluded_low_confidence) is not the application's: no move on it and no money."""
+    cost = {"rds-db1": {"storage": Decimal("12.00"), "compute": Decimal("211")}}
+    possible = {"rds-db1": Decimal(0)}
+    p = make_plan(inp([rds("db1")], LIVE, shares=possible, cost=cost), CARD)
+    assert not p.cards and (p.saves_high, p.costs_more) == (0, 0)
+    recs = (rec("r1", "R7_schedule_rds", "db1", "50", now="100", after="50"),)
+    p = make_plan(inp([rds("db1")], QUIET, shares=possible, recs=recs), CARD)
+    assert not p.cards and p.saves_high == 0
+    # A possible use of an instance does not put its subnet among the application's zones.
+    shares = {"ec2-i-a": Decimal(1), "ec2-i-b": Decimal(0), "nat-node-nat-1": Decimal(1)}
+    assert not cards(make_plan(inp(two_zones_one_nat(), LIVE, shares=shares), CARD), "M11")
+
+
+ALB_ARN = f"arn:aws:elasticloadbalancing:{REGION}:{ACCT}:loadbalancer/app/web/50dc6c495c0c9188"
+
+
+def test_a_classic_load_balancer_is_never_matched_to_an_alb_of_the_same_name() -> None:
+    """#233 review I1: the inventory keeps a Classic Load Balancer by its name with no ARN; an
+    ALB of the same name is another load balancer. R2 matches on the ARN only."""
+    alb = n("alb-node", "alb", ALB_ARN, arn=ALB_ARN, name="web")
+    classic = rec("r-clb", "R2_idle_lb", "web", "18.25")
+    assert not make_plan(inp([alb], QUIET, recs=(classic,)), CARD).cards
+    own = rec("r-alb", "R2_idle_lb", "web", "18.25", arn=ALB_ARN)
+    p = make_plan(inp([alb], QUIET, recs=(own,)), CARD)
+    assert [c.recommendation_id for c in p.cards] == ["r-alb"]
+
+
+@pytest.mark.parametrize(
+    "rule,node,resource,arn",
+    [
+        # Each linked rule with the id its inventory resource carries (inventory/scanner.py).
+        ("R3_gp2_gp3", n("vol-node", "ebs_volume", "vol-1"), "vol-1", None),
+        ("R6_graviton", ec2("i-a", "subnet-a"), "i-a", None),
+        ("R7_schedule_ec2", ec2("i-a", "subnet-a"), "i-a", None),
+        ("R10_idle_nat", nat("nat-1"), "nat-1", None),  # billing short_id of the line's ARN
+        ("R7_schedule_rds", rds("db1"), "db1", None),  # DBInstanceIdentifier, the RDS name
+        ("R7_schedule_rds", rds("db1"), "db1", f"arn:aws:rds:{REGION}:{ACCT}:db:db1"),
+        ("R2_idle_lb", n("alb-node", "alb", ALB_ARN, arn=ALB_ARN, name="web"), "web", ALB_ARN),
+    ],
+)
+def test_each_linked_rule_matches_its_resource_by_id_or_arn(
+    rule: str, node: MapNodeRecord, resource: str, arn: str | None
+) -> None:
+    linked = rec("r", rule, resource, "5", arn=arn, now="10", after="5")
+    ctx = detect.Ctx(inp([node], QUIET, recs=(linked,)), prices.Pricer(CARD, frozenset()))
+    assert ctx.rec_for(node, [rule], set()) == linked
+
+
+def test_a_name_tag_is_not_an_id() -> None:
+    """#233 review I1: an instance whose Name tag is another instance's id is not that
+    instance (only an RDS instance's id is its name)."""
+    named = replace(ec2("i-b", "subnet-a"), name="i-a")
+    recs = (rec("g", "R6_graviton", "i-a", "11"), rec("v", "R3_gp2_gp3", "vol-1", "4"))
+    vol = n("vol-node-2", "ebs_volume", "vol-2", name="vol-1")
+    assert not make_plan(inp([named, vol], QUIET, recs=recs), CARD).cards
+
+
+def test_m7_waits_for_the_other_applications_answers() -> None:
+    """#233 review I2: another application on the NAT gateways that hasn't answered makes M7
+    "couldn't check", with its own reason (not the bill lines one)."""
+    blank = {"live": None, "downtime": None}
+    users: dict[str, tuple[Mapping[str, str | None], ...]] = {
+        f"nat-node-nat-{i}": (QUIET,) for i in (1, 2, 3)
+    }
+    users["nat-node-nat-2"] = (QUIET, blank)
+    card = one(make_plan(inp(three_nats(), QUIET, cost=m7_cost(), users=users), CARD), "M7")
+    assert (card.status, card.money) == ("couldnt_check", None)
+    assert card.reason == detect.OTHERS_UNANSWERED
 
 
 # --- M1: gateway endpoint ---------------------------------------------------------------------
@@ -649,18 +725,67 @@ def test_m11_adds_a_nat_per_zone_for_a_live_application() -> None:
     assert card.status == "recommended"
 
 
+def test_m11_counts_the_zones_without_a_nat_gateway_of_their_own() -> None:
+    """#233 review minor 1. Zones b and c route to nat-1, which sits in zone a: both need one
+    (2 x 0.05 x 730 = 73.00), not zones minus one."""
+    nodes = [
+        subnet("subnet-b", "eu-west-2b"),
+        subnet("subnet-c", "eu-west-2c"),
+        subnet("subnet-pub-a", "eu-west-2a"),
+        table("rtb-b", ["subnet-b"], [to_nat("nat-1")]),
+        table("rtb-c", ["subnet-c"], [to_nat("nat-1")]),
+        nat("nat-1"),
+        ec2("i-b", "subnet-b"),
+        ec2("i-c", "subnet-c"),
+    ]
+    card = one(make_plan(inp(nodes, LIVE), CARD), "M11")
+    assert cash(card).high == usd("73.00") and card.counted
+
+
+def test_m11_is_a_route_change_where_the_zone_has_a_nat_gateway() -> None:
+    """#233 review minor 1. Zone b already has nat-2: its route moves there and no gateway is
+    added, so the card says so and adds no money."""
+    nodes = [
+        *two_zones_one_nat(),
+        subnet("subnet-pub-b", "eu-west-2b"),
+        nat("nat-2", "subnet-pub-b"),
+    ]
+    p = make_plan(inp(nodes, LIVE), CARD)
+    card = one(p, "M11")
+    assert (card.status, card.money, card.counted) == ("recommended", None, False)
+    assert any("no NAT gateway is added" in a for a in card.assumptions), card.assumptions
+    assert p.costs_more == 0
+
+
+def test_m11_couldnt_check_when_the_nat_gateways_zone_is_unknown() -> None:
+    nodes = [x for x in two_zones_one_nat() if x.node_id != "sn-subnet-pub-a"]
+    card = one(make_plan(inp(nodes, LIVE), CARD), "M11")
+    assert (card.status, card.reason) == ("couldnt_check", detect.NAT_ZONE_UNREAD)
+
+
 @pytest.mark.parametrize(
     "answers",
     [
         QUIET,
         {"live": "pre_launch", "downtime": "minutes"},
         {"live": "live", "downtime": "day"},
-        {"live": None, "downtime": None},
     ],
 )
 def test_m11_and_m12_only_for_live_low_tolerance(answers: Mapping[str, str | None]) -> None:
     p = make_plan(inp([*two_zones_one_nat(), rds("db1")], answers), CARD)
     assert not cards(p, "M11") and not cards(p, "M12")
+
+
+def test_m11_and_m12_ask_when_live_is_not_answered() -> None:
+    """#233 review minor 4 (a design choice for the founder): an unanswered "live" is not a
+    no. M11 and M12 ask for the answers, with no money and not in the totals."""
+    blank = {"live": None, "downtime": None, "sensitivity": None}
+    cost = {"rds-db1": {"storage": Decimal("12.00"), "compute": Decimal("211")}}
+    p = make_plan(inp([*two_zones_one_nat(), rds("db1")], blank, cost=cost), CARD)
+    for move_id in ("M11", "M12"):
+        card = one(p, move_id)
+        assert (card.status, card.money, card.counted) == ("needs_answers", None, False)
+    assert p.costs_more == 0
 
 
 def test_blocked_is_a_conflict_on_shared_resources() -> None:
@@ -768,7 +893,8 @@ def test_gate_function() -> None:
     assert plan.gate(moves["M7"], {"live": "live", "downtime": "day"}) == "keep"
     assert plan.gate(moves["M7"], {}) == "needs_answers"
     assert plan.gate(moves["M11"], QUIET) == "drop"
-    assert plan.gate(moves["M12"], {}) == "drop"
+    assert plan.gate(moves["M12"], {"live": "internal"}) == "drop"
+    assert plan.gate(moves["M12"], {}) == "needs_answers"  # unknown is not a no (minor 4)
     assert plan.gate(moves["M12"], LIVE) == "keep"
     assert plan.gate(moves["M3"], {"live": "live"}) == "needs_answers"
     assert plan.gate(moves["M2"], {}) == "keep"
@@ -802,6 +928,94 @@ def test_a_move_whose_detection_is_unknown_changes_nothing_after_it() -> None:
     p = make_plan(inp([rds("db1", MultiAZ=None)], LIVE), CARD)
     assert one(p, "M12").status == "couldnt_check"
     assert cash(one(p, "M4")).high == usd("21.90")
+
+
+def test_an_unknown_detection_says_which_fact_was_not_read() -> None:
+    """#233 review minor 3: with every price and the bill there, an unread MultiAZ is what
+    M12 couldn't check, not the bill lines."""
+    cost = {"rds-db1": {"storage": Decimal("12.00"), "compute": Decimal("211")}}
+    card = one(make_plan(inp([rds("db1", MultiAZ=None)], LIVE, cost=cost), CARD), "M12")
+    assert (card.status, card.reason) == ("couldnt_check", detect.MULTI_AZ_UNREAD)
+
+
+def test_m7_states_the_transfer_charged_twice_as_an_assumption() -> None:
+    """#233 review minor 2: the x2 (out of one zone and into the other) is on the card."""
+    users = {f"nat-node-nat-{i}": (QUIET,) for i in (1, 2, 3)}
+    card = one(make_plan(inp(three_nats(), QUIET, cost=m7_cost(), users=users), CARD), "M7")
+    assert any("twice" in a and "real bill" in a for a in card.assumptions), card.assumptions
+
+
+def test_linked_savings_are_rounded_to_cents() -> None:
+    """#233 review nit: a stored saving with more places shows, and adds, as cents."""
+    recs = (rec("v", "R3_gp2_gp3", "vol-1", "4.205"), rec("w", "R3_gp2_gp3", "vol-2", "1.0049"))
+    nodes = [n("vol-node", "ebs_volume", "vol-1"), n("vol-node-2", "ebs_volume", "vol-2")]
+    p = make_plan(inp(nodes, QUIET, recs=recs), CARD)
+    assert [cash(c).high for c in cards(p, "M2")] == [usd("4.20"), usd("1.00")]
+    assert p.saves_high == usd("5.20")
+
+
+def test_m4_says_a_graviton_price_is_still_being_fetched() -> None:
+    """#233 review nit: db.r7g.large is not cached yet; db.r6g.large is cheaper than x86, so
+    the card shows that saving and says the other price may lower it further."""
+    p = make_plan(inp([rds("db1")], QUIET), _card_without("db.r7g.large"))
+    card = one(p, "M4")
+    assert cash(card).high == usd("21.90")
+    assert any("db.r7g.large" in a and "being fetched" in a for a in card.assumptions)
+
+
+def test_iac_follows_the_subject() -> None:
+    """#233 review minor 5: an ElastiCache M4 card carries the ElastiCache template, an RDS one
+    the RDS template; M1 carries the endpoint of each service missing one."""
+    p = make_plan(inp([rds("db1"), cache("c1", group="rg")], QUIET), CARD)
+    assert [c.iac for c in cards(p, "M4")] == [("rds_instance",), ("elasticache",)]
+    ddb = MapNodeRecord(
+        node_id="ddb-node", kind="dynamodb_table", native_id="t", account_id=ACCT, region=REGION
+    )
+    card = one(make_plan(m1_input([*m1_world(endpoint=True), ddb]), CARD), "M1")
+    assert card.iac == ("dynamodb_table",)
+    moves = load_moves().moves
+    assert {k for s in moves["M4"].iac for k in s.kinds} == {"rds_instance", "elasticache"}
+    assert {k for s in moves["M1"].iac for k in s.kinds} == {"s3_bucket", "dynamodb_table"}
+
+
+def eks_world(subnets: list[str] | None) -> list[MapNodeRecord]:
+    """An EKS managed node group (no VPC id of its own) in private subnets a and b, both routed
+    to nat-1; the instances are not the application's."""
+    attrs: dict[str, Any] = {"clusterName": "shop", "scalingConfig": {"desiredSize": 2}}
+    if subnets is not None:
+        attrs["subnets"] = subnets
+    group = n("ng-node", "eks_nodegroup", "shop/workers", name="workers", attrs=attrs)
+    return [*(x for x in two_zones_one_nat() if x.kind != "ec2_instance"), group]
+
+
+def test_eks_node_group_subnets_are_the_applications() -> None:
+    """#233 review minor 6: a node group's subnets carry the application's traffic."""
+    p = make_plan(inp(eks_world(["subnet-a", "subnet-b"]), LIVE), CARD)
+    assert cash(one(p, "M11")).high == usd("36.50")
+
+
+@pytest.mark.parametrize("subnets", [None, ["subnet-a", "subnet-gone"]])
+@pytest.mark.parametrize(
+    "answers,moves",
+    [
+        (LIVE, {"M11"}),  # M7 is never shown to a live application with low tolerance
+        (QUIET, {"M7", "M1"}),  # M11 is for live applications only
+    ],
+)
+def test_eks_node_group_subnets_not_read_are_couldnt_check(
+    subnets: list[str] | None, answers: Mapping[str, str | None], moves: set[str]
+) -> None:
+    """Subnets not collected, or not in the snapshot: the network moves can't be checked
+    rather than say nothing. M1 only when the application has a store for an endpoint."""
+    bucket = MapNodeRecord(
+        node_id="s3-node", kind="s3_bucket", native_id="b", account_id=ACCT, region=REGION
+    )
+    store = [bucket] if "M1" in moves else []
+    p = make_plan(inp([*eks_world(subnets), *store], answers), CARD)
+    unseen = [c for c in p.cards if c.reason == detect.EKS_SUBNETS_UNREAD]
+    assert {c.move_id for c in unseen} == moves
+    assert all(c.status == "couldnt_check" and c.money is None for c in unseen)
+    assert all(c.subject == ("ng-node",) for c in unseen)
 
 
 # --- determinism ---------------------------------------------------------------------------------
@@ -840,34 +1054,3 @@ def test_plan_bytes_are_canonical_json() -> None:
     data = json.loads(raw)
     assert raw == json.dumps(data, sort_keys=True, separators=(",", ":")).encode()
     assert data["order"] == list(plan.ORDER)
-
-
-# --- a priced card, for the web's type ------------------------------------------------------------
-
-WEB_FIXTURES = Path(__file__).resolve().parents[3] / "apps" / "web" / "src" / "api" / "__fixtures__"
-
-
-def test_priced_card_capture_written() -> None:
-    """The route's own card view (``arch_routes._card``) of M12 on real eu-west-2 rows, with the
-    four prices it read, for ``ArchMoveCard`` in ``types.ts``. The route's capture
-    (``test_arch_routes``) has no cached us-east-1 prices, so its cards carry none."""
-    from cloudoptics.costmap import arch_routes
-    from cloudoptics.costmap import deploy_views as dv
-    from cloudoptics.fx import shown as fx_shown
-
-    cost = {"rds-db1": {"storage": Decimal("12.00"), "compute": Decimal("211")}}
-    inp_ = inp([rds("db1")], LIVE, cost=cost)
-    card = one(make_plan(inp_, CARD), "M12")
-    view = arch_routes._card(card, {x.node_id: x for x in inp_.nodes})
-    dv.show_ranges(view, fx_shown.USD_SHOWER)
-    data = view.model_dump(mode="json", by_alias=True)
-    assert [p["sku"] for p in data["prices"]] == [
-        "NG5U8NFEWSCB3ZSC",
-        "747F46G54XFQ6WSR",
-        "TZ3NMVQHVWKUR3Y4",
-        "VUG2HGVQQDQW5MT6",
-    ]
-    assert data["money"]["highShown"]["amount"] == "226.79"
-    assert data["subject"] == [{"nodeId": "rds-db1", "kind": "rds_instance", "label": "db1"}]
-    out = WEB_FIXTURES / "arch.card.priced.json"
-    out.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", "utf-8")

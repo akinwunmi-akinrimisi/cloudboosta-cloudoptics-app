@@ -10,7 +10,8 @@ guess), and keeps a recommendation's change in the world for the moves after it.
 
 - a move that lowers reliability (M7) is never shown for a live application that can be down for
   minutes or hours;
-- a move that adds cost for resilience (M11, M12) is shown only for a live application;
+- a move that adds cost for resilience (M11, M12) is shown only for a live application, and
+  asks for the answers while "live" is unanswered (unknown is not a no; #233 review minor 4);
 - a move not safe without answers (M3, M4, M5, M7, M11, M12) shows "needs your answers" until
   the questions it names are answered;
 - a move that changes network paths carries a Security note when the data is personal or
@@ -70,7 +71,8 @@ class ArchPlan:
     #: Price List references the cached card could not answer: the price job fetches them.
     missing: tuple[tuple[PriceRef, str], ...]
     order: tuple[str, ...]
-    moves_version: str
+    #: The architecture moves' own version (``MoveCatalogue.arch_version``), never S5b's.
+    arch_version: str
 
 
 def _score(move: Move, pillar: str) -> int:
@@ -88,7 +90,7 @@ def gate(move: Move, answers: Mapping[str, str | None]) -> Gate:
     live, down = answers.get("live"), answers.get("downtime")
     if _score(move, "reliability") < 0 and live == "live" and down in LOW_TOLERANCE:
         return "drop"
-    if _score(move, "cost_optimisation") < 0 and live != "live":
+    if _score(move, "cost_optimisation") < 0 and live is not None and live != "live":
         return "drop"
     if move.safe_without_answers != "yes" and any(not answers.get(k) for k in _needed(move)):
         return "needs_answers"
@@ -104,6 +106,17 @@ def blocked(move: Move, keys: frozenset[str], kept: Sequence[tuple[str, frozense
 @lru_cache
 def _expr(src: str) -> Expr:
     return compile_expr(src, frozenset(fact_specs()))
+
+
+def _kinds(ctx: detect.Ctx, subject: Sequence[str]) -> tuple[str, ...]:
+    return tuple(sorted({ctx.by_id[i].kind for i in subject if i in ctx.by_id}))
+
+
+def _unread(move: Move, facts: Mapping[str, object]) -> str:
+    """Why an UNKNOWN detection couldn't be checked when its detector gave no reason: the facts
+    it couldn't read, by name (#233 review minor 3)."""
+    names = sorted(n for n in _expr(move.detect).names if facts.get(n) is None)
+    return f"We couldn't read what this move needs: {', '.join(names)}."
 
 
 def _confidence(move: Move, base: Confidence, facts: Mapping[str, object]) -> Confidence:
@@ -147,11 +160,17 @@ def make_plan(
                 status, money = "needs_answers", None
                 unasked = [QUESTIONS.get(k, k) for k in _needed(move) if not inp.answers.get(k)]
                 reason = f"Needs your answers first: {', '.join(unasked)}."
-            elif hit is UNKNOWN or money is None:
+            elif hit is UNKNOWN:
                 status, money = "couldnt_check", None
-                reason = cand.reason or detect.NO_BILL
+                reason = cand.reason or _unread(move, facts)
+            elif money is None and not cand.free:
+                status, reason = "couldnt_check", cand.reason or detect.NO_BILL
             rec = cand.rec
-            counted = status == "recommended" and (rec is None or rec.id not in counted_recs)
+            counted = (
+                status == "recommended"
+                and money is not None
+                and (rec is None or rec.id not in counted_recs)
+            )
             if rec is not None and counted:
                 counted_recs.add(rec.id)
             notes = cand.notes + ((SECURITY_NOTE,) if move.changes_network and sensitive else ())
@@ -170,6 +189,7 @@ def make_plan(
                     recommendation_id=rec.id if rec else None,
                     rule_id=rec.rule_id if rec else None,
                     facts=dict(sorted(cand.facts.items())),
+                    iac=cand.iac or _kinds(ctx, cand.subject),
                 )
             )
             shown.append((move_id, cand.keys))
@@ -190,7 +210,7 @@ def make_plan(
         costs_more=sum((m.high for m in more), zero),
         missing=tuple(v for _, v in missing),
         order=ORDER,
-        moves_version=catalogue.moves_version,
+        arch_version=catalogue.arch_version,
     )
 
 

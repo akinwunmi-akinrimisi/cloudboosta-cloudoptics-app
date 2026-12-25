@@ -102,3 +102,5 @@ class Card:
     rule_id: str | None
     #: The ``arch.*`` facts the detection read.
     facts: Mapping[str, object]
+    #: The node kinds whose IaC templates the card shows (``IacSnippet.kinds``).
+    iac: tuple[str, ...] = ()
