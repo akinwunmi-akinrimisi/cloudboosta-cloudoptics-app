@@ -20,6 +20,10 @@ COPY --from=build /app/.venv /app/.venv
 COPY --chown=root:root apps/api/alembic.ini apps/api/alembic.ini
 COPY --chown=root:root apps/api/migrations apps/api/migrations
 ENV PATH=/app/.venv/bin:$PATH PYTHONUNBUFFERED=1
+# The commit the image was built from (container.yml passes it). /healthz shows it so
+# Deploy production can check that staging runs the commit it is promoting (ADR-036).
+ARG CLOUDOPTICS_BUILD_SHA=""
+ENV CLOUDOPTICS_BUILD_SHA=$CLOUDOPTICS_BUILD_SHA
 USER 10001
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=3s CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz')"

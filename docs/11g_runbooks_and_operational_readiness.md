@@ -2,13 +2,13 @@
 
 **Product:** Cloudoptics by Cloudboosta · **Phase:** 11 · **Date:** 22 October 2026, updated 19 November 2026 (Sprint 6: §4)
 **Inputs:** `09_…`, `10_…` (security operations, observability, DR), `11b_…`, `11c_…`, `11f_…`
-**Status:** Sections 1 to 3 are the target design for production on DOKS (ADR-008). **Staging today runs on App Platform (ADR-013): use §4**, which has the runbooks as built with exact commands, the on-call rota, alerting, backups and restore tests, worker scaling and our infrastructure budget. The release checklist (PRD §8) is in [release-checklist.md](release-checklist.md).
+**Status:** Sections 1 to 3 were written for a production design on DOKS (ADR-008); that design is **superseded for production by [ADR-036](adr/036-production-environment.md) (25 Dec 2026)**: production is a second App Platform app with its own managed PostgreSQL, set up and run by **RB-25 (§5)**. Their Trigger → Diagnose → Resolve steps still say what to check; their commands do not exist. **Staging today runs on App Platform (ADR-013): use §4**, which has the runbooks as built with exact commands, the on-call rota, alerting, backups and restore tests, worker scaling and our infrastructure budget. The release checklist (PRD §8) is in [release-checklist.md](release-checklist.md).
 
 ---
 
 ## 1. Key Runbooks
 
-Each runbook follows: **Trigger → Impact → Diagnose → Mitigate → Resolve → Communicate → Follow-up**. RB-01 to RB-07 describe the production design: commands such as `coctl`, `kubectl` and Argo CD, and the dashboards, do not exist on staging yet. For staging use RB-08 to RB-19 in §4.
+Each runbook follows: **Trigger → Impact → Diagnose → Mitigate → Resolve → Communicate → Follow-up**. RB-01 to RB-07 were written for the DOKS design (ADR-008, superseded for production by ADR-036): commands such as `coctl`, `kubectl` and Argo CD, and the dashboards, exist neither on staging nor in production. Use RB-08 to RB-24 in §4 for staging and RB-25 (§5) for production.
 
 ### RB-01 — Handling connector failures
 
@@ -255,7 +255,7 @@ All alerts link to a runbook, include tenant counts (not tenant data) and are de
 
 ## 4. Staging on App Platform: runbooks as built (Sprint 6, 19 Nov 2026)
 
-Sections 1 to 3 describe the target design on DOKS (ADR-008). Staging actually runs on **DigitalOcean App Platform with one managed PostgreSQL cluster** ([ADR-013](adr/013-digitalocean-app-platform-staging.md)): no Kubernetes, no Argo CD, no Grafana stack, no `coctl`. The runbooks below are the ones to use today. Kubernetes-only items of the backlog have an App Platform equivalent here: Kyverno (OPS-9) in §4.4, KEDA (OPS-10) in §4.5.
+Sections 1 to 3 describe the DOKS design (ADR-008), superseded for production by ADR-036 (production is this same App Platform layout in its own team, RB-25). Staging actually runs on **DigitalOcean App Platform with one managed PostgreSQL cluster** ([ADR-013](adr/013-digitalocean-app-platform-staging.md)): no Kubernetes, no Argo CD, no Grafana stack, no `coctl`. The runbooks below are the ones to use today. Kubernetes-only items of the backlog have an App Platform equivalent here: Kyverno (OPS-9) in §4.4, KEDA (OPS-10) in §4.5.
 
 ### 4.1 Access and handles
 
@@ -263,7 +263,7 @@ Sections 1 to 3 describe the target design on DOKS (ADR-008). Staging actually r
 |---|---|
 | App | `cloudoptics-staging`, ID `3294882e-35ce-45b0-bb33-e7ce55062f22`, region `lon` |
 | URL | `https://cloudoptics.cloudboosta.com`: public site at `/` (also `/cfn/*` templates and the 404 page that forwards old app paths), app at `/app/`, demo at `/demo/`, API at `/api`. App Platform strips each prefix |
-| Components | `api` (service, apps-s-1vcpu-1gb-fixed), `worker` (apps-s-1vcpu-0.5gb), `migrate` (PRE_DEPLOY job), `site`, `web` and `demo` (static) |
+| Components | `api` (service, apps-s-1vcpu-1gb-fixed), `worker` (apps-s-1vcpu-1gb-fixed since 24 Dec 2026), `migrate` (PRE_DEPLOY job, apps-s-1vcpu-0.5gb), `site`, `web` and `demo` (static) |
 | Database | Managed PostgreSQL 16 `cloudoptics-pg`, database `cloudoptics`, owner `doadmin`, app role `cloudoptics_app` (no BYPASSRLS) |
 | Image | `ghcr.io/akinwunmi-akinrimisi/cloudoptics-api:main`, also tagged `sha-<commit>`; signed (§4.4) |
 | Spec and scripts | `infra/digitalocean/app.yaml`, `provision.py`, `restore_test.py` |
@@ -373,7 +373,8 @@ Images pushed before this change are unsigned; the first push to `main` after it
 
 | Worker size (`instance_size_slug`) | Memory | Price/month (5 Nov 2026) | `CLOUDOPTICS_WORKER_CONCURRENCY` |
 |---|---|---|---|
-| `apps-s-1vcpu-0.5gb` (today) | 512 MiB | $5 | 2 (default) |
+| `apps-s-1vcpu-0.5gb` (until 24 Dec 2026) | 512 MiB | $5 | 2 (default) |
+| `apps-s-1vcpu-1gb-fixed` (today; one instance only) | 1 GiB | $10 | 2 (default; ADR-029 counts the worker's connections at 2) |
 | `apps-s-1vcpu-1gb` | 1 GiB | $12 | 3 to 4 |
 | `apps-s-1vcpu-2gb` | 2 GiB | $25 | 6 |
 | 2 × `apps-s-1vcpu-1gb` (`instance_count: 2`) | 2 × 1 GiB | $24 | 3 to 4 each |
@@ -407,12 +408,12 @@ SELECT id, last_heartbeat, now() - last_heartbeat AS since FROM procrastinate_wo
 
 **Resource limits in force.** App Platform caps each component at its instance size (a component over its memory is killed and restarted, which `RESTART_COUNT` reports). The application's own limits: worker concurrency, job deadlines, bill-file limits, API rate limits (`CLOUDOPTICS_RATE_LIMIT_*`, RB-13), 10 exports an hour per user and 1M rows / 50 MB per export (RB-15), the per-tenant AWS metrics budget (`CLOUDOPTICS_METRICS_DAILY_BUDGET`).
 
-**Our infrastructure budget (staging, list prices as of 19 Nov 2026):**
+**Our infrastructure budget (staging, list prices as of 19 Nov 2026; worker size corrected 25 Dec 2026):**
 
 | Item | Size | $/month | Source |
 |---|---|---|---|
 | `api` | apps-s-1vcpu-1gb-fixed | 10.00 | [App Platform pricing](https://docs.digitalocean.com/products/app-platform/details/pricing/) (updated 5 Nov 2026) |
-| `worker` | apps-s-1vcpu-0.5gb | 5.00 | same |
+| `worker` | apps-s-1vcpu-1gb-fixed (since 24 Dec 2026; it was apps-s-1vcpu-0.5gb at $5) | 10.00 | same (last verified 5 Nov 2026; read 25 Dec 2026) |
 | `migrate` | apps-s-1vcpu-0.5gb, billed only while it runs (about a minute per deploy) | < 0.10 | same |
 | `web` | static site component | 0 to 3 (the page says only apps made solely of static sites are in the free tier; check the first invoice) | same |
 | PostgreSQL | db-s-1vcpu-1gb, 1 node, 10 GiB, daily backups included | 15.15 ($0.02254/hour) | [Managed Databases pricing](https://www.digitalocean.com/pricing/managed-databases); the [docs](https://docs.digitalocean.com/products/databases/postgresql/details/pricing/) say "from $15.00" |
@@ -420,9 +421,9 @@ SELECT id, last_heartbeat, now() - last_heartbeat AS since FROM procrastinate_wo
 | Restore test | temporary db-s-1vcpu-1gb for about 1 hour, monthly | about 0.03 | Managed Databases pricing |
 | Bandwidth | 150 GiB/month included across the two containers; $0.02/GiB beyond | 0 | App Platform pricing |
 | GHCR, GitHub Actions | public repository | 0 | |
-| **Total** | | **about $31 to $34** | ADR-013 estimated $35 |
+| **Total** | | **about $36 to $39** | ADR-013 estimated $35 with the $5 worker |
 
-Budget: **$50/month for staging**. Set a DigitalOcean billing alert at $40 (console → Billing → Billing alerts) so a forgotten restore cluster or a size change is noticed. Production (DOKS, ADR-008) is budgeted separately; the docs/11g §3.2 target of ≤ $5 of our cloud cost per active tenant applies there.
+Budget: **$50/month for staging**. Set a DigitalOcean billing alert at $40 (console → Billing → Billing alerts) so a forgotten restore cluster or a size change is noticed. Production ([ADR-036](adr/036-production-environment.md), RB-25) is budgeted separately: about $53 a month, about $84 with a standby node; the docs/11g §3.2 target of ≤ $5 of our cloud cost per active tenant applies there.
 
 ---
 
@@ -777,3 +778,64 @@ Still open (owner checks, outside the code):
 | Validate each lead that is still "needs validation" with a running copy, or mark it resolved by the fix PRs, in the audit report | Audit report | TODO |
 
 When a new lead is reported (audit, disclosure, dependency alert): log it privately, triage within 24 hours, fix within the docs/10 A8 SLAs (Critical 7 days, High 30, Medium 90), and add a regression test with the fix.
+
+---
+
+## 5. Production on App Platform (ADR-036, 25 Dec 2026)
+
+Production is staging's App Platform layout again, in its **own DigitalOcean team, AWS account, WorkOS environment, Postmark server and GitHub environment** ([ADR-036](adr/036-production-environment.md)). It replaces the DOKS design of sections 1 to 3 (ADR-008) for production. Nothing below exists until the owner runs these steps; the founder approves each one that creates something or costs money.
+
+### RB-25: Production environment: setup, promotion, rollback (ADR-036)
+
+| Thing | Value |
+|---|---|
+| App | `cloudoptics-production` from `infra/digitalocean/app.production.yaml`, region `lon`, project `Cloudoptics Production` |
+| Database | `cloudoptics-production-pg`, `db-s-1vcpu-2gb` (47 connections, ADR-029), storage autoscaling on, standby optional |
+| AWS | its own account: bucket `cloudoptics-public-<account>`, broker role `CloudopticsProductionBroker`, KMS `alias/cloudoptics-production-secrets`, Roles Anywhere anchors `cloudoptics-production-a/-b`, CI role `CloudopticsProductionDeployer` |
+| Workflows | Production setup, Deploy production (promote, rollback), Restore test (`target: production`); all from `main` only, all in the GitHub environment `production`, one at a time (concurrency group `production`) |
+| Secrets (environment `production`) | `PRODUCTION_DIGITALOCEAN_TOKEN`, `PRODUCTION_AWS_DEPLOYER_ROLE_ARN`, `PRODUCTION_WORKOS_API_KEY`, `PRODUCTION_POSTMARK_API`, `PRODUCTION_ALERT_EMAILS`, optional `PRODUCTION_PLATFORM_ADMIN_EMAILS` |
+| Variables (environment `production`) | `PRODUCTION_PUBLIC_HOST`, `PRODUCTION_WORKOS_CLIENT_ID`, `PRODUCTION_POSTMARK_FROM` |
+| Cost | about $53 a month; about $84 with the standby node (ADR-036 §9) |
+
+Every production name starts `PRODUCTION_` on purpose: a GitHub environment secret only replaces a repository secret of the **same** name, so a job reading `DIGITALOCEAN_TOKEN` would get staging's when production's is missing. CI fails if a production job reads anything else, or another job reads a `PRODUCTION_` name.
+
+#### Owner steps, in order (once)
+
+0. **Prerequisites.** This change is merged, and Deploy staging has run once since: `curl -s https://<staging host>/api/healthz` shows a 40-character `build`. Without it nothing can be promoted.
+1. **Domain (founder decision, ADR-036 §6; A recommended).** For option A, move staging first: in one PR change staging's host in the files ADR-036 §6 lists; add `staging.cloudoptics.cloudboosta.com` to the WorkOS **staging** environment's redirect URIs; merge; run Staging setup (it applies the new domain; App Platform adds the record in the `cloudboosta.com` zone it manages and issues the certificate); wait until `https://staging.cloudoptics.cloudboosta.com/api/readyz` answers, then remove the old host from WorkOS staging. App Platform may keep answering on the old host for up to 24 hours. Disconnect any staging connection whose stack points at the old host and reconnect it (stack updates and deletes ignore a failed callback, creates do not).
+2. **DigitalOcean team.** Create a new team (top-left team menu → Create a team), name "Cloudoptics Production", billing on the founder's card, members with 2FA only. In that team: API → Generate New Token, name `github-production`, 90 days, **custom scopes**: `app:create`, `app:read`, `app:update`; `database:create`, `database:read`, `database:update`, `database:delete` (only the restore test's temporary cluster is ever deleted), `database:view_credentials`; `project:create`, `project:read`, `project:update`, `project:assign_resource`; `uptime:create`, `uptime:read`, `uptime:update`. If a run fails with 403 on a call, add that scope (the error names the path). Set a billing alert at $70 (Billing → Billing alerts).
+3. **AWS account.** Create a new member account for production (AWS Organizations → Add an AWS account; root MFA; a $10 budget alert). Account-level S3 Block Public Access must allow a public **bucket policy** (the templates bucket is public read of `cfn/v1/*` only, ACLs stay blocked), as in staging's account. In that account, eu-west-2: CloudFormation → Create stack → upload `infra/aws/production-deployer.yaml`, stack name `cloudoptics-production-deployer`, `CreateOidcProvider` `true` (or `false` if the account already has GitHub's provider). Copy the output `DeployerRoleArn`.
+4. **WorkOS production environment.** Dashboard → switch to Production → add a payment method (WorkOS requires one to activate production; AuthKit is free to 1M monthly active users). Redirect URI `https://<production host>/app/`, the same sign-in and sign-out settings as staging, MFA settings as RB-19. API Keys → create one: **it is shown once**. Copy the production client ID and API key.
+5. **Postmark.** Servers → Create server, named **"Cloudoptics Production"** (Production setup refuses a server whose name lacks "production"). Same sender signature or domain as staging (or verify the production one: DKIM and Return-Path). Copy its Server API token.
+6. **GitHub environment.** Settings → Environments → New environment `production`. Required reviewers: the founder and one other; **Prevent self-review** on; **Allow administrators to bypass** off; Deployment branches: Selected branches → `main` only. Add the secrets and variables in the table above. Deploy production pushes branches `production/<commit>`: if a ruleset ever restricts branch creation, allow GitHub Actions to create `production/*`.
+7. **Approval point.** The founder approves, in writing (issue or PR comment): the domain option, about **$53 a month** (or about **$84** with the standby), standby on or off, Roles Anywhere or the IAM user.
+8. **Create production.** Actions → Production setup → Run workflow on `main`: `release: staging`, `kms: required`, `broker_credentials: roles-anywhere`, `standby` as approved. A reviewer approves the run. It checks the credentials (Postmark server name, WorkOS key), works out the release (the commit staging runs, cosign-verified), sets up the AWS account as the deployer role, **proves the broker credentials** (`check_broker.py`), creates the database (a few minutes), the app and the firewall, waits for the deployment and smoke-tests the app's own address. If the broker check fails with Roles Anywhere, run it again with `broker_credentials: iam-user` and open an issue.
+9. **DNS.** In staging's team (which holds the `cloudboosta.com` zone): Networking → Domains → `cloudboosta.com` → add a CNAME from the production host to the app's default address (`<app>.ondigitalocean.app`, production team → Apps → cloudoptics-production → Settings → Domains shows it and the record it expects). Wait for the domain to show Active (App Platform issues the certificate). Then run Production setup again with `release: current`: it creates the two uptime checks once the host answers.
+
+#### Verification (after step 9)
+
+- `curl -s https://<production host>/api/healthz` shows the released commit as `build`; `/api/readyz` answers 200; `scripts/check-staging-layout.sh https://<production host>` passes.
+- Sign in with a WorkOS production user (not a staging one: users do not carry over); the invitation email arrives from Postmark's production server (its Activity tab shows it).
+- An alert reaches `PRODUCTION_ALERT_EMAILS` (App Platform → Settings → Alerts shows the recipients; trigger a test from Uptime).
+- The templates `https://cloudoptics-public-<production account>.s3.eu-west-2.amazonaws.com/cfn/v1/cloudoptics-access.yaml` and `https://<production host>/cfn/cloudoptics-access.yaml` answer.
+- **First restore test:** Actions → Restore test → `target: production`, `confirm: restore`, `allow_empty: true` until the first workspace exists. About $0.05.
+- In the production team only: one app, one database cluster (no restore-test leftovers). In staging's team: nothing named `cloudoptics-production*`.
+
+#### Go-live checklist (before the first pilot customer)
+
+- [ ] Domain final (step 1); no pilot stack exists on any other host.
+- [ ] Legal pages: `SITE_LEGAL_PAGES` and `SITE_LEGAL_APPROVED` decided (both `off` in both specs today; ADR-025). Changing them is a spec change in both files, then a promotion.
+- [ ] `CLOUDOPTICS_PLATFORM_ADMIN_EMAILS` set (`PRODUCTION_PLATFORM_ADMIN_EMAILS`) to staff only.
+- [ ] A rollback drill: promote a second release, roll back (`action: rollback`), promote again. Rollback needs two releases, so do it before customers arrive.
+- [ ] The founder's own AWS account disconnected from staging (stack deleted) before it connects to production: the customer roles have fixed names, so one AWS account connects to one environment at a time.
+- [ ] On-call rota (§4.2) and RB-10 cover production; the Roles Anywhere certificate's expiry is on the calendar (Production setup at least every 30 days).
+- [ ] Restore test passed; billing alerts set (DigitalOcean $70, AWS $10).
+
+#### Routine operations
+
+- **Promote** (the normal production deploy): Actions → Deploy production → `action: promote` (optionally `commit`: the commit you expect staging to run). The first job, without secrets, shows the commit and the cosign-verified digest in its summary; approve the `promote` job only if that is the release you mean. It verifies again, refuses an older release (use rollback) or one that changes `infra/cloudformation/published/` (run **Production setup** with `release: staging` instead: it uploads the templates first), deploys that commit's spec with the image by digest, waits and smoke-tests. Migrations run first in the PRE_DEPLOY job; if they fail, the old version keeps serving.
+- **Roll back:** Deploy production → `action: rollback` (optionally `deployment`: an App Platform deployment ID). It picks the newest earlier deployment that ran another release and that App Platform accepts (the ten most recent successful ones), and **refuses when the newer release changed migrations**: roll forward instead (RB-08). Data is never rolled back. Keep the `production/<commit>` branches: rollbacks and the console name them.
+- **Re-apply settings or rotate credentials:** Production setup with `release: current` (rotates the Roles Anywhere certificate and re-applies WorkOS, Postmark and alert settings). The certificate lasts `certificate_days` (30 by default); the app warns 7 days before expiry.
+- **Secret rotation:** as RB-18, with production's values in the `production` environment, then Production setup `release: current`. Database passwords: `doctl databases user reset` with a production-team token, then Production setup at once.
+- **Restore and DR:** RB-11 with `DEPLOY_ENVIRONMENT=production` and production's team token (locally) or the Restore test workflow with `target: production`. Production has no second-region copy either (docs/10 B5 gap, RB-11).
+- **Failure in a run:** the log shows App Platform's failed steps, and the deploy and run logs only through `scripts/app-log-summary.sh` (exception classes, our frames, exit codes): the repository's logs are public. App IDs, the default address and the AWS account ID are masked. Use the App Platform console (production team) for the full logs.

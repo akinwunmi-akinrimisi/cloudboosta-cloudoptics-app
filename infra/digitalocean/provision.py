@@ -1,4 +1,4 @@
-"""Provision the Cloudoptics staging environment on DigitalOcean (ADR-013).
+"""Provision a Cloudoptics environment on DigitalOcean (ADR-013; production: ADR-036).
 
 Idempotent: each step looks for the resource by name before creating it, so the script can
 be re-run safely. Secrets (database passwords, generated keys) are never printed.
@@ -6,6 +6,18 @@ be re-run safely. Secrets (database passwords, generated keys) are never printed
     python infra/digitalocean/provision.py database        # project, PostgreSQL, db, app user
     python infra/digitalocean/provision.py app [--branch B] # create or update the App Platform app
     python infra/digitalocean/provision.py status          # summary of what exists
+    python infra/digitalocean/provision.py release         # production: the release it runs
+    python infra/digitalocean/provision.py public-url      # the environment's public address
+
+DEPLOY_ENVIRONMENT picks the environment: ``staging`` (the default, infra/digitalocean/app.yaml)
+or ``production`` (app.production.yaml, ADR-036). Production lives in its own DigitalOcean
+team: a token of one environment that can see the other environment's app or database is
+refused, because DigitalOcean tokens reach every resource of their team (scopes are per
+resource type, never per resource). Production runs a pinned release: RELEASE_COMMIT (the
+commit, whose static sites App Platform builds from the branch ``production/<commit>``) and
+RELEASE_DIGEST (the signed image digest of that commit, checked by the workflow before this
+script runs). PUBLIC_HOST is production's public host name (a GitHub variable): it must not be
+staging's host, so staging moves first (ADR-036, domain options).
 
 Reads the API token from DIGITALOCEAN_TOKEN (or Digital_Ocean_Token). With ALERT_EMAILS
 (comma-separated; each must be a member of the DigitalOcean team), ``app`` also sends every
@@ -19,22 +31,93 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import secrets
 import sys
 import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 API = "https://api.digitalocean.com/v2"
-PROJECT = "Cloudoptics"
 REGION = "lon1"
-DB_CLUSTER = "cloudoptics-pg"
 DB_NAME = "cloudoptics"
 DB_APP_USER = "cloudoptics_app"
-APP_NAME = "cloudoptics-staging"
-SPEC = Path(__file__).with_name("app.yaml")
+HERE = Path(__file__).resolve().parent
+
+
+class Environment(NamedTuple):
+    """Everything that differs between staging and production on DigitalOcean."""
+
+    name: str
+    project: str
+    #: The DigitalOcean project's "environment" field.
+    project_environment: str
+    db_cluster: str
+    #: The PostgreSQL node size (ADR-029 counts its connections, test_connection_budget.py).
+    db_size: str
+    app_name: str
+    spec: Path
+    tags: tuple[str, ...]
+    #: Images by digest and static sites from production/<commit>: a release, never "main".
+    pinned_release: bool
+    #: Storage autoscaling of the database (ADR-028 §7.1): on for production.
+    db_storage_autoscale: bool
+
+
+ENVIRONMENTS = {
+    "staging": Environment(
+        name="staging",
+        project="Cloudoptics",
+        project_environment="Staging",
+        db_cluster="cloudoptics-pg",
+        db_size="db-s-1vcpu-1gb",
+        app_name="cloudoptics-staging",
+        spec=HERE / "app.yaml",
+        tags=("cloudoptics", "staging"),
+        pinned_release=False,
+        db_storage_autoscale=False,
+    ),
+    # ADR-036: 2 GiB (47 connections, room for an old worker beside the new one during a deploy,
+    # ADR-029 §3; the smallest size that takes a standby node).
+    "production": Environment(
+        name="production",
+        project="Cloudoptics Production",
+        project_environment="Production",
+        db_cluster="cloudoptics-production-pg",
+        db_size="db-s-1vcpu-2gb",
+        app_name="cloudoptics-production",
+        spec=HERE / "app.production.yaml",
+        tags=("cloudoptics", "production"),
+        pinned_release=True,
+        db_storage_autoscale=True,
+    ),
+}
+
+# The selected environment; use_environment() sets these (restore_test.py reads them too).
+ENV: Environment
+PROJECT: str
+DB_CLUSTER: str
+APP_NAME: str
+SPEC: Path
+
+
+def use_environment(name: str) -> Environment:
+    """Select the environment every function below works on."""
+    global ENV, PROJECT, DB_CLUSTER, APP_NAME, SPEC
+    if name not in ENVIRONMENTS:
+        sys.exit(f"DEPLOY_ENVIRONMENT must be one of {sorted(ENVIRONMENTS)}, not {name!r}")
+    ENV = ENVIRONMENTS[name]
+    PROJECT, DB_CLUSTER, APP_NAME, SPEC = ENV.project, ENV.db_cluster, ENV.app_name, ENV.spec
+    return ENV
+
+
+use_environment(os.environ.get("DEPLOY_ENVIRONMENT") or "staging")
+
+
+def other_environments() -> list[Environment]:
+    return [e for e in ENVIRONMENTS.values() if e.name != ENV.name]
 
 
 def _token() -> str:
@@ -60,6 +143,27 @@ def call(method: str, path: str, body: dict[str, Any] | None = None) -> dict[str
     return json.loads(raw) if raw else {}
 
 
+def mask(value: str) -> None:
+    """Hide a value in the public Actions log (production's ids and addresses)."""
+    if os.environ.get("GITHUB_ACTIONS") == "true" and value:
+        print(f"::add-mask::{value}")
+
+
+def refuse_shared_team() -> None:
+    """Production and staging never share a DigitalOcean team (ADR-036): a token sees every
+    app and database of its team, so seeing the other environment's means it could change it."""
+    apps = {a["spec"]["name"] for a in call("GET", "/apps?per_page=200").get("apps") or []}
+    clusters = {c["name"] for c in call("GET", "/databases").get("databases") or []}
+    for other in other_environments():
+        seen = sorted({other.app_name} & apps | {other.db_cluster} & clusters)
+        if seen:
+            sys.exit(
+                f"refusing: this token also sees {other.name}'s {', '.join(seen)}. Staging and "
+                "production live in separate DigitalOcean teams (ADR-036); use the token of "
+                f"{ENV.name}'s team."
+            )
+
+
 def ensure_project() -> str:
     for p in call("GET", "/projects?per_page=200")["projects"]:
         if p["name"] == PROJECT:
@@ -70,7 +174,7 @@ def ensure_project() -> str:
         {
             "name": PROJECT,
             "purpose": "Web Application",
-            "environment": "Staging",
+            "environment": ENV.project_environment,
             "description": "Cloudoptics by Cloudboosta: AWS cost optimisation",
         },
     )["project"]
@@ -86,6 +190,7 @@ def find_cluster() -> dict[str, Any] | None:
 
 
 def ensure_database(wait: bool = True) -> dict[str, Any]:
+    refuse_shared_team()
     project_id = ensure_project()
     cluster = find_cluster()
     if cluster is None:
@@ -97,10 +202,10 @@ def ensure_database(wait: bool = True) -> dict[str, Any]:
                 "engine": "pg",
                 "version": "16",
                 "region": REGION,
-                "size": "db-s-1vcpu-1gb",
+                "size": ENV.db_size,
                 "num_nodes": 1,
                 "project_id": project_id,
-                "tags": ["cloudoptics", "staging"],
+                "tags": list(ENV.tags),
             },
         )["database"]
         print(f"created PostgreSQL cluster {DB_CLUSTER} (provisioning takes a few minutes)")
@@ -116,7 +221,32 @@ def ensure_database(wait: bool = True) -> dict[str, Any]:
         if DB_APP_USER not in {u["name"] for u in call("GET", f"/databases/{cid}/users")["users"]}:
             call("POST", f"/databases/{cid}/users", {"name": DB_APP_USER})
             print(f"created database user {DB_APP_USER}")
+        configure_database(cluster)
     return cluster
+
+
+#: Storage autoscaling (DigitalOcean, "How to Resize Clusters"): add 10 GiB when the disk is
+#: 80% full, "without downtime". Each step bills $0.215 per GiB a month per node (pricing).
+AUTOSCALE = {"storage": {"enabled": True, "threshold_percent": 80, "increment_gib": 10}}
+#: DB_STANDBY: "on" adds one standby node (automatic failover; 2 GiB plans and up), "off"
+#: removes it, anything else leaves the cluster as it is. A standby bills as much as the primary.
+STANDBY_NODES = {"on": 2, "off": 1}
+
+
+def configure_database(cluster: dict[str, Any]) -> None:
+    if ENV.db_storage_autoscale:
+        call("PUT", f"/databases/{cluster['id']}/autoscale", AUTOSCALE)
+    wanted = STANDBY_NODES.get((os.environ.get("DB_STANDBY") or "unchanged").lower())
+    if wanted is None or int(cluster.get("num_nodes") or 1) == wanted:
+        return
+    if not ENV.pinned_release:
+        sys.exit("DB_STANDBY is a production setting (staging's 1 GiB node takes no standby)")
+    call(
+        "PUT",
+        f"/databases/{cluster['id']}/resize",
+        {"size": cluster["size"], "num_nodes": wanted},
+    )
+    print(f"database: {'adding a standby node' if wanted == 2 else 'removing the standby node'}")
 
 
 def _url(conn: dict[str, Any], user: str, password: str) -> str:
@@ -137,9 +267,10 @@ def app_secrets(cluster: dict[str, Any]) -> dict[str, str]:
     }
 
 
-# Settings that come from the deploy environment (GitHub Actions, staging-setup.yml) rather
-# than from app.yaml. Plain values are visible in the App Platform console; secrets are
-# stored encrypted. When a run does not supply one, the value already on the app is kept.
+# Settings that come from the deploy environment (GitHub Actions, staging-setup.yml and
+# production-setup.yml) rather than from the app spec. Plain values are visible in the App
+# Platform console; secrets are stored encrypted. When a run does not supply one, the value
+# already on the app is kept.
 RUNTIME_PLAIN = {
     "CLOUDOPTICS_AWS_BROKER_ROLE_ARN": "CLOUDOPTICS_AWS_BROKER_ROLE_ARN",
     "CLOUDOPTICS_CLOUDOPTICS_PRINCIPAL_ARN": "CLOUDOPTICS_AWS_BROKER_ROLE_ARN",
@@ -172,6 +303,9 @@ RUNTIME_SECRET = {
     "CLOUDOPTICS_ROLES_ANYWHERE_PRIVATE_KEY": "CLOUDOPTICS_ROLES_ANYWHERE_PRIVATE_KEY",
     "CLOUDOPTICS_AZURE_PRIVATE_KEY": "CLOUDOPTICS_AZURE_PRIVATE_KEY",
     "CLOUDOPTICS_DO_OAUTH_CLIENT_SECRET": "CLOUDOPTICS_DO_OAUTH_CLIENT_SECRET",
+    # Cloudoptics staff (exchange rates, the staff console): addresses, so a secret, masked in
+    # the public log. Kept across runs like the rest once set.
+    "CLOUDOPTICS_PLATFORM_ADMIN_EMAILS": "PLATFORM_ADMIN_EMAILS",
 }
 RUNTIME_COMPONENTS = ("api", "worker")
 # Taken off the app when bootstrap.py reports BROKER_USER_DELETED: the user's key is dead.
@@ -223,14 +357,236 @@ def find_app() -> dict[str, Any] | None:
     return None
 
 
-def render_spec(values: dict[str, str]) -> dict[str, Any]:
+def render_spec(values: dict[str, str], path: Path | None = None) -> dict[str, Any]:
     import yaml  # PyYAML, available in the dev environment
 
-    text = SPEC.read_text()
+    text = (path or SPEC).read_text()
     for key, value in values.items():
         text = text.replace(f"__{key}__", value)
     spec: dict[str, Any] = yaml.safe_load(text)
     return spec
+
+
+#: A placeholder render_spec did not fill (``__NAME__``): never sent to App Platform.
+PLACEHOLDER = re.compile(r"__[A-Z][A-Z0-9_]*__")
+COMMIT = re.compile(r"[0-9a-f]{40}")
+DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+HOST = re.compile(r"(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}")
+RELEASE_BRANCH_PREFIX = "production/"
+
+
+def primary_host(spec: dict[str, Any]) -> str:
+    hosts = [d["domain"] for d in spec.get("domains", []) if d.get("type") == "PRIMARY"]
+    if len(hosts) != 1:
+        sys.exit("the app spec must have exactly one PRIMARY domain")
+    return str(hosts[0])
+
+
+def staging_host() -> str:
+    """Staging's host, read from its spec (never typed twice)."""
+    return primary_host(render_spec({}, ENVIRONMENTS["staging"].spec))
+
+
+def public_host() -> str:
+    if not ENV.pinned_release:
+        return staging_host()
+    host = (os.environ.get("PUBLIC_HOST") or "").strip().lower()
+    if not HOST.fullmatch(host):
+        sys.exit("Set PUBLIC_HOST to production's host name (ADR-036 domain decision)")
+    if host == staging_host():
+        sys.exit(
+            f"refusing: PUBLIC_HOST {host} is staging's host. Move staging to its own host "
+            "first (ADR-036 option A, docs/11g RB-25), then give production this one."
+        )
+    return host
+
+
+def public_url() -> str:
+    return f"https://{public_host()}"
+
+
+def release_from_env() -> tuple[str, str]:
+    """The release production runs: a commit and its signed image digest (deploy-production)."""
+    commit = (os.environ.get("RELEASE_COMMIT") or "").strip()
+    digest = (os.environ.get("RELEASE_DIGEST") or "").strip()
+    if not COMMIT.fullmatch(commit):
+        sys.exit("Set RELEASE_COMMIT to the 40-character commit being released")
+    if not DIGEST.fullmatch(digest):
+        sys.exit("Set RELEASE_DIGEST to the verified image digest (sha256:...)")
+    return commit, digest
+
+
+def live_release(app: dict[str, Any]) -> tuple[str, str] | None:
+    """The commit and image digest an app spec (or deployment spec) runs, if pinned."""
+    spec = app.get("spec") or {}
+    digests = {
+        (c.get("image") or {}).get("digest")
+        for kind in ("services", "workers", "jobs")
+        for c in spec.get(kind, [])
+    }
+    branches = {(s.get("git") or {}).get("branch") for s in spec.get("static_sites", [])}
+    if len(digests) != 1 or len(branches) != 1:
+        return None
+    digest, branch = digests.pop(), branches.pop()
+    if not (digest and branch and branch.startswith(RELEASE_BRANCH_PREFIX)):
+        return None
+    commit = branch.removeprefix(RELEASE_BRANCH_PREFIX)
+    if not (COMMIT.fullmatch(commit) and DIGEST.fullmatch(digest)):
+        return None
+    return commit, digest
+
+
+def deployments(app_id: str) -> list[dict[str, Any]]:
+    """The app's deployments, newest first."""
+    found: list[dict[str, Any]] = (
+        call("GET", f"/apps/{app_id}/deployments?per_page=20").get("deployments") or []
+    )
+    return found
+
+
+#: Seconds to wait for App Platform to start a deployment after a spec update before starting
+#: one explicitly (an unchanged spec starts none).
+START_GRACE_S = 120
+POLL_S = 20
+
+
+def wait_for_deployment(
+    app_id: str, before: str | None, minutes: int = 25, sleep: Any = time.sleep
+) -> str:
+    """Wait until a deployment newer than ``before`` is live, and return its id. ``before``
+    is the newest deployment before the change, so an older live one never counts."""
+    polls = minutes * 60 // POLL_S
+    started_one = False
+    for n in range(polls):
+        latest = (deployments(app_id)[:1] or [{}])[0]
+        if latest.get("id") and latest["id"] != before:
+            phase = latest.get("phase")
+            print(f"  deployment phase: {phase}")
+            if phase == "ACTIVE":
+                return str(latest["id"])
+            if phase in ("ERROR", "CANCELED", "SUPERSEDED"):
+                sys.exit(f"the deployment ended {phase} (App Platform: Activity; docs/11g RB-25)")
+        elif not started_one and n * POLL_S >= START_GRACE_S:
+            # The spec was unchanged, so App Platform started nothing: deploy it explicitly.
+            call("POST", f"/apps/{app_id}/deployments", {"force_build": True})
+            started_one = True
+        sleep(POLL_S)
+    sys.exit(f"no live deployment after {minutes} minutes")
+
+
+def wait_and_report(app_id: str, before: str | None, expected_commit: str) -> None:
+    """Wait for the deployment, then hand its address to the smoke test (masked)."""
+    wait_for_deployment(app_id, before)
+    app = call("GET", f"/apps/{app_id}")["app"]
+    url = str(app.get("default_ingress") or app.get("live_url") or "").rstrip("/")
+    if not url.startswith("https://"):
+        sys.exit("App Platform gave the app no https address")
+    mask(url)
+    release = live_release(app)
+    if not release or release[0] != expected_commit:
+        sys.exit("the app's spec does not name the expected release")
+    emit({"DEFAULT_URL": url})
+
+
+def rollback_plan(app: dict[str, Any], deployment_id: str | None) -> dict[str, str]:
+    """The deployment to roll back to: ``deployment_id``, or the newest earlier deployment that
+    ran another release and that App Platform accepts for a rollback (it keeps the ten most
+    recent successful ones). Its spec gives the exact digest and release branch it ran."""
+    current = live_release(app)
+    if current is None:
+        sys.exit(f"{APP_NAME} runs no pinned release: nothing to roll back from")
+    active = (app.get("active_deployment") or {}).get("id")
+    seen_active = False
+    for dep in deployments(app["id"]):
+        if dep["id"] == active:
+            seen_active = True
+            continue
+        if deployment_id and dep["id"] != deployment_id:
+            continue
+        if not deployment_id and (not seen_active or dep.get("phase") != "SUPERSEDED"):
+            continue
+        release = live_release(dep)
+        if release is None or release == current:
+            if deployment_id:
+                sys.exit("that deployment ran no other pinned release")
+            continue
+        check = call(
+            "POST",
+            f"/apps/{app['id']}/rollback/validate",
+            {"deployment_id": dep["id"], "skip_pin": True},
+        )
+        if not check.get("valid"):
+            if deployment_id:
+                sys.exit(f"App Platform will not roll back to that deployment: {check}")
+            continue
+        return {
+            "TARGET_DEPLOYMENT": str(dep["id"]),
+            "TARGET_COMMIT": release[0],
+            "TARGET_DIGEST": release[1],
+            "CURRENT_COMMIT": current[0],
+        }
+    sys.exit("no earlier deployment of another release can be rolled back to (RB-25)")
+
+
+def rollback(app: dict[str, Any], deployment_id: str) -> str:
+    """App Platform's rollback: the earlier deployment's code, spec and static builds as they
+    were. ``skip_pin``: committed at once, so the next promotion is not blocked."""
+    before = (deployments(app["id"])[:1] or [{}])[0].get("id")
+    call(
+        "POST",
+        f"/apps/{app['id']}/rollback",
+        {"deployment_id": deployment_id, "skip_pin": True},
+    )
+    print("rollback started")
+    return str(before or "")
+
+
+def failed_steps(deployment: dict[str, Any]) -> list[str]:
+    """App Platform's own names and reasons for the steps that did not succeed."""
+    lines: list[str] = []
+
+    def walk(steps: list[dict[str, Any]]) -> None:
+        for step in steps:
+            if step.get("status") != "SUCCESS":
+                reason = step.get("reason") or {}
+                lines.append(
+                    f"{step.get('name')}: {step.get('status')} "
+                    f"{reason.get('code') or ''} {reason.get('message') or ''}".rstrip()
+                )
+            walk(step.get("steps") or [])
+
+    walk((deployment.get("progress") or {}).get("steps") or [])
+    return lines
+
+
+def explain(app_id: str, before: str | None, out_dir: Path) -> None:
+    """Why the newest deployment failed: its failed steps, and its deploy and run logs saved
+    to ``out_dir`` for scripts/app-log-summary.sh (the Actions log is public: never print
+    them raw, test_ci_logs.py)."""
+    latest = (deployments(app_id)[:1] or [{}])[0]
+    if not latest.get("id") or latest["id"] == before:
+        print("no new deployment started")
+        return
+    for line in failed_steps(latest):
+        print(line)
+    for kind in ("DEPLOY", "RUN"):
+        path = f"/apps/{app_id}/deployments/{latest['id']}/logs?type={kind}&follow=false"
+        urls = call("GET", path).get("historic_urls") or []
+        if urls:
+            with urllib.request.urlopen(urls[0], timeout=60) as res:  # noqa: S310 - DO's https URL
+                (out_dir / f"production-{kind.lower()}.txt").write_bytes(res.read())
+
+
+def emit(outputs: dict[str, str]) -> None:
+    """Hand values to the next workflow step ($GITHUB_ENV), or print them locally."""
+    env_file = os.environ.get("GITHUB_ENV")
+    if not env_file:
+        for k, v in outputs.items():
+            print(f"{k}={v}")
+        return
+    with open(env_file, "a") as fh:
+        for k, v in outputs.items():
+            fh.write(f"{k}={v}\n")
 
 
 def deploy_app(branch: str = "main") -> None:
@@ -243,7 +599,14 @@ def deploy_app(branch: str = "main") -> None:
             for env in svc.get("envs", []):
                 if env["key"] == "CLOUDOPTICS_LOCAL_DATA_KEY" and env.get("value"):
                     values["LOCAL_DATA_KEY"] = env["value"]  # encrypted value, passed back as-is
+    if ENV.pinned_release:
+        commit, digest = release_from_env()
+        branch = RELEASE_BRANCH_PREFIX + commit
+        values |= {"PUBLIC_HOST": public_host(), "RELEASE_DIGEST": digest, "RELEASE_BRANCH": branch}
     spec = render_spec(values)
+    left = sorted(set(PLACEHOLDER.findall(json.dumps(spec))))
+    if left:
+        sys.exit(f"the app spec still has placeholders: {', '.join(left)}")
     apply_runtime_config(spec, existing["spec"] if existing else None)
     for site in spec.get("static_sites", []):
         site["git"]["branch"] = branch  # main normally; a feature branch for a trial deploy
@@ -251,11 +614,17 @@ def deploy_app(branch: str = "main") -> None:
     if existing:
         proposal["app_id"] = existing["id"]  # lets already-encrypted secrets validate
     call("POST", "/apps/propose", proposal)  # validates the spec
+    before = None
     if existing:
+        if ENV.pinned_release:
+            mask(str(existing["id"]))
+            before = (deployments(existing["id"])[:1] or [{}])[0].get("id")
         app = call("PUT", f"/apps/{existing['id']}", {"spec": spec})["app"]
         print(f"updated app {APP_NAME} ({app['id']})")
     else:
         app = call("POST", "/apps", {"spec": spec, "project_id": ensure_project()})["app"]
+        if ENV.pinned_release:
+            mask(str(app["id"]))
         print(f"created app {APP_NAME} ({app['id']})")
     # Only the app may reach the database once it exists.
     call(
@@ -264,43 +633,48 @@ def deploy_app(branch: str = "main") -> None:
         {"rules": [{"type": "app", "value": app["id"]}]},
     )
     print("database firewall: only the app may connect")
+    if ENV.pinned_release:
+        # The workflow waits for this deployment and smoke-tests the app's own address.
+        emit({"APP_ID": str(app["id"]), "PREVIOUS_DEPLOYMENT": before or ""})
     configure_alerting(str(app["id"]))
 
 
-APP_URL = "https://cloudoptics.cloudboosta.com"
 # DigitalOcean Uptime probes from these regions (us_east, us_west, eu_west, se_asia are the
 # choices; there is no African probe). One check is free per month, then $1 a check.
 UPTIME_REGIONS = ["eu_west", "us_east"]
-UPTIME_CHECKS: dict[str, dict[str, Any]] = {
-    f"{APP_NAME} api readyz": {
-        "target": f"{APP_URL}/api/readyz",
-        "alerts": [
-            {"name": "api down", "type": "down", "period": "2m"},
-            {
-                "name": "api slow",
-                "type": "latency",
-                "threshold": 2000,
-                "comparison": "greater_than",
-                "period": "10m",
-            },
-        ],
-    },
-    # "/" is the public site since SITE-13 (the app is at /app); the name is kept so the
-    # existing check is updated rather than a second one created.
-    f"{APP_NAME} web": {
-        "target": f"{APP_URL}/",
-        "alerts": [
-            {"name": "web down", "type": "down", "period": "2m"},
-            {
-                "name": "certificate expiring",
-                "type": "ssl_expiry",
-                "threshold": 14,
-                "comparison": "less_than",
-                "period": "1h",
-            },
-        ],
-    },
-}
+
+
+def uptime_checks(app_url: str) -> dict[str, dict[str, Any]]:
+    return {
+        f"{APP_NAME} api readyz": {
+            "target": f"{app_url}/api/readyz",
+            "alerts": [
+                {"name": "api down", "type": "down", "period": "2m"},
+                {
+                    "name": "api slow",
+                    "type": "latency",
+                    "threshold": 2000,
+                    "comparison": "greater_than",
+                    "period": "10m",
+                },
+            ],
+        },
+        # "/" is the public site since SITE-13 (the app is at /app); the name is kept so the
+        # existing check is updated rather than a second one created.
+        f"{APP_NAME} web": {
+            "target": f"{app_url}/",
+            "alerts": [
+                {"name": "web down", "type": "down", "period": "2m"},
+                {
+                    "name": "certificate expiring",
+                    "type": "ssl_expiry",
+                    "threshold": 14,
+                    "comparison": "less_than",
+                    "period": "1h",
+                },
+            ],
+        },
+    }
 
 
 def alert_emails() -> list[str]:
@@ -320,12 +694,13 @@ def assign_alert_destinations(app_id: str, emails: list[str]) -> int:
     return len(alerts)
 
 
-def ensure_uptime_checks(emails: list[str]) -> None:
+def ensure_uptime_checks(emails: list[str], app_url: str) -> int:
     """Create or update the uptime checks and their alerts, found by name (idempotent)."""
+    wanted_checks = uptime_checks(app_url)
     existing = {
         c["name"]: c for c in call("GET", "/uptime/checks?per_page=200").get("checks") or []
     }
-    for name, want in UPTIME_CHECKS.items():
+    for name, want in wanted_checks.items():
         body = {
             "name": name,
             "type": "https",
@@ -350,6 +725,17 @@ def ensure_uptime_checks(emails: list[str]) -> None:
                 call("PUT", f"/uptime/checks/{check_id}/alerts/{alert_id}", payload)
             else:
                 call("POST", f"/uptime/checks/{check_id}/alerts", payload)
+    return len(wanted_checks)
+
+
+def serves_this_app(app_url: str) -> bool:
+    """Production's host answers for an app before uptime checks watch it: until the DNS
+    record points at production (RB-25), the checks would only report it down."""
+    try:
+        with urllib.request.urlopen(f"{app_url}/api/healthz", timeout=20) as res:  # noqa: S310 - https host from PUBLIC_HOST
+            return bool(res.status == 200)
+    except (OSError, ValueError):
+        return False
 
 
 def configure_alerting(app_id: str) -> None:
@@ -358,10 +744,14 @@ def configure_alerting(app_id: str) -> None:
         print("ALERT_EMAILS not set: alert recipients unchanged, uptime checks not managed")
         return
     count = assign_alert_destinations(app_id, emails)
-    ensure_uptime_checks(emails)
+    app_url = public_url()
+    if ENV.pinned_release and not serves_this_app(app_url):
+        print(f"alerting: {count} alert rules notify {len(emails)} address(es); uptime checks")
+        print("wait until the public host answers (DNS, RB-25); a later run creates them")
+        return
+    checks = ensure_uptime_checks(emails, app_url)
     print(
-        f"alerting: {count} alert rules and {len(UPTIME_CHECKS)} uptime checks notify "
-        f"{len(emails)} address(es)"
+        f"alerting: {count} alert rules and {checks} uptime checks notify {len(emails)} address(es)"
     )
 
 
@@ -381,13 +771,64 @@ def status() -> None:
         print("app: none")
 
 
-if __name__ == "__main__":
-    command = sys.argv[1] if len(sys.argv) > 1 else "status"
+def print_release() -> None:
+    """``commit=`` and ``digest=`` of the release production runs now (empty: no app yet)."""
+    if not ENV.pinned_release:
+        sys.exit("release: production only (staging runs the main tag)")
+    refuse_shared_team()
+    app = find_app()
+    release = live_release(app) if app else None
+    commit, digest = release or ("", "")
+    if app and not release:
+        sys.exit(f"{APP_NAME} runs no pinned release (its spec has no digest and release branch)")
+    print(f"commit={commit}")
+    print(f"digest={digest}")
+
+
+def production_app() -> dict[str, Any]:
+    if not ENV.pinned_release:
+        sys.exit("production only (DEPLOY_ENVIRONMENT=production)")
+    refuse_shared_team()
+    app = find_app()
+    if app is None:
+        sys.exit(f"{APP_NAME} does not exist yet (docs/11g RB-25)")
+    mask(str(app["id"]))
+    return app
+
+
+def main(argv: list[str]) -> None:
+    command = argv[1] if len(argv) > 1 else "status"
     if command == "database":
-        c = ensure_database(wait="--no-wait" not in sys.argv)
+        c = ensure_database(wait="--no-wait" not in argv)
         print(f"{DB_CLUSTER}: {c['status']}")
     elif command == "app":
-        branch = sys.argv[sys.argv.index("--branch") + 1] if "--branch" in sys.argv else "main"
+        if "--branch" in argv and ENV.pinned_release:
+            sys.exit("--branch is for staging trial deploys; production runs RELEASE_COMMIT")
+        branch = argv[argv.index("--branch") + 1] if "--branch" in argv else "main"
         deploy_app(branch)
+    elif command == "release":
+        print_release()
+    elif command == "public-url":
+        print(public_url())
+    elif command == "wait":
+        # After ``app`` (APP_ID, PREVIOUS_DEPLOYMENT) or ``rollback`` (the same two).
+        commit = os.environ.get("EXPECTED_COMMIT") or release_from_env()[0]
+        wait_and_report(os.environ["APP_ID"], os.environ.get("PREVIOUS_DEPLOYMENT"), commit)
+    elif command == "rollback-plan":
+        app = production_app()
+        chosen = argv[argv.index("--deployment") + 1] if "--deployment" in argv else None
+        emit({"APP_ID": str(app["id"]), **rollback_plan(app, chosen or None)})
+    elif command == "explain":
+        explain(os.environ["APP_ID"], os.environ.get("PREVIOUS_DEPLOYMENT"), Path(argv[2]))
+    elif command == "rollback":
+        app = production_app()
+        target = os.environ["TARGET_DEPLOYMENT"]
+        plan = rollback_plan(app, target)  # checked again just before the call
+        before = rollback(app, plan["TARGET_DEPLOYMENT"])
+        emit({"PREVIOUS_DEPLOYMENT": before, "EXPECTED_COMMIT": plan["TARGET_COMMIT"]})
     else:
         status()
+
+
+if __name__ == "__main__":
+    main(sys.argv)

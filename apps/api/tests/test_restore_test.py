@@ -77,6 +77,8 @@ def test_plan_makes_only_read_calls(monkeypatch: pytest.MonkeyPatch) -> None:
         calls.append((method, path))
         if path == "/databases":
             return {"databases": [SOURCE]}
+        if path.startswith("/apps?"):
+            return {"apps": []}
         if path.endswith("/backups"):
             return {
                 "backups": [
@@ -93,6 +95,27 @@ def test_plan_makes_only_read_calls(monkeypatch: pytest.MonkeyPatch) -> None:
     assert {m for m, _ in calls} == {"GET"}
 
 
+def test_a_token_that_sees_the_other_environment_restores_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ADR-036: staging's and production's databases live in separate DigitalOcean teams."""
+    calls: list[tuple[str, str]] = []
+
+    def fake(method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+        calls.append((method, path))
+        if path.startswith("/apps?"):
+            return {"apps": []}
+        if path == "/databases":
+            return {"databases": [SOURCE, {"id": "p", "name": "cloudoptics-production-pg"}]}
+        raise AssertionError(path)
+
+    monkeypatch.setattr(rt.provision, "call", fake)
+    args = argparse.Namespace(plan=True, backup=None, allow_ip=None, allow_empty=False, keep=False)
+    with pytest.raises(SystemExit, match="separate DigitalOcean teams"):
+        rt.run(args)
+    assert {m for m, _ in calls} == {"GET"}
+
+
 def test_a_failed_step_still_deletes_the_cluster(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[tuple[str, str]] = []
 
@@ -100,6 +123,8 @@ def test_a_failed_step_still_deletes_the_cluster(monkeypatch: pytest.MonkeyPatch
         calls.append((method, path))
         if (method, path) == ("GET", "/databases"):
             return {"databases": [SOURCE]}
+        if path.startswith("/apps?"):
+            return {"apps": []}
         if path.endswith("/backups"):
             return {"backups": [{"created_at": "2026-11-18T01:00:00Z"}]}
         if (method, path) == ("POST", "/databases"):

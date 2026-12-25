@@ -34,6 +34,31 @@ async def test_healthz() -> None:
     assert response.json()["status"] == "ok"
 
 
+@pytest.mark.parametrize(
+    ("stamp", "shown"),
+    [
+        ("A" * 40, "a" * 40),  # the commit container.yml built from (ADR-036)
+        ("", None),  # a local build
+        ("main", None),
+        ("a" * 39, None),
+        ("a" * 40 + "\nx", None),
+    ],
+)
+async def test_healthz_reports_the_commit_the_image_was_built_from(
+    monkeypatch: pytest.MonkeyPatch, stamp: str, shown: str | None
+) -> None:
+    from cloudoptics.platform.settings import get_settings
+
+    monkeypatch.setenv("CLOUDOPTICS_BUILD_SHA", stamp)
+    get_settings.cache_clear()
+    try:
+        async with client() as c:
+            response = await c.get("/healthz")
+    finally:
+        get_settings.cache_clear()
+    assert response.json()["build"] == shown
+
+
 async def test_readyz_checks_the_database(app) -> None:  # type: ignore[no-untyped-def]
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
         response = await c.get("/readyz")

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import importlib.util
 import os
 import re
 import secrets
@@ -34,6 +35,7 @@ from cloudoptics.platform.settings import Settings
 
 ROOT = Path(__file__).resolve().parents[3]
 APP_SPEC = ROOT / "infra" / "digitalocean" / "app.yaml"
+PRODUCTION_SPEC = ROOT / "infra" / "digitalocean" / "app.production.yaml"
 PROVISION = ROOT / "infra" / "digitalocean" / "provision.py"
 MIGRATIONS_ENV = ROOT / "apps" / "api" / "migrations" / "env.py"
 SRC = ROOT / "apps" / "api" / "src" / "cloudoptics"
@@ -68,8 +70,8 @@ POOL_FIELDS = (
 )
 
 
-def spec() -> dict[str, Any]:
-    loaded: dict[str, Any] = yaml.safe_load(APP_SPEC.read_text())
+def spec(path: Path = APP_SPEC) -> dict[str, Any]:
+    loaded: dict[str, Any] = yaml.safe_load(path.read_text())
     return loaded
 
 
@@ -116,11 +118,19 @@ def worker_connections(s: Settings) -> dict[str, int]:
     }
 
 
-def database_limit() -> int:
-    sizes = re.findall(r'"size":\s*"(db-[a-z0-9-]+)"', PROVISION.read_text())
-    assert len(sizes) == 1, f"provision.py should create one database size, found {sizes}"
-    assert sizes[0] in CLIENT_CONNECTIONS, f"read DigitalOcean's limits page for {sizes[0]}"
-    return CLIENT_CONNECTIONS[sizes[0]]
+def provision_module() -> Any:
+    spec = importlib.util.spec_from_file_location("provision_budget", PROVISION)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def database_limit(environment: str = "staging") -> int:
+    """The node size provision.py creates for ``environment`` (ADR-036: production's own)."""
+    size = provision_module().ENVIRONMENTS[environment].db_size
+    assert size in CLIENT_CONNECTIONS, f"read DigitalOcean's limits page for {size}"
+    return int(CLIENT_CONNECTIONS[size])
 
 
 def budget(app: dict[str, Any]) -> dict[str, int]:
@@ -212,6 +222,16 @@ def test_3a_3_a_larger_database_raises_the_limit_from_digitaloceans_table() -> N
     assert CLIENT_CONNECTIONS["db-s-1vcpu-1gb"] == 22  # 25 per GiB less 3 for maintenance
     assert CLIENT_CONNECTIONS["db-s-1vcpu-2gb"] == 47
     assert database_limit() == 22  # staging's node (provision.py)
+    assert database_limit("production") == 47  # production's node (ADR-036)
+
+
+def test_3a_3_production_fits_its_node_even_with_an_old_worker_beside_the_new_one() -> None:
+    """ADR-036: production gets the 2 GiB node so the deploy overlap of ADR-029 §3 (old worker
+    still running for up to two minutes) fits, with the spare connections kept."""
+    rows = budget(spec(PRODUCTION_SPEC))
+    assert rows == budget(spec())  # the same processes and pools as staging
+    with_old_worker = sum(rows.values()) + rows["worker"]
+    assert with_old_worker + HEADROOM <= database_limit("production")
 
 
 def test_3a_3_the_migrate_job_holds_one_connection() -> None:
