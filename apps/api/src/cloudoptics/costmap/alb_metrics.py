@@ -31,7 +31,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
-from cloudoptics.connectors.aws import resource_role_arn, session_name
+from cloudoptics.connectors.aws import about_us, resource_role_arn, session_name
 from cloudoptics.connectors.crypto import get_encryptor
 from cloudoptics.connectors.service import get_connection, get_session_factory
 from cloudoptics.costmap.allocation import RequestCounts
@@ -181,7 +181,9 @@ def _code(exc: Exception) -> str:
 
 
 def _failure(exc: Exception) -> Status:
-    return "denied" if _code(exc) in DENIED_CODES else "error"
+    """``denied`` only when AWS refused the customer's role; a denial about our own credentials
+    (``aws.about_us``) is an error, read again next time (ADR-029 §8)."""
+    return "denied" if _code(exc) in DENIED_CODES and not about_us(exc) else "error"
 
 
 @dataclass
