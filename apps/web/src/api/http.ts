@@ -134,7 +134,8 @@ const JIRA_PATH = /^\/v1\/tenants\/[^/.%][^/]*\/(?:integrations\/jira(?:\/[^/.%]
 
 // A path fetch sends unchanged, and a Jira route. fetch parses it as a URL (WHATWG URL), which
 // turns "\" into "/", drops tabs and newlines and resolves "..", ".%2e" and "%2e%2e" segments, so
-// the path must parse back to exactly itself first; anything else is refused.
+// the path must parse back to exactly itself first; anything else is refused. (Another host, a
+// scheme or a "#" cannot parse back to itself either.)
 function isJiraPath(path: string): boolean {
   if ([...path].some((c) => c === '\\' || c <= ' ' || c === '\u007f')) return false
   let url: URL
@@ -143,7 +144,7 @@ function isJiraPath(path: string): boolean {
   } catch {
     return false
   }
-  if (url.origin !== 'http://x' || url.hash || url.pathname + url.search !== path) return false
+  if (url.pathname + url.search !== path) return false
   return JIRA_PATH.test(url.pathname)
 }
 
