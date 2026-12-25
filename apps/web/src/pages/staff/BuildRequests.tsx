@@ -1,10 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 
 import type { StaffBuildRequest } from '../../api/deploy'
+import { ApiError } from '../../api/types'
 import { useApi } from '../../app/context'
 import { Alert, Button, Card, cx } from '../../components/ui'
-import { shortDay } from '../applications/words'
+import { dayAndTime, instant } from '../../lib/time'
 import { BUILD_STATUS, STAFF, emailLinkProblem } from './words'
 import { StaffLayout, staffProblem } from './StaffLayout'
 
@@ -14,9 +15,18 @@ import { StaffLayout, staffProblem } from './StaffLayout'
 // list (open and contacted): a request closed here leaves it, so focus goes to the page heading
 // and a status line says so (WCAG 2.4.3, 4.1.3). The email's request may have been closed since
 // (3d-10c): when it is not in the list, the page reads it by id and shows it, or says it is gone,
-// the same way.
+// the same way. Each row and the email's request say when it was asked for, when staff contacted
+// it and closed it, and who closed it (0096, 3d-10d), all in the reader's own time zone.
 
 const KEY = ['staff-build-requests'] as const
+
+/** The status changes the API allows (review_routes BUILD_MOVES): a closed request stays closed,
+ *  and a contacted one can only be closed. Anything else is its 409. */
+const NEXT: Record<StaffBuildRequest['status'], ('contacted' | 'closed')[]> = {
+  open: ['contacted', 'closed'],
+  contacted: ['closed'],
+  closed: [],
+}
 
 export function BuildRequests({ requestId }: { requestId?: string }) {
   const api = useApi()
@@ -45,7 +55,7 @@ export function BuildRequests({ requestId }: { requestId?: string }) {
   return (
     <StaffLayout title={STAFF.buildsTitle} headingRef={heading}>
       <p className="text-sm text-secondary">{STAFF.buildsIntro}</p>
-      <p role="status" className="text-sm font-medium empty:hidden">
+      <p role="status" className="text-sm font-medium empty:sr-only">
         {closed?.line ?? linkLine}
       </p>
       {list.isLoading && <p className="text-sm text-secondary">{STAFF.loading}</p>}
@@ -95,14 +105,36 @@ export function BuildRequests({ requestId }: { requestId?: string }) {
   )
 }
 
+/** A time as the reader's clock shows it, and for software as a valid HTML `datetime` (UTC, to the
+ *  millisecond: the API sends microseconds). */
+const When = ({ iso }: { iso: string }) => <time dateTime={instant(iso).toISOString()}>{dayAndTime(iso)}</time>
+
+/**
+ * When staff contacted it and closed it, and who closed it (0096), as term and value, in that
+ * order. The status tells a null time apart: contacted with no contact time, or closed with no
+ * close time (so no closer either), was recorded before 0096 and is "not recorded". Any other null
+ * is left out: on an open request it is "not yet", and a closed request with no contact time may
+ * have been closed straight from open, so no words would be true of every case.
+ */
+function times(b: StaffBuildRequest): [string, ReactNode][] {
+  const out: [string, ReactNode][] = []
+  if (b.contactedAt) out.push([STAFF.contactedOn, <When key="contacted" iso={b.contactedAt} />])
+  else if (b.status === 'contacted') out.push([STAFF.contactedOn, STAFF.notRecorded])
+  if (b.closedAt) out.push([STAFF.closedOn, <When key="closed" iso={b.closedAt} />])
+  else if (b.status === 'closed') out.push([STAFF.closedOn, STAFF.notRecorded])
+  if (b.closedByEmail) out.push([STAFF.closedBy, b.closedByEmail])
+  return out
+}
+
 /** The email's request, read by id because it is not in the working list (closed since). */
 function FromEmail({ b }: { b: StaffBuildRequest }) {
   const id = useId()
-  const facts: [string, string][] = [
+  const facts: [string, ReactNode][] = [
     [STAFF.colWorkspace, b.workspaceName],
     [STAFF.colApplication, `${b.applicationName} · ${b.workloadLabel}`],
-    [STAFF.colAsked, shortDay(b.requestedAt)],
+    [STAFF.colAsked, <When key="asked" iso={b.requestedAt} />],
     [STAFF.colStatus, BUILD_STATUS[b.status]],
+    ...times(b),
   ]
   return (
     <Card>
@@ -118,7 +150,7 @@ function FromEmail({ b }: { b: StaffBuildRequest }) {
           {facts.map(([term, value]) => (
             <div key={term} className="contents">
               <dt className="text-secondary">{term}</dt>
-              <dd className="break-words">{value}</dd>
+              <dd className="min-w-0 wrap-anywhere">{value}</dd>
             </div>
           ))}
         </dl>
@@ -133,10 +165,28 @@ function FromEmail({ b }: { b: StaffBuildRequest }) {
   )
 }
 
+/** Under a row's status: when it was contacted (and closed), as the card says it. */
+function RowTimes({ b }: { b: StaffBuildRequest }) {
+  const facts = times(b)
+  if (facts.length === 0) return null
+  return (
+    <dl className="mt-1 text-xs text-secondary">
+      {facts.map(([term, value]) => (
+        <div key={term}>
+          <dt className="inline after:content-[':']">{term}</dt> <dd className="inline">{value}</dd>
+        </div>
+      ))}
+    </dl>
+  )
+}
+
 function Row({ b, current, onClosed }: { b: StaffBuildRequest; current: boolean; onClosed: (line: string) => void }) {
   const api = useApi()
   const qc = useQueryClient()
-  const [next, setNext] = useState<'contacted' | 'closed'>(b.status === 'open' ? 'contacted' : 'closed')
+  const choices = NEXT[b.status]
+  const [picked, setNext] = useState<'contacted' | 'closed'>(b.status === 'open' ? 'contacted' : 'closed')
+  // Read again after a 409, the row may allow less than was picked.
+  const next = choices.includes(picked) ? picked : (choices[0] ?? picked)
   const [saved, setSaved] = useState<'contacted' | 'closed' | null>(null)
   const savedRef = useRef<HTMLParagraphElement>(null)
   const item = b.itemTitle
@@ -146,6 +196,14 @@ function Row({ b, current, onClosed }: { b: StaffBuildRequest; current: boolean;
       if (next === 'closed') onClosed(STAFF.closedGone(item, b.workspaceName))
       else setSaved(next)
       void qc.invalidateQueries({ queryKey: KEY })
+    },
+    // 409: changed in the meantime (BUILD_MOVES). Read the list again, so the row shows its latest
+    // state; one closed in the meantime leaves it, and the page's status line says why.
+    onError: async (error) => {
+      if (!(error instanceof ApiError && error.status === 409)) return
+      await qc.invalidateQueries({ queryKey: KEY })
+      const listed = qc.getQueryData<StaffBuildRequest[]>(KEY)?.some((x) => x.id === b.id)
+      if (listed === false) onClosed(STAFF.closedMeanwhile(error.message, item, b.workspaceName))
     },
   })
   // Contacted: the row stays, and focus moves to the line that says it was saved (WCAG 2.4.3).
@@ -170,10 +228,15 @@ function Row({ b, current, onClosed }: { b: StaffBuildRequest; current: boolean;
         {b.applicationName}
         <span className="block text-xs text-secondary">{b.workloadLabel}</span>
       </td>
-      <td className="py-2 pr-3">{shortDay(b.requestedAt)}</td>
-      <td className="py-2 pr-3">{BUILD_STATUS[b.status]}</td>
+      <td className="py-2 pr-3">
+        <When iso={b.requestedAt} />
+      </td>
+      <td className="py-2 pr-3">
+        {BUILD_STATUS[b.status]}
+        <RowTimes b={b} />
+      </td>
       <td className="py-2">
-        {b.status !== 'closed' && (
+        {choices.length > 0 && (
           <div className="flex flex-wrap items-center gap-2">
             <select
               aria-label={STAFF.setStatus(item, b.workspaceName)}
@@ -181,7 +244,7 @@ function Row({ b, current, onClosed }: { b: StaffBuildRequest; current: boolean;
               value={next}
               onChange={(e) => setNext(e.target.value as 'contacted' | 'closed')}
             >
-              {(['contacted', 'closed'] as const).map((s) => (
+              {choices.map((s) => (
                 <option key={s} value={s}>
                   {BUILD_STATUS[s]}
                 </option>

@@ -7,6 +7,7 @@ import { useRouteFocus } from '../app/routeFocus'
 import type { SupportGrant, SupportSession } from '../api/types'
 import { ApiError } from '../api/types'
 import { Alert, Button, Card, Field, Logo } from '../components/ui'
+import { dayAndTime as formatTime } from '../lib/time'
 import { STAFF_NAV as STAFF } from './staff/navWords'
 
 // Staff break-glass tool (WBS ADM-6, docs/11b §7.4): internal, for Cloudoptics staff only
@@ -24,10 +25,6 @@ const STATUS: Record<SupportGrant['status'], string> = { active: 'Active', ended
 
 function errorText(error: unknown): string {
   return error instanceof ApiError ? error.message : 'Something went wrong. Try again.'
-}
-
-function formatTime(iso: string): string {
-  return new Date(iso).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })
 }
 
 function RequestForm() {
