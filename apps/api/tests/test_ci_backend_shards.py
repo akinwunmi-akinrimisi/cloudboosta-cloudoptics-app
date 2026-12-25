@@ -41,6 +41,12 @@ CLOCK_WITHOUT_BOUND = {
         "test_planner_past_the_report_timeout_saves_a_timeout": "a stop time already past",
     },
     "test_azure.py": {"test_certificate_and_key_must_match": _DAYS},
+    "test_billing_providers.py": {
+        "test_stripe_checkout_sends_the_catalogue_price_and_no_email": (
+            "the clock is read before the call, so a slow runner only widens the margin"
+        ),
+    },
+    "test_billing_routes.py": {"test_naira_annual_price_is_locked_for_twelve_months": _DAYS},
     "test_data_deletion.py": {
         "test_workspace_deletion_waits_for_the_grace_period_and_can_be_cancelled": _DAYS,
     },
