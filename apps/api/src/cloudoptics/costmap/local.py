@@ -115,6 +115,27 @@ def share_out(
     return [(f * unit).quantize(unit) for f in floors], whole
 
 
+#: The bases of a period at the rate paid that mixes months with and without one: the market
+#: rate stands in for a month without a rate paid (FXT AC7).
+STAND_IN_BASES = frozenset({"paid", "market"})
+
+
+def period_basis(used: Iterable[book.ViewQuote]) -> tuple[book.ViewBasis | None, bool]:
+    """The one basis the days took (None when more than one), and whether, at the rate paid,
+    the market rate stood in for a month without one (review round 3)."""
+    bases = {q.basis for q in used}
+    return (next(iter(bases)) if len(bases) == 1 else None), bases == STAND_IN_BASES
+
+
+def note_basis(local: Local) -> tuple[book.ViewBasis | None, bool]:
+    """The rate note's basis and whether the market rate stood in (review round 3): a period
+    mixing months with and without a rate paid reads "the rate paid (the market rate for a
+    month without one)", never only "that day's rate". The web lays out what this says."""
+    if local.stand_in:
+        return "paid", True
+    return local.basis, False
+
+
 @dataclass
 class Local:
     """One costed snapshot's amounts in the reader's currency. ``amount`` gives a ``map_cost``
@@ -127,6 +148,9 @@ class Local:
     rate: Decimal | None = None  # the period's one rate, when every day had the same
     rate_date: date | None = None
     basis: book.ViewBasis | None = None
+    #: At the rate paid, some days took the market rate for a month without a rate paid
+    #: (review round 3): the rate note says so (``note_basis``).
+    stand_in: bool = False
     #: The rate note's average (CUR AC6; review round 2, items 2 and 4): the days' own rates
     #: weighted by each day's spend before credits (as ``fx.view.DAY_WEIGHTS``), six places.
     #: Words only: nothing is converted with it.
@@ -313,8 +337,7 @@ async def load(
             local.estimated = any(q.estimated for q in used)
             one = {q.rate for q in used}
             local.rate = next(iter(one)) if len(one) == 1 else None
-            bases = {q.basis for q in used}
-            local.basis = next(iter(bases)) if len(bases) == 1 else None
+            local.basis, local.stand_in = period_basis(used)
             local.rate_date = max(quotes) if quotes else None
             local.average = _average(days, quotes)
             local.total_local = sum(

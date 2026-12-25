@@ -19,6 +19,8 @@ unknown (``None``): never zero, never the USD amount in disguise (fail closed).
 
 from __future__ import annotations
 
+import dataclasses
+import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date, timedelta
@@ -49,6 +51,11 @@ RATES = text(
     "SELECT rate_date, rate, basis, source FROM fx_rate WHERE currency = :c AND source = :s "
     "AND (CAST(:basis AS text) IS NULL OR basis = :basis) "
     "AND rate_date BETWEEN :first AND :last ORDER BY rate_date, created_at, id"
+)
+# The workspace's rates paid (FXT AC2), one per month; tenant-scoped by row-level security.
+RATES_PAID = text(
+    "SELECT month, rate FROM fx_rate_paid WHERE tenant_id = :t AND currency = :c "
+    "AND month BETWEEN :first AND :last"
 )
 
 
@@ -277,11 +284,15 @@ async def load(
     first: date,
     last: date,
     today: date | None = None,
+    tenant_id: uuid.UUID | None = None,
 ) -> RateBook:
-    """The book for ``currency`` from ``first`` to ``last`` (``today`` defaults to ``last``)."""
+    """The book for ``currency`` from ``first`` to ``last`` (``today`` defaults to ``last``).
+    The ``paid`` basis needs the workspace (``tenant_id``, inside its scope)."""
     today = today or last
     if currency == "USD":
         return RateBook("USD", basis, first, last, {}, today)
+    if basis == "paid":
+        return await _load_paid(session, currency, first, last, today, tenant_id)
     since = first - MAX_CARRY_FORWARD
     ever_manual = (await session.execute(EVER_MANUAL, {"c": currency})).scalar_one()
     if ever_manual:
@@ -299,3 +310,33 @@ async def load(
         )
         days = carry_forward(currency, rows, first, last, feed=True)
     return RateBook(currency, basis, first, last, days, today)
+
+
+async def _load_paid(
+    session: AsyncSession,
+    currency: str,
+    first: date,
+    last: date,
+    today: date,
+    tenant_id: uuid.UUID | None,
+) -> RateBook:
+    """Each day of a month at the rate the workspace paid that month (FXT AC2, AC3); a month
+    without one at the staff-set market rate, marked estimated (AC7), or no rate at all."""
+    market = await load(session, currency, "market", first, last, today)
+    paid: dict[date, Decimal] = {}
+    if tenant_id is not None:
+        rows = await session.execute(
+            RATES_PAID, {"t": tenant_id, "c": currency, "first": first.replace(day=1), "last": last}
+        )
+        paid = {r.month: Decimal(r.rate) for r in rows}
+    days: dict[date, ViewQuote | None] = {}
+    day = first
+    while day <= last:
+        month = day.replace(day=1)
+        if month in paid:
+            days[day] = ViewQuote(currency, paid[month], month, "paid", "paid", estimated=False)
+        else:
+            q = market.on(day)
+            days[day] = None if q is None else dataclasses.replace(q, estimated=True)
+        day += timedelta(days=1)
+    return RateBook(currency, "paid", first, last, days, today)

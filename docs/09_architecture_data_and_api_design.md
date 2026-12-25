@@ -212,7 +212,7 @@ The module interface (`CostQueryService`) hides the store, so the migration does
 | **Cache** | Keys namespaced `t:{tenant_id}:…` |
 | **Jobs** | Each job payload carries `tenant_id`; per-tenant concurrency and API budgets |
 | **Testing** | In CI on every PR (pytest, real PostgreSQL, the real app role): **RLS lint** (`tests/test_rls_lint.py`: every table with `tenant_id` has RLS ENABLE + FORCE and a `tenant_id = app_current_tenant()` policy, every other policy and every shared table is listed with its reason, the app role has no superuser/BYPASSRLS and owns nothing, SECURITY DEFINER functions fix `search_path`); **every-table cross-tenant test** (`tests/test_cross_tenant.py`: tables found in the catalogue, workspace B cannot read, update, delete, insert into or move rows into workspace A); **route membership test** (`tests/test_route_membership.py`: every route with `{tenant_id}`, read from the app's route table, depends on `require_role` and answers 404 to a non-member). A new table, policy or route is covered without editing the tests; an intended exception must be added to the test's allowlist with a reason |
-| **Users** | `app_user` has RLS (migration 0041): a session sees itself, the members of the workspace in context, that workspace's audit actors and break-glass staff, the staff who entered exchange rates, and everyone only in the staff console. The app role may update only its own `preferred_currency_view` and `currency` (PRD v2 CUR, migration 0075); sign-in (find or create, email collisions) runs in the SECURITY DEFINER function `app_user_sign_in()` |
+| **Users** | `app_user` has RLS (migration 0041): a session sees itself, the members of the workspace in context, that workspace's audit actors and break-glass staff, the staff who entered exchange rates, and everyone only in the staff console. The app role may update only its own `preferred_currency_view`, `currency` (PRD v2 CUR, migration 0075) and `fx_basis` (PRD v2 FXT, 0076); sign-in (find or create, email collisions) runs in the SECURITY DEFINER function `app_user_sign_in()` |
 | **Noisy neighbour** | Fair scheduling, per-tenant rate limits, query timeouts (e.g., 10s API, 15 min jobs) |
 | **Isolation upgrade path** | For large/regulated tenants later: dedicated schema or database (and storage bucket) via a tenant-placement table, with no API change |
 
@@ -310,6 +310,7 @@ CREATE TABLE app_user (
   mfa_enabled   boolean NOT NULL DEFAULT false,
   preferred_currency_view text NOT NULL DEFAULT 'both', -- usd|local|both: no longer read (0075); dropped in a later contract step
   currency      char(3) NOT NULL DEFAULT 'USD',         -- USD|NGN|GBP: the person's own currency for every amount (PRD v2 CUR AC1-AC3, 0075)
+  fx_basis      text,                                   -- paid|official|market for the paid-in currency; NULL = the default (PRD v2 FXT AC3, 0076)
   created_at    timestamptz NOT NULL DEFAULT now()
 );
 
@@ -412,6 +413,18 @@ CREATE TABLE fx_rate (
   fetched_at timestamptz NOT NULL,
   is_estimated boolean NOT NULL DEFAULT false,          -- carried forward (FR-FX-04)
   PRIMARY KEY (currency, rate_date, basis)
+);
+
+-- The rate the workspace paid each month (PRD v2 FXT AC2, 0076). FORCE RLS, data-version
+-- triggers; entries and removals are in the audit log (fx.rate_paid.set / .deleted).
+CREATE TABLE fx_rate_paid (
+  tenant_id  uuid NOT NULL REFERENCES tenant(id) ON DELETE CASCADE,
+  currency   char(3) NOT NULL,                          -- the paid-in currency; never USD
+  month      date NOT NULL,                             -- first of the month
+  rate       numeric(20,6) NOT NULL,                    -- currency per 1 USD, from the statement
+  entered_by uuid REFERENCES app_user(id) ON DELETE SET NULL,
+  entered_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (tenant_id, currency, month)
 );
 
 -- Inventory ----------------------------------------------------------------
@@ -663,7 +676,7 @@ Path: `norm/tenant={tenant_id}/billing_period=YYYY-MM/version={v}/part-*.parquet
 | Method | Path | Purpose | Role |
 |---|---|---|---|
 | GET | `/v1/me` | Current user, memberships, preferences | any |
-| PATCH | `/v1/me` | Update preferences (`currency: USD\|NGN\|GBP`, PRD v2 CUR AC3) | any |
+| PATCH | `/v1/me` | Update preferences (`currency: USD\|NGN\|GBP`, PRD v2 CUR AC3; `fxBasis: paid\|official\|market\|null`, the basis for the currency the bills are paid in, null = the default, FXT AC3) | any |
 | POST | `/v1/auth/mfa/totp/setup`, `/verify` | Enrol TOTP | any |
 | POST | `/v1/auth/logout` | End session | any |
 *(Login, sign-up and OIDC flows are handled by the auth provider; callback at `/auth/callback`.)*
@@ -710,8 +723,11 @@ Path: `norm/tenant={tenant_id}/billing_period=YYYY-MM/version={v}/part-*.parquet
 | GET | `/v1/tenants/{t}/dimensions/{dim}/values` | Values for filters (services, regions, tag keys/values) | Viewer+ |
 | GET | `/v1/fx/rates?currency=NGN&from=&to=` | FX history | authenticated |
 | GET | `/v1/tenants/{t}/fx/current` | Today's rate in the viewer's currency and the workspace's basis | Viewer+ |
-| GET | `/v1/tenants/{t}/fx/view?from=&to=` | The viewer's rates (PRD v2 CUR AC6/AC7): every day from `from` to `to` (at most 400 days), each month's spend-weighted rate (gross spend before credits; null when a day with spend has no rate), and today's; a USD viewer gets no days or months. The month rate is for words only ("average rate this month"); no amount is converted with it | Viewer+ |
-| POST | `/v1/tenants/{t}/fx/show` | Converts USD amounts for the viewer (review B1): each item `{usd, day?, usdOnly?, move?}` (one amount at its day's rate, today's, as billed, or today's moved by `move` %, -50 to 50) or `{days: [[date, usd], ...]}` (a sum: each day at its own rate, added, rounded once). Answers `ShownMoney` per item: `amount` a decimal string rounded once, half to even, to the currency's ISO 4217 minor unit; `rate` a string (6 places); `kind`, `estimated`, `rateDate`, `basis`, `noRate` (a day with spend and no rate: USD, never zero) | Viewer+ |
+| GET | `/v1/tenants/{t}/fx/view?from=&to=` | The viewer's rates (PRD v2 CUR AC6/AC7): every day from `from` to `to` (at most 400 days), each month's spend-weighted rate (gross spend before credits; null when a day with spend has no rate), and today's; a USD viewer gets no days or months. In the currency the bills are paid in, once a rate paid exists: `bases` [paid, official, market] (rate paid the default, FXT AC3; a month without one at the market rate, estimated, AC7) and `gaps`, each month's bill after credits at the rate paid less the same bill at each day's official rate (AC4): decimal strings, `gap` rounded once, half to even, to the minor unit. The month rate is for words only ("average rate this month"); no amount is converted with it | Viewer+ |
+| POST | `/v1/tenants/{t}/fx/show` | Converts USD amounts for the viewer (review B1): each item `{usd, day?, usdOnly?, move?}` (one amount at its day's rate, today's, as billed, or today's moved by `move` %, -50 to 50) or `{days: [[date, usd], ...]}` (a sum: each day at its own rate, added, rounded once). Answers `ShownMoney` per item: `amount` a decimal string rounded once, half to even, to the currency's ISO 4217 minor unit; `rate` a string (6 places); `kind`, `estimated`, `rateDate`, `basis`, `noRate` (a day with spend and no rate: USD, never zero). Each day at the reader's basis: a rate paid for its month, else the market rate, estimated (FXT AC7) | Viewer+ |
+| GET | `/v1/tenants/{t}/fx/paid` | The rates the workspace paid, newest month first, with who entered each and when (FXT AC2); `canEdit` for admins of a workspace not paying in USD | Viewer+ |
+| GET | `/v1/tenants/{t}/fx/official/{YYYY-MM}` | The month's official average in the currency the bills are paid in, for an admin entering the rate paid (FXT review round 2): `{month, currency, rate}`, `rate` the plain mean of the month's official daily rates up to today, a decimal string of six places, null when no day of the month has one; 422 for a month not yet started | Viewer+ |
+| PUT/DELETE | `/v1/tenants/{t}/fx/paid/{YYYY-MM}` | Enter (`{rate, confirm?}`: paid-in currency per 1 USD from the statement, a decimal string of at most six places, kept exact) or remove a month's rate paid; replaces an earlier entry; audit log `fx.rate_paid.set` / `fx.rate_paid.deleted` with before and after. 409 when the bills are paid in USD, 422 for a month not yet started. 409 `rate_far_from_official` (an RFC 9457 problem; its `title` says which) when the rate is more than 50% from the month's official average, either way, or the month has no official rate to check it against: nothing is stored until it is sent again with `confirm: true`. The audit entry of a confirmed far or unchecked rate adds `confirmed_against` (the average, six places, or `no official rate`) | Admin |
 
 ### Recommendations
 | Method | Path | Purpose | Role |
@@ -728,7 +744,7 @@ Path: `norm/tenant={tenant_id}/billing_period=YYYY-MM/version={v}/part-*.parquet
 ### Budgets & alerts
 | Method | Path | Purpose | Role |
 |---|---|---|---|
-| GET/POST | `/v1/tenants/{t}/budgets` | List / create | Viewer+ / Member+ |
+| GET/POST | `/v1/tenants/{t}/budgets` | List / create. Each budget in another currency than USD is checked at today's rate at the workspace's default basis for that currency: the month's rate paid, else the market rate, else the official rate, the last two estimated; without any rate `status` is `no_rate` and it sends no alerts. `rate` (per USD), `rateBasis` (`official`, `market` or `paid`), `rateEstimated`, and `rateWords`, the basis in words with why it is estimated ("the official rate (estimated: no rate paid for December 2026 and no recent market rate)"), which the card, the alert email and the budgets CSV show as sent; null without a rate | Viewer+ / Member+ |
 | GET/PATCH/DELETE | `/v1/tenants/{t}/budgets/{id}` | Detail (status, evaluations) / update / delete | Viewer+ / Member+ |
 | GET/PUT | `/v1/tenants/{t}/alert-settings` | Anomaly sensitivity, channel matrix | Viewer+ / Admin |
 | POST | `/v1/tenants/{t}/alert-settings/test` | Send a test notification | Admin |
@@ -746,13 +762,13 @@ Path: `norm/tenant={tenant_id}/billing_period=YYYY-MM/version={v}/part-*.parquet
 | Method | Path | Purpose | Role |
 |---|---|---|---|
 | GET | `/v1/tenants/{t}/reports` | Monthly report list | Viewer+ |
-| GET | `/v1/tenants/{t}/reports/{month}` | Report (JSON for HTML view) + PDF link (signed URL, 15 min) | Viewer+ |
+| GET | `/v1/tenants/{t}/reports/{month}` | Report (JSON for HTML view) + PDF link (signed URL, 15 min). In `spend`, the amounts in the currency the bills are paid in (`local`, `previousLocal`, `usageEffect`, `fxEffect`) are decimal strings rounded once, half to even, to its minor unit, and `rate` and `previousRate` decimal strings of six places (FXT review round 2; a report stored earlier holds numbers); the USD figures stay numbers | Viewer+ |
 | PUT | `/v1/tenants/{t}/reports/settings` | Recipients, logo | Admin |
 | POST | `/v1/tenants/{t}/exports` | Create CSV export (async) | Viewer+ |
 | GET | `/v1/tenants/{t}/exports/{id}` | Status + signed download URL | Viewer+ |
 | GET | `/v1/operations/{id}` | Async operation status | owner |
 
-Money in exports (PRD v2 CUR AC4/AC7, review B1, B3, S1, S2): converted amounts are `<column>_in_<ccy>` beside the USD figure, each row at the rate of its own day (a sum over days, each day at its own rate), rounded once, half to even, to the currency's minor unit and written as plain decimal text (never through a float). Every export that converts carries, before `provider`, the rate it used and where it came from, per row: `rate_<ccy>_per_usd` (6 places), `rate_basis` (`official`, `market` or `paid`), `rate_date` (the rate's own date) and `rate_estimated` (`true` when the rate was carried forward or came from the reference feed). Cells that start with `=`, `+`, `-`, `@`, their full-width forms, a tab or a carriage return are prefixed with `'` (OWASP CSV injection).
+Money in exports (PRD v2 CUR AC4/AC7, review B1, B3, S1, S2): converted amounts are `<column>_in_<ccy>` beside the USD figure, each row at the rate of its own day (a sum over days, each day at its own rate), rounded once, half to even, to the currency's minor unit and written as plain decimal text (never through a float). Every export that converts carries, before `provider`, the rate it used and where it came from, per row: `rate_<ccy>_per_usd` (6 places), `rate_basis` (`official`, `market` or `paid`), `rate_date` (the rate's own date) and `rate_estimated` (`true` when the rate was carried forward or came from the reference feed). The budgets export states each budget's own rate: `rate_per_usd` (the budget currency per USD, exact to 6 places), `rate_per_usd_basis`, `rate_per_usd_estimated` (empty without a rate) and `rate_per_usd_words` (the API's `rateWords`). Cells that start with `=`, `+`, `-`, `@`, their full-width forms, a tab or a carriage return are prefixed with `'` (OWASP CSV injection).
 
 CSV columns (multi-cloud, ADR-018): every export ends with the row's cloud, `provider` (`aws`, `gcp`, `azure` or `digitalocean`). The budgets export ends with `providers`, the clouds the budget covers, space-separated. These columns come last so the positions and names of the earlier columns stay as they were. A cost export also groups its rows by provider. The `accountId` filter takes any provider's account ID.
 

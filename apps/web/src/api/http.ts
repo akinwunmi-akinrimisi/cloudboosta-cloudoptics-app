@@ -1,5 +1,5 @@
 import { readAttribution } from '../lib/attribution'
-import type { RateView, ViewCurrency } from '../lib/currency'
+import type { RateBasis, RateView, ViewCurrency } from '../lib/currency'
 import type { ShowItem } from '../lib/shownStore'
 import { read, write } from '../lib/storage'
 import type {
@@ -97,6 +97,8 @@ import type {
   DataDeletion,
   DigitalOceanOAuthConfig,
   Me,
+  OfficialAverage,
+  RatesPaid,
   InventorySummary,
   Invite,
   Budget,
@@ -166,6 +168,10 @@ export class HttpApi implements Api {
 
   updateMe(currency: ViewCurrency): Promise<Me> {
     return this.request('PATCH', '/v1/me', { currency })
+  }
+
+  setFxBasis(basis: RateBasis | null): Promise<Me> {
+    return this.request('PATCH', '/v1/me', { fxBasis: basis })
   }
 
   async createTenant(body: { name: string; countryCode: string }): Promise<Tenant> {
@@ -712,6 +718,22 @@ export class HttpApi implements Api {
     if (range.to) q.set('to', range.to)
     const qs = q.toString()
     return this.request('GET', `/v1/tenants/${tenantId}/fx/view${qs ? `?${qs}` : ''}`)
+  }
+
+  ratesPaid(tenantId: string): Promise<RatesPaid> {
+    return this.request('GET', `/v1/tenants/${tenantId}/fx/paid`)
+  }
+
+  setRatePaid(tenantId: string, month: string, rate: string, confirm = false): Promise<RatesPaid> {
+    return this.request('PUT', `/v1/tenants/${tenantId}/fx/paid/${encodeURIComponent(month)}`, { rate, confirm })
+  }
+
+  officialRate(tenantId: string, month: string): Promise<OfficialAverage> {
+    return this.request('GET', `/v1/tenants/${tenantId}/fx/official/${encodeURIComponent(month)}`)
+  }
+
+  deleteRatePaid(tenantId: string, month: string): Promise<void> {
+    return this.request('DELETE', `/v1/tenants/${tenantId}/fx/paid/${encodeURIComponent(month)}`)
   }
 
   connectDigitalOcean(tenantId: string, token: string): Promise<Connection> {

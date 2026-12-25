@@ -1,0 +1,24 @@
+{
+  "far": {
+    "average": "1500.000000",
+    "currency": "NGN",
+    "month": "2023-08",
+    "problem": {
+      "code": "rate_far_from_official",
+      "status": 409,
+      "title": "1 USD = NGN 15,000.00 is more than 50% away from August 2023's official average of NGN 1,500.00. Check the statement; if the rate is right, confirm it."
+    },
+    "rate": "15000"
+  },
+  "unchecked": {
+    "average": null,
+    "currency": "NGN",
+    "month": "2023-09",
+    "problem": {
+      "code": "rate_far_from_official",
+      "status": 409,
+      "title": "There is no official rate for September 2023 to check 1 USD = NGN 15,000.00 against. Check the statement; if the rate is right, confirm it."
+    },
+    "rate": "15000"
+  }
+}

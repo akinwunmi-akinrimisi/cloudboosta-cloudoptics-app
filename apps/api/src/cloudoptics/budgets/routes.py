@@ -137,6 +137,15 @@ class Budget(ApiModel):
     period: date
     data_through: date | None
     rate: float | None
+    #: What ``rate`` is (review round 2, item 5): the workspace's default basis for the
+    #: budget's currency, the rate paid once entered (a month without one: the market rate,
+    #: estimated). Null without a rate.
+    rate_basis: Literal["official", "market", "paid"] | None = None
+    rate_estimated: bool = False
+    #: ``rate``'s basis in words, with why it is estimated: "the official rate (estimated: no
+    #: rate paid for December 2026 and no recent market rate)" (review round 3, blocker 1). The
+    #: web shows it as sent. Null without a rate.
+    rate_words: str | None = None
     amount_usd: float | None
     actual: float | None
     actual_usd: float
@@ -162,6 +171,9 @@ async def _out(session: AsyncSession, row: Any) -> Budget:
         period=ev.period,
         data_through=ev.data_through,
         rate=ev.rate,
+        rate_basis=ev.rate_basis,
+        rate_estimated=ev.rate_estimated,
+        rate_words=ev.rate_words,
         amount_usd=ev.amount_usd,
         actual=ev.in_budget_currency(ev.actual_usd),
         actual_usd=ev.actual_usd,

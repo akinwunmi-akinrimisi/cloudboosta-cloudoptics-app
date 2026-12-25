@@ -574,10 +574,17 @@ BUDGET_HEADER = [
     "forecast",
     "forecast_usd",
     "forecast_percent",
+    # The budget currency per USD, exact to 6 places like every rate column.
     "rate_per_usd",
     "data_through",
     "active",
     "thresholds",
+    # What rate_per_usd is (review round 2, item 5): the workspace's default basis for the
+    # budget's currency, and whether that rate is estimated. Empty without a rate.
+    "rate_per_usd_basis",
+    "rate_per_usd_estimated",
+    # The same in words, with why it is estimated (review round 3, blocker 1).
+    "rate_per_usd_words",
     # The clouds the budget covers ("aws gcp"), last so earlier columns keep their places.
     "providers",
 ]
@@ -610,7 +617,7 @@ async def _budget_rows(
     for row in (await session.execute(SELECT_BUDGETS)).all():
         b = await _out(session, row)
         if b.currency not in rates:
-            rates[b.currency] = await budgets.budget_rate(session, b.currency, today)
+            rates[b.currency] = (await budgets.budget_rate(session, b.currency, today)).rate
         amount_in = budgets.in_currency(
             Decimal(row.amount),
             b.currency,
@@ -641,10 +648,14 @@ async def _budget_rows(
             cell(b.forecast),
             cell(b.forecast_usd),
             cell(b.forecast_percent, 1),
-            cell(b.rate, 4),
+            # The exact rate, 6 places, as the card and the email (review round 3).
+            cell(rates[b.currency], 6),
             cell(b.data_through),
             cell(b.is_active),
             cell(thresholds),
+            cell(b.rate_basis),
+            cell("" if b.rate_basis is None else b.rate_estimated),
+            cell(b.rate_words),
             cell(amount_in),
             cell(_at(b.actual_usd, quote)),
             *rate_cells(quote),
@@ -697,14 +708,18 @@ def view_params(view: fx_view.View, today: date) -> dict[str, Any]:
     return {"currency": view.currency, "basis": view.basis, "rateDay": today.isoformat()}
 
 
-def view_from(params: dict[str, Any] | None) -> tuple[fx_view.View, date]:
-    """The view kept by ``view_params``; USD for an export queued before it existed."""
+def view_from(
+    params: dict[str, Any] | None, tenant_id: uuid.UUID | None = None
+) -> tuple[fx_view.View, date]:
+    """The view kept by ``view_params``; USD for an export queued before it existed. A
+    ``paid`` view reads the rates paid of ``tenant_id`` (FXT AC3)."""
     if not params:
         return fx_view.USD_VIEW, datetime.now(UTC).date()
     currency = fx_view.as_view_currency(params.get("currency"))
     basis = params.get("basis")
     chosen: book.ViewBasis = basis if basis in ("official", "market", "paid") else "official"
-    return fx_view.View(currency, chosen, (chosen,)), date.fromisoformat(params["rateDay"])
+    view = fx_view.View(currency, chosen, (chosen,), tenant_id if chosen == "paid" else None)
+    return view, date.fromisoformat(params["rateDay"])
 
 
 @dataclass(frozen=True)

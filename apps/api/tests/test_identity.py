@@ -42,7 +42,8 @@ async def test_create_workspace_uses_country_defaults(client: AsyncClient, login
     assert tenant["role"] == "admin"
 
     kenya = await create_tenant(client, headers, name="Nairobi", countryCode="KE")
-    assert (kenya["paidInCurrency"], kenya["timeZone"]) == ("KES", "Africa/Nairobi")
+    # Bills are paid in USD outside Nigeria unless the admin says otherwise (PRD v2 FXT AC1).
+    assert (kenya["paidInCurrency"], kenya["timeZone"]) == ("USD", "Africa/Nairobi")
 
     me = (await client.get("/v1/me", headers=headers)).json()
     assert {m["tenantName"] for m in me["memberships"]} == {"Lagos Ledger", "Nairobi"}

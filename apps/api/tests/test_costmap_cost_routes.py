@@ -181,7 +181,13 @@ async def test_costs_list_per_connection_with_buckets_that_reconcile(  # type: i
     assert Decimal(entry["totalUsd"]) == daily  # the Overview's total
     assert entry["reconciled"] is True
     assert_reconciles(entry)
-    assert entry["fx"] == {"currency": "USD", "rate": "1", "estimated": False, "basis": "official"}
+    assert entry["fx"] == {
+        "currency": "USD",
+        "rate": "1",
+        "estimated": False,
+        "basis": "official",
+        "standIn": False,
+    }
     assert entry["fxMissing"] is False
     assert entry["applications"] and entry["dataTransferNotTied"]
     assert {d["region"] for d in entry["dataTransferNotTied"]} == {REGION}

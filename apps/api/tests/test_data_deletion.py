@@ -469,6 +469,12 @@ def seed_workspace(owner_sql: Sql, tenant: str) -> None:
             tenant,
         ),
         ("INSERT INTO alert_setting (tenant_id) VALUES (%s)", tenant),
+        # A month's rate paid (0076, PRD v2 FXT AC2).
+        (
+            "INSERT INTO fx_rate_paid (tenant_id, currency, month, rate) "
+            "VALUES (%s, 'NGN', '2026-10-01', 1600)",
+            tenant,
+        ),
         # The workspace's tag keys for application grouping (0054): kept with the workspace.
         ("INSERT INTO map_setting (tenant_id) VALUES (%s)", tenant),
         ("INSERT INTO rule_setting (tenant_id) VALUES (%s)", tenant),

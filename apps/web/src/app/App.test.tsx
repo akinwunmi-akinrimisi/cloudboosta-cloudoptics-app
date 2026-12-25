@@ -8,7 +8,8 @@ import { DemoApi } from '../api/demo'
 import { ApiError, MFA_REQUIRED_MESSAGE } from '../api/types'
 import { ALL_ACTIONS } from '../components/permissions'
 import { readAttribution } from '../lib/attribution'
-import { showMoney } from '../lib/money'
+import { decText, mulDec, parseDec, roundHalfEven } from '../lib/decimal'
+import { formatAmount, showMoney } from '../lib/money'
 import { AWS_MINUTES, STEPS } from '../pages/Onboarding'
 import { ApiProvider } from './context'
 import { createAppRouter } from './router'
@@ -111,7 +112,8 @@ describe('Cloudoptics web app', () => {
     expect(screen.getByText('within a day')).toBeTruthy()
     await user.click(screen.getByRole('button', { name: 'Go to my workspace' }))
     expect(await screen.findByRole('heading', { name: 'Overview' })).toBeTruthy()
-    await waitFor(() => expect(screen.getByText(/Lagos Ledger · bills paid in KES · Africa\/Nairobi/)).toBeTruthy())
+    // FXT AC1: outside Nigeria the bills are paid in USD until an admin says otherwise.
+    await waitFor(() => expect(screen.getByText(/Lagos Ledger · bills paid in USD · Africa\/Nairobi/)).toBeTruthy())
   })
 
   it('lists every permission on the Connect AWS step, collapsed, with the public pages a click away', async () => {
@@ -678,7 +680,9 @@ describe('Cloudoptics web app', () => {
   async function connectedWorkspace(email: string) {
     const { api } = renderApp('/sign-in')
     await api.signIn(email)
-    const tenant = await api.createTenant({ name: 'Nairobi Nodes', countryCode: 'GB' })
+    const created = await api.createTenant({ name: 'Nairobi Nodes', countryCode: 'GB' })
+    // Bills are paid in USD outside Nigeria until an admin says otherwise (FXT AC1): this one pays in GBP.
+    const tenant = await api.updateTenant(created.id, { paidInCurrency: 'GBP' })
     const setup = await api.createConnection(tenant.id, {
       awsAccountId: '343434343434',
       accountType: 'standalone',
@@ -958,7 +962,7 @@ describe('Cloudoptics web app', () => {
     expect((screen.getByRole('button', { name: 'Reload' }) as HTMLButtonElement).disabled).toBe(true)
   })
 
-  it('forecasts with a currency scenario and says what changed', async () => {
+  it('FXT-AC6 forecasts next month at today\'s rate and at a stressed rate, 15% weaker unless changed, and says what changed', async () => {
     const { api } = renderApp('/sign-in')
     await api.signIn('kemi@example.com')
     const tenant = await api.createTenant({ name: 'Abuja Apps', countryCode: 'NG' })
@@ -985,22 +989,211 @@ describe('Cloudoptics web app', () => {
     const forecast = await api.costForecast(tenant.id)
     expect(forecast.months).toHaveLength(3)
     const nextMonth = forecast.months[0] ?? { amount: 0 }
-    // Today's rate, then 10% weaker: 1,530.25 x 1.1.
-    expect(screen.getByText('Currency scenario: NGN unchanged')).toBeTruthy()
-    const [today, scenario] = (
-      await api.showMoney(tenant.id, [{ usd: String(nextMonth.amount) }, { usd: String(nextMonth.amount), move: 10 }])
+    // Next month at today's rate and at the stressed rate, 15% weaker to start with: 1,530.25 x 1.15.
+    // The amounts are the server's (POST /fx/show): the page lays them out and never converts.
+    const usd = String(nextMonth.amount)
+    const [today, stressed, tenWeaker] = (
+      await api.showMoney(tenant.id, [{ usd }, { usd, move: 15 }, { usd, move: 10 }])
     ).amounts
+    // The label names the formula (review r2 item 10): 15% more naira per dollar.
+    expect(screen.getByText('Stressed rate: 15% more naira per dollar')).toBeTruthy()
+    expect(screen.getByText(/stressed 1 USD = NGN 1,759\.7875\b/)).toBeTruthy()
     const amountToday = showMoney(today!, 'NGN')
     expect(amountToday).toMatch(/^₦[\d,]+\.\d{2}$/)
-    expect(screen.getAllByText(amountToday)).toHaveLength(2)
+    expect(screen.getAllByText(amountToday).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(showMoney(stressed!, 'NGN')).length).toBeGreaterThan(0)
+    // The person sets their own: 10% weaker.
     const percent = screen.getByLabelText('Movement in percent')
     await user.clear(percent)
     await user.type(percent, '10')
-    expect(await screen.findByText('Currency scenario: NGN 10% weaker')).toBeTruthy()
-    expect(screen.getByText(/scenario 1 USD = NGN 1,683\.275\b/)).toBeTruthy()
-    expect(await screen.findByText(showMoney(scenario!, 'NGN'))).toBeTruthy()
+    expect(await screen.findByText('Stressed rate: 10% more naira per dollar')).toBeTruthy()
+    expect(screen.getByText(/stressed 1 USD = NGN 1,683\.275\b/)).toBeTruthy()
+    expect((await screen.findAllByText(showMoney(tenWeaker!, 'NGN'))).length).toBeGreaterThan(0)
     expect(screen.getByText(/from usage change and .* from FX change/)).toBeTruthy()
     expect(screen.getAllByRole('heading', { name: 'What changed' })).toHaveLength(1)
+  })
+
+  it('FXT-AC2 FXT-AC3 FXT-AC4 FXT-AC7 an admin enters the rate paid; naira readers get three bases and the month\'s gap', async () => {
+    const { api } = renderApp('/sign-in')
+    await api.signIn('bola@example.com')
+    const tenant = await api.createTenant({ name: 'Ikeja Infra', countryCode: 'NG' })
+    expect(tenant.paidInCurrency).toBe('NGN')
+    const setup = await api.createConnection(tenant.id, {
+      awsAccountId: '565656565657',
+      accountType: 'standalone',
+      createCurExport: true,
+    })
+    await api.validateConnection(tenant.id, setup.connection.id)
+    await api.updateMe('NGN')
+    const user = userEvent.setup()
+    await user.type(await screen.findByLabelText('Work email'), 'bola@example.com')
+    await user.click(screen.getByRole('button', { name: 'Continue' }))
+    // No rate paid yet: one basis, so nothing to pick.
+    expect(await screen.findByRole('heading', { name: 'Overview' })).toBeTruthy()
+    expect(screen.queryByLabelText('NGN at')).toBeNull()
+    // Next month's forecast at today's official rate, as the server shows it.
+    await user.click(screen.getByRole('link', { name: /Cost Explorer/ }))
+    expect(await screen.findByRole('heading', { name: 'Forecast' })).toBeTruthy()
+    const next = String((await api.costForecast(tenant.id)).months[0]!.amount)
+    const [atOfficial] = (await api.showMoney(tenant.id, [{ usd: next }])).amounts
+    expect(atOfficial!.estimated).toBe(false)
+    expect((await screen.findAllByText(showMoney(atOfficial!, 'NGN'))).length).toBeGreaterThan(0)
+
+    // AC2: the admin enters last month's rate from the statement; who and when are kept.
+    const last = (await api.costMonths(tenant.id)).months.find((m) => m.state !== 'current')!
+    await user.click(screen.getByRole('link', { name: 'Settings' }))
+    expect(await screen.findByRole('heading', { name: 'Rate you paid' })).toBeTruthy()
+    const month = screen.getByLabelText('Month')
+    await user.clear(month)
+    await user.type(month, last.month)
+    await user.type(screen.getByLabelText('NGN per 1 USD'), '1600')
+    await user.click(screen.getByRole('button', { name: 'Save rate' }))
+    const list = await screen.findByRole('list', { name: 'Rates you paid' })
+    expect(within(list).getByText(/Entered by bola@example\.com on/)).toBeTruthy()
+    // The rate as the API keeps it: a decimal string, six places (never a float, review B1).
+    expect((await api.ratesPaid(tenant.id)).months).toMatchObject([{ month: last.month, rate: '1600.000000', currency: 'NGN' }])
+    expect(within(list).getByText(/1 USD = NGN 1,600\.00/)).toBeTruthy()
+
+    // AC3: the naira view now offers three bases, rate paid first and chosen.
+    await user.click(screen.getByRole('link', { name: 'Overview' }))
+    const basis = (await screen.findByLabelText('NGN at')) as HTMLSelectElement
+    expect([...basis.options].map((o) => o.text)).toEqual(['Rate you paid', 'Official rate', 'Market rate'])
+    expect(basis.value).toBe('paid')
+    // AC7: this month has no rate paid yet, so it reads at the market rate, marked estimated.
+    // The demo's market rate is 3% above its official one: 1,530.25 x 1.03 = 1,576.1575.
+    expect(await screen.findByText('1 USD = ≈NGN 1,576.1575')).toBeTruthy()
+    expect(screen.getByText(/Market rate set by Cloudoptics staff · .* \(estimated\)/)).toBeTruthy()
+    // Amounts shown before move to the new basis at once: the forecast now reads at the
+    // market rate, estimated (the page's store of shown amounts is forgotten on saving).
+    await user.click(screen.getByRole('link', { name: /Cost Explorer/ }))
+    const [atMarket] = (await api.showMoney(tenant.id, [{ usd: next }])).amounts
+    expect(atMarket!.estimated).toBe(true)
+    expect((await screen.findAllByText(showMoney(atMarket!, 'NGN'))).length).toBeGreaterThan(0)
+    expect(screen.queryByText(showMoney(atOfficial!, 'NGN'))).toBeNull()
+
+    // AC4: last month's gap against the official rate, in naira.
+    await user.selectOptions(await screen.findByLabelText('Month'), last.month)
+    // The bill times (1,600 - 1,530.25), exact, rounded once half to even: no float on the way.
+    const gap = formatAmount(decText(roundHalfEven(mulDec(parseDec(String(last.total)), parseDec('69.75')), 2)), 'NGN')
+    expect(
+      await screen.findByText(
+        new RegExp(`^You paid ${gap.replace(/[.]/g, '\\.')} more than the official rate \\(NGN 1,600\\.00 per USD against NGN 1,530\\.25 on average\\)\\.$`),
+      ),
+    ).toBeTruthy()
+
+    // A reader can pick another basis; it is saved for them.
+    await user.selectOptions(screen.getByLabelText('NGN at'), 'official')
+    await waitFor(async () => expect((await api.me()).fxBasis).toBe('official'))
+  })
+
+  it('FXT-AC2 FXT-AC3 r2 a rate far from the official average waits for the admin to confirm it, and budgets name the rate they are checked at', async () => {
+    const { api } = renderApp('/sign-in')
+    await api.signIn('kemi@example.com')
+    const tenant = await api.createTenant({ name: 'Yaba Yards', countryCode: 'NG' })
+    const setup = await api.createConnection(tenant.id, {
+      awsAccountId: '575757575758',
+      accountType: 'standalone',
+      createCurExport: true,
+    })
+    await api.validateConnection(tenant.id, setup.connection.id)
+    await api.createBudget(tenant.id, {
+      name: 'Naira cap',
+      scope: { type: 'tenant', accounts: [] },
+      amount: 1530250,
+      currency: 'NGN',
+      thresholds: [{ kind: 'actual', percent: 100 }],
+      recipients: { users: [], emails: [] },
+    })
+    const user = userEvent.setup()
+    await user.type(await screen.findByLabelText('Work email'), 'kemi@example.com')
+    await user.click(screen.getByRole('button', { name: 'Continue' }))
+    // Review r2 item 5: the card says which rate the budget is checked at.
+    await user.click(await screen.findByRole('link', { name: /Budgets/ }))
+    expect(await screen.findByText('Checked at the official rate: 1 USD = NGN 1,530.25')).toBeTruthy()
+
+    // Review r2 item 6: the month's official average sits next to the rate typed.
+    await user.click(screen.getByRole('link', { name: 'Settings' }))
+    expect(await screen.findByRole('heading', { name: 'Rate you paid' })).toBeTruthy()
+    expect(await screen.findByText(/^Official average for \w+ \d{4}: NGN 1,530\.25$/)).toBeTruthy()
+    // 5,000 is more than 50% above it (a slipped digit?): held back until the admin confirms.
+    await user.type(screen.getByLabelText('NGN per 1 USD'), '5000')
+    await user.click(screen.getByRole('button', { name: 'Save rate' }))
+    expect(await screen.findByText(/more than 50% away from .* official average of NGN 1,530\.25\./)).toBeTruthy()
+    expect((await api.ratesPaid(tenant.id)).months).toEqual([])
+    await user.click(screen.getByRole('button', { name: 'Save anyway' }))
+    const list = await screen.findByRole('list', { name: 'Rates you paid' })
+    expect(within(list).getByText(/1 USD = NGN 5,000\.00/)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Save anyway' })).toBeNull()
+
+    // The budget now reads this month's rate paid, the workspace's default basis.
+    await user.click(screen.getByRole('link', { name: /Budgets/ }))
+    expect(await screen.findByText('Checked at the rate you paid: 1 USD = NGN 5,000.00')).toBeTruthy()
+    // Rounded once, half to even, to the minor unit, as the API does (review r3): 1,530,250 / 5,000.
+    expect((await api.listBudgets(tenant.id))[0]).toMatchObject({
+      rate: 5000,
+      rateBasis: 'paid',
+      rateEstimated: false,
+      rateWords: 'the rate you paid',
+      amountUsd: 306.05,
+    })
+  })
+
+  it('FXT r3 a budget without a rate paid or market rate is checked at the official rate in words; with no rate at all it says it sends no alerts', async () => {
+    const { api, user } = await connectedWorkspace('ngozi@example.com')
+    const words = 'the official rate (estimated: no rate paid for December 2026 and no recent market rate)'
+    const common = {
+      scope: { type: 'tenant' as const, accounts: [] },
+      recipients: { users: [], emails: [] },
+      isActive: true,
+      createdAt: '2026-12-01T00:00:00Z',
+      period: '2026-12-01',
+      dataThrough: '2026-12-24',
+      actualUsd: 1100,
+      forecast: null,
+      forecastUsd: null,
+      forecastPercent: null,
+    }
+    vi.spyOn(api, 'listBudgets').mockResolvedValue([
+      {
+        ...common,
+        id: 'b-official',
+        name: 'Lagos',
+        amount: 1000000,
+        currency: 'NGN',
+        status: 'over',
+        rate: 1500,
+        rateBasis: 'official',
+        rateEstimated: true,
+        rateWords: words,
+        amountUsd: 666.67,
+        actual: 1650000,
+        actualPercent: 165,
+        thresholds: [{ kind: 'actual', percent: 100, crossed: true, alerted: true }],
+      },
+      {
+        ...common,
+        id: 'b-none',
+        name: 'Nairobi',
+        amount: 100000,
+        currency: 'KES',
+        status: 'no_rate',
+        rate: null,
+        rateBasis: null,
+        rateEstimated: false,
+        rateWords: null,
+        amountUsd: null,
+        actual: null,
+        actualPercent: null,
+        thresholds: [{ kind: 'actual', percent: 100, crossed: false, alerted: false }],
+      },
+    ])
+    await user.click(screen.getByRole('link', { name: /Budgets/ }))
+    expect(await screen.findByText(`Checked at ${words}: 1 USD = NGN 1,500.00`)).toBeTruthy()
+    expect(
+      screen.getByText(/^There is no KES exchange rate for today, so this budget is not checked and sends no alerts\. Spend so far is .*1,100\.00\.$/),
+    ).toBeTruthy()
+    expect(screen.getByText('No exchange rate')).toBeTruthy()
+    expect(screen.getAllByText(/^Checked at /)).toHaveLength(1)
   })
 
   it('lets admins invite people and cancel invites in settings', async () => {

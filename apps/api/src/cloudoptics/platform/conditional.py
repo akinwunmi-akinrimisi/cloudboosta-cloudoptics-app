@@ -8,8 +8,8 @@ exchange rates. A heavy read's weak ETag hashes:
 
 - the API version (a deploy can change a response's shape),
 - the tenant, the user and their role (responses can depend on who asks: ``assignee=me``),
-- the user's currency (PRD v2 CUR AC3: a forecast's rate and split follow it, so a 304 must
-  not hand back the figures of the currency they had before),
+- the user's currency and rate basis (PRD v2 CUR AC3, FXT AC3: a forecast's rate and split
+  follow them, so a 304 must not hand back the figures of the view they had before),
 - both data versions,
 - a 30-minute time bucket (``today`` defaults to the current date, UTC or the workspace's
   time zone; 30 minutes covers every whole- and half-hour zone),
@@ -53,7 +53,8 @@ VERSIONS = text(
     "SELECT coalesce((SELECT version FROM tenant_data_version "
     "WHERE tenant_id = app_current_tenant()), 0) AS tenant, "
     "(SELECT version FROM fx_data_version) AS fx, "
-    "(SELECT currency FROM app_user WHERE id = app_current_user()) AS viewer"
+    "(SELECT currency || ':' || coalesce(fx_basis, '') FROM app_user "
+    "WHERE id = app_current_user()) AS viewer"
 )
 
 

@@ -1,7 +1,10 @@
 """Whose currency, at which basis: the viewer's (PRD v2 CUR AC3) or an email recipient's (AC5).
 
 A person picks USD, NGN or GBP (``app_user.currency``); everyone starts on USD (AC2). The basis
-is the workspace's (``tenant.fx_rate_basis``, official unless staff set market). Costs are
+is the workspace's (``tenant.fx_rate_basis``, official unless staff set market), except in the
+currency the workspace's bills are paid in once an admin has entered a rate paid (FXT AC3):
+that view offers the rate paid, official and market, and the rate paid is the default; each
+person may pick another (``app_user.fx_basis``). Emails and reports use the default. Costs are
 stored in USD; converted amounts are worked out from the rate book (``fx.book``) for that
 currency and basis: past costs at the rate of their day, forecasts, budgets and monthly
 savings at today's rate (AC7, FR-FX-03).
@@ -28,6 +31,8 @@ VIEW_CURRENCIES: tuple[ViewCurrency, ...] = ("USD", "NGN", "GBP")
 MAX_DAYS = 400
 
 USER_CURRENCY = text("SELECT currency FROM app_user WHERE id = :u")
+USER_VIEW = text("SELECT currency, fx_basis FROM app_user WHERE id = :u")
+HAS_PAID = text("SELECT EXISTS (SELECT 1 FROM fx_rate_paid WHERE tenant_id = :t AND currency = :c)")
 PAID_IN = text("SELECT paid_in_currency FROM tenant WHERE id = :t")
 TENANT_BASIS = text("SELECT fx_rate_basis FROM tenant WHERE id = :t")
 # Spend before credits per day (credits would pull a month's weighting towards zero).
@@ -36,14 +41,21 @@ DAY_WEIGHTS = text(
     "FILTER (WHERE charge_category <> 'Credit'), 0) AS gross FROM cost_daily "
     "WHERE usage_date BETWEEN :first AND :last GROUP BY usage_date"
 )
+# The bill per day, after credits: what the bank or card paid for (the FXT AC4 gap).
+DAY_NET = text(
+    "SELECT usage_date, coalesce(sum(effective_cost_usd), 0) AS usd FROM cost_daily "
+    "WHERE usage_date BETWEEN :first AND :last GROUP BY usage_date"
+)
 
 
 @dataclass(frozen=True)
 class View:
     currency: ViewCurrency
     basis: book.ViewBasis
-    #: The bases this view offers (one until rate paid arrives, FXT).
+    #: The bases this view offers: rate paid, official and market once a rate paid exists.
     bases: tuple[book.ViewBasis, ...]
+    #: The workspace, for a ``paid`` view (its rates paid are the workspace's own).
+    tenant_id: uuid.UUID | None = None
 
     @property
     def converted(self) -> bool:
@@ -66,13 +78,49 @@ async def view_for(session: AsyncSession, tenant_id: uuid.UUID, user_id: uuid.UU
     """The view of ``user_id`` in this workspace (USD for an address that is not a user,
     such as an extra report recipient). Inside a tenant-scoped transaction."""
     currency: ViewCurrency = "USD"
+    chosen = None
     if user_id is not None:
-        currency = _currency(
-            (await session.execute(USER_CURRENCY, {"u": user_id})).scalar_one_or_none()
-        )
+        row = (await session.execute(USER_VIEW, {"u": user_id})).one_or_none()
+        if row is not None:
+            currency, chosen = _currency(row.currency), row.fx_basis
+    return await currency_view(session, tenant_id, currency, chosen)
+
+
+async def currency_view(
+    session: AsyncSession, tenant_id: uuid.UUID, currency: ViewCurrency, chosen: object = None
+) -> View:
+    """The view of ``currency`` in this workspace, at the basis ``chosen`` when the view
+    offers it, else the default (FXT AC3). Emails and reports pass no choice."""
+    default = await default_basis(session, tenant_id, currency)
+    if default != "paid":
+        return View(currency, default, (default,))
+    bases: tuple[book.ViewBasis, ...] = ("paid", "official", "market")
+    basis: book.ViewBasis = chosen if chosen in bases else "paid"
+    return View(currency, basis, bases, tenant_id)
+
+
+async def default_basis(
+    session: AsyncSession, tenant_id: uuid.UUID, currency: str
+) -> book.ViewBasis:
+    """The basis amounts in ``currency`` read at unless a person picks another (FXT AC3): the
+    rate paid in the currency the workspace's bills are paid in, once an admin has entered one;
+    else the workspace's basis. Budgets, their thresholds and alerts, emails and reports use it
+    (review round 2, item 5)."""
     basis_row = (await session.execute(TENANT_BASIS, {"t": tenant_id})).scalar_one_or_none()
-    basis: book.ViewBasis = "market" if basis_row == "market" else "official"
-    return View(currency, basis, (basis,))
+    workspace: book.ViewBasis = "market" if basis_row == "market" else "official"
+    if currency == "USD":
+        return workspace
+    paid_in = (await session.execute(PAID_IN, {"t": tenant_id})).scalar_one_or_none()
+    if str(paid_in or "").strip() != currency or not await has_rates_paid(
+        session, tenant_id, currency
+    ):
+        return workspace
+    return "paid"
+
+
+async def has_rates_paid(session: AsyncSession, tenant_id: uuid.UUID, currency: str) -> bool:
+    """Whether an admin has entered a rate paid in ``currency`` for any month (FXT AC2)."""
+    return bool((await session.execute(HAS_PAID, {"t": tenant_id, "c": currency})).scalar_one())
 
 
 async def money_currencies(session: AsyncSession, tenant_id: uuid.UUID) -> tuple[str, ...]:
@@ -109,7 +157,7 @@ async def reader_shower(
 async def book_for(
     session: AsyncSession, view: View, first: date, last: date, today: date | None = None
 ) -> book.RateBook:
-    return await book.load(session, view.currency, view.basis, first, last, today)
+    return await book.load(session, view.currency, view.basis, first, last, today, view.tenant_id)
 
 
 async def day_weights(session: AsyncSession, first: date, last: date) -> dict[date, Decimal]:
@@ -128,6 +176,20 @@ def month_starts(first: date, last: date) -> list[date]:
 
 
 @dataclass(frozen=True)
+class Gap:
+    """What the workspace paid for a month's bill against the official rate (FXT AC4):
+    ``gap`` = the bill at the rate paid less the bill at each day's official rate, in the
+    paid-in currency, unrounded. None when a day with spend has no official rate."""
+
+    month: date
+    paid_rate: Decimal
+    official_rate: Decimal | None
+    usd: Decimal
+    gap: Decimal | None
+    estimated: bool
+
+
+@dataclass(frozen=True)
 class RateView:
     view: View
     first: date
@@ -135,6 +197,7 @@ class RateView:
     latest: book.ViewQuote | None
     days: list[tuple[date, book.ViewQuote | None]]
     months: list[book.MonthRate]
+    gaps: list[Gap]
 
 
 async def rate_view(
@@ -144,7 +207,7 @@ async def rate_view(
     today's rate. A USD view has no days or months to convert."""
     if not view.converted:
         latest = book.ViewQuote("USD", Decimal(1), today, view.basis, "manual", estimated=False)
-        return RateView(view, first, last, latest, [], [])
+        return RateView(view, first, last, latest, [], [], [])
     end = max(last, today)
     rates = await book_for(session, view, first, end, today)
     weights = await day_weights(session, first, last)
@@ -156,7 +219,50 @@ async def rate_view(
     # Months are weighed inside the window only.
     window = book.RateBook(view.currency, view.basis, first, last, dict(days), min(today, last))
     months = [window.month_rate(m, weights) for m in month_starts(first, last)]
-    return RateView(view, first, last, rates.latest, days, months)
+    gaps = await paid_gaps(session, view, first, last, today) if "paid" in view.bases else []
+    return RateView(view, first, last, rates.latest, days, months, gaps)
+
+
+async def paid_gaps(
+    session: AsyncSession, view: View, first: date, last: date, today: date
+) -> list[Gap]:
+    """The gap against the official rate for each month from ``first`` to ``last`` that has a
+    rate paid (FXT AC4): the month's bill, after credits, from its first to its last day."""
+    paid_book = await book.load(session, view.currency, "paid", first, last, today, view.tenant_id)
+    months = [
+        m
+        for m in month_starts(first, last)
+        if (q := paid_book.on(max(m, first))) is not None and q.source == "paid"
+    ]
+    if not months:
+        return []
+    start, end = months[0], min(_month_end(months[-1]), today)
+    official = await book.load(session, view.currency, "official", start, end, today)
+    rows = await session.execute(DAY_NET, {"first": start, "last": end})
+    net = {r.usage_date: Decimal(r.usd) for r in rows}
+    gaps = []
+    for m in months:
+        q = paid_book.on(max(m, first))
+        assert q is not None
+        bill = {d: v for d, v in net.items() if d.replace(day=1) == m}
+        usd = sum(bill.values(), Decimal(0))
+        at_official = official.convert_days(bill)
+        gap = None if at_official is None else usd * q.rate - at_official.local
+        gaps.append(
+            Gap(
+                m,
+                q.rate,
+                None if at_official is None else at_official.rate,
+                usd,
+                gap,
+                at_official is not None and at_official.estimated,
+            )
+        )
+    return gaps
+
+
+def _month_end(month: date) -> date:
+    return (month.replace(day=1) + timedelta(days=32)).replace(day=1) - timedelta(days=1)
 
 
 def say(
@@ -182,6 +288,18 @@ BASIS_WORDS: dict[str, str] = {
     "market": "the market rate",
     "paid": "the rate you paid",
 }
+
+
+#: At the rate paid, a month without one reads the market rate, marked estimated (FXT AC7).
+STAND_IN = " (the market rate for a month without one)"
+
+
+def basis_words(basis: str) -> str:
+    """The basis amounts were read at, for an email or a report: "the rate you paid (the market
+    rate for a month without one)" says what stood in for a month without a rate paid (FXT AC7;
+    review round 2, item 7)."""
+    words = BASIS_WORDS.get(basis, basis)
+    return words + STAND_IN if basis == "paid" else words
 
 
 @dataclass(frozen=True)
@@ -216,11 +334,9 @@ class Wording:
         latest = self.rates.latest
         # The newest rate the email's amounts used; else today's, if there is one.
         as_of = self.shower.newest or (latest.rate_date if latest is not None else None)
-        basis = latest.basis if latest is not None else self.rates.basis
+        basis = basis_words(self.rates.basis)
         when = "" if as_of is None else f", rates as of {as_of.day} {as_of:%b %Y}"
-        return (
-            f"Amounts in {self.currency} at {BASIS_WORDS[basis]}{when}. ≈ marks an estimated rate."
-        )
+        return f"Amounts in {self.currency} at {basis}{when}. ≈ marks an estimated rate."
 
 
 ONE = Decimal(1)
@@ -240,8 +356,7 @@ async def wording(
     last: date,
     today: date,
 ) -> Wording:
-    """Rates for an email in ``currency`` covering ``first`` to ``today``."""
-    basis_row = (await session.execute(TENANT_BASIS, {"t": tenant_id})).scalar_one_or_none()
-    basis: book.ViewBasis = "market" if basis_row == "market" else "official"
-    view = View(currency, basis, (basis,))
+    """Rates for an email in ``currency`` covering ``first`` to ``today``, at the
+    workspace's default basis for it (the rate paid once entered, FXT AC3)."""
+    view = await currency_view(session, tenant_id, currency)
     return Wording(currency, await book_for(session, view, first, max(last, today), today))

@@ -137,6 +137,14 @@ export class ShownStore {
 
 const stores = new WeakMap<object, Map<string, ShownStore>>()
 
+/**
+ * Forget every amount shown for this API client: after the person picks another basis or an
+ * admin enters a rate paid, the same USD amount reads differently (FXT AC3).
+ */
+export function forgetShown(owner: object): void {
+  stores.delete(owner)
+}
+
 /** The store for one API client, workspace, currency and basis. */
 export function storeFor(owner: object, key: string, send: ShowFn, now = Date.now()): ShownStore {
   let byKey = stores.get(owner)

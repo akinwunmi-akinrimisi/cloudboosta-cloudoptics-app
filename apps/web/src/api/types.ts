@@ -48,10 +48,41 @@ export interface Me {
   displayName: string | null
   /** The currency this person reads every amount in (PRD v2 CUR AC1-AC3); USD to start with. */
   currency: ViewCurrency
+  /** The basis picked for the paid-in currency (FXT AC3); null: the default (rate paid once entered). */
+  fxBasis?: RateBasis | null
   memberships: Membership[]
   /** Cloudoptics staff (platform admins): the support access tool is shown. */
   staff?: boolean
 }
+
+/** One month's rate paid (FXT AC2): local currency per 1 USD, from the bank or card statement. */
+export interface RatePaid {
+  month: string
+  currency: string
+  /** Local per 1 USD, six places, as the API sent it (a decimal string, never a float). */
+  rate: string
+  /** Who entered it (null once they have left the workspace) and when. */
+  enteredBy: string | null
+  enteredAt: string
+}
+
+export interface RatesPaid {
+  /** The currency the workspace's bills are paid in. */
+  currency: string
+  canEdit: boolean
+  months: RatePaid[]
+}
+
+/** A month's official average in the paid-in currency, next to the rate an admin types (review r2 item 6). */
+export interface OfficialAverage {
+  month: string
+  currency: string
+  /** Local per 1 USD, six places; null when no day of the month has an official rate. */
+  rate: string | null
+}
+
+/** The API's code for a rate paid more than 50% from the month's official average (409): confirm to save it. */
+export const RATE_FAR = 'rate_far_from_official'
 
 export type SupportGrantStatus = 'active' | 'ended' | 'expired'
 
@@ -919,6 +950,17 @@ export interface Budget extends BudgetInput {
   dataThrough: string | null
   /** Budget currency per USD; null when there is no usable rate. */
   rate: number | null
+  /**
+   * What `rate` is (review r2 item 5): the workspace's default basis for the budget's currency, the
+   * rate paid once entered (a month without one: the market rate, estimated). Null without a rate.
+   */
+  rateBasis?: RateBasis | null
+  rateEstimated?: boolean
+  /**
+   * `rate`'s basis in words, with why it is estimated (review r3): "the official rate (estimated: no
+   * rate paid for December 2026 and no recent market rate)". Shown as sent. Null without a rate.
+   */
+  rateWords?: string | null
   amountUsd: number | null
   actual: number | null
   actualUsd: number
@@ -1003,17 +1045,18 @@ export interface MonthlyReport {
   generatedAt: string
   spend: {
     usd: number
-    local: number | null
-    /** Month average, local per USD. */
-    rate: number | null
+    /** In the currency the bills are paid in: decimal strings, rounded once to its minor unit (review r2 item 11). */
+    local: string | null
+    /** Month average, local per USD, six places. */
+    rate: string | null
     previousUsd: number
-    previousLocal: number | null
-    previousRate: number | null
+    previousLocal: string | null
+    previousRate: string | null
     changeUsd: number
     changePercent: number | null
     /** Local change split into usage and exchange-rate effects. */
-    usageEffect: number | null
-    fxEffect: number | null
+    usageEffect: string | null
+    fxEffect: string | null
     /** Credits applied (zero or negative). */
     creditsUsd: number
   }
@@ -1194,7 +1237,7 @@ export interface ReportCurrencyView {
 }
 
 export interface ReportList {
-  reports: { month: string; generatedAt: string; spendUsd: number; spendLocal: number | null; currency: string }[]
+  reports: { month: string; generatedAt: string; spendUsd: number; spendLocal: string | null; currency: string }[]
   /** The last full month, shown as a draft until its report is made. */
   latestMonth: string
 }
@@ -1564,6 +1607,8 @@ export interface Api extends DeployApi {
   me(): Promise<Me>
   /** Your currency (CUR AC3): saved on the server, so it follows you to every device. */
   updateMe(currency: ViewCurrency): Promise<Me>
+  /** The basis this person reads the paid-in currency at (FXT AC3); null for the default. */
+  setFxBasis(basis: RateBasis | null): Promise<Me>
   createTenant(body: { name: string; countryCode: string }): Promise<Tenant>
   getTenant(tenantId: string): Promise<Tenant>
   updateTenant(tenantId: string, change: TenantChange): Promise<Tenant>
@@ -1726,6 +1771,16 @@ export interface Api extends DeployApi {
   fxView(tenantId: string, range?: { from?: string; to?: string }): Promise<RateView>
   /** USD amounts in the reader's currency, converted and rounded once by the API (CUR B1). */
   showMoney(tenantId: string, items: ShowItem[]): Promise<ShowResult>
+  /** The rates the workspace paid, newest month first (FXT AC2). */
+  ratesPaid(tenantId: string): Promise<RatesPaid>
+  /**
+   * Admins: the month's rate paid (YYYY-MM), replacing an earlier entry. A rate more than 50% from
+   * the month's official average is refused (409, `RATE_FAR`) unless `confirm` is set.
+   */
+  setRatePaid(tenantId: string, month: string, rate: string, confirm?: boolean): Promise<RatesPaid>
+  /** The month's official average in the paid-in currency (review r2 item 6). */
+  officialRate(tenantId: string, month: string): Promise<OfficialAverage>
+  deleteRatePaid(tenantId: string, month: string): Promise<void>
   costForecast(tenantId: string): Promise<CostForecast>
   /** month: that whole ended month against the whole month before. */
   costChanges(tenantId: string, month?: string | null): Promise<CostChanges>

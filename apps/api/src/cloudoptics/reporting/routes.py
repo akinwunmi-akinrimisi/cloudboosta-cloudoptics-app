@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, date, datetime
+from decimal import Decimal
 from typing import Annotated, Any
 
 from fastapi import APIRouter, HTTPException, Path, Query, Request, status
@@ -73,7 +74,8 @@ class ReportListItem(ApiModel):
     month: str
     generated_at: datetime
     spend_usd: float
-    spend_local: float | None
+    #: A decimal string in the paid-in currency, as the report holds it (review round 2, item 11).
+    spend_local: Decimal | None
     currency: str
 
 

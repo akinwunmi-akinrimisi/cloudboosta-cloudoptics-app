@@ -3,11 +3,11 @@ import { Link } from '@tanstack/react-router'
 import { ArrowLeft, Check, Copy, ExternalLink, FileText } from 'lucide-react'
 import { useState } from 'react'
 
-import { isAwsConsoleUrl, type SplitData as SplitStatus } from '../../api/costmap'
+import type { SplitData as SplitStatus } from '../../api/costmap'
 import { ApiError, type Connection } from '../../api/types'
 import { useApi } from '../../app/context'
 import { Alert, Button, Card } from '../../components/ui'
-import { connectionLabel } from '../../lib/providers'
+import { connectionLabel, isAwsConsoleUrl } from '../../lib/providers'
 import { useWorkspace } from '../Workspace'
 import { splitDataKey, useSplitData } from './CostSummary'
 
