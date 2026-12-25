@@ -117,6 +117,13 @@ def alerts(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, Any]]]:
     return queued
 
 
+@pytest.fixture(autouse=True)
+def _own_session_factory():  # type: ignore[no-untyped-def]
+    """Each test swaps the AWS session factory; none is left for the next test file."""
+    yield
+    service.set_session_factory(None)
+
+
 @pytest.fixture
 def broker():  # type: ignore[no-untyped-def]
     """Swaps in the real ``SessionFactory`` over ``Faulty`` STS (call it to swap)."""
