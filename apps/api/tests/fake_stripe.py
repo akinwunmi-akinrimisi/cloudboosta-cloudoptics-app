@@ -34,6 +34,7 @@ import hmac
 import json
 import secrets
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import parse_qs
@@ -97,6 +98,9 @@ class FakeStripe:
     requests: list[httpx.Request] = field(default_factory=list)
     #: Answer every call with this status (outage tests).
     fail_with: int | None = None
+    #: Run once each, just after the next POST has been answered: a change someone else
+    #: makes at Stripe (the Dashboard) between our call and our next read.
+    after_post: list[Callable[[], None]] = field(default_factory=list)
     now: int = field(default_factory=lambda: int(time.time()))
 
     def __post_init__(self) -> None:
@@ -137,6 +141,8 @@ class FakeStripe:
             answer = self._post(path, form)
             if answer.status_code == 200:
                 self.idempotency[key] = (path, form, answer.json())
+            while self.after_post:
+                self.after_post.pop(0)()
             return answer
         if request.method == "DELETE":
             if path.startswith("/v1/subscriptions/"):

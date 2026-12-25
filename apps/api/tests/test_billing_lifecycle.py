@@ -777,6 +777,29 @@ async def test_cancel_and_resume_back_and_forth_show_what_stripe_holds(
     assert len(keys) == 5 and len(set(keys)) == 5
 
 
+async def test_after_a_cancel_the_page_shows_what_stripe_holds_then(
+    client: AsyncClient,
+    login: Any,
+    billing: Any,  # noqa: F811
+) -> None:
+    """Review S6: after the call the subscription is read again, so the page shows what Stripe
+    holds then, not the call's own answer. Here someone keeps the plan in the Stripe Dashboard
+    just after our cancel was answered."""
+    stripe, _ = billing
+    tenant, headers = await workspace(client, login, "Dashboard Ltd")
+    events = await paid_stripe(client, stripe, tenant, headers)
+    sub = events[0]["data"]["object"]["id"]
+
+    def kept_in_the_dashboard() -> None:
+        stripe.subscriptions[sub]["cancel_at_period_end"] = False
+
+    stripe.after_post.append(kept_in_the_dashboard)
+    view = (await client.post(f"{base(tenant)}/cancel", headers=headers)).json()
+    assert stripe.subscriptions[sub]["cancel_at_period_end"] is False
+    assert view["cancelAtPeriodEnd"] is False
+    assert view["status"] == "active"
+
+
 # --- S7: the price of a change, before it is made --------------------------------------------
 
 
