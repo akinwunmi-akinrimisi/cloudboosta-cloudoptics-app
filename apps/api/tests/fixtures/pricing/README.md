@@ -76,3 +76,33 @@ The EC2 rows keep every product of each usage type: Linux, Windows (licence incl
 infrastructure-only `:box` product and, in Lagos, bring your own licence), RHEL, SUSE, Ubuntu Pro
 and SQL Web. In both places Linux and the Windows `:box` products list one rate (Lagos 0.0624,
 Cape Town 0.0542 USD an hour): the shape the planner must price as one product.
+
+## Architecture moves (review of 25 Dec 2026)
+
+`price_list_eu_west_2_arch.json` holds the rows the architecture moves M4 and M12 price (RDS
+and ElastiCache instances, RDS storage) and the inter-AZ transfer M7 subtracts. Like the files
+above it is copied verbatim from the public bulk files, fetched 25 Dec 2026, into the
+`GetProducts` document shape:
+
+| Service | Version | Publication date |
+|---|---|---|
+| AmazonRDS | 20261218175724 | 2026-12-18T17:57:24Z |
+| AmazonElastiCache | 20261224221232 | 2026-12-24T22:12:32Z |
+| AWSDataTransfer | 20261216201215 | 2026-12-16T20:12:15Z |
+
+- **RDS.** MySQL and PostgreSQL `db.t3.micro`, `db.t4g.micro`, `db.m5.large`, `db.m6g.large`,
+  `db.m7g.large`, `db.r5.large`, `db.r6g.large` and `db.r7g.large`, Single-AZ and Multi-AZ
+  (`deploymentOption`), and gp2/gp3 storage in both. Decoys: the `UnusedBox:` rows (same
+  instance type and engine, `InstanceUsage` is the one billed) and the `Any`-engine storage
+  rows.
+- **ElastiCache.** Redis and Valkey `cache.t3.micro`, `cache.t4g.micro`, `cache.r5.large`,
+  `cache.r6g.large` and `cache.r7g.large`. Decoys: Outposts, Extended Support (years 1-2 and
+  3) and SyncDurability node usage. In eu-west-2 Redis `cache.r7g.large` costs more than
+  `cache.r5.large`, so M4 must skip a dearer twin.
+- **Data transfer.** `DataTransfer-Regional-Bytes` (the inter-AZ charge, 0.01 per GB each way)
+  and the `xAZ-In`/`xAZ-Out` rows, which AWS lists at 0.00 and the move must not pick.
+  AWSDataTransfer rows carry `fromRegionCode`, not `regionCode`, so `price_source.api_filters`
+  filters this service by `fromRegionCode` (`test_price_source.py`).
+
+`tests/test_arch_moves.py::test_each_ref_names_one_real_sku` checks that every reference the
+moves use names exactly one SKU here.

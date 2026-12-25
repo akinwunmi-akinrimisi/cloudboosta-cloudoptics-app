@@ -956,6 +956,74 @@ ADR-024 stage S5b (deployment-model recommendations) moved into the January 2027
 - **Stays in S6.** The current and optimised diagrams in the report (§10.6 items 2 and 3), the target graph and diff, the PDF "with both diagrams", and ADR-024's "re-platform move drawn in the optimised diagram as a graph transform". Until then the report links to the S4 diagram page.
 - **§10.1 prices — PROPOSED (ADR-024 X3, X12).** "Price List from our account" needs the IAM Roles Anywhere broker role to gain three Price List reads and `ec2:DescribeSpotPriceHistory` (FQ9, **pending**). Prices are cached in new global tables `aws_price_rate` and `aws_spot_price`, which carry the Price List version and dates, not in the existing `price_catalog`.
 
+## Amendments for S5 moves (25 Dec 2026)
+
+5b-MOVES PR A builds §6's moves M1 to M8 and M10 to M12 and the move cards (S5), behind a
+setting that stays off. The rest of §6, §9 and §10.3 holds; these are the changes and the
+choices the ADR left open. M9 needs CloudWatch (`ConsumedLCUs`) and comes in PR A2.
+
+- **Setting.** `CLOUDOPTICS_COSTMAP_MOVES` (default false) and `CLOUDOPTICS_COSTMAP_MOVES_WORKSPACES`
+  (workspace ids). Off, or on for other workspaces, the route answers S5b's exact
+  `404 {"detail": "Not available for this workspace."}`. S5b's own setting does not turn it on.
+- **Route.** `GET /v1/tenants/{t}/map/applications/{g}/architecture-moves`, viewers and up,
+  through `require_role` and in the route-table test. §9 named it `…/moves`; ADR-024's
+  deployment-model moves came first, so these are "architecture moves". It reads only: there is
+  no apply or write route, and it builds no AWS client (AC8). Money comes in the reader's
+  currency next to USD (`*_shown`), as on every S5b screen.
+- **Moves that are also recommendation rules (controller decision, 25 Dec 2026).** M2 is R3
+  (`R3_gp2_gp3`), M3 is R6 (`R6_graviton`), M6 is R10 (`R10_idle_nat`), M8 is R7
+  (`R7_schedule_ec2`, `R7_schedule_rds`) and M10 is R2 (`R2_idle_lb`). There is no second
+  detector or saving formula: the move is found when the application holds a resource with an
+  open (new, assigned or in progress), primary recommendation of that rule, the saving is the
+  recommendation's own, and the card carries the recommendation id. A recommendation adds to
+  the total once, whichever move links it. So §6's detection and formulas for these five are the
+  rules' (`analysis/`), not the table's: for example R10 finds an idle NAT gateway from zero
+  billed `NatGateway-Bytes`, not from CloudWatch `BytesOutToDestination`, and R7 from the hourly
+  CPU values, not from "95% of hours on the bill".
+- **Moves with their own formula** (M1, M4, M5, M7, M11, M12) work from the costed snapshot, the
+  answers and the Price List copy (`aws_price_rate`), never from CloudWatch:
+  - M1: a range from 0 to the NAT `data_processing` cost this application carries (its
+    membership share of each routed NAT), confidence low. Without the share or the bill it says
+    "couldn't check".
+  - M4: RDS (MySQL, PostgreSQL, MariaDB; not Aurora or clusters) and ElastiCache (per
+    replication group, times its nodes). The cheapest Graviton class of the same size that is
+    cheaper wins; a dearer one is no move (Redis `cache.r7g.large` costs more than
+    `cache.r5.large` in eu-west-2). Memcached says "couldn't check", as the node count is not
+    collected.
+  - M5: the x86 GB-second cost × (1 − arm64 price / x86 price), first tier of each.
+  - M7: keep the busiest NAT; (n − 1) × NAT hourly × 730 − the application's NAT bytes × the
+    inter-AZ price × 2 (both directions are charged).
+  - M11: added (AZs − 1) × NAT hourly × 730. M12: added Multi-AZ − Single-AZ instance price
+    × 730, plus the storage bill × (Multi-AZ storage price / Single-AZ − 1); storage other than
+    gp2 or gp3 says "couldn't check".
+- **Prices.** A request never calls AWS. A price not in our copy makes the card say "couldn't
+  check" ("The price isn't in our copy of the AWS Price List yet; we're fetching it.") and,
+  after the commit, queues `costmap.arch_prices` (queue `costmap`, one run at a time, at most
+  40 references, the services EC2, RDS, ElastiCache, Data Transfer and Lambda). The job uses the
+  broker's existing `pricing:GetProducts` with no transaction open, and records what AWS does
+  not list for 7 days; a price AWS does not list is "no twin", not a question. Data Transfer
+  rows have no `regionCode`, so that service is filtered by `fromRegionCode`; the inter-AZ
+  price is `DataTransfer-Regional-Bytes` (the `xAZ-In`/`xAZ-Out` rows are listed at 0.00).
+- **Gates, as built.** A move with Reliability < 0 is dropped for a live application with down
+  time "minutes" or "hours"; a move with Cost < 0 (M11, M12) is dropped unless the application
+  is live; a move that is not `safe_without_answers` (M3, M4, M5, M7, M11, M12) asks for the
+  missing answers instead of a saving. M7 also needs every application on those NAT gateways
+  to tolerate it. Personal or payment/health data adds a Security note to the moves that change
+  network paths (M1, M6, M7, M10, M11).
+- **Order.** §10.3's order without M9: M11, M12, M6, M10, M7, M8, M2, M3, M4, M5, M1. A kept
+  move changes the graph the later ones read (M7 removes NAT gateways and reroutes, M12 sets
+  Multi-AZ, M8 scales the hours), and a later move that conflicts with a shown one on the same
+  resource is not shown. Same inputs give the same bytes (`plan_bytes`, canonical JSON), with a
+  property test over shuffled inputs.
+- **Versions.** Adding M1 to M12 and the `arch.*` facts changes `moves_version` and
+  `options_version` once, so S5b reports built after it carry the new catalogue version.
+- **Real-account tests.** T5 and T7 are still to run on the staging account; T6 (NAT
+  CloudWatch namespace) moves to PR A2 with M9.
+- **Not in the catalogue.** Single-AZ for a database whose application is not live (removing a
+  Multi-AZ standby) is covered by neither M8 nor M12. It is a candidate for a later catalogue
+  move. M1 adds a free *gateway* endpoint; it is not the 4c rule R15, which removes idle
+  *interface* endpoints.
+
 ## Open questions for the founder (as raised)
 
 - **Q1.** PRD AC1 says billing-only stays the default, but `cloudoptics-access` already creates the resource role for everyone. Make the resource role optional too, or accept it as the default?
@@ -1101,3 +1169,12 @@ All accessed 15 Dec 2026.
 - Structured outputs (`output_config.format`, check the stop reason before parsing): https://platform.claude.com/docs/en/build-with-claude/structured-outputs
 - Server-side fallback (`fallbacks: "default"`, beta `server-side-fallback-2026-07-01`; with a schema a refusal can stand with no fallback attempt; the top-level `model` names the model that answered): https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback/server-side-fallback , https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback/server-side-fallback/responses
 - Python SDK `anthropic` 2.25.0, released 22 Dec 2026 (API version 2026-10-21; `Requires-Dist: httpx2<3,>=2.0.0`): https://pypi.org/project/anthropic/2.25.0/
+
+**S5 moves (read 25 Dec 2026; 5b-MOVES PR A)**
+- Price List GetProducts and Filter: https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/API_pricing_GetProducts.html , https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/API_pricing_Filter.html
+- Price List bulk files (AmazonRDS 20261218175724, AmazonElastiCache 20261224221232, AWSDataTransfer 20261216201215, eu-west-2): https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonRDS/current/eu-west-2/index.json , https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonElastiCache/current/eu-west-2/index.json , https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AWSDataTransfer/current/eu-west-2/index.json
+- CUR data transfer charges (inter-AZ charged in and out): https://docs.aws.amazon.com/cur/latest/userguide/cur-data-transfers-charges.html
+- ElastiCache supported node types: https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/CacheNodes.SupportedTypes.html
+- Gateway endpoints; NAT gateway pricing and basics: https://docs.aws.amazon.com/vpc/latest/privatelink/gateway-endpoints.html , https://docs.aws.amazon.com/vpc/latest/userguide/nat-gateway-pricing.html , https://docs.aws.amazon.com/vpc/latest/userguide/nat-gateway-basics.html
+- RDS Multi-AZ; stopping an RDS instance: https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Concepts.MultiAZ.html , https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_StopInstance.html
+- Well-Architected REL10-BP01: https://docs.aws.amazon.com/wellarchitected/latest/framework/rel10-bp01.html
