@@ -21,6 +21,7 @@ records one data key encrypts, so KMS is called once per tenant per few minutes,
 from __future__ import annotations
 
 import base64
+import copy
 import os
 import struct
 import threading
@@ -213,6 +214,13 @@ class KmsEnvelopeEncryptor:
     def needs_upgrade(self, ciphertext: bytes) -> bool:
         return bytes(ciphertext[:1]) != VERSION_KMS
 
+    def using(self, kms: Callable[[], Any]) -> KmsEnvelopeEncryptor:
+        """The same key and the same data-key caches, with KMS requests made through ``kms``
+        (a request's bounded client, ``waited``)."""
+        view = copy.copy(self)
+        view._kms = kms
+        return view
+
     def reencrypt(self, ciphertext: bytes, tenant_id: uuid.UUID) -> bytes | None:
         """A version 2 ciphertext of a legacy one, or None when it is already version 2."""
         if not self.needs_upgrade(ciphertext):
@@ -234,6 +242,23 @@ def _broker_kms_client() -> Any:
     from cloudoptics.connectors.service import get_session_factory
 
     return get_session_factory().broker_client("kms", get_settings().kms_region)
+
+
+def _waited_kms_client() -> Any:
+    from cloudoptics.connectors.aws import CHECK_CONFIG
+    from cloudoptics.connectors.service import get_session_factory
+
+    return get_session_factory().broker_client("kms", get_settings().kms_region, CHECK_CONFIG)
+
+
+def waited(encryptor: Encryptor) -> Encryptor:
+    """``encryptor`` for a person waiting (a request, ADR-029 §8): its KMS calls bounded by
+    ``CHECK_CONFIG`` (2 s to connect, 4 s per read, two attempts) instead of the jobs' client
+    (``CLIENT_CONFIG``, 8 attempts and botocore's 60 s), so a KMS outage does not pile up
+    abandoned threads behind a request's deadline."""
+    if isinstance(encryptor, KmsEnvelopeEncryptor):
+        return encryptor.using(_waited_kms_client)
+    return encryptor
 
 
 @lru_cache

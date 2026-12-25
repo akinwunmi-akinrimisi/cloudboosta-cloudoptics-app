@@ -111,7 +111,7 @@ def map_role_arn(account_id: str) -> str:
 MEMBER_STACKSET_NAME = "cloudoptics-resource-access"
 
 
-def member_rollout(session: AssumedSession) -> dict[str, str] | str:
+def member_rollout(session: AssumedSession, config: Config | None = None) -> dict[str, str] | str:
     """Each member account's rollout of the resource role, in plain words, by account ID.
 
     Read with the payer's billing role (2.0.1 may read its own StackSet). When it cannot
@@ -119,7 +119,7 @@ def member_rollout(session: AssumedSession) -> dict[str, str] | str:
     """
     from botocore.exceptions import BotoCoreError, ClientError
 
-    cfn = session.client("cloudformation", STACK_REGION)
+    cfn = session.client("cloudformation", STACK_REGION, config=config or CLIENT_CONFIG)
     found: dict[str, str] = {}
     try:
         for page in cfn.get_paginator("list_stack_instances").paginate(
@@ -277,14 +277,23 @@ def session_name(tenant_id: uuid.UUID, job: str) -> str:
 # Adaptive retries back off on throttling and rate-limit each client with a token bucket
 # (WBS CC-13), so a busy account slows CloudOptics down instead of failing its scan.
 CLIENT_CONFIG = Config(retries={"mode": "adaptive", "max_attempts": 8})
+# AWS calls a person waits for (the scan check's AssumeRole per account and its rollout read,
+# ADR-029 §8): botocore's defaults are 60 s to connect and 60 s per read, and AssumeRole had
+# no Config at all, so one stuck call could take minutes. Two attempts of at most 2 s to
+# connect and 4 s to read; the route's deadline (routes.CHECK_DEADLINE_S) bounds the total.
+CHECK_CONFIG = Config(
+    connect_timeout=2, read_timeout=4, retries={"mode": "standard", "total_max_attempts": 2}
+)
 
 
 @dataclass(frozen=True)
 class AssumedSession:
     session: Any  # boto3.Session
 
-    def client(self, service: str, region: str = STACK_REGION) -> Any:
-        return self.session.client(service, region_name=region, config=CLIENT_CONFIG)
+    def client(
+        self, service: str, region: str = STACK_REGION, config: Config = CLIENT_CONFIG
+    ) -> Any:
+        return self.session.client(service, region_name=region, config=config)
 
 
 class CredentialSource(Protocol):
@@ -328,7 +337,7 @@ class SessionFactory:
         self._clock = clock
         self._process: tuple[Any, datetime] | None = None
         self._broker: tuple[Any, datetime] | None = None
-        self._clients: dict[tuple[str, str], tuple[Any, Any]] = {}
+        self._clients: dict[tuple[str, str, Config], tuple[Any, Any]] = {}
         self._lock = threading.RLock()
 
     def _from_credentials(self, creds: dict[str, Any]) -> Any:
@@ -373,18 +382,24 @@ class SessionFactory:
         """The broker's own session (KMS in Cloudoptics' account uses it)."""
         return self._source()
 
-    def broker_client(self, service: str, region: str) -> Any:
-        """A client on the broker session, rebuilt only when the session was renewed."""
+    def broker_client(self, service: str, region: str, config: Config = CLIENT_CONFIG) -> Any:
+        """A client on the broker session, rebuilt only when the session was renewed; one per
+        ``config`` (a request's KMS calls use ``CHECK_CONFIG``, ADR-029 §8)."""
         session = self._source()
+        key = (service, region, config)  # a Config hashes by identity
         with self._lock:
-            held = self._clients.get((service, region))
+            held = self._clients.get(key)
             if held is None or held[0] is not session:
-                held = (session, session.client(service, region_name=region, config=CLIENT_CONFIG))
-                self._clients[(service, region)] = held
+                held = (session, session.client(service, region_name=region, config=config))
+                self._clients[key] = held
             return held[1]
 
-    def assume(self, role_arn: str, external_id: str, name: str) -> AssumedSession:
-        sts = self._source().client("sts", region_name=STACK_REGION)
+    def assume(
+        self, role_arn: str, external_id: str, name: str, *, config: Config | None = None
+    ) -> AssumedSession:
+        """AssumeRole with the customer's External ID; ``config`` bounds the STS call (a
+        request passes ``CHECK_CONFIG``; jobs keep botocore's defaults)."""
+        sts = self._source().client("sts", region_name=STACK_REGION, config=config)
         creds = sts.assume_role(
             RoleArn=role_arn,
             RoleSessionName=name,

@@ -10,7 +10,6 @@ least one admin.
 from __future__ import annotations
 
 import html
-import logging
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Literal
@@ -21,13 +20,12 @@ from sqlalchemy import text
 
 from cloudoptics.audit import log as audit
 from cloudoptics.identity.deps import AdminAccess, CurrentUser, Role, Session
-from cloudoptics.notifications.email import Email, EmailError, get_mailer
+from cloudoptics.notifications.email import Email, send_now
+from cloudoptics.platform import db
 from cloudoptics.platform.api import ApiModel, user_actor
 from cloudoptics.platform.db import scope
 from cloudoptics.platform.ids import uuid7
 from cloudoptics.platform.settings import get_settings
-
-log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/v1/tenants/{tenant_id}", tags=["identity"])
 
@@ -145,14 +143,17 @@ async def create_invite(
             text("SELECT name FROM tenant WHERE id = :t"), {"t": access.tenant_id}
         )
     ).scalar_one()
-    inviter = access.user.display_name or access.user.email
-    sent = True
-    try:
-        await get_mailer().send(invite_email(email, workspace, inviter, body.role, expires))
-    except EmailError as exc:
-        sent = False
-        log.warning("invite email to tenant %s not sent: %s", access.tenant_id, exc)
     row = (await session.execute(SELECT_INVITES, {"id": invite_id, "t": access.tenant_id})).one()
+    # The invite and its audit row commit together, and the connection (with the audit
+    # chain's lock) goes back to the pool before Postmark is called (ADR-029 §8). Whether the
+    # email went out is only answered, never stored, so no second transaction is needed.
+    await db.release(session)
+    inviter = access.user.display_name or access.user.email
+    sent = await send_now(
+        invite_email(email, workspace, inviter, body.role, expires),
+        what="invite",
+        ref=f"for tenant {access.tenant_id}",
+    )
     return Invite(**row._mapping, email_sent=sent)
 
 

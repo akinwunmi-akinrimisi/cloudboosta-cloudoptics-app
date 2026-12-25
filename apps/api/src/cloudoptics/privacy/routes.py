@@ -12,6 +12,7 @@ Admins only (the highest role; there is no separate owner).
 
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import UTC, datetime
 from typing import Any, Literal
@@ -22,6 +23,8 @@ from sqlalchemy import text
 
 from cloudoptics.audit import log as audit
 from cloudoptics.identity.deps import AdminAccess, Session
+from cloudoptics.notifications.email import Email
+from cloudoptics.platform import db
 from cloudoptics.platform.api import ApiModel, ApiProblem, user_actor
 from cloudoptics.platform.settings import get_settings
 from cloudoptics.privacy import service
@@ -29,6 +32,7 @@ from cloudoptics.privacy.removal import removal_steps
 from cloudoptics.providers.naming import connection_label
 
 router = APIRouter(prefix="/v1/tenants/{tenant_id}", tags=["privacy"])
+log = logging.getLogger(__name__)
 
 LOAD_CONNECTION = text(
     "SELECT id, provider_account_id AS aws_account_id, provider, account_type, status "
@@ -240,7 +244,7 @@ async def schedule_tenant_deletion(
         steps,
         removals,
     )
-    await service.send(email, session, access.tenant_id)
+    await _email_admins(session, access.tenant_id, email)
     return view
 
 
@@ -272,5 +276,27 @@ async def cancel_tenant_deletion(
     email = service.cancelled_email(
         await service.admin_emails(session, access.tenant_id), tenant.name, who
     )
-    await service.send(email, session, access.tenant_id)
+    await _email_admins(session, access.tenant_id, email)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+async def _email_admins(session: Session, tenant_id: uuid.UUID, email: Email) -> None:
+    """The change and its audit row commit first, which releases the audit chain's lock, the
+    tenant row and the connection; then the email; then its line in the email log, in a
+    second transaction (ADR-029 §8). The change is committed by then, so a full pool or
+    database there leaves the email's line unwritten (as a crash would) and the answer stands:
+    a "busy, try again" would have the person repeat a change already made."""
+    await db.release(session)
+    sent, error = await service.deliver(email)
+    try:
+        await db.resume(session)
+        await service.record_sent(session, tenant_id, email, sent, error)
+    except Exception as exc:
+        if not db.is_busy(exc):
+            raise
+        log.warning(
+            "deletion email for tenant %s: its log line not recorded: %s",
+            tenant_id,
+            type(exc).__name__,
+        )
+        await session.rollback()

@@ -730,7 +730,7 @@ class _Session:
     def __init__(self, pages: list[dict[str, Any]] | Exception) -> None:
         self.pages = pages
 
-    def client(self, service: str, region: str = "us-east-1") -> Any:
+    def client(self, service: str, region: str = "us-east-1", config: Any = None) -> Any:
         assert service == "cloudformation"
         return types.SimpleNamespace(get_paginator=lambda name: _Pages(self.pages))
 

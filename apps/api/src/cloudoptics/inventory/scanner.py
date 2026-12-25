@@ -32,7 +32,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
 from cloudoptics.connectors.accounts import scan_account_ids
-from cloudoptics.connectors.aws import STACK_REGION, resource_role_arn, session_name
+from cloudoptics.connectors.aws import (
+    CHECK_CONFIG,
+    STACK_REGION,
+    resource_role_arn,
+    session_name,
+)
 from cloudoptics.connectors.crypto import get_encryptor
 from cloudoptics.connectors.service import get_connection, get_session_factory
 from cloudoptics.platform.db import get_sessionmaker, scope
@@ -119,14 +124,19 @@ def check_access(
     tenant_id: uuid.UUID,
     stack_name: str | None = None,
 ) -> str | None:
-    """Assume the resource role once: None when it works, else the AWS error code."""
+    """Assume the resource role once: None when it works, else the error code AWS answered.
+
+    Made while a person waits (the scan route), so the STS call is bounded (``CHECK_CONFIG``).
+    AWS giving no answer (botocore's ``BotoCoreError``: unreachable, timed out) is not a "no":
+    it is raised, and the caller keeps the account's stored access (ADR-029 §8)."""
     try:
         factory.assume(
             resource_role_arn(account_id, stack_name),
             external_id,
             session_name(tenant_id, "inventory"),
+            config=CHECK_CONFIG,
         )
-    except (ClientError, BotoCoreError) as exc:
+    except ClientError as exc:
         return _code(exc)
     return None
 

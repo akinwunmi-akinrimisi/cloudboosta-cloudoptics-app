@@ -53,8 +53,8 @@ from cloudoptics.connectors import routes as connections
 from cloudoptics.connectors.routes import Connection, ValidationAccepted
 from cloudoptics.connectors.service import ConnectionNotFoundError, get_connection
 from cloudoptics.identity.deps import AdminAccess, CurrentUser, Session, TenantAccess
-from cloudoptics.notifications.email import Email, EmailError, get_mailer
-from cloudoptics.platform import ratelimit
+from cloudoptics.notifications.email import Email, EmailError, get_mailer, send_now
+from cloudoptics.platform import db, ratelimit
 from cloudoptics.platform.api import ApiModel, ApiProblem, user_actor
 from cloudoptics.platform.db import get_sessionmaker, scheduler_scope, scope
 from cloudoptics.platform.ids import uuid7
@@ -370,7 +370,9 @@ async def _notify(
         await get_mailer().send(email)
     except EmailError as exc:
         state, error = "failed", str(exc)
-        log.warning("connect invite %s email to its sender not sent: %s", row.id, exc)
+        log.warning(
+            "connect invite %s email to its sender not sent: %s", row.id, type(exc).__name__
+        )
     await session.execute(
         NOTIFIED,
         {
@@ -497,16 +499,38 @@ async def send_invite(
         target_id=str(invite_id),
         after={"provider": body.provider, "email": email, "expiresAt": row.expires_at.isoformat()},
     )
-    ok = True
-    try:
-        sender = access.user.display_name or access.user.email
-        await get_mailer().send(invite_email(email, row, token, sender))
-    except EmailError as exc:
-        ok = False
-        log.warning("connect invite email for tenant %s not sent: %s", access.tenant_id, exc)
+    # The count, the replacement, the insert and their audit rows commit together under the
+    # send lock, so the daily cap stays exact; the commit releases the lock and the
+    # connection before Postmark is called (ADR-029 §8). Should the process die before the
+    # outcome is recorded below, the row keeps email_sent's default, false: the web's
+    # copy-link state, as for a failed send.
+    await db.release(session)
+    sender = access.user.display_name or access.user.email
+    ok = await send_now(
+        invite_email(email, row, token, sender),
+        what="connect invite",
+        ref=f"{invite_id} for tenant {access.tenant_id}",
+    )
     del token
-    await session.execute(MARK_SENT, {"sent": ok, "id": invite_id})
-    return _model(await _load(session, invite_id))
+    try:
+        await db.resume(session)
+        await session.execute(MARK_SENT, {"sent": ok, "id": invite_id})
+        return _model(await _load(session, invite_id))
+    except Exception as exc:
+        if not db.is_busy(exc):
+            raise
+        # The invite is committed and the email went out (or not): a "busy, try again" now
+        # would have the retry replace this invite, killing the link just sent, and send
+        # again. Answer with what happened; the row keeps email_sent false, as after a crash
+        # here (ADR-029 §8).
+        log.warning(
+            "connect invite %s for tenant %s: email outcome not recorded: %s",
+            invite_id,
+            access.tenant_id,
+            type(exc).__name__,
+        )
+        await session.rollback()
+        return _model(row).model_copy(update={"email_sent": ok})
 
 
 @router.get("", response_model=list[ConnectInvite])

@@ -59,7 +59,7 @@ class FakeSession:
     def __init__(self, clients: dict[str, FakeClient]) -> None:
         self._clients = clients
 
-    def client(self, service: str, region: str = "us-east-1") -> FakeClient:
+    def client(self, service: str, region: str = "us-east-1", config: Any = None) -> FakeClient:
         return self._clients[service]
 
 
@@ -71,7 +71,9 @@ class FakeSessionFactory:
         self.assume_error = assume_error
         self.calls: list[tuple[str, str, str]] = []
 
-    def assume(self, role_arn: str, external_id: str, name: str) -> FakeSession:
+    def assume(
+        self, role_arn: str, external_id: str, name: str, *, config: Any = None
+    ) -> FakeSession:
         self.calls.append((role_arn, external_id, name))
         if self.assume_error:
             raise self.assume_error
