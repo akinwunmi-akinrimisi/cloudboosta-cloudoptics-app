@@ -872,8 +872,12 @@ def _planner_lines(daily: list[Any]) -> list[planner.Line]:
     ])  # fmt: skip
 
 
-@pytest.mark.parametrize("negation_amount", ["-1.5", "1.5"])
-def test_6a_2_savings_plan_negation_lines_are_not_usage(negation_amount: str) -> None:
+@pytest.mark.parametrize(
+    ("negation_amount", "own_row"), [("-1.5", False), ("1.5", False), ("-1.5", True)]
+)
+def test_6a_2_savings_plan_negation_lines_are_not_usage(
+    negation_amount: str, own_row: bool
+) -> None:
     # Review #227 round 2 N8. CUR line item types (table-dictionary-cur2-line-item.html, read
     # 25 Dec 2026): "SavingsPlanCoveredUsage: Any On-Demand cost that is covered by your Savings
     # Plan. Savings Plan covered usage line items are offset by the corresponding Savings Plan
@@ -882,6 +886,8 @@ def test_6a_2_savings_plan_negation_lines_are_not_usage(negation_amount: str) ->
     # 0.5 covered hours and a negation of UsageAmount -1.5; the cur-fixture generator repeats
     # the covered amount (+1.5). Either way the negation is no usage and has no list cost of
     # its own: the planner's 3.5 hours at 0.0624 are Linux, never 2 or 5 hours at another rate.
+    # ``own_row``: the negation in a daily row of its own (here the next day; in a bill, a tag
+    # set of its own): its list cost is 0, not missing, so the line keeps its list cost.
     from cloudoptics.ingestion.aggregate import DailyAggregator
     from cloudoptics.ingestion.focus import normalise
 
@@ -897,11 +903,15 @@ def test_6a_2_savings_plan_negation_lines_are_not_usage(negation_amount: str) ->
          "pricing_public_on_demand_cost": 0.0312},
         {"identity_line_item_id": "n", "line_item_line_item_type": "SavingsPlanNegation",
          "line_item_usage_amount": float(negation_amount), "line_item_unblended_cost": -0.0936,
-         "pricing_public_on_demand_cost": None},
+         "pricing_public_on_demand_cost": None}
+        | ({"identity_time_interval": "2026-12-21T00:00:00Z/2026-12-22T00:00:00Z",
+            "line_item_usage_start_date": datetime(2026, 12, 21, tzinfo=UTC),
+            "line_item_usage_end_date": datetime(2026, 12, 21, 1, tzinfo=UTC)} if own_row else {}),
     ])  # fmt: skip
     agg = DailyAggregator()
     agg.update(normalise(batch))
     daily = agg.finish()
+    assert len(daily) == (2 if own_row else 1)
     # The invoice is unchanged: the negation still offsets the covered cost it negates.
     assert sum(r.billed_cost for r in daily) == D("0.124800")
     [got] = _planner_lines(daily)
