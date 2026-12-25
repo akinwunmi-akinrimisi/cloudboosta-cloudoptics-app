@@ -36,14 +36,42 @@ are unchanged). ``recommend`` first ranks today's numbers as above, then, per wo
 - **A crossed rival replaces it** (X16 1(d), S9): when the option today's rank recommends
   instead is ``crossed`` (``Boundary.crossed``: seven passing days in a row, the hysteresis)
   and the incumbent's own state isn't, the rival replaces it; the incumbent keeps today's
-  reason (``lower_ranked``, say). When both crossed, the rival replaces it only when its last
-  margin (``Boundary.crossed_margin``, the drift state's ``last_margin``; both measured
-  against the same T-present, so the gap is extra saving) beats the incumbent's by at least
-  ``SWAP_GAP`` (ENTER, 0.10); which of the two crossed first plays no part (fix round 4: a
-  later crossing with a margin no lower brought the flap back). Swapping back then needs the
-  two margins' gap to swing by 0.20 or more (from +0.10 to -0.10), or the new incumbent to
-  leave ``crossed`` while the old one is crossed: a rank that alternates between two steady
-  options doesn't flap. Without the two margins the incumbent stays.
+  reason (``lower_ranked``, say). When both crossed, the rival replaces it only when both hold
+  (``Boundary.crossed_margins``, the drift state's ``margins``; both measured against the same
+  T-present, so a gap is extra saving): **the week** (round 5), its mean margin over its last
+  ``SWAP_WINDOW`` (7) readings beats the incumbent's by at least ``SWAP_GAP`` (ENTER, 0.10);
+  and **the long window** (round 6, the veto), its mean over the last ``span =
+  min(len(incumbent's window), LONG_WINDOW)`` readings (the incumbent's: an expanding mean up
+  to 28; with 7 it is the week's, so the week's rule alone decides) beats the incumbent's by at
+  least ``LONG_BAND`` (0.05). A rival with fewer readings than the span waits (round 6 verify:
+  a rival back from a restart with a week of readings would otherwise be judged on that week
+  alone, against an incumbent with four, and could swap straight back while its own window
+  filled). Both means are over the same number of each option's most recent readings, so they
+  are compared exactly as sums (28 margins of 5 places are exact at 28 digits): ``sum(rival) -
+  sum(incumbent) >= 7 x 0.10`` over the week and ``>= span x 0.05`` over the span. Which of
+  the two crossed first plays no part (fix round 4). **Why a week** (round 5): on the last
+  margins alone, a weekly traffic cycle whose gap swings by 0.20 or more flipped the
+  recommendation twice a week; any cycle that repeats every 7 readings has the same sum over
+  every 7 consecutive readings. **Why the long window** (round 6): the week's mean doesn't
+  average out a longer cycle (fortnightly, 0.14 each way, flipped 16 times in 120 days;
+  4-weekly at 0.10, 8; a month-end week, 7). A swap back needs the long mean gap to move by
+  at least 0.10 (from +0.05 to -0.05), and a cycle of 7, 14 or 28 readings has a constant mean
+  over 28 readings, so it swaps at most once. **The bound**: a rival that leads by at least
+  ``SWAP_GAP`` on every reading (and is today's choice) replaces the incumbent within
+  ``LONG_WINDOW`` (28) such readings, however long or large the incumbent's lead was (after
+  28 the window holds the rival's lead alone); after j readings of lead P following an
+  incumbent's lead G over the whole window, once j >= max(7, 28 (G + 0.05) / (G + P)): 14
+  readings from level, 21 after a lead of 0.10, 24 after 0.20; a rival whose window was emptied
+  (an N5 reset, a gap only it had, or more than ``drift.WINDOW_GAP_DAYS`` without a reading)
+  counts its readings from then, so the same 28 bound its lead. Those readings are the same
+  days as the incumbent's while neither missed a day the other had: a window is kept across a
+  restart only when the gap was the workload's (``drift.step``; an outage, every option
+  missing the same days), and a gap only one option had empties that option's window (round 6
+  verify 2: else a rival back from weeks out of the top three was compared on readings three
+  to seven weeks old). It fails closed (the incumbent stays) while the
+  incumbent has fewer than 7 readings, the rival fewer than the incumbent's span, or either
+  has no window at the boundary (its last step older than ``drift.MAX_GAP_DAYS``). A rank that
+  alternates between two steady options doesn't flap either.
 - **No incumbent**: today's recommendation stands only on the workload's first ready report
   (``Boundary.seen`` doesn't hold it), when its drift state is ``crossed``
   (``Boundary.crossed``), or for the status-driven M31 (its reason is AWS's, not the traffic);
@@ -70,7 +98,7 @@ from __future__ import annotations
 
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from typing import Protocol
 
 from cloudoptics.costmap.deploy.gate import GateResult
@@ -80,10 +108,13 @@ from cloudoptics.costmap.deploy.types import Range
 
 __all__ = [
     "KEEPS_CURRENT",
+    "LONG_BAND",
+    "LONG_WINDOW",
     "NO_BOUNDARY",
     "SAVING_NOT_STEADY",
     "STATUS_DRIVEN_MOVES",
     "SWAP_GAP",
+    "SWAP_WINDOW",
     "TRAFFIC_CHANGED",
     "TRAFFIC_RECHECKING",
     "Boundary",
@@ -104,9 +135,18 @@ TRAFFIC_RECHECKING = "traffic_rechecking"
 SAVING_NOT_STEADY = "saving_not_steady"
 #: Why an option today's rank recommends gives way to the incumbent (module docstring).
 KEEPS_CURRENT = "keeps_current"
-#: How far a crossed rival's last margin must beat a crossed incumbent's to replace it: the
+#: How far a crossed rival's mean margin must beat a crossed incumbent's to replace it: the
 #: drift check's ENTER (``drift.ENTER``, which imports this module; a test pins them equal).
 SWAP_GAP = Decimal("0.10")
+#: The readings that mean is over: one week of daily readings, so a weekly traffic cycle
+#: averages out (module docstring).
+SWAP_WINDOW = 7
+#: The long window's readings, at most (round 6, the veto): four weeks of daily readings, so a
+#: cycle of 7, 14 or 28 readings averages out exactly (module docstring). ``drift.step`` keeps
+#: this many margins per item.
+LONG_WINDOW = 28
+#: How far the rival's mean over the long window must beat the incumbent's: half ``SWAP_GAP``.
+LONG_BAND = Decimal("0.05")
 #: Today's demotions an incumbent rides out: the day's numbers, nothing else.
 _DAYS_NUMBERS = frozenset({"costs_more", "payback_too_long", "lower_ranked"})
 
@@ -128,8 +168,10 @@ class Boundary:
     withdrawn: frozenset[Item] = frozenset()
     #: Workloads a ready report has advised on before, or the drift check follows.
     seen: frozenset[str] = frozenset()
-    #: Each crossed item's last margin (its drift state's ``last_margin``).
-    crossed_margin: Mapping[Item, Decimal] = field(default_factory=dict, hash=False)
+    #: Each crossed item's last margins, oldest first (its drift state's ``margins``: at most
+    #: ``LONG_WINDOW``, fewer after a gap only it had or an N5 reset; none when its last step
+    #: is older than ``drift.MAX_GAP_DAYS``).
+    crossed_margins: Mapping[Item, tuple[Decimal, ...]] = field(default_factory=dict, hash=False)
 
     def is_empty(self) -> bool:
         return not (self.held or self.shown or self.crossed or self.withdrawn or self.seen)
@@ -142,7 +184,9 @@ class Boundary:
             "crossed": sorted(list(x) for x in self.crossed),
             "withdrawn": sorted(list(x) for x in self.withdrawn),
             "seen": sorted(self.seen),
-            "crossed_margin": sorted([*k, str(m)] for k, m in self.crossed_margin.items()),
+            "crossed_margins": sorted(
+                [*k, *(str(m) for m in w)] for k, w in self.crossed_margins.items()
+            ),
         }
 
 
@@ -307,10 +351,18 @@ def _overtakes(rival: OptionEval, incumbent: OptionEval, b: Boundary) -> bool:
         return False
     if i not in b.crossed:
         return True
-    r_m, i_m = b.crossed_margin.get(r), b.crossed_margin.get(i)
-    if r_m is None or i_m is None:
-        return False
-    return r_m - i_m >= SWAP_GAP
+    r_w, i_w = b.crossed_margins.get(r, ()), b.crossed_margins.get(i, ())
+    # The long window is the incumbent's: its readings, up to LONG_WINDOW (an expanding mean).
+    span = min(len(i_w), LONG_WINDOW)
+    if span < SWAP_WINDOW or len(r_w) < span:
+        return False  # a week each, and the rival as many readings as the span: else it waits
+    # Both means over as many of each option's most recent readings (the same days unless a
+    # gap only one had, which empties its window: drift.step), compared exactly as sums
+    # (whatever the thread's decimal context: 28 margins of numeric(8, 5) need at most 10 digits).
+    with localcontext(prec=28):
+        week = sum(r_w[-SWAP_WINDOW:], Decimal(0)) - sum(i_w[-SWAP_WINDOW:], Decimal(0))
+        long = sum(r_w[-span:], Decimal(0)) - sum(i_w[-span:], Decimal(0))
+        return week >= SWAP_GAP * SWAP_WINDOW and long >= LONG_BAND * span
 
 
 def _at_boundary(today: list[OptionEval], review_on: bool, b: Boundary) -> list[OptionEval]:

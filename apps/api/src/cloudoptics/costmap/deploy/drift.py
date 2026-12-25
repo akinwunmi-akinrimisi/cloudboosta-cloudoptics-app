@@ -34,12 +34,40 @@ boundary (``rank.Boundary``, built by ``boundary``): the incumbent stays recomme
 withdrawn, and an option not shown before is recommended only once crossed; a withdrawal goes
 through the review and build-request rules (``deploy_reviews.sync_report``).
 
+**The margin window** (3d-37b, ADR-024 X16 1(d) rounds 5 and 6). Each step also keeps the
+item's last ``rank.LONG_WINDOW`` (28) margins, oldest first (``DriftState.margins``); a crossed
+item carries them to the report boundary (``Boundary.crossed_margins``) while its last step is
+at most ``MAX_GAP_DAYS`` old (``boundary``), where a crossed rival replaces a crossed incumbent
+only when its mean over the last 7 beats the incumbent's by ``rank.SWAP_GAP`` and its mean
+over the incumbent's last 28 (fewer while the incumbent's window fills) by ``rank.LONG_BAND``.
+Seven daily readings are one week, so a weekly traffic cycle has the same mean whichever day
+it is read on; 28 are four weeks, so a fortnightly or 4-weekly cycle has too, and a month-end
+week moves the long mean too little to swap back. A crossing needs ``WATCH_DAYS`` (7)
+consecutive readings, so a newly crossed item always has at least its week. The window
+outlives a short gap the workload shared (round 6 verify): a run restart (below) keeps it when
+none of the workload's other drift rows was stepped after this item's last step (``others``:
+an outage, every option missing the same days), so an outage of a few days doesn't send the
+long window back to a week, where a longer cycle flipped the recommendation again while it
+refilled. (The days without a reading among a window's 28 readings shift which days they
+cover, so they move a 4-weekly cycle's sum by at most their number times its swing: fewer than
+0.70 / a of them can't swap a cycle of +a and -a; more still can: the residual in ADR-024 X16
+1(d).) A gap only this item had (out of the top three, or unpriceable, while another option
+was read: round 6 verify 2) empties it: its readings would be weeks old and cover other days
+than the others', so it starts again with the day's margin and, as a rival, waits until it
+has the incumbent's span (fail closed). More than ``WINDOW_GAP_DAYS`` (28) days without a step
+empty it too, then the window's newest reading is older than a whole window of daily readings
+and no longer describes the traffic of the weeks it is compared over; so does the N5 reset of
+an item no longer advised (``drift_jobs``). While an item isn't stepped its window is frozen
+and the report ignores it (``boundary``), so a kept window is used only once the item is read
+again.
+
 **A day without a reading** (no new data since the last step, the gate didn't pass, the present
 or the option couldn't be priced, no shared draws, a number that isn't finite) is no step at all:
 the state is left as it is, fail closed. Such a day neither counts towards a run nor breaks one;
 consecutive means consecutive days with a reading, except that a run restarts when more than
 ``MAX_GAP_DAYS`` (2) days passed since the last step (``DriftState.updated``): a restart only
-resets the counts, it never makes a transition by itself.
+resets the counts (the margin window stays across a gap the workload shared, up to
+``WINDOW_GAP_DAYS``), it never makes a transition by itself.
 
 Pure (S40) and deterministic (S49): the same contexts give the same readings, since the draws
 are the report's own stable streams (X10) and every sort has a total key.
@@ -57,7 +85,7 @@ from typing import Any, Literal
 from cloudoptics.costmap.deploy.draws import N_DRAWS, SharedDraws
 from cloudoptics.costmap.deploy.gate import GateResult
 from cloudoptics.costmap.deploy.plan import commitment_days, normalised, shared_for
-from cloudoptics.costmap.deploy.rank import SAVING_NOT_STEADY, Boundary
+from cloudoptics.costmap.deploy.rank import LONG_WINDOW, SAVING_NOT_STEADY, Boundary
 from cloudoptics.costmap.deploy.replatform import evaluate_replatform, present_cost
 from cloudoptics.costmap.deploy.tune import evaluate_tune, tuned_present
 from cloudoptics.costmap.deploy.types import DeployContext
@@ -69,6 +97,7 @@ __all__ = [
     "MAX_GAP_DAYS",
     "TOP_ALTERNATIVES",
     "WATCH_DAYS",
+    "WINDOW_GAP_DAYS",
     "WITHDRAW_DAYS",
     "DriftState",
     "Followed",
@@ -93,6 +122,10 @@ CLEAR_DAYS = 14
 WITHDRAW_DAYS = 14
 #: More days than this since the last step restart a run (module docstring).
 MAX_GAP_DAYS = 2
+#: More days than this since the last step empty the margin window too: a whole window of daily
+#: readings (``rank.LONG_WINDOW``), so its newest reading predates the weeks it would be
+#: compared over (module docstring).
+WINDOW_GAP_DAYS = LONG_WINDOW
 #: The alternatives followed per workload: the latest report's first three (§7 step 3).
 TOP_ALTERNATIVES = 3
 #: The plan statuses of an option still advised.
@@ -114,6 +147,10 @@ class DriftState:
     withdraw_days: int
     #: The day of the last step (``map_drift_state.updated_at``); None: not known.
     updated: date | None = None
+    #: The last readings' margins, oldest first, at most ``rank.LONG_WINDOW``; a gap only this
+    #: item had, or more than ``WINDOW_GAP_DAYS`` without a step, empty it (module docstring;
+    #: ``map_drift_state.margins``).
+    margins: tuple[Decimal, ...] = ()
 
     @property
     def withdrawn(self) -> bool:
@@ -153,17 +190,28 @@ def step(
     today: date,
     *,
     shown: bool = False,
+    others: Iterable[date] = (),
 ) -> DriftState:
     """The state after today's reading (module docstring). ``prev`` None is a (workload, item)
     seen for the first time: it starts ``clear`` and today's reading is its first day.
-    ``shown``: the item is recommended in the latest ready report (sticky, module docstring)."""
+    ``shown``: the item is recommended in the latest ready report (sticky, module docstring).
+    ``others``: the days the workload's other drift rows were last stepped, as read before
+    today's steps (``drift_jobs``); a run restart keeps the margin window only when none of
+    them is later than this item's last step (a gap the workload shared)."""
     if prev is None:
         prev = DriftState("clear", 0, Decimal(0), today, False, 0)
-    elif prev.updated is not None and (today - prev.updated).days > MAX_GAP_DAYS:
+    elif (last := prev.updated) is not None and (gap := (today - last).days) > MAX_GAP_DAYS:
         # The run restarts: today is its first day again, and no transition is due from it.
+        # The margin window goes on across a gap the workload shared (no other row stepped
+        # since this one) of at most a whole window; else it starts again with today's.
         kept = prev.withdraw_days if prev.withdrawn else 0
         since = today if prev.state == "watching" else prev.since
-        prev = DriftState(prev.state, 0, prev.last_margin, since, prev.shown, kept, prev.updated)
+        shared = all(d <= last for d in others)
+        window = prev.margins if shared and gap <= WINDOW_GAP_DAYS else ()
+        prev = DriftState(
+            prev.state, 0, prev.last_margin, since, prev.shown, kept, prev.updated, window
+        )
+    window = (*prev.margins, margin)[-LONG_WINDOW:]
     passing = margin >= ENTER and p10_saving_positive
     state: State
     if prev.state == "clear":
@@ -195,7 +243,7 @@ def step(
         withdraw = prev.withdraw_days + 1 if is_shown and margin <= 0 else 0
     if withdraw >= WITHDRAW_DAYS:
         is_shown = False
-    return DriftState(state, days, margin, since, is_shown, withdraw, today)
+    return DriftState(state, days, margin, since, is_shown, withdraw, today, window)
 
 
 def item_of(option_id: str, variant: str) -> str:
@@ -253,13 +301,23 @@ def followed(plan: Mapping[str, Any]) -> Followed:
 
 
 def boundary(
-    previous: Mapping[str, Any] | None, rows: Iterable[tuple[str, str, DriftState]]
+    previous: Mapping[str, Any] | None,
+    rows: Iterable[tuple[str, str, DriftState]],
+    *,
+    today: date,
 ) -> Boundary:
     """The report boundary (``rank.Boundary``) from the latest ready report whose gate passed
     (``plan.canonical``; ``deploy_jobs.PREVIOUS_PLAN``, S8) and the drift state's rows
     ((workload, item, state)). A workload is ``seen`` when that report advised on it with the
     gate passed (it had re-platform options), or when the drift check has a row for it; a
-    crossed item carries its last margin (``crossed_margin``)."""
+    crossed item carries its margin window (``crossed_margins``) only when it was stepped at
+    most ``MAX_GAP_DAYS`` before ``today`` (the report's UTC day): an older window is frozen (the
+    item left the drift check's list, or its readings stopped), so the item can't replace an
+    incumbent on it, nor keep one on it (fail closed: without a window on either side the
+    incumbent stays). Its next step restarts the run and makes the window current again: the
+    old readings and the new one when the gap was the workload's (an outage) and at most
+    ``WINDOW_GAP_DAYS``, else the new one alone (``step``); as a rival it then waits until it
+    has as many readings as the incumbent's span (``rank._overtakes``)."""
     held: set[tuple[str, str, str]] = set()
     seen: set[str] = set()
     plan = previous or {}
@@ -274,7 +332,7 @@ def boundary(
                 held.add((wid, str(o["option_id"]), str(o.get("variant") or "")))
     shown: set[tuple[str, str, str]] = set()
     crossed: set[tuple[str, str, str]] = set()
-    margins: dict[tuple[str, str, str], Decimal] = {}
+    margins: dict[tuple[str, str, str], tuple[Decimal, ...]] = {}
     withdrawn: set[tuple[str, str, str]] = set()
     for wid, item, s in rows:
         key = (wid, *split_item(item))
@@ -286,7 +344,8 @@ def boundary(
             shown.add(key)
         if s.state == "crossed":
             crossed.add(key)
-            margins[key] = s.last_margin
+            if s.updated is not None and (today - s.updated).days <= MAX_GAP_DAYS:
+                margins[key] = s.margins
     return Boundary(
         frozenset(held),
         frozenset(shown),

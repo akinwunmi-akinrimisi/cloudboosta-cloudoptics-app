@@ -13,8 +13,9 @@ connection runs, but as a ``mutex`` job it holds nothing while it waits for its 
    or whose workload's plan no longer holds the option, go, so a returning id can't inherit old
    state. Nothing else is ever deleted: a day the gate fails, or an item that drops out of the
    top three, keeps its state. A row whose item those plans still hold but no longer advise
-   (blocked, couldn't price or check: ``drift.not_advised``) loses ``shown`` and its run, so
-   when it is advised again it has to cross before it is recommended (N5); a withdrawal stays.
+   (blocked, couldn't price or check: ``drift.not_advised``) loses ``shown``, its run and its
+   margin window, so when it is advised again it has to cross before it is recommended (N5); a
+   withdrawal stays.
 
 For each confirmed application with a ready report:
 
@@ -32,8 +33,10 @@ For each confirmed application with a ready report:
 3. In one scoped transaction, after the connection's lock (``build.lock_connection``, the order
    builds, regroups and the report job use): each item with a reading steps its state
    (``drift.step``), with ``shown`` true when the latest ready report recommends it (sticky in
-   the state). The upsert is guarded on ``updated_at`` and ``data_end``, so a second run the
-   same day, or on the same data, changes nothing (idempotent).
+   the state) and ``others`` the days the workload's other rows were last stepped, read once
+   before the day's steps (a run restart keeps the margin window only across a gap the
+   workload shared). The upsert is guarded on ``updated_at`` and ``data_end``, so a second run
+   the same day, or on the same data, changes nothing (idempotent).
 4. After the commit: a report is queued (``defer_once``) for each application with an item
    newly ``crossed`` or newly withdrawn; the report applies the state at its boundary
    (``rank.Boundary``) and a withdrawal through the review and build-request rules
@@ -125,28 +128,30 @@ DROP_ROW = text(
     "DELETE FROM map_drift_state WHERE connection_id = :c AND workload_id = :w "
     "AND option_id = :item"
 )
-# N5: an item no longer advised loses ``shown`` and its run; a withdrawal is kept.
+# N5: an item no longer advised loses ``shown`` and its run (its margin window too); a
+# withdrawal is kept.
 RESET_ROW = text(
     "UPDATE map_drift_state SET state = 'clear', days_in_state = 0, shown = false, "
-    "since = :today, withdraw_days = CASE WHEN withdraw_days >= :withdrawn "
+    "margins = '{}', since = :today, withdraw_days = CASE WHEN withdraw_days >= :withdrawn "
     "THEN withdraw_days ELSE 0 END "
     "WHERE connection_id = :c AND workload_id = :w AND option_id = :item "
     "AND (state <> 'clear' OR shown)"
 )
 DRIFT_ROWS = text(
     "SELECT workload_id, option_id, state, days_in_state, last_margin, since, shown, "
-    "withdraw_days, updated_at, data_end FROM map_drift_state "
+    "withdraw_days, updated_at, data_end, margins FROM map_drift_state "
     "WHERE connection_id = :c AND workload_id = ANY(:w) ORDER BY workload_id, option_id"
 )
 UPSERT_DRIFT = text(
     "INSERT INTO map_drift_state (tenant_id, connection_id, workload_id, option_id, state, "
-    "days_in_state, last_margin, since, shown, withdraw_days, updated_at, data_end) VALUES "
-    "(:t, :c, :w, :item, :state, :days, :margin, :since, :shown, :withdraw, :at, :data_end) "
+    "days_in_state, last_margin, since, shown, withdraw_days, updated_at, data_end, margins) "
+    "VALUES (:t, :c, :w, :item, :state, :days, :margin, :since, :shown, :withdraw, :at, "
+    ":data_end, CAST(:margins AS numeric(8, 5)[])) "
     "ON CONFLICT (tenant_id, connection_id, workload_id, option_id) DO UPDATE SET "
     "state = EXCLUDED.state, days_in_state = EXCLUDED.days_in_state, "
     "last_margin = EXCLUDED.last_margin, since = EXCLUDED.since, shown = EXCLUDED.shown, "
     "withdraw_days = EXCLUDED.withdraw_days, updated_at = EXCLUDED.updated_at, "
-    "data_end = EXCLUDED.data_end "
+    "data_end = EXCLUDED.data_end, margins = EXCLUDED.margins "
     "WHERE map_drift_state.updated_at < :day_start "
     "AND map_drift_state.data_end < EXCLUDED.data_end"
 )
@@ -209,6 +214,7 @@ def _state(r: Any) -> DriftState:
         shown=bool(r.shown),
         withdraw_days=int(r.withdraw_days),
         updated=utc(r.updated_at).date(),
+        margins=tuple(Decimal(str(m)) for m in r.margins),
     )
 
 
@@ -287,6 +293,10 @@ async def _write(
         (r.workload_id, r.option_id): r
         for r in await db.execute(DRIFT_ROWS, {"c": connection_id, "w": sorted(got)})
     }
+    # Each workload's rows and their last step days, as they were before today's steps.
+    last: dict[str, dict[str, date]] = {}
+    for (row_wid, row_item), r in prev.items():
+        last.setdefault(row_wid, {})[row_item] = utc(r.updated_at).date()
     queue = False
     for wid, found in sorted(got.items()):
         end = ends[wid]
@@ -296,7 +306,15 @@ async def _write(
                 continue  # stepped today, or no new data since: a second run changes nothing
             before = None if row is None else _state(row)
             shown = reading.item_id in targets.recommended.get(wid, set())
-            after = step(before, reading.margin, reading.p10_saving_positive, today, shown=shown)
+            others = [d for item, d in last.get(wid, {}).items() if item != reading.item_id]
+            after = step(
+                before,
+                reading.margin,
+                reading.p10_saving_positive,
+                today,
+                shown=shown,
+                others=others,
+            )
             await db.execute(
                 UPSERT_DRIFT,
                 {
@@ -312,6 +330,7 @@ async def _write(
                     "withdraw": after.withdraw_days,
                     "at": now,
                     "data_end": end,
+                    "margins": list(after.margins),
                     "day_start": day_start,
                 },
             )

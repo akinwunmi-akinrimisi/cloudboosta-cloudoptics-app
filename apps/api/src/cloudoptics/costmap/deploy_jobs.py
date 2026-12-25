@@ -649,8 +649,8 @@ PREVIOUS_PLAN = text(
 )
 BOUNDARY_ROWS = text(
     "SELECT workload_id, option_id, state, days_in_state, last_margin, since, shown, "
-    "withdraw_days FROM map_drift_state WHERE connection_id = :c AND workload_id = ANY(:w) "
-    "ORDER BY workload_id, option_id"
+    "withdraw_days, updated_at, margins FROM map_drift_state WHERE connection_id = :c "
+    "AND workload_id = ANY(:w) ORDER BY workload_id, option_id"
 )
 # The report's wording (plan Task 26): template text is stored with the report, then Claude's
 # validated text replaces it when the wording step is on for the workspace.
@@ -1139,6 +1139,8 @@ async def _read_application(
                 r.since,
                 bool(r.shown),
                 int(r.withdraw_days),
+                updated=r.updated_at.astimezone(UTC).date(),
+                margins=tuple(Decimal(str(m)) for m in r.margins),
             ),
         )
         for r in await db.execute(BOUNDARY_ROWS, {"c": connection_id, "w": ids})
@@ -1186,7 +1188,11 @@ async def _read_application(
         running=running,
         deploy=facts,
         over_limit=over_limit,
-        boundary=drift.boundary(previous, states),
+        # The report's UTC day (N1), as the drift check's: a crossed item's window counts only
+        # while it was stepped at most MAX_GAP_DAYS before it.
+        boundary=drift.boundary(
+            previous, states, today=(now if now.tzinfo is None else now.astimezone(UTC)).date()
+        ),
     )
 
 

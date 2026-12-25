@@ -22,6 +22,7 @@ from datetime import UTC, date, datetime, timedelta, timezone
 from decimal import ROUND_DOWN, Decimal, InvalidOperation, localcontext
 from typing import Any
 
+import psycopg
 import pytest
 from httpx import AsyncClient
 from structlog.testing import capture_logs
@@ -55,6 +56,7 @@ from cloudoptics.costmap.deploy.drift import (
     EXIT,
     MAX_GAP_DAYS,
     WATCH_DAYS,
+    WINDOW_GAP_DAYS,
     WITHDRAW_DAYS,
     DriftState,
     Reading,
@@ -65,8 +67,12 @@ from cloudoptics.costmap.deploy.drift import (
 )
 from cloudoptics.costmap.deploy.plan import canonical, decision_key, make_plan
 from cloudoptics.costmap.deploy.rank import (
+    LONG_BAND,
+    LONG_WINDOW,
     NO_BOUNDARY,
     SAVING_NOT_STEADY,
+    SWAP_GAP,
+    SWAP_WINDOW,
     TRAFFIC_CHANGED,
     Boundary,
     recommend,
@@ -121,23 +127,31 @@ def test_constants_are_the_plans() -> None:
     assert (Decimal("0.10"), Decimal("0.03")) == (ENTER, EXIT)
     assert (WATCH_DAYS, CLEAR_DAYS, WITHDRAW_DAYS) == (7, 14, 14)
     assert drift.TOP_ALTERNATIVES == 3
+    # A week of readings; a crossing (WATCH_DAYS readings in a row) fills the window.
+    assert SWAP_WINDOW == 7 <= WATCH_DAYS
+    # The long window (round 6): four whole weeks, so a 7-, 14- or 28-reading cycle averages
+    # out exactly; its band is half the gap.
+    assert (28, Decimal("0.05")) == (LONG_WINDOW, LONG_BAND)
+    assert LONG_WINDOW % SWAP_WINDOW == 0 and 2 * LONG_BAND == SWAP_GAP
 
 
 def test_enter_watching_then_crossed_after_seven_days() -> None:
     # The plan's numbers as literals: a changed constant fails here, not only in the test above.
     got = walk([("0.10", True)] * 7)  # exactly +10% enters (m >= ENTER)
-    assert got[0] == DriftState("watching", 1, TEN, D0, False, 0, D0)
+    assert got[0] == DriftState("watching", 1, TEN, D0, False, 0, D0, (TEN,))
     assert [s.state for s in got[:6]] == ["watching"] * 6
     assert got[5].days_in_state == 6 and got[5].since == D0
     six = D0 + timedelta(days=6)
-    assert got[6] == DriftState("crossed", 0, TEN, six, False, 0, six)
+    assert got[6] == DriftState("crossed", 0, TEN, six, False, 0, six, (TEN,) * 7)
     # Just below +10%, or a P10 saving not above zero: never enters.
     assert {s.state for s in walk([("0.09999", True)] * 20)} == {"clear"}
     assert {s.state for s in walk([("0.50", False)] * 20)} == {"clear"}
     first = walk([("0.05", True)])[0]
-    assert first == DriftState("clear", 1, Decimal("0.05"), D0, False, 0, D0)
+    assert first == DriftState("clear", 1, Decimal("0.05"), D0, False, 0, D0, (Decimal("0.05"),))
     third = walk([("0.05", True)] * 3)[-1]
-    assert third == DriftState("clear", 3, Decimal("0.05"), D0, False, 0, D0 + timedelta(days=2))
+    assert third == DriftState(
+        "clear", 3, Decimal("0.05"), D0, False, 0, D0 + timedelta(days=2), (Decimal("0.05"),) * 3
+    )
 
 
 def test_flapping_suppressed_by_hysteresis() -> None:
@@ -148,7 +162,9 @@ def test_flapping_suppressed_by_hysteresis() -> None:
     broken = walk(([(P, True)] * 6 + [("0.11", False)]) * 5)
     assert "crossed" not in {s.state for s in broken}
     six = D0 + timedelta(days=6)
-    assert broken[6] == DriftState("clear", 1, Decimal("0.11"), six, False, 0, six)
+    assert broken[6] == DriftState(
+        "clear", 1, Decimal("0.11"), six, False, 0, six, (P,) * 6 + (Decimal("0.11"),)
+    )
     # Once crossed, a margin wandering between EXIT and ENTER, or dipping below EXIT for less
     # than 14 days at a time, keeps it crossed: one transition in 60 days.
     start = crossed_on(D0 - timedelta(days=1))
@@ -168,10 +184,13 @@ def test_exit_after_fourteen_days_below_three_percent() -> None:
     assert [s.state for s in got[:13]] == ["crossed"] * 13
     assert got[12].days_in_state == 13 and got[12].since == start.since
     day13 = D0 + timedelta(days=13)
-    assert got[13] == DriftState("clear", 1, THREE, day13, False, 0, day13)
+    assert got[13] == DriftState("clear", 1, THREE, day13, False, 0, day13, (THREE,) * 14)
     # A day just above +3% restarts the count: 14 more days are needed.
     reset = walk([("0.03", False)] * 13 + [("0.03001", False)] + [(LOW, False)] * 14, start=start)
-    assert reset[13] == DriftState("crossed", 0, Decimal("0.03001"), start.since, False, 0, day13)
+    last = (THREE,) * 13 + (Decimal("0.03001"),)
+    assert reset[13] == DriftState(
+        "crossed", 0, Decimal("0.03001"), start.since, False, 0, day13, last
+    )
     assert [s.state for s in reset[14:27]] == ["crossed"] * 13
     assert reset[27].state == "clear"
     # The cleared state starts counting its own days, and can enter again.
@@ -199,6 +218,35 @@ def test_withdrawal_after_fourteen_days_at_or_below_zero() -> None:
     assert after[16].state == "crossed" and after[16].withdraw_days == 0
     # Sticky: a day the report doesn't recommend it keeps it shown (``shown`` is the report's).
     assert step(zero[0], Decimal(0), False, D0 + timedelta(days=1)).shown is True
+
+
+def test_the_margin_window_keeps_the_last_28_readings() -> None:
+    """3d-37b: each step keeps the item's last LONG_WINDOW (28, round 6) margins, oldest
+    first, whatever its state; a day without a reading adds nothing. A run restart (more than
+    two days since the last step) keeps the window (round 6 verify); only more than
+    WINDOW_GAP_DAYS (28) days without a step empty it before today's margin goes in."""
+    margins = [Decimal("0.11") + Decimal("0.01") * k for k in range(31)]  # all passing
+    got = walk([(m, True) for m in margins])
+    assert [s.margins for s in got] == [tuple(margins[max(0, k - 27) : k + 1]) for k in range(31)]
+    assert len(got[6].margins) == SWAP_WINDOW and got[6].state == "crossed"  # a full week
+    assert len(got[27].margins) == LONG_WINDOW == len(got[-1].margins)  # four, and no more
+    assert got[-1].margins == tuple(margins[3:]) and got[-1].last_margin == margins[-1]
+    # Two days since the last step: the run and the window go on. Three: the run restarts
+    # (days_in_state 0), the window still goes on; so up to WINDOW_GAP_DAYS (28) days. More:
+    # it restarts with today's margin.
+    last = got[-1]
+    two = step(last, P, True, D0 + timedelta(days=32))
+    assert two.margins == (*margins[4:], P)
+    for gap in (MAX_GAP_DAYS + 1, WINDOW_GAP_DAYS):
+        kept = step(last, P, True, D0 + timedelta(days=30 + gap))
+        assert kept.margins == (*margins[4:], P) and kept.state == "crossed", gap
+        assert kept.days_in_state == 0 and kept.since == last.since
+    long = step(last, P, True, D0 + timedelta(days=30 + WINDOW_GAP_DAYS + 1))
+    assert long.margins == (P,) and long.state == "crossed"
+    assert WINDOW_GAP_DAYS == LONG_WINDOW
+    # Whatever the state: clear and watching items keep theirs too.
+    assert walk([("0.01", False)] * 30)[-1].margins == (Decimal("0.01"),) * LONG_WINDOW
+    assert step(None, LOW, False, D0).margins == (LOW,)
 
 
 def test_margin_rounds_once_half_even_whatever_the_thread_context() -> None:
@@ -542,10 +590,21 @@ async def run_day(  # type: ignore[no-untyped-def]
     return await drift_jobs.drift_run(uuid.UUID(w.tenant), uuid.UUID(w.connection), now=at_day(k))
 
 
+def window(owner_sql, w: W, item: str) -> list[Decimal]:  # type: ignore[no-untyped-def]
+    """The item's stored margin window (0082), oldest first."""
+    [(margins,)] = owner_sql(
+        "SELECT margins FROM map_drift_state WHERE connection_id = %s AND option_id = %s",
+        w.connection,
+        item,
+    )
+    return list(margins)
+
+
 def states(owner_sql, w: W) -> dict[str, tuple[Any, ...]]:  # type: ignore[no-untyped-def]
+    """Each item's stored state, its margin window last (so comparing two pins the window)."""
     rows = owner_sql(
         "SELECT option_id, state, days_in_state, last_margin, since, shown, withdraw_days, "
-        "updated_at FROM map_drift_state WHERE connection_id = %s ORDER BY option_id",
+        "updated_at, margins FROM map_drift_state WHERE connection_id = %s ORDER BY option_id",
         w.connection,
     )
     return {r[0]: tuple(r[1:]) for r in rows}
@@ -680,11 +739,129 @@ async def test_a_run_on_stale_targets_changes_nothing(  # type: ignore[no-untype
                         "withdraw": 0,
                         "at": at_day(1),
                         "data_end": data_end,
+                        "margins": [P],
                         "day_start": day_start,
                     },
                 )
                 assert done.rowcount == 0  # type: ignore[attr-defined]
         assert states(owner_sql, w) == before
+    finally:
+        clear(owner_sql, w)
+
+
+async def test_the_job_keeps_each_items_margin_window(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    """3d-37b (0082): each step stores the item's last LONG_WINDOW (28) margins, oldest first;
+    the next step reads them back and the report's boundary carries a crossed item's window
+    while its last step is at most MAX_GAP_DAYS old (``BOUNDARY_ROWS`` reads ``updated_at``;
+    an older window is frozen, round 6). More than two days without a step restart the run but
+    keep the window (round 6 verify); more than WINDOW_GAP_DAYS (28) restart the window with the
+    day's margin. The column refuses more than 28 margins or a NULL one."""
+    w, group, wid, feed, _ = await _drift_app(client, login, owner_sql, monkeypatch)
+
+    async def boundary_on(k: int) -> Boundary:
+        async with get_sessionmaker()() as db:
+            read, _ = await deploy_jobs._assemble(
+                db, uuid.UUID(w.tenant), uuid.UUID(group), now=at_day(k)
+            )
+        return read.boundary
+
+    try:
+        days = [Decimal("0.11") + Decimal("0.01") * k for k in range(31)]  # crossed on day 6
+        for k, m in enumerate(days):
+            feed.today = {wid: [(FARGATE, m, True)]}
+            await run_day(owner_sql, w, k)
+            assert window(owner_sql, w, FARGATE) == days[max(0, k - 27) : k + 1]
+        assert states(owner_sql, w)[FARGATE][:3] == ("crossed", 0, days[-1])
+        fargate = (wid, "ecs_fargate", "x86_64")
+        last = len(days) - 1  # the day of the last step
+        for k in (last, last + 1, last + MAX_GAP_DAYS):
+            assert (await boundary_on(k)).crossed_margins == {fargate: tuple(days[3:])}
+        frozen = await boundary_on(last + MAX_GAP_DAYS + 1)
+        assert fargate in frozen.crossed and frozen.crossed_margins == {}
+        # Days 31-33 without a step, then day 34: the run restarts, the window goes on (and
+        # the report uses it again, its last step being today's).
+        feed.today = {wid: [(FARGATE, P, True)]}
+        back = last + MAX_GAP_DAYS + 2
+        await run_day(owner_sql, w, back)
+        assert window(owner_sql, w, FARGATE) == [*days[4:], P]
+        assert (await boundary_on(back)).crossed_margins == {fargate: (*days[4:], P)}
+        # More than WINDOW_GAP_DAYS without a step: the window starts again with the day's.
+        await run_day(owner_sql, w, back + WINDOW_GAP_DAYS + 1)
+        assert window(owner_sql, w, FARGATE) == [P]
+        for bad in ("{" + ",".join(["0.1"] * (LONG_WINDOW + 1)) + "}", "{0.1,NULL}"):
+            with pytest.raises(psycopg.errors.CheckViolation, match="margins_window"):
+                owner_sql(
+                    "UPDATE map_drift_state SET margins = %s::numeric[] WHERE connection_id = %s",
+                    bad,
+                    w.connection,
+                )
+        assert window(owner_sql, w, FARGATE) == [P]
+        full = "{" + ",".join(["0.1"] * LONG_WINDOW) + "}"
+        owner_sql(
+            "UPDATE map_drift_state SET margins = %s::numeric[] WHERE connection_id = %s",
+            full,
+            w.connection,
+        )
+        assert window(owner_sql, w, FARGATE) == [Decimal("0.1")] * LONG_WINDOW
+    finally:
+        clear(owner_sql, w)
+
+
+async def test_the_job_keeps_a_window_only_across_a_gap_the_workload_shared(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    """Round 6 verify 2 (review of a7c39aa): the job hands ``drift.step`` the last step days of
+    the workload's other rows, as read before the day's steps. Lambda can't be priced for three
+    days while Fargate is read (a gap only Lambda had): its run restarts and its window starts
+    again with the day's margin. Then the workload has no data for three days while another
+    workload is read throughout (an outage of this workload): both its rows keep their windows,
+    and the other workload's rows don't count."""
+    w, group, wid, feed, _ = await _drift_app(client, login, owner_sql, monkeypatch)
+    [(other,)] = owner_sql(
+        "SELECT workload_id FROM map_workload WHERE group_id = %s AND workload_id <> %s "
+        "ORDER BY workload_id LIMIT 1",
+        group,
+        wid,
+    )
+    plan = _plan(wid)
+    plan["workloads"] += _plan(other)["workloads"]
+    owner_sql("UPDATE map_report SET plan = %s WHERE group_id = %s", json.dumps(plan), group)
+
+    def window_of(workload: str, item: str) -> list[Decimal]:
+        [(margins,)] = owner_sql(
+            "SELECT margins FROM map_drift_state WHERE connection_id = %s AND workload_id = %s "
+            "AND option_id = %s",
+            w.connection,
+            workload,
+            item,
+        )
+        return list(margins)
+
+    try:
+        both = [(FARGATE, P, True), (LAMBDA, P, True)]
+        feed.today = {wid: both, other: both}
+        for k in range(10):
+            await run_day(owner_sql, w, k)
+        assert [len(window_of(x, i)) for x in (wid, other) for i in (FARGATE, LAMBDA)] == [10] * 4
+        # Days 10-12: Lambda can't be priced, Fargate is read; day 13 both are.
+        feed.today = {wid: [(FARGATE, P, True)], other: both}
+        for k in range(10, 13):
+            await run_day(owner_sql, w, k)
+        feed.today = {wid: both, other: both}
+        await run_day(owner_sql, w, 13)
+        assert window_of(wid, LAMBDA) == [P]  # a7c39aa: [P] * 11, read across Fargate's days
+        assert window_of(wid, FARGATE) == [P] * 14
+        # Days 14-16: no data for this workload (the other is read); day 17 both rows are.
+        feed.today = {other: both}
+        for k in range(14, 17):
+            await run_day(owner_sql, w, k)
+        feed.today = {wid: both, other: both}
+        await run_day(owner_sql, w, 17)
+        assert window_of(wid, FARGATE) == [P] * 15
+        assert window_of(wid, LAMBDA) == [P] * 2
+        assert [len(window_of(other, i)) for i in (FARGATE, LAMBDA)] == [18, 18]
     finally:
         clear(owner_sql, w)
 
@@ -1003,6 +1180,10 @@ async def test_an_item_no_longer_advised_has_to_cross_again(  # type: ignore[no-
         assert s[FARGATE][:2] + s[FARGATE][3:6] == ("clear", 0, at_day(WATCH_DAYS).date(), False, 0)
         assert s[LAMBDA][:2] + s[LAMBDA][4:6] == ("clear", 0, False, WITHDRAW_DAYS)
         assert s[EXPRESS][0] == "crossed" and got.reset == 2  # Express Mode: still advised
+        # The reset empties the margin window too (3d-37b); Express Mode keeps its readings
+        # (days 0-7).
+        assert window(owner_sql, w, FARGATE) == window(owner_sql, w, LAMBDA) == []
+        assert window(owner_sql, w, EXPRESS) == [P] * (WATCH_DAYS + 1)
         again = await run_day(owner_sql, w, WATCH_DAYS + 1)  # already reset: nothing more
         assert again.reset == 0
         async with get_sessionmaker()() as db:
@@ -1012,6 +1193,8 @@ async def test_an_item_no_longer_advised_has_to_cross_again(  # type: ignore[no-
         fargate = (wid, "ecs_fargate", "x86_64")
         b = read.boundary
         assert fargate not in b.held | b.shown | b.crossed and wid in b.seen
+        express = (wid, "ecs_express_mode", "x86_64")
+        assert b.crossed_margins == {express: (P,) * (WATCH_DAYS + 2)}  # day 8 stepped it too
         unblocked = ev("ecs_fargate", workload_id=wid, status="recommended")
         [e] = recommend([unblocked], PASS, False, False, boundary=b)
         assert (e.status, e.reason_key) == ("listed", SAVING_NOT_STEADY)
