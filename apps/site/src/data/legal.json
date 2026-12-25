@@ -354,6 +354,10 @@
     {
       "name": "Microsoft Azure (not offered)",
       "why": "An Azure connector exists in the code but is not offered during the AWS-only pilot. We would check whether it makes Microsoft a sub-processor, and list it with notice if so, before offering it."
+    },
+    {
+      "name": "Jira Cloud (not offered)",
+      "why": "A Jira connection exists in the code but is turned off. A workspace admin would connect their own Jira Cloud site, and Cloudoptics would send a recommendation there, when someone in the workspace asks for an issue. We would check whether this makes Atlassian a sub-processor, and list it with notice if so, before offering it."
     }
   ],
   "hosts": {
@@ -366,6 +370,8 @@
     "login.microsoftonline.com": "Microsoft Azure (not offered)",
     "management.azure.com": "Microsoft Azure (not offered)",
     "storage.azure.com": "Microsoft Azure (not offered)",
+    "auth.atlassian.com": "Jira Cloud (not offered)",
+    "api.atlassian.com": "Jira Cloud (not offered)",
     "bigquery.googleapis.com": "Google Cloud (not offered)",
     "cloudresourcemanager.googleapis.com": "Google Cloud (not offered)",
     "compute.googleapis.com": "Google Cloud (not offered)",
@@ -407,7 +413,8 @@
   },
   "dynamicHosts": {
     "apps/api/src/cloudoptics/connectors/rolesanywhere.py": "Amazon Web Services",
-    "apps/api/src/cloudoptics/providers/gcp/client.py": "Google Cloud (not offered)"
+    "apps/api/src/cloudoptics/providers/gcp/client.py": "Google Cloud (not offered)",
+    "apps/api/src/cloudoptics/integrations/jira/client.py": "Jira Cloud (not offered)"
   },
   "awsServices": {
     "kms": "Amazon Web Services",
