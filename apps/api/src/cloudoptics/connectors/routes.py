@@ -33,6 +33,7 @@ from cloudoptics.connectors.service import (
     mark_disconnected,
     open_external_id,
     read_external_id,
+    ready_to_read,
     record_delete_ignored,
     run_validation,
     secret_tag,
@@ -415,7 +416,8 @@ async def get_setup(
         raise HTTPException(
             status.HTTP_409_CONFLICT, "Only AWS connections are set up with a stack."
         )
-    return _setup(row, await read_external_id(session, row, access.tenant_id))
+    await ready_to_read(session, row, access.tenant_id)  # KMS with nothing held (ADR-029 §8)
+    return _setup(row, await read_external_id(session, row, access.tenant_id, waited=True))
 
 
 @router.post(

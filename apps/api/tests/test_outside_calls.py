@@ -1665,3 +1665,75 @@ async def test_3a_3_kms_on_a_cache_miss_runs_with_no_connection_held(
         ("waited", "GenerateDataKey", NOTHING_HELD),
         ("waited", "Decrypt", NOTHING_HELD),
     ]
+
+
+async def test_3a_3_setup_and_map_enable_read_the_external_id_with_nothing_held(
+    client: AsyncClient, login, owner_sql: Sql, monkeypatch, quick_create, fake_aws
+) -> None:  # type: ignore[no-untyped-def]
+    """``GET …/connections/{id}/setup`` and ``POST …/map/enable`` (an older stack: the move
+    link carries the External ID) on a data-key cache miss: KMS answers through the request's
+    bounded client, in a thread, with no request connection, transaction or lock held. A
+    secret from before KMS is rewritten under KMS (GenerateDataKey) the same way."""
+    from test_access_connect import account
+    from test_connections import workspace as connections_workspace
+
+    tenant, headers = await connections_workspace(client, login)
+    r = await client.post(  # the local key: a version 1 secret, rewritten on its next read
+        f"/v1/tenants/{tenant}/connections",
+        json={"awsAccountId": account(), "accountType": "standalone"},
+        headers=headers,
+    )
+    assert r.status_code == 201, r.text
+    connection = r.json()["connection"]["id"]
+    owner_sql(
+        "UPDATE cloud_connection SET stack_name = %s WHERE id = %s", aws.STACK_NAME, connection
+    )
+    key = os.urandom(32)
+    loop_thread = threading.get_ident()
+    seen: list[tuple[str, str, dict[str, int], bool]] = []
+
+    def kms(which: str) -> Any:
+        def call(name: str) -> None:
+            on_loop = threading.get_ident() == loop_thread
+            seen.append((which, name, database_now(owner_sql), on_loop))
+
+        class Kms:
+            def generate_data_key(self, **_: Any) -> dict[str, bytes]:
+                call("GenerateDataKey")
+                return {"Plaintext": key, "CiphertextBlob": b"edk-under-kms"}
+
+            def decrypt(self, **_: Any) -> dict[str, bytes]:
+                call("Decrypt")
+                return {"Plaintext": key}
+
+        return Kms()
+
+    monkeypatch.setattr(crypto, "_waited_kms_client", lambda: kms("waited"))
+    monkeypatch.setattr(crypto, "_broker_kms_client", lambda: kms("jobs"))
+    monkeypatch.setattr(get_settings(), "kms_key_id", "alias/test")
+    setup_path = f"/v1/tenants/{tenant}/connections/{connection}/setup"
+    try:
+        crypto.get_encryptor.cache_clear()
+        first = await client.get(setup_path, headers=headers)
+        assert first.status_code == 200, first.text
+        [(enc,)] = owner_sql(
+            "SELECT external_id_enc FROM cloud_connection WHERE id = %s", connection
+        )
+        assert bytes(enc)[:1] == b"\x02"  # rewritten under KMS
+        crypto.get_encryptor.cache_clear()  # a fresh process (or the cache's 5 minutes later)
+        again = await client.get(setup_path, headers=headers)
+        assert again.status_code == 200, again.text
+        assert again.json()["externalId"] == first.json()["externalId"]
+        crypto.get_encryptor.cache_clear()
+        r = await client.post(
+            f"/v1/tenants/{tenant}/connections/{connection}/map/enable", headers=headers
+        )
+        assert r.status_code == 200, r.text
+        assert r.json()["link"] == "move"
+    finally:
+        crypto.get_encryptor.cache_clear()
+    assert seen == [
+        ("waited", "GenerateDataKey", NOTHING_HELD, False),
+        ("waited", "Decrypt", NOTHING_HELD, False),
+        ("waited", "Decrypt", NOTHING_HELD, False),
+    ]

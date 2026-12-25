@@ -25,7 +25,12 @@ from sqlalchemy import text
 from cloudoptics.audit import log as audit
 from cloudoptics.connectors import aws
 from cloudoptics.connectors.routes import access_link
-from cloudoptics.connectors.service import ConnectionNotFoundError, get_connection, read_external_id
+from cloudoptics.connectors.service import (
+    ConnectionNotFoundError,
+    get_connection,
+    read_external_id,
+    ready_to_read,
+)
 from cloudoptics.costmap.collectors.account import EXPLORER, OTHER_REGION_BUCKETS
 from cloudoptics.costmap.jobs import discover_after_commit
 from cloudoptics.fx.shown import ShownMoney
@@ -358,9 +363,11 @@ async def enable_map(
     else:
         # An older stack (the billing-only template) cannot take the map parameter: the move
         # link creates the combined access stack, with the map on, for this same connection.
+        # Its External ID: KMS with nothing held (ADR-029 §8); nothing is written before.
+        await ready_to_read(session, row, access.tenant_id)
         moved = access_link(
             settings,
-            external_id=await read_external_id(session, row, access.tenant_id),
+            external_id=await read_external_id(session, row, access.tenant_id, waited=True),
             connection_ref=f"c:{row.id}",
             tenant_id=row.tenant_id,
             enable_map=True,

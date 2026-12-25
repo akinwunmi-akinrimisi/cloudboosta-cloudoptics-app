@@ -383,13 +383,28 @@ UPGRADE_CONNECTION_SECRET = text(
 )
 
 
-async def read_external_id(session: AsyncSession, conn: Any, tenant_id: uuid.UUID) -> str:
+async def read_external_id(
+    session: AsyncSession, conn: Any, tenant_id: uuid.UUID, *, waited: bool = False
+) -> str:
     """Decrypt a connection's External ID; a ciphertext written before KMS is rewritten under
     KMS in the caller's transaction (lazy re-encryption). The update only applies while the
-    row still holds the old ciphertext, so racing readers and reconnects are safe."""
-    external_id, new = open_external_id(conn, tenant_id)
+    row still holds the old ciphertext, so racing readers and reconnects are safe.
+
+    ``waited``: a request, which has fetched the data keys first with nothing held
+    (``ready_to_read``), so KMS is not called here; should the cache have lost them since, the
+    request's bounded client answers (``crypto.waited``), never the jobs' one."""
+    external_id, new = open_external_id(conn, tenant_id, waited=waited)
     await store_external_id(session, conn, new)
     return external_id
+
+
+async def ready_to_read(session: AsyncSession, conn: Any, tenant_id: uuid.UUID) -> None:
+    """Before a request reads ``conn``'s External ID (ADR-029 §8): the data key that decrypts
+    it, and for a secret from before KMS the one that rewrites it, fetched with no connection
+    held when the caches lack them (``crypto.ready``, which commits the request's transaction
+    first: call it before writing or locking anything)."""
+    enc = bytes(conn.external_id_enc)
+    await crypto.ready(session, tenant_id, enc, encrypting=get_encryptor().needs_upgrade(enc))
 
 
 def open_external_id(
