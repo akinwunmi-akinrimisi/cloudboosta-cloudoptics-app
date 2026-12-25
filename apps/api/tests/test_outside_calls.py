@@ -638,6 +638,14 @@ def sts_error(code: str, status: int) -> Any:
         (sts_error("InternalFailure", 500), "InternalFailure"),
         (sts_error("ServiceUnavailable", 503), "ServiceUnavailable"),
         (sts_error("SomethingNew", 502), "SomethingNew"),
+        # Round 1: AWS answering about our own credentials is no answer about the customer's.
+        (sts_error("ExpiredToken", 400), "ExpiredToken"),
+        (sts_error("InvalidClientTokenId", 403), "InvalidClientTokenId"),
+        (sts_error("RequestExpired", 400), "RequestExpired"),
+        (
+            aws.BrokerRenewalError(sts_error("AccessDenied", 403).response, "AssumeRole"),
+            "AccessDenied",
+        ),
     ],
 )
 async def test_3a_3_aws_unreachable_is_no_answer_not_no_access(
@@ -645,8 +653,9 @@ async def test_3a_3_aws_unreachable_is_no_answer_not_no_access(
 ) -> None:  # type: ignore[no-untyped-def]
     """botocore not reaching STS or not hearing back (a ``BotoCoreError``) is no answer, like
     the deadline: the account shows ``access: false`` with the error, and its stored access is
-    kept. So is AWS answering "not now" (throttled, or HTTP 500 and above). Only a real answer
-    from AWS (a ``ClientError`` such as AccessDenied) is "no access"."""
+    kept. So is AWS answering "not now" (throttled, or HTTP 500 and above), or about our own
+    credentials (expired, unknown, a refused renewal of the broker's). Only a real answer
+    about the customer's role (a ``ClientError`` such as AccessDenied) is "no access"."""
     tenant, connection, account, headers = await setup(client, login, owner_sql)
     aws_world.no_access = set()
     first, last = sorted([account, "555555555555"])

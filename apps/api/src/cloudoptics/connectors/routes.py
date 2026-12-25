@@ -578,7 +578,7 @@ def _failure(exc: Exception, what: str, tenant_id: uuid.UUID) -> str:
     """The error recorded for a check that did not finish, logged by type and ids only."""
     if isinstance(exc, TimeoutError | ConnectTimeoutError | ReadTimeoutError):
         failed = TIMED_OUT
-    elif isinstance(exc, ClientError):  # AWS's "not now": its own code, as AWS gave it
+    elif isinstance(exc, ClientError):  # "not now", or about our credentials: AWS's code
         failed = str(exc.response.get("Error", {}).get("Code", "ClientError"))
     else:
         failed = type(exc).__name__

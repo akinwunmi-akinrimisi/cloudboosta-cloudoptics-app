@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import secrets
 import threading
 import uuid
@@ -13,6 +14,7 @@ from urllib.parse import urlencode
 
 import boto3
 from botocore.config import Config
+from botocore.exceptions import ClientError
 
 STACK_REGION = "us-east-1"  # BCM Data Exports (CUR 2.0) is created in us-east-1
 BILLING_ROLE_NAME = "CloudopticsBillingReadOnly"
@@ -304,12 +306,28 @@ class CredentialSource(Protocol):
     def fetch(self) -> dict[str, Any]: ...
 
 
+log = logging.getLogger(__name__)
+
 # Broker credentials are renewed this long before they expire.
 REFRESH_BEFORE = timedelta(minutes=5)
 #: How long a caller with no usable broker credentials waits for another caller's renewal
 #: (ADR-029 §8): past one bounded renewal (``CHECK_CONFIG``: two attempts of at most 2 s to
 #: connect and 4 s to read), so a stalled renewal never holds a thread for good.
 RENEW_WAIT_S = 15.0
+
+
+class BrokerRenewalError(ClientError):
+    """AWS refused to renew Cloudoptics' own credentials (the broker role, or the process
+    identity's): an answer about us, never about a customer's role, so the scan check counts
+    the account as unchecked rather than "no access" (ADR-029 §8). AWS's code is kept."""
+
+
+def _answer(exc: Exception) -> str:
+    """What a failed AWS call is logged as: AWS's error code, or the exception's type; never
+    its message."""
+    if isinstance(exc, ClientError):
+        return str(exc.response.get("Error", {}).get("Code", "ClientError"))
+    return type(exc).__name__
 
 
 @dataclass
@@ -371,7 +389,12 @@ class SessionFactory:
         The renewal is a network call (STS, Roles Anywhere) and is made without the factory's
         lock: one caller renews while the others keep using the current credentials until
         they expire, so a slow or stalled renewal holds no one else up. A caller with nothing
-        usable waits for that renewal at most ``RENEW_WAIT_S``, then fails (``TimeoutError``)."""
+        usable waits for that renewal at most ``RENEW_WAIT_S``, then fails (``TimeoutError``).
+
+        A renewal that fails while the current credentials are still valid is logged (AWS's
+        code or the type) and the renewer uses them too; the next caller tries again. With
+        nothing usable, AWS refusing is raised as ``BrokerRenewalError``: about us, not about
+        the customer's role the caller wanted."""
         with self._lock:
             now = self._clock()
             fresh = held.usable(now, REFRESH_BEFORE)
@@ -392,7 +415,19 @@ class SessionFactory:
                     return renewed
             raise TimeoutError("the broker's credentials are being renewed or could not be")
         try:
-            creds = renew()
+            try:
+                creds = renew()
+            except Exception as exc:
+                if current is not None:
+                    log.warning(
+                        "broker credentials not renewed, the current ones are used until they "
+                        "expire: %s",
+                        _answer(exc),
+                    )
+                    return current
+                if isinstance(exc, ClientError) and not isinstance(exc, BrokerRenewalError):
+                    raise BrokerRenewalError(exc.response, exc.operation_name) from exc
+                raise
             session = self._from_credentials(creds)
             with self._lock:
                 held.session, held.expires = session, creds["Expiration"]

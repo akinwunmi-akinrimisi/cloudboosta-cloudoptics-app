@@ -35,6 +35,7 @@ from cloudoptics.connectors.accounts import scan_account_ids
 from cloudoptics.connectors.aws import (
     CHECK_CONFIG,
     STACK_REGION,
+    BrokerRenewalError,
     resource_role_arn,
     session_name,
 )
@@ -140,10 +141,36 @@ THROTTLED = frozenset(
 )
 
 
+#: AWS answering about the caller's own credentials, not the customer's role: STS's common
+#: error types (ExpiredTokenException, IncompleteSignature, MissingAuthenticationToken,
+#: OptInRequired, RequestExpired, UnrecognizedClientException), AssumeRole's ExpiredToken,
+#: and InvalidClientTokenId, the code STS answers for an unknown or revoked key (ADR-029 §8,
+#: "Where the documents disagree"). botocore treats ExpiredToken and ExpiredTokenException
+#: as invalid credentials too (``botocore.utils.INVALID_CREDENTIAL_ERROR_CODES``).
+OUR_CREDENTIALS = frozenset(
+    {
+        "ExpiredToken",
+        "ExpiredTokenException",
+        "IncompleteSignature",
+        "InvalidClientTokenId",
+        "MissingAuthenticationToken",
+        "OptInRequired",
+        "RequestExpired",
+        "UnrecognizedClientException",
+    }
+)
+
+
 def not_now(exc: ClientError) -> bool:
     """Whether AWS answered "not now" (throttled, or a server error) rather than yes or no."""
     status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode") or 0
     return _code(exc) in THROTTLED or int(status) >= 500
+
+
+def about_us(exc: ClientError) -> bool:
+    """Whether AWS answered about Cloudoptics' own credentials (a refused renewal of the
+    broker's, or one of ``OUR_CREDENTIALS``) rather than about the customer's role."""
+    return isinstance(exc, BrokerRenewalError) or _code(exc) in OUR_CREDENTIALS
 
 
 def check_access(
@@ -156,9 +183,10 @@ def check_access(
     """Assume the resource role once: None when it works, else the error code AWS answered.
 
     Made while a person waits (the scan route), so the STS call is bounded (``CHECK_CONFIG``).
-    AWS giving no answer (botocore's ``BotoCoreError``: unreachable, timed out) or answering
-    "not now" (``not_now``: throttled, a server error) is not a "no": it is raised, and the
-    caller keeps the account's stored access (ADR-029 §8)."""
+    AWS giving no answer (botocore's ``BotoCoreError``: unreachable, timed out), answering
+    "not now" (``not_now``: throttled, a server error) or answering about our own
+    credentials (``about_us``) is not a "no": it is raised, and the caller keeps the
+    account's stored access (ADR-029 §8)."""
     try:
         factory.assume(
             resource_role_arn(account_id, stack_name),
@@ -167,7 +195,7 @@ def check_access(
             config=CHECK_CONFIG,
         )
     except ClientError as exc:
-        if not_now(exc):
+        if not_now(exc) or about_us(exc):
             raise
         return _code(exc)
     return None
