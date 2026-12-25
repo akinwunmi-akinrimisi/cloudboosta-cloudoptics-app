@@ -177,8 +177,7 @@ jobs:
           for shard in $SHARDS; do
             file="coverage-data/coverage-$shard"
             if [ ! -s "$file" ]; then
-              # A re-run of failed jobs sees only its own attempt's artifacts (docs/11f §1.7).
-              echo "::error::No coverage data from test shard $shard. If this run re-ran only its failed jobs, re-run all jobs."
+              echo "::error::No coverage data from test shard $shard"
               exit 1
             fi
             files+=("$file")
