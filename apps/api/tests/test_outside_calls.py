@@ -1,0 +1,770 @@
+"""No outside call while a request holds a database connection or a lock (ADR-029 §8, 3a-HOLD).
+
+A request's connection is a third of the API's pool, so the three slow outside calls a request
+made inside its transaction (the scan check's AWS calls, the workspace invite email, the
+connect-invite email) now run after the request committed and gave its connection back, and
+their outcome is recorded in a short second transaction with the same tenant context.
+
+Each outside call is faked with one that stops when it is made, until the test lets it go.
+While it is stopped the test reads the database from outside the app: the request pool lends
+no connection, the app role has no transaction open (so no row lock), no advisory lock is held
+(the audit chain's or the daily send cap's), what the request wrote is already committed, and
+every request connection can be taken (as other requests would), in the style of
+``test_rate_limits.py::test_3a_3_a_429_never_takes_a_request_connection``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import threading
+import time
+import uuid
+from collections.abc import AsyncIterator, Callable, Iterator
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from fake_aws import client_error
+from httpx import AsyncClient
+from sqlalchemy import text
+from test_data_deletion import workspace
+from test_inventory import FakeFactory, World, setup
+
+from cloudoptics.connectors import aws, service
+from cloudoptics.connectors import routes as connection_routes
+from cloudoptics.notifications import email as email_module
+from cloudoptics.notifications.email import Email, EmailError, set_mailer
+from cloudoptics.platform import db
+from cloudoptics.platform.settings import get_settings
+
+Sql = Callable[..., list[tuple[Any, ...]]]
+APP_IN_TRANSACTION = (
+    "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+    "AND usename = 'cloudoptics_app' AND xact_start IS NOT NULL"
+)
+ADVISORY_LOCKS = (
+    "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' "
+    "AND database = (SELECT oid FROM pg_database WHERE datname = current_database())"
+)
+WAIT_S = 15.0  # a stopped call gives up after this, so a failing test cannot hang
+
+
+class Gate:
+    """An outside call that stops when it is made, until the test lets it go."""
+
+    def __init__(self, calls: int = 1) -> None:
+        self.calls = calls
+        self.made = 0
+        self.entered = threading.Event()
+        self.go = threading.Event()
+        self._lock = threading.Lock()
+
+    def _arrive(self) -> None:
+        with self._lock:
+            self.made += 1
+            if self.made >= self.calls:
+                self.entered.set()
+
+    def stop(self) -> None:
+        """From a thread (the AWS calls run in the threadpool)."""
+        self._arrive()
+        if not self.go.wait(WAIT_S):
+            raise TimeoutError("the test never let the call go")
+
+    async def astop(self) -> None:
+        """From the event loop (the mailer is async)."""
+        self._arrive()
+        if not await asyncio.to_thread(self.go.wait, WAIT_S):
+            raise TimeoutError("the test never let the call go")
+
+
+class GatedOutbox:
+    def __init__(self, gate: Gate) -> None:
+        self.gate = gate
+        self.sent: list[Email] = []
+
+    async def send(self, email: Email) -> None:
+        await self.gate.astop()
+        self.sent.append(email)
+
+
+class GatedFactory(FakeFactory):
+    """test_inventory's AWS world, whose AssumeRole stops for the gate."""
+
+    def __init__(self, world: Any, gate: Gate) -> None:
+        super().__init__(world)
+        self.gate = gate
+
+    def assume(self, role_arn: str, external_id: str, name: str, **kwargs: Any) -> Any:
+        self.gate.stop()
+        return super().assume(role_arn, external_id, name)
+
+
+def database_now(owner_sql: Sql) -> dict[str, int]:
+    """What the app holds on the database right now, read from outside the app."""
+    return {
+        "checked_out": db.get_engine().pool.checkedout(),
+        "app_transactions": int(owner_sql(APP_IN_TRANSACTION)[0][0]),
+        "advisory_locks": int(owner_sql(ADVISORY_LOCKS)[0][0]),
+    }
+
+
+NOTHING_HELD = {"checked_out": 0, "app_transactions": 0, "advisory_locks": 0}
+
+
+async def while_outside(gate: Gate, owner_sql: Sql, also: Callable[[], Any] = dict) -> Any:
+    """Once the outside call is made: what the database holds, then every request connection
+    taken at once (another request's view), then the call let go."""
+    try:
+        assert await asyncio.to_thread(gate.entered.wait, WAIT_S), "no outside call was made"
+        seen = {**database_now(owner_sql), **also()}
+        settings = get_settings()
+        engine = db.get_engine()
+        async with asyncio.timeout(2):  # under db_pool_timeout: a held connection would show
+            held = [
+                await engine.connect()
+                for _ in range(settings.db_pool_size + settings.db_max_overflow)
+            ]
+        for conn in held:
+            await conn.close()
+        return seen
+    finally:
+        gate.go.set()
+
+
+@pytest.fixture
+def no_mailer() -> Iterator[None]:
+    yield
+    set_mailer(None)
+
+
+def admin_email() -> str:
+    return f"cloud-admin-{uuid.uuid4().hex[:6]}@example.com"
+
+
+async def send_connect_invite(client: AsyncClient, tenant: str, headers: dict[str, str]) -> Any:
+    return await client.post(
+        f"/v1/tenants/{tenant}/connect-invites",
+        json={"email": admin_email(), "provider": "aws"},
+        headers=headers,
+    )
+
+
+# --- 1. the workspace invite email ----------------------------------------------------------
+
+
+async def test_3a_3_the_invite_email_goes_out_with_no_connection_or_lock_held(
+    client: AsyncClient, login, owner_sql: Sql, no_mailer
+) -> None:  # type: ignore[no-untyped-def]
+    tenant, headers = await workspace(client, login, "Invite Ltd")
+    gate = Gate()
+    box = GatedOutbox(gate)
+    set_mailer(box)
+    to = f"new-{uuid.uuid4().hex[:6]}@example.com"
+
+    def committed() -> dict[str, int]:
+        return {
+            "invite": owner_sql("SELECT count(*) FROM invite WHERE email = %s", to)[0][0],
+            "audit": owner_sql(
+                "SELECT count(*) FROM audit_log WHERE tenant_id = %s AND action = "
+                "'invite.created' AND after->>'email' = %s",
+                tenant,
+                to,
+            )[0][0],
+        }
+
+    task = asyncio.create_task(
+        client.post(
+            f"/v1/tenants/{tenant}/invites", json={"email": to, "role": "viewer"}, headers=headers
+        )
+    )
+    seen = await while_outside(gate, owner_sql, committed)
+    r = await task
+    # The invite and its audit row were committed together before the email went out.
+    assert seen == {**NOTHING_HELD, "invite": 1, "audit": 1}
+    assert r.status_code == 201, r.text
+    assert r.json()["emailSent"] is True and r.json()["email"] == to
+    assert [e.to for e in box.sent] == [[to]]
+
+
+# --- 2. the connect-invite email ------------------------------------------------------------
+
+
+async def test_3a_3_the_connect_invite_email_goes_out_after_the_send_cap_lock_is_released(
+    client: AsyncClient, login, owner_sql: Sql, no_mailer
+) -> None:  # type: ignore[no-untyped-def]
+    tenant, headers = await workspace(client, login, "Hand Off Ltd")
+    gate = Gate()
+    set_mailer(GatedOutbox(gate))
+
+    def committed() -> dict[str, Any]:
+        rows = owner_sql("SELECT email_sent FROM connect_invite WHERE tenant_id = %s", tenant)
+        audit = owner_sql(
+            "SELECT count(*) FROM audit_log WHERE tenant_id = %s AND action = "
+            "'connect_invite.sent'",
+            tenant,
+        )
+        return {"rows": rows, "audit": audit[0][0]}
+
+    task = asyncio.create_task(send_connect_invite(client, tenant, headers))
+    seen = await while_outside(gate, owner_sql, committed)
+    r = await task
+    # The invite and its audit row are committed, its email not yet recorded as sent.
+    assert seen == {**NOTHING_HELD, "rows": [(False,)], "audit": 1}
+    assert r.status_code == 201, r.text
+    assert r.json()["emailSent"] is True
+    # The outcome was recorded after the send, in the request's second transaction.
+    assert owner_sql("SELECT email_sent FROM connect_invite WHERE tenant_id = %s", tenant) == [
+        (True,)
+    ]
+    assert len(r.headers.get_list("server-timing")) == 1
+
+
+async def test_3a_3_the_daily_send_cap_stays_exact_when_sends_race(
+    client: AsyncClient, login, owner_sql: Sql, monkeypatch, no_mailer
+) -> None:  # type: ignore[no-untyped-def]
+    """The advisory lock still covers the day's count, the replacement of the open request
+    and the insert; only the email moved out. Six sends to the same address at once, each
+    replacing the open one, with the replacement's audit write slowed down (the window
+    between the count and the insert): exactly the cap's worth get through."""
+    from test_invites import Outbox
+
+    from cloudoptics.audit import log as audit_log
+
+    tenant, headers = await workspace(client, login, "Race Ltd")
+    to = admin_email()
+    body = {"email": to, "provider": "aws"}
+    url = f"/v1/tenants/{tenant}/connect-invites"
+    set_mailer(Outbox())
+    assert (await client.post(url, json=body, headers=headers)).status_code == 201
+    monkeypatch.setattr(get_settings(), "connect_invites_per_day", 3)
+    real = audit_log.record
+
+    async def slow(session: Any, **kwargs: Any) -> Any:
+        if kwargs.get("action") == "connect_invite.revoked":
+            await asyncio.sleep(0.2)
+        return await real(session, **kwargs)
+
+    monkeypatch.setattr(audit_log, "record", slow)
+    answers = await asyncio.gather(
+        *(client.post(url, json=body, headers=headers) for _ in range(6))
+    )
+    assert sorted(r.status_code for r in answers) == [201, 201, 429, 429, 429, 429]
+    rows = owner_sql(
+        "SELECT count(*), count(*) FILTER (WHERE revoked_at IS NULL) FROM connect_invite "
+        "WHERE tenant_id = %s",
+        tenant,
+    )
+    assert rows == [(3, 1)]  # the cap, and one open request: the last one replaced the rest
+
+
+async def test_3a_3_a_crash_before_the_outcome_is_recorded_leaves_the_copy_link_state(
+    client: AsyncClient, login, owner_sql: Sql, monkeypatch, no_mailer
+) -> None:  # type: ignore[no-untyped-def]
+    """The process dying after the commit and before the second transaction leaves what a
+    failed send leaves: the invite with ``email_sent`` false (the column's default), so the
+    web shows the copy-link fallback; the audit row is there with the invite."""
+    from test_invites import Outbox
+
+    tenant, headers = await workspace(client, login, "Crash Ltd")
+    box = Outbox()
+    set_mailer(box)
+
+    async def dies(session: Any) -> None:
+        raise RuntimeError("the process died here")
+
+    monkeypatch.setattr(db, "resume", dies)
+    with pytest.raises(RuntimeError):
+        await send_connect_invite(client, tenant, headers)
+    monkeypatch.undo()
+    assert len(box.sent) == 1
+    assert owner_sql("SELECT email_sent FROM connect_invite WHERE tenant_id = %s", tenant) == [
+        (False,)
+    ]
+    listed = await client.get(f"/v1/tenants/{tenant}/connect-invites", headers=headers)
+    assert [i["emailSent"] for i in listed.json()] == [False]
+
+
+# --- found by the sweep: the workspace deletion emails ---------------------------------------
+
+
+async def test_3a_3_deletion_emails_go_out_after_the_audit_lock_and_tenant_row_are_released(
+    client: AsyncClient, login, owner_sql: Sql, no_mailer
+) -> None:  # type: ignore[no-untyped-def]
+    """Scheduling and cancelling a workspace's deletion email its admins: the tenant's new
+    status and the audit row commit first, the email log line is written after the send."""
+    tenant, headers = await workspace(client, login, "Closing Ltd")
+    url = f"/v1/tenants/{tenant}/deletion"
+
+    def committed() -> dict[str, Any]:
+        return {
+            "status": owner_sql("SELECT status FROM tenant WHERE id = %s", tenant)[0][0],
+            "logged": owner_sql(
+                "SELECT count(*) FROM notification WHERE tenant_id = %s AND kind = 'data_deletion'",
+                tenant,
+            )[0][0],
+        }
+
+    steps: list[tuple[Any, ...]] = []
+    for call, status in (
+        (lambda: client.post(url, json={"confirmName": "Closing Ltd"}, headers=headers), 202),
+        (lambda: client.delete(url, headers=headers), 204),
+    ):
+        gate = Gate()
+        set_mailer(GatedOutbox(gate))
+        task = asyncio.create_task(call())
+        seen = await while_outside(gate, owner_sql, committed)
+        r = await task
+        assert r.status_code == status, r.text
+        steps.append((seen, committed()))
+    assert steps == [
+        ({**NOTHING_HELD, "status": "deleting", "logged": 0}, {"status": "deleting", "logged": 1}),
+        ({**NOTHING_HELD, "status": "active", "logged": 1}, {"status": "active", "logged": 2}),
+    ]
+    sent = owner_sql(
+        "SELECT DISTINCT status FROM notification WHERE tenant_id = %s AND kind = 'data_deletion'",
+        tenant,
+    )
+    assert sent == [("sent",)]
+
+
+# --- 3. the scan check's AWS calls ----------------------------------------------------------
+
+
+@pytest.fixture
+def aws_world() -> Iterator[World]:
+    """test_inventory's AWS: two accounts, the member one without the resource role."""
+    world = World()
+    world.no_access = {"555555555555"}
+    service.set_session_factory(FakeFactory(world))
+    yield world
+    service.set_session_factory(None)
+
+
+@pytest.fixture
+def queued(monkeypatch) -> list[str]:  # type: ignore[no-untyped-def]
+    import cloudoptics.platform.jobs as platform_jobs
+    from cloudoptics.inventory import jobs
+
+    found: list[str] = []
+
+    async def fake_defer(app: Any, tenant_id: str, connection_id: str) -> None:
+        found.append(connection_id)
+
+    monkeypatch.setattr(jobs, "defer_scan", fake_defer)
+    monkeypatch.setattr(platform_jobs, "get_job_app", lambda: None)
+    monkeypatch.setattr(get_settings(), "jobs_mode", "queue")
+    return found
+
+
+async def test_3a_3_the_scan_checks_aws_with_no_connection_held(
+    client: AsyncClient, login, owner_sql: Sql, aws_world, queued, monkeypatch
+) -> None:  # type: ignore[no-untyped-def]
+    tenant, connection, account, headers = await setup(client, login, owner_sql)
+    gate = Gate()
+    service.set_session_factory(GatedFactory(aws_world, gate))
+    # The External ID's decryption (KMS when configured) runs outside the transaction too.
+    decrypted: list[dict[str, int]] = []
+    real = service.get_encryptor()
+
+    class Watched:
+        def decrypt(self, ciphertext: bytes, tenant_id: uuid.UUID) -> str:
+            decrypted.append(database_now(owner_sql))
+            return real.decrypt(ciphertext, tenant_id)
+
+        def encrypt(self, plaintext: str, tenant_id: uuid.UUID) -> bytes:
+            return real.encrypt(plaintext, tenant_id)
+
+        def needs_upgrade(self, ciphertext: bytes) -> bool:
+            return real.needs_upgrade(ciphertext)
+
+    monkeypatch.setattr(service, "get_encryptor", lambda: Watched())
+    task = asyncio.create_task(
+        client.post(f"/v1/tenants/{tenant}/connections/{connection}/scan", headers=headers)
+    )
+    seen = await while_outside(gate, owner_sql)
+    r = await task
+    assert seen == NOTHING_HELD
+    assert decrypted == [NOTHING_HELD]
+    assert r.status_code == 202, r.text
+    assert r.json() == {
+        "status": "queued",
+        "accounts": [
+            {
+                "awsAccountId": a,
+                "access": a == account,
+                "error": None if a == account else e,
+                "rollout": None,
+            }
+            for a, e in sorted([(account, None), ("555555555555", "AccessDenied")])
+        ],
+    }
+    # The second transaction wrote the access and queued the scan.
+    assert queued == [connection]
+    access = owner_sql(
+        "SELECT provider_account_id, resource_access FROM cloud_account "
+        "WHERE connection_id = %s ORDER BY 1",
+        connection,
+    )
+    assert dict(access) == {account: True, "555555555555": False}
+
+
+async def test_3a_3_aws_that_never_answers_ends_the_check_with_timeout_not_500(
+    client: AsyncClient, login, owner_sql: Sql, aws_world, queued, monkeypatch
+) -> None:  # type: ignore[no-untyped-def]
+    """Past the check's deadline an account is answered ``access: false, error: Timeout`` and
+    its stored access is left as it was (it was not checked); the accounts AWS answered are
+    stored and the scan is queued as before."""
+    tenant, connection, account, headers = await setup(client, login, owner_sql)
+    aws_world.no_access = set()
+    first, last = sorted([account, "555555555555"])  # the order the accounts are checked in
+    owner_sql(
+        "UPDATE cloud_account SET resource_access = (provider_account_id = %s) "
+        "WHERE connection_id = %s",
+        last,
+        connection,
+    )
+    hung = Gate()
+
+    class LastHangs(FakeFactory):
+        def assume(self, role_arn: str, external_id: str, name: str, **_: Any) -> Any:
+            if role_arn.split(":")[4] == last:
+                hung.stop()
+            return super().assume(role_arn, external_id, name)
+
+    service.set_session_factory(LastHangs(aws_world))
+    monkeypatch.setattr(connection_routes, "CHECK_DEADLINE_S", 0.5)
+    started = time.monotonic()
+    try:
+        r = await client.post(
+            f"/v1/tenants/{tenant}/connections/{connection}/scan", headers=headers
+        )
+    finally:
+        hung.go.set()
+    took = time.monotonic() - started
+    assert r.status_code == 202, r.text
+    assert [(a["awsAccountId"], a["access"], a["error"]) for a in r.json()["accounts"]] == [
+        (first, True, None),
+        (last, False, "Timeout"),
+    ]
+    assert took < 5
+    access = owner_sql(
+        "SELECT provider_account_id, resource_access FROM cloud_account WHERE connection_id = %s",
+        connection,
+    )
+    assert dict(access) == {first: True, last: True}  # the unanswered one kept its value
+    assert queued == [connection]
+
+
+async def test_3a_3_a_connection_disconnected_during_the_check_is_not_scanned(
+    client: AsyncClient, login, owner_sql: Sql, aws_world, queued
+) -> None:  # type: ignore[no-untyped-def]
+    """The second transaction checks the connection again: one disconnected while AWS
+    answered gets the 409 it would have got a moment earlier, and nothing is queued."""
+    tenant, connection, _, headers = await setup(client, login, owner_sql)
+    gate = Gate()
+    service.set_session_factory(GatedFactory(aws_world, gate))
+
+    def disconnect() -> dict[str, Any]:
+        owner_sql("UPDATE cloud_connection SET status = 'disconnected' WHERE id = %s", connection)
+        return {}
+
+    task = asyncio.create_task(
+        client.post(f"/v1/tenants/{tenant}/connections/{connection}/scan", headers=headers)
+    )
+    await while_outside(gate, owner_sql, disconnect)
+    r = await task
+    assert r.status_code == 409, r.text
+    assert queued == []
+    running = owner_sql("SELECT count(*) FROM sync_run WHERE connection_id = %s", connection)
+    assert running == [(0,)]
+
+
+class PayerFactory:
+    """A payer whose member account has no resource role yet: the billing role reads the
+    member rollout (or hangs on it), and every AWS call records the botocore Config it got."""
+
+    def __init__(self, member: str, hang: Gate | None = None) -> None:
+        self.member = member
+        self.hang = hang
+        self.configs: list[Any] = []
+
+    def assume(self, role_arn: str, external_id: str, name: str, **kwargs: Any) -> Any:
+        self.configs.append(kwargs.get("config"))
+        if name.endswith("-rollout"):
+            if self.hang is not None:
+                self.hang.stop()
+            running = {"DetailedStatus": "RUNNING"}
+            summaries = [{"Account": self.member, "StackInstanceStatus": running}]
+
+            def client(service: str, region: str, config: Any = None) -> Any:
+                self.configs.append(config)
+                pages = SimpleNamespace(paginate=lambda **_: iter([{"Summaries": summaries}]))
+                return SimpleNamespace(get_paginator=lambda _: pages)
+
+            return SimpleNamespace(client=client)
+        if role_arn.split(":")[4] == self.member:
+            raise client_error("AccessDenied", "AssumeRole")
+        return object()
+
+
+async def test_3a_3_a_payers_rollout_is_read_outside_and_explained_inside(
+    client: AsyncClient, login, owner_sql: Sql, queued, monkeypatch
+) -> None:  # type: ignore[no-untyped-def]
+    """For a payer, the member rollout is read with the request's connection given back, with
+    the bounded config; when that read hangs past the deadline the member's answer explains
+    it from the audit log, read in the second transaction."""
+    tenant, connection, _, headers = await setup(client, login, owner_sql)
+    owner_sql(
+        "UPDATE cloud_connection SET stack_name = %s, account_type = 'management' WHERE id = %s",
+        aws.ACCESS_STACK_NAME,
+        connection,
+    )
+    scan = f"/v1/tenants/{tenant}/connections/{connection}/scan"
+    gate = Gate()
+    payer = PayerFactory("555555555555", hang=gate)
+    service.set_session_factory(payer)
+    try:
+        task = asyncio.create_task(client.post(scan, headers=headers))
+        seen = await while_outside(gate, owner_sql)
+        r = await task
+        assert seen == NOTHING_HELD
+        assert r.status_code == 202, r.text
+        [member] = [a for a in r.json()["accounts"] if a["awsAccountId"] == "555555555555"]
+        assert member["access"] is False and "adding" in member["rollout"]
+        assert payer.configs and all(c is aws.CHECK_CONFIG for c in payer.configs)
+
+        hung = Gate()
+        service.set_session_factory(PayerFactory("555555555555", hang=hung))
+        monkeypatch.setattr(connection_routes, "CHECK_DEADLINE_S", 0.5)
+        try:
+            r = await client.post(scan, headers=headers)
+        finally:
+            hung.go.set()
+    finally:
+        service.set_session_factory(None)
+    assert r.status_code == 202, r.text
+    [member] = [a for a in r.json()["accounts"] if a["awsAccountId"] == "555555555555"]
+    assert member["error"] == "AccessDenied"
+    assert member["rollout"] == (
+        "Cloudoptics could not read the rollout to member accounts (Timeout)."
+    )
+
+
+# --- failures map to the answers that already exist, logged by type only --------------------
+
+
+class Hangs:
+    async def send(self, email: Email) -> None:
+        await asyncio.sleep(WAIT_S)
+
+
+class Breaks:
+    def __init__(self, exc: Exception) -> None:
+        self.exc = exc
+
+    async def send(self, email: Email) -> None:
+        raise self.exc
+
+
+POSTMARK_WORDS = "Invalid 'To' address: 'someone@example.com'"
+
+
+@pytest.mark.parametrize(
+    "mailer",
+    [
+        Hangs(),
+        Breaks(EmailError(f"postmark_422: {POSTMARK_WORDS}")),
+        Breaks(RuntimeError(POSTMARK_WORDS)),
+    ],
+    ids=["hangs", "refused", "broken"],
+)
+async def test_3a_3_an_email_that_fails_or_hangs_answers_not_sent_and_logs_its_type_only(
+    client: AsyncClient, login, owner_sql: Sql, monkeypatch, caplog, no_mailer, mailer: Any
+) -> None:  # type: ignore[no-untyped-def]
+    tenant, headers = await workspace(client, login, "Fails Ltd")
+    monkeypatch.setattr(email_module, "SEND_TIMEOUT_S", 0.2)
+    set_mailer(mailer)
+    caplog.set_level(logging.WARNING)
+    started = time.monotonic()
+    invited = await client.post(
+        f"/v1/tenants/{tenant}/invites",
+        json={"email": f"x-{uuid.uuid4().hex[:6]}@example.com", "role": "viewer"},
+        headers=headers,
+    )
+    handed = await send_connect_invite(client, tenant, headers)
+    took = time.monotonic() - started
+    assert invited.status_code == 201 and invited.json()["emailSent"] is False
+    assert handed.status_code == 201 and handed.json()["emailSent"] is False
+    assert owner_sql("SELECT email_sent FROM connect_invite WHERE tenant_id = %s", tenant) == [
+        (False,)
+    ]
+    assert took < 5
+    logged = [r.getMessage() for r in caplog.records if "not sent" in r.getMessage()]
+    assert len(logged) == 2, logged
+    kind = "TimeoutError" if isinstance(mailer, Hangs) else type(mailer.exc).__name__
+    for line in logged:
+        assert line.endswith(kind) and tenant in line, line
+    text_logged = "\n".join(r.getMessage() for r in caplog.records)
+    assert "someone@example.com" not in text_logged and "postmark_422" not in text_logged
+    assert all(r.exc_info is None for r in caplog.records if "not sent" in r.getMessage())
+
+
+# --- the second transaction's tenant context ------------------------------------------------
+
+
+@pytest.fixture
+async def one_connection(monkeypatch) -> AsyncIterator[None]:  # type: ignore[no-untyped-def]
+    """The request pool cut to one connection: a second transaction always reuses the
+    connection another request's transaction just gave back."""
+    settings = get_settings()
+    monkeypatch.setattr(settings, "db_pool_size", 1)
+    monkeypatch.setattr(settings, "db_max_overflow", 0)
+    for cached in (db.get_engine, db.get_sessionmaker):
+        cached.cache_clear()
+    yield
+    await db.get_engine().dispose()
+    for cached in (db.get_engine, db.get_sessionmaker):
+        cached.cache_clear()
+
+
+async def test_3a_3_each_second_transaction_sees_only_its_own_workspace(
+    client: AsyncClient, login, owner_sql: Sql, monkeypatch, no_mailer, one_connection
+) -> None:  # type: ignore[no-untyped-def]
+    """Two workspaces' sends in parallel on a pool of one connection: both are stopped in
+    their email at once (each gave the one connection back), then each second transaction
+    runs on the connection the other request used, and sees only its own workspace's rows."""
+    from test_invites import Outbox
+
+    a, a_headers = await workspace(client, login, "Alpha Ltd")
+    b, b_headers = await workspace(client, login, "Beta Ltd")
+    set_mailer(Outbox())
+    for tenant, headers in ((a, a_headers), (b, b_headers)):  # each has a row to (not) see
+        assert (await send_connect_invite(client, tenant, headers)).status_code == 201
+
+    gate = Gate(calls=2)
+    set_mailer(GatedOutbox(gate))
+    real = db.resume
+    seen: list[tuple[str, set[str], str]] = []
+
+    async def watched(session: Any) -> None:
+        await real(session)
+        tenants = await session.execute(text("SELECT DISTINCT tenant_id FROM connect_invite"))
+        setting = await session.execute(text("SELECT current_setting('app.tenant_id', true)"))
+        pid = await session.execute(text("SELECT pg_backend_pid()"))
+        seen.append((setting.scalar_one(), {str(t) for (t,) in tenants}, str(pid.scalar_one())))
+
+    monkeypatch.setattr(db, "resume", watched)
+    try:
+        tasks = [
+            asyncio.create_task(send_connect_invite(client, a, a_headers)),
+            asyncio.create_task(send_connect_invite(client, b, b_headers)),
+        ]
+        assert await asyncio.to_thread(gate.entered.wait, WAIT_S)
+        assert database_now(owner_sql) == NOTHING_HELD  # both stopped, nothing held
+        gate.go.set()
+        answers = await asyncio.gather(*tasks)
+    finally:
+        gate.go.set()
+    assert [r.status_code for r in answers] == [201, 201]
+    assert [r.json()["emailSent"] for r in answers] == [True, True]
+    assert sorted((s, t) for s, t, _ in seen) == sorted([(a, {a}), (b, {b})])
+    assert len({pid for _, _, pid in seen}) == 1  # one connection served both
+
+
+async def test_3a_3_a_second_transaction_refuses_a_connection_that_carries_a_context(
+    app, one_connection
+) -> None:  # type: ignore[no-untyped-def]
+    """Fail closed: a pooled connection still carrying a tenant (a session-level setting no
+    code should make) is refused, never used under the request's own context; and the
+    session cannot be used between giving its connection back and the second transaction."""
+    engine = db.get_engine()
+    request = SimpleNamespace(state=SimpleNamespace(), scope={}, method="POST")
+    async with db.get_sessionmaker()() as session:
+        session.info[db.REQUEST_KEY] = request
+        await db.scope(session, user_id=uuid.uuid4(), tenant_id=uuid.uuid4())
+        await db.release(session)
+        assert engine.pool.checkedout() == 0
+        with pytest.raises(db.ConnectionReleasedError):
+            await session.execute(text("SELECT 1"))
+        await session.rollback()
+        async with engine.connect() as conn:  # leaves a session-level tenant on the connection
+            await conn.execute(
+                text("SELECT set_config('app.tenant_id', :t, false)"), {"t": str(uuid.uuid4())}
+            )
+            await conn.commit()
+        with pytest.raises(db.ContextLeftOverError):
+            await db.resume(session)
+        await session.rollback()
+    # The connection that carried it was dropped: the pool's next one carries nothing.
+    async with engine.connect() as conn:
+        left = await conn.execute(text("SELECT current_setting('app.tenant_id', true)"))
+        assert left.scalar_one() in ("", None)
+    await engine.dispose()
+
+
+def test_3a_3_the_leftover_check_covers_every_setting_the_policies_read() -> None:
+    import re
+    from pathlib import Path
+
+    migrations = Path(__file__).resolve().parents[1] / "migrations" / "versions"
+    read = {
+        m
+        for f in migrations.glob("*.py")
+        for m in re.findall(r"current_setting\('(app\.[a-z_]+)'", f.read_text(encoding="utf-8"))
+    }
+    assert read and read <= set(db.CONTEXT_SETTINGS)
+
+
+async def test_3a_3_both_waits_for_a_connection_count_in_db_wait(
+    client: AsyncClient, login, owner_sql: Sql, no_mailer
+) -> None:  # type: ignore[no-untyped-def]
+    """``Server-Timing: db-wait`` stays one header: the sum of the request's two waits, so a
+    second transaction queued behind busy requests shows there (ADR-029 §9). The first wait
+    is held to 0.3 s and the second to 0.5 s: the header says at least 0.8 s, more than
+    either wait alone."""
+    tenant, headers = await workspace(client, login, "Timing Ltd")
+    gate = Gate()
+    set_mailer(GatedOutbox(gate))
+    settings = get_settings()
+    engine = db.get_engine()
+
+    async def hold() -> list[Any]:
+        return [
+            await engine.connect() for _ in range(settings.db_pool_size + settings.db_max_overflow)
+        ]
+
+    held = await hold()
+    task = asyncio.create_task(send_connect_invite(client, tenant, headers))
+    try:
+        await asyncio.sleep(0.3)  # the first transaction waits behind every held connection
+        for conn in held:
+            await conn.close()
+        assert await asyncio.to_thread(gate.entered.wait, WAIT_S)
+        held = await hold()
+        gate.go.set()
+        await asyncio.sleep(0.5)  # and so does the second
+        for conn in held:
+            await conn.close()
+        r = await task
+    finally:
+        gate.go.set()
+    assert r.status_code == 201, r.text
+    [timing] = r.headers.get_list("server-timing")
+    assert timing.startswith("db-wait;dur=")
+    assert float(timing.split("=", 1)[1]) >= 750
+
+
+async def test_3a_3_a_support_sessions_second_transaction_stays_read_only(
+    app, one_connection
+) -> None:  # type: ignore[no-untyped-def]
+    from cloudoptics.support import service as support
+
+    async with db.get_sessionmaker()() as session:
+        await db.scope(session, user_id=uuid.uuid4(), tenant_id=uuid.uuid4())
+        await support.make_read_only(session)
+        await db.release(session)
+        await db.resume(session)
+        mode = await session.execute(text("SHOW transaction_read_only"))
+        assert mode.scalar_one() == "on"

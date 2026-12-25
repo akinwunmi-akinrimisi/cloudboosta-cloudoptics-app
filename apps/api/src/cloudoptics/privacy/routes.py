@@ -22,6 +22,8 @@ from sqlalchemy import text
 
 from cloudoptics.audit import log as audit
 from cloudoptics.identity.deps import AdminAccess, Session
+from cloudoptics.notifications.email import Email
+from cloudoptics.platform import db
 from cloudoptics.platform.api import ApiModel, ApiProblem, user_actor
 from cloudoptics.platform.settings import get_settings
 from cloudoptics.privacy import service
@@ -240,7 +242,7 @@ async def schedule_tenant_deletion(
         steps,
         removals,
     )
-    await service.send(email, session, access.tenant_id)
+    await _email_admins(session, access.tenant_id, email)
     return view
 
 
@@ -272,5 +274,15 @@ async def cancel_tenant_deletion(
     email = service.cancelled_email(
         await service.admin_emails(session, access.tenant_id), tenant.name, who
     )
-    await service.send(email, session, access.tenant_id)
+    await _email_admins(session, access.tenant_id, email)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+async def _email_admins(session: Session, tenant_id: uuid.UUID, email: Email) -> None:
+    """The change and its audit row commit first, which releases the audit chain's lock, the
+    tenant row and the connection; then the email; then its line in the email log, in a
+    second transaction (ADR-029 §8)."""
+    await db.release(session)
+    sent, error = await service.deliver(email)
+    await db.resume(session)
+    await service.record_sent(session, tenant_id, email, sent, error)

@@ -4,6 +4,10 @@ Every request runs in one transaction. ``scope`` sets ``app.user_id`` and ``app.
 with ``set_config(..., is_local => true)``, so they vanish at commit and cannot leak to the
 next request that reuses the pooled connection. Policies read them through
 ``app_current_user()`` / ``app_current_tenant()`` (migration 0001).
+
+A request that must call another service (AWS, Postmark) commits first and gives its connection
+back (``release``), makes the call, then records the outcome in a second transaction
+(``resume``) with the same context (ADR-029 §8).
 """
 
 from __future__ import annotations
@@ -16,7 +20,7 @@ from functools import lru_cache
 from typing import Any, Literal
 
 from fastapi import Request
-from sqlalchemy import text
+from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -44,7 +48,35 @@ _TOO_MANY_MESSAGES = (
     "too many connections for database",
 )
 
+#: Every setting the row-level security policies read (migrations ``current_setting('app.…')``).
+#: A pooled connection that still carries one of them is never used for a second transaction.
+CONTEXT_SETTINGS = (
+    "app.user_id",
+    "app.tenant_id",
+    "app.scheduler",
+    "app.analytics_read",
+    "app.deploy_review",
+    "app.support_console",
+)
+#: ``session.info`` keys: the request a session serves, the context ``scope`` last set, and
+#: the support read-only mark (``support.make_read_only``), so ``resume`` restores them.
+REQUEST_KEY = "cloudoptics.request"
+SCOPE_KEY = "cloudoptics.scope"
+READ_ONLY_KEY = "cloudoptics.read_only"
+_CONTEXT_LEFT = text(
+    "SELECT " + ", ".join(f"current_setting('{name}', true)" for name in CONTEXT_SETTINGS)
+)
+
 log = logging.getLogger(__name__)
+
+
+class ConnectionReleasedError(RuntimeError):
+    """The session was used after ``release`` and before ``resume``: it has no tenant context
+    then, so the work would see nothing (or write nothing); refused instead."""
+
+
+class ContextLeftOverError(RuntimeError):
+    """A pooled connection still carried a context setting at the start of a transaction."""
 
 
 def pool_settings(pool: Pool, settings: Settings | None = None) -> dict[str, Any]:
@@ -134,21 +166,81 @@ def get_sessionmaker() -> async_sessionmaker[AsyncSession]:
     return async_sessionmaker(get_engine(), expire_on_commit=False)
 
 
+async def _take_connection(session: AsyncSession) -> None:
+    """Begin the session's transaction and take its connection, timing the wait (ADR-029 §9):
+    a request that takes two (``resume``) reports the sum of both waits as its ``db-wait``."""
+    request: Request | None = session.info.get(REQUEST_KEY)
+    started = time.perf_counter()
+    await session.connection()
+    waited_ms = (time.perf_counter() - started) * 1000
+    if request is None:
+        return
+    request.state.db_wait_ms = getattr(request.state, "db_wait_ms", 0.0) + waited_ms
+    if waited_ms > DB_WAIT_WARN_MS:
+        route = getattr(request.scope.get("route"), "path", "unknown")
+        log.warning("db wait %.0f ms on %s %s", waited_ms, request.method, route)
+
+
 async def session_dependency(request: Request) -> AsyncIterator[AsyncSession]:
     """FastAPI dependency: one transaction per request, rolled back on error.
 
     The connection is taken here, and the wait for it is the request's ``db-wait`` (ADR-029
     §9): main.py sends it as ``Server-Timing``, and a wait over ``DB_WAIT_WARN_MS`` is logged
-    with the route, so a pool that is too small shows long before requests answer 503."""
-    async with get_sessionmaker()() as session, session.begin():
-        started = time.perf_counter()
-        await session.connection()
-        waited_ms = (time.perf_counter() - started) * 1000
-        request.state.db_wait_ms = waited_ms
-        if waited_ms > DB_WAIT_WARN_MS:
-            route = getattr(request.scope.get("route"), "path", "unknown")
-            log.warning("db wait %.0f ms on %s %s", waited_ms, request.method, route)
-        yield session
+    with the route, so a pool that is too small shows long before requests answer 503.
+
+    A handler that gave the connection back for an outside call (``release``) and took one
+    again after it (``resume``) ends in that second transaction, committed here like the
+    first."""
+    async with get_sessionmaker()() as session:
+        session.info[REQUEST_KEY] = request
+        await _take_connection(session)
+        try:
+            yield session
+        except BaseException:
+            await session.rollback()
+            raise
+        if session.in_transaction():
+            await session.commit()
+
+
+def _refuse_while_released(*_: object) -> None:
+    raise ConnectionReleasedError("the session was used between release() and resume()")
+
+
+async def release(session: AsyncSession) -> None:
+    """Commit the request's transaction and give its connection back to the pool, before an
+    outside call (ADR-029 §8).
+
+    The commit ends every transaction-scoped thing the request held: its row locks, the audit
+    chain's and any other ``pg_advisory_xact_lock``, and the context ``scope`` set
+    (``set_config(..., true)``). SQLAlchemy closes the transaction's connection at commit,
+    which returns it to the pool ("After the commit, the Connection object associated with
+    that transaction is closed, causing its underlying DBAPI connection to be released back
+    to the connection pool", Session Basics). Until ``resume`` the session refuses work:
+    without its context a query would see no rows."""
+    await session.commit()
+    if not event.contains(session.sync_session, "after_begin", _refuse_while_released):
+        event.listen(session.sync_session, "after_begin", _refuse_while_released)
+
+
+async def resume(session: AsyncSession) -> None:
+    """The request's second transaction, after its outside call: a connection from the same
+    request pool (the wait added to ``db-wait``), checked to carry no context setting, then
+    the same context the first transaction had, set through ``scope``, and the support
+    read-only mark if the request had it. A connection still carrying a setting is dropped
+    and the request fails. Without a recorded scope the context stays empty, which RLS reads
+    as no tenant: no rows (fail closed)."""
+    if event.contains(session.sync_session, "after_begin", _refuse_while_released):
+        event.remove(session.sync_session, "after_begin", _refuse_while_released)
+    await _take_connection(session)
+    if any((await session.execute(_CONTEXT_LEFT)).one()):
+        # Never run under it, and never hand it out again: the pool drops it.
+        await (await session.connection()).invalidate()
+        raise ContextLeftOverError("a pooled connection still carries a context setting")
+    user_id, tenant_id = session.info.get(SCOPE_KEY, (None, None))
+    await scope(session, user_id=user_id, tenant_id=tenant_id)
+    if session.info.get(READ_ONLY_KEY):
+        await session.execute(text("SET TRANSACTION READ ONLY"))
 
 
 async def scope(
@@ -157,6 +249,9 @@ async def scope(
     user_id: uuid.UUID | None = None,
     tenant_id: uuid.UUID | None = None,
 ) -> None:
+    """The transaction's RLS context. Recorded on the session, so a request's second
+    transaction (``resume``) sets the same one."""
+    session.info[SCOPE_KEY] = (user_id, tenant_id)
     await session.execute(
         text("SELECT set_config('app.user_id', :u, true), set_config('app.tenant_id', :t, true)"),
         {"u": str(user_id) if user_id else "", "t": str(tenant_id) if tenant_id else ""},

@@ -7,6 +7,7 @@ one that only logs, so local runs and tests never send. Tests swap in a fake wit
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass
 from typing import Protocol
@@ -18,6 +19,10 @@ from cloudoptics.platform.settings import get_settings
 log = logging.getLogger(__name__)
 
 POSTMARK_URL = "https://api.postmarkapp.com/email"
+#: The longest a request waits for one email (``send_now``), the whole send included: httpx's
+#: own timeout (10 s) applies to each step (connect, write, each read) and so bounds no total
+#: (ADR-029 §8). Postmark answers in well under a second.
+SEND_TIMEOUT_S = 8.0
 
 
 @dataclass(frozen=True)
@@ -78,6 +83,20 @@ class PostmarkMailer:
             except ValueError:
                 message = response.text[:200]
             raise EmailError(f"postmark_{response.status_code}: {message}")
+
+
+async def send_now(email: Email, *, what: str, ref: object) -> bool:
+    """Send one email while a person waits, after the request gave its database connection
+    back (ADR-029 §8): True when the mailer accepted it. Never raises: a failure, or
+    ``SEND_TIMEOUT_S`` passing, is False, logged as ``<what> email <ref> not sent: <type>``
+    with the exception's type only (its message can hold an address, and Postmark's words)."""
+    try:
+        async with asyncio.timeout(SEND_TIMEOUT_S):
+            await get_mailer().send(email)
+    except Exception as exc:  # any failure is "not sent": the answer says so, never a 500
+        log.warning("%s email %s not sent: %s", what, ref, type(exc).__name__)
+        return False
+    return True
 
 
 _mailer: Mailer | None = None

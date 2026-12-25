@@ -27,6 +27,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from cloudoptics.notifications.email import Email, EmailError, get_mailer
+from cloudoptics.platform import db
 from cloudoptics.platform.db import get_side_engine
 from cloudoptics.platform.ids import uuid7
 from cloudoptics.platform.settings import get_settings
@@ -141,7 +142,9 @@ async def record_request(
 
 
 async def make_read_only(session: AsyncSession) -> None:
-    """The rest of the request's transaction cannot write (PostgreSQL enforces it)."""
+    """The rest of the request's transaction cannot write (PostgreSQL enforces it); marked on
+    the session, so a second transaction (``db.resume``) is read-only too."""
+    session.info[db.READ_ONLY_KEY] = True
     await session.execute(READ_ONLY)
 
 

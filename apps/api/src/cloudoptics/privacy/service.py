@@ -8,6 +8,7 @@ can cancel; the periodic job ``privacy:deletion.poll`` then runs it on the worke
 
 from __future__ import annotations
 
+import asyncio
 import html
 import json
 import logging
@@ -21,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from cloudoptics.audit import log as audit
 from cloudoptics.connectors import aws
+from cloudoptics.notifications import email as mail
 from cloudoptics.notifications.email import Email, EmailError, get_mailer
 from cloudoptics.platform.ids import uuid7
 from cloudoptics.platform.settings import get_settings
@@ -237,29 +239,43 @@ async def send(
     email: Email, session: AsyncSession | None = None, tenant_id: uuid.UUID | None = None
 ) -> str:
     """Send to the admins; record it in the email log while the workspace still exists."""
-    status, error = "skipped", None
-    if email.to:
-        try:
-            await get_mailer().send(email)
-            status = "sent"
-        except EmailError as exc:
-            status, error = "failed", str(exc)
-            log.warning("deletion email not sent: %s", exc)
+    status, error = await deliver(email)
     if session is not None and tenant_id is not None:
-        await session.execute(
-            RECORD_NOTIFICATION,
-            {
-                "id": uuid7(),
-                "t": tenant_id,
-                "kind": "data_deletion",
-                "k": f"deletion:{uuid7()}",
-                "to": email.to,
-                "subject": email.subject,
-                "status": status,
-                "error": error,
-            },
-        )
+        await record_sent(session, tenant_id, email, status, error)
     return status
+
+
+async def deliver(email: Email) -> tuple[str, str | None]:
+    """Send to the admins, within ``SEND_TIMEOUT_S`` (a request calls it with no connection
+    held, ADR-029 §8): ``(status, error)`` for the email log, never an exception. The log line
+    has the exception's type only."""
+    if not email.to:
+        return "skipped", None
+    try:
+        async with asyncio.timeout(mail.SEND_TIMEOUT_S):
+            await get_mailer().send(email)
+    except Exception as exc:  # any failure is "failed" in the email log, never a 500
+        log.warning("deletion email not sent: %s", type(exc).__name__)
+        return "failed", str(exc) if isinstance(exc, EmailError) else type(exc).__name__
+    return "sent", None
+
+
+async def record_sent(
+    session: AsyncSession, tenant_id: uuid.UUID, email: Email, status: str, error: str | None
+) -> None:
+    await session.execute(
+        RECORD_NOTIFICATION,
+        {
+            "id": uuid7(),
+            "t": tenant_id,
+            "kind": "data_deletion",
+            "k": f"deletion:{uuid7()}",
+            "to": email.to,
+            "subject": email.subject,
+            "status": status,
+            "error": error,
+        },
+    )
 
 
 async def list_deletions(

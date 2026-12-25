@@ -240,7 +240,7 @@ class FakeFactory:
     def __init__(self, world: World) -> None:
         self.world = world
 
-    def assume(self, role_arn: str, external_id: str, name: str) -> FakeSession:
+    def assume(self, role_arn: str, external_id: str, name: str, **_: Any) -> FakeSession:
         account = role_arn.split(":")[4]
         self.world.assumed.append(role_arn)
         assert role_arn.endswith(":role/CloudopticsResourceReadOnly")
