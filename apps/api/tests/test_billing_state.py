@@ -260,6 +260,108 @@ def test_past_due_keeps_the_plan_only_for_the_grace_period() -> None:
     assert state.effective_plan(paid, end + timedelta(days=1)) == "growth"
 
 
+def test_the_grace_period_is_fourteen_days() -> None:
+    """Founder decision D5, pinned literally (review round 1, mutant M4: 15 days survived): the
+    code default is 14 days, and an unpaid plan is kept up to the second before day 14 ends."""
+    assert timedelta(days=14) == state.PAST_DUE_GRACE
+    due = bound("past_due", plan="growth", due_since=T0)
+    assert state.effective_plan(due, T0 + timedelta(days=14) - timedelta(seconds=1)) == "growth"
+    assert state.effective_plan(due, T0 + timedelta(days=14)) == "free"
+    # The grace a deployment sets (the setting) is the one used.
+    assert state.effective_plan(due, T0 + timedelta(days=3), grace=timedelta(days=2)) == "free"
+    assert state.effective_plan(due, T0 + timedelta(days=20), grace=timedelta(days=21)) == "growth"
+
+
+def test_the_grace_counts_from_when_the_provider_says_the_payment_failed() -> None:
+    """Review round 1 (nit): the grace runs from the failure time the provider reports, not from
+    when we first read ``past_due`` (an event read late must not lengthen it)."""
+    failed_at = T0 - timedelta(days=10)
+    late = replace(fact("past_due", plan="growth", minutes=60), due_since=failed_at)
+    out = state.apply(bound("active", plan="growth"), late).account
+    assert out.due_since == failed_at
+    assert state.effective_plan(out, failed_at + timedelta(days=14)) == "free"
+    # A later read naming the same failure keeps it; a failure time after the read is clamped.
+    again = state.apply(out, replace(late, as_of=late.as_of + timedelta(hours=1))).account
+    assert again.due_since == failed_at
+    future = replace(fact("past_due", minutes=5), due_since=T0 + timedelta(days=3))
+    assert state.apply(bound("active"), future).account.due_since == T0 + timedelta(minutes=5)
+    # A provider that reports no failure time: the first past-due read, as before.
+    unknown = state.apply(bound("active"), fact("past_due", minutes=7)).account
+    assert unknown.due_since == T0 + timedelta(minutes=7)
+
+
+def test_a_plan_set_to_end_is_over_once_its_period_ends() -> None:
+    """A subscription set to end at its period end (Stripe ``cancel_at_period_end``, Paystack
+    ``non-renewing``) gives no plan after that end, even before the provider's own "ended" event
+    is read; the binding stays, so a later read of the same subscription still applies."""
+    ending = bound("active", plan="growth", cancel_at_period_end=True)
+    assert state.live(ending, PERIOD_END - timedelta(seconds=1))
+    assert state.effective_plan(ending, PERIOD_END - timedelta(seconds=1)) == "growth"
+    assert not state.live(ending, PERIOD_END)
+    assert state.effective_plan(ending, PERIOD_END) == "free"
+    settled = state.settle(ending, PERIOD_END)
+    assert (settled.status, settled.plan, settled.subscription_ref) == ("free", "free", "sub_1")
+    assert state.settle(ending, PERIOD_END - timedelta(seconds=1)) == ending
+    # Kept going after all (resumed at the last moment): the renewal read restores it.
+    renewed = fact("active", plan="growth", period_end=PERIOD_END + timedelta(days=30))
+    renewed = replace(renewed, as_of=PERIOD_END + timedelta(minutes=1))
+    out = state.apply(settled, renewed).account
+    assert (out.status, state.effective_plan(out, renewed.as_of)) == ("active", "growth")
+
+
+def test_a_paystack_change_binds_the_new_subscription_once_the_old_one_has_run_out() -> None:
+    """Review round 1, S3 (reviewer RV4): at the start date the new subscription's events and the
+    old one's ``subscription.disable`` come in either order. The old one was disabled (ends at its
+    period end), so once that end has passed the new one binds whichever is read first."""
+    old = bound("active", plan="starter", cancel_at_period_end=True)
+    after = PERIOD_END + timedelta(minutes=1)
+    new = Fact(
+        subscription_ref="sub_new",
+        status="active",
+        plan="growth",
+        period_end=PERIOD_END + timedelta(days=30),
+        cancel_at_period_end=False,
+        as_of=after,
+        from_checkout=True,
+    )
+    old_ended = Fact(
+        subscription_ref="sub_1",
+        status="canceled",
+        plan="starter",
+        period_end=PERIOD_END,
+        cancel_at_period_end=False,
+        as_of=after + timedelta(seconds=1),
+        from_checkout=True,
+    )
+    # The new subscription first.
+    first = state.apply(state.settle(old, after), new)
+    assert first.reason == "applied" and first.account.subscription_ref == "sub_new"
+    then = state.apply(state.settle(first.account, old_ended.as_of), old_ended)
+    assert then.reason == "other_subscription" and then.account == first.account
+    # The old one's end first.
+    ended = state.apply(state.settle(old, old_ended.as_of), old_ended).account
+    later = replace(new, as_of=old_ended.as_of + timedelta(seconds=1))
+    out = state.apply(state.settle(ended, later.as_of), later)
+    assert out.reason == "applied" and out.account.subscription_ref == "sub_new"
+    assert state.effective_plan(out.account, later.as_of) == "growth"
+    # Before the old period ends the new one waits (never two live at once).
+    early = replace(new, as_of=PERIOD_END - timedelta(minutes=1))
+    assert state.apply(old, early).reason == "second_subscription"
+
+
+@pytest.mark.parametrize("status", ["canceled", "revoked", "ended"])
+def test_an_old_subscription_that_is_over_is_never_a_second_subscription(
+    status: state.ProviderStatus,
+) -> None:
+    """Review round 1, S5: only a live second subscription is a duplicate to stop and report; a
+    read of an earlier subscription of the same workspace that has ended changes nothing."""
+    account = bound("active", subscription_ref="sub_new")
+    out = state.apply(account, fact(status, ref="sub_old", checkout=True, minutes=5))
+    assert out.reason == "other_subscription" and out.account == account
+    ending = fact("active", ref="sub_old", checkout=True, cancel=True, period_end=T0)
+    assert state.apply(account, ending).reason == "other_subscription"
+
+
 def test_a_cancel_without_a_period_end_keeps_the_period_already_known() -> None:
     """A disabled Paystack subscription may carry no ``next_payment_date``: the period the
     customer already paid for still ends when it was going to."""

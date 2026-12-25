@@ -367,7 +367,11 @@ async def test_paystack_charge_success_is_verified_with_paystack(
     checkout = reading.checkout
     assert checkout is not None and checkout.checkout_id == req.checkout_id
     assert (checkout.status, checkout.amount_minor) == ("paid", STARTER_NGN.amount_minor)
-    assert reading.subscription is not None and reading.subscription.price == STARTER_NGN
+    # The subscription is not chosen here: the payer's live subscriptions created after the
+    # payment are named, and the service binds the one on the checkout's plan (review B1).
+    assert reading.subscription is None
+    assert [c.price for c in reading.candidates] == [STARTER_NGN]
+    assert reading.candidates[0].subscription_ref == events[1]["data"]["subscription_code"]
     assert reading.invoice is not None and reading.invoice.amount_paid_minor == 100000
 
 
@@ -448,7 +452,7 @@ async def test_paystack_change_disables_first_then_starts_the_new_plan_at_the_ne
     _, events = await _paid_paystack(paystack)
     subs = registry.get("paystack").subscriptions
     current = await subs.fetch(events[1]["data"]["subscription_code"])
-    change = await subs.change(current, GROWTH_NGN, upgrade=True, key="k")
+    change = await subs.change(current, GROWTH_NGN, upgrade=True, key="k", since=current.as_of)
     posts = [r for r in paystack.requests if r.method == "POST"]
     assert [r.url.path for r in posts[-2:]] == ["/subscription/disable", "/subscription"]
     created = json.loads(posts[-1].content)
@@ -466,6 +470,255 @@ async def test_paystack_cancel_keeps_the_paid_period(paystack: fake_paystack.Fak
     assert (canceled.status, canceled.cancel_at_period_end) == ("active", True)
     resumed = await subs.resume(canceled, key="k")
     assert (resumed.status, resumed.cancel_at_period_end) == ("active", False)
+
+
+# --- Review round 1 ---------------------------------------------------------------------------
+
+
+async def test_stripe_checkout_is_flexible_billing_and_says_when_it_expires(
+    stripe: fake_stripe.FakeStripe,
+) -> None:
+    """Billing mode ``flexible`` is set explicitly (docs.stripe.com/billing/subscriptions/
+    billing-mode), and the session's own ``expires_at`` is returned, so the checkout lapses
+    here exactly when it does at Stripe (review S5)."""
+    started = await registry.get("stripe").checkout.start(request_for(STARTER_USD))
+    form = {k: v[0] for k, v in parse_qs(stripe.requests[-1].content.decode()).items()}
+    assert form["subscription_data[billing_mode][type]"] == "flexible"
+    session = stripe.sessions[started.session_ref]
+    assert started.expires_at is not None
+    assert int(started.expires_at.timestamp()) == session["expires_at"] == int(form["expires_at"])
+
+
+async def test_stripe_expires_an_open_checkout_and_reports_a_paid_one(
+    stripe: fake_stripe.FakeStripe,
+) -> None:
+    checkout = registry.get("stripe").checkout
+    started = await checkout.start(request_for(STARTER_USD))
+    assert await checkout.expire(started.session_ref) == "expired"
+    sent = stripe.requests[-1]
+    assert (sent.method, sent.url.path) == (
+        "POST",
+        f"/v1/checkout/sessions/{started.session_ref}/expire",
+    )
+    session = stripe.sessions[started.session_ref]
+    assert (session["status"], session["url"]) == ("expired", None)
+    assert await checkout.expire(started.session_ref) == "expired"  # already: no error
+    paid = await checkout.start(request_for(STARTER_USD))
+    stripe.pay(paid.session_ref)
+    assert await checkout.expire(paid.session_ref) == "complete"
+
+
+async def test_stripe_ends_a_subscription_now_with_no_idempotency_key(
+    stripe: fake_stripe.FakeStripe,
+) -> None:
+    """``DELETE /v1/subscriptions/{id}`` cancels at once and the customer is not charged again;
+    Stripe says not to send an idempotency key with DELETE."""
+    _, events = await _paid_stripe(stripe)
+    sid = events[0]["data"]["object"]["id"]
+    subs = registry.get("stripe").subscriptions
+    assert await subs.end(sid) == "ended"
+    deleted = stripe.requests[-1]
+    assert (deleted.method, deleted.url.path) == ("DELETE", f"/v1/subscriptions/{sid}")
+    assert "idempotency-key" not in deleted.headers
+    assert stripe.subscriptions[sid]["status"] == "canceled"
+    calls = len(stripe.requests)
+    assert await subs.end(sid) == "already_ended"
+    assert [r.method for r in stripe.requests[calls:]] == ["GET"]
+
+
+async def test_stripe_preview_is_the_proration_lines_and_the_change_uses_its_date(
+    stripe: fake_stripe.FakeStripe,
+) -> None:
+    _, events = await _paid_stripe(stripe)
+    sid = events[0]["data"]["object"]["id"]
+    item = stripe.subscriptions[sid]["items"]["data"][0]
+    item["current_period_start"] -= 15 * 24 * 3600
+    item["current_period_end"] -= 15 * 24 * 3600
+    subs = registry.get("stripe").subscriptions
+    current = await subs.fetch(sid)
+    preview = await subs.preview(current, GROWTH_USD, upgrade=True)
+    asked = parse_qs(stripe.requests[-1].content.decode())
+    assert stripe.requests[-1].url.path == "/v1/invoices/create_preview"
+    assert asked["subscription_details[items][0][id]"] == [current.item_ref]
+    assert asked["subscription_details[items][0][price]"] == [GROWTH_USD.provider_ref]
+    assert asked["subscription_details[proration_behavior]"] == ["always_invoice"]
+    at = preview.proration_date
+    assert at is not None and asked["subscription_details[proration_date]"] == [str(at)]
+    expected = fake_stripe.prorated(GROWTH_USD.amount_minor, item, at) - fake_stripe.prorated(
+        STARTER_USD.amount_minor, item, at
+    )
+    assert (preview.amount_minor, preview.currency) == (expected, "USD")
+    await subs.change(current, GROWTH_USD, upgrade=True, key="change-p", proration_date=at)
+    assert parse_qs(stripe.requests[-1].content.decode())["proration_date"] == [str(at)]
+    charged = stripe.invoices[stripe.subscriptions[sid]["latest_invoice"]]["amount_due"]
+    assert charged == expected
+
+
+async def test_stripe_a_reused_key_with_other_parameters_is_refused(
+    stripe: fake_stripe.FakeStripe,
+) -> None:
+    """The fake copies Stripe's documented check: the same key with other parameters is an
+    ``idempotency_error``, so a test cannot pass by reusing a key."""
+    _, events = await _paid_stripe(stripe)
+    subs = registry.get("stripe").subscriptions
+    current = await subs.fetch(events[0]["data"]["object"]["id"])
+    await subs.cancel(current, key="same")
+    with pytest.raises(ProviderError) as caught:
+        await subs.resume(current, key="same")
+    assert caught.value.code == "idempotency_error" and not caught.value.retry
+
+
+async def test_paystack_names_only_subscriptions_created_after_the_payment(
+    paystack: fake_paystack.FakePaystack,
+) -> None:
+    """Review B1: one payer (one email, one Paystack customer) with an older subscription: a
+    new payment names only what was created at or after it, oldest first."""
+    from datetime import UTC, datetime
+
+    clock = datetime.now(UTC).replace(microsecond=0)
+    paystack.clock = clock
+    older, _ = await _paid_paystack(paystack)
+    paystack.clock = clock + timedelta(seconds=30)
+    req, events = await _paid_paystack(paystack)
+    hooks = registry.get("paystack").webhooks
+    body, headers = fake_paystack.signed(events[0])
+    reading = await hooks.read(hooks.verify(lower(headers), body, int(time.time())))
+    assert len(paystack.customers) == 1 and len(paystack.subscriptions) == 2
+    assert [c.subscription_ref for c in reading.candidates] == [
+        events[1]["data"]["subscription_code"]
+    ]
+    assert older.checkout_id != req.checkout_id
+    listed = [r for r in paystack.requests if r.url.path == "/subscription" and r.method == "GET"]
+    assert listed[-1].url.params["perPage"] == "50"
+
+
+async def test_paystack_a_charge_that_is_not_a_checkout_is_not_read_further(
+    paystack: fake_paystack.FakePaystack,
+) -> None:
+    """A renewal's ``charge.success`` names no subscription and no checkout of ours: nothing is
+    taken from it (the renewal is read from the subscription's ``invoice.update``)."""
+    _, events = await _paid_paystack(paystack)
+    tx = dict(paystack.transactions[events[0]["data"]["reference"]])
+    tx["reference"] = "T685312322670591"
+    paystack.transactions["T685312322670591"] = tx
+    event = {"event": "charge.success", "data": {**events[0]["data"], "reference": tx["reference"]}}
+    body, headers = fake_paystack.signed(event)
+    hooks = registry.get("paystack").webhooks
+    reading = await hooks.read(hooks.verify(lower(headers), body, int(time.time())))
+    assert (reading.checkout, reading.subscription, reading.invoice, reading.candidates) == (
+        None,
+        None,
+        None,
+        (),
+    )
+
+
+async def test_paystack_end_disables_a_live_subscription_once(
+    paystack: fake_paystack.FakePaystack,
+) -> None:
+    _, events = await _paid_paystack(paystack)
+    code = events[1]["data"]["subscription_code"]
+    subs = registry.get("paystack").subscriptions
+    assert await subs.end(code) == "ended"
+    assert paystack.subscriptions[code]["status"] == "non-renewing"
+    calls = len(paystack.requests)
+    assert await subs.end(code) == "already_ended"
+    assert [r.method for r in paystack.requests[calls:]] == ["GET"]
+
+
+async def test_paystack_change_reuses_the_subscription_it_created(
+    paystack: fake_paystack.FakePaystack,
+) -> None:
+    """Review S4: Paystack created the new subscription but the answer was lost. It is found
+    (same customer, plan and start date, created since the change began) and taken as the
+    change; running the change again reuses it rather than making a second one."""
+    _, events = await _paid_paystack(paystack)
+    subs = registry.get("paystack").subscriptions
+    current = await subs.fetch(events[1]["data"]["subscription_code"])
+    paystack.lose_answer["/subscription"] = 1
+    change = await subs.change(current, GROWTH_NGN, upgrade=True, key="k", since=current.as_of)
+    assert change.scheduled_ref in paystack.subscriptions
+    assert change.scheduled_ref != current.subscription_ref
+    again = await subs.change(current, GROWTH_NGN, upgrade=True, key="k", since=current.as_of)
+    assert again.scheduled_ref == change.scheduled_ref
+    assert len(paystack.subscriptions) == 2
+    creates = [r for r in paystack.requests if r.method == "POST" and r.url.path == "/subscription"]
+    assert len(creates) == 1
+    # Without ``since`` nothing is taken as already made (an older subscription of the payer
+    # on the same plan is never mistaken for this change).
+    paystack.subscriptions[current.subscription_ref]["status"] = "active"
+    await subs.change(current, GROWTH_NGN, upgrade=True, key="k")
+    assert len(paystack.subscriptions) == 3
+
+
+async def test_paystack_change_with_no_answer_leaves_the_old_plan_disabled_for_the_retry(
+    paystack: fake_paystack.FakePaystack,
+) -> None:
+    """When creating gets no answer, whether it was made is unknown: the old subscription is
+    not enabled again (both could then charge); the retry finishes the change."""
+    _, events = await _paid_paystack(paystack)
+    code = events[1]["data"]["subscription_code"]
+    subs = registry.get("paystack").subscriptions
+    current = await subs.fetch(code)
+    paystack.fail_once["/subscription"] = 1
+    with pytest.raises(ProviderError) as caught:
+        await subs.change(current, GROWTH_NGN, upgrade=True, key="k", since=current.as_of)
+    assert caught.value.retry and caught.value.undone is None
+    assert paystack.subscriptions[code]["status"] == "non-renewing"
+    change = await subs.change(current, GROWTH_NGN, upgrade=True, key="k", since=current.as_of)
+    assert change.scheduled_ref and len(paystack.subscriptions) == 2
+    # On the last attempt, no answer is treated as a failure: the old plan is enabled again.
+    third = await subs.fetch(change.scheduled_ref)
+    paystack.subscriptions[code]["status"] = "active"
+    paystack.subscriptions.pop(change.scheduled_ref)
+    paystack.fail_once["/subscription"] = 1
+    with pytest.raises(ProviderError) as caught:
+        await subs.change(
+            current, GROWTH_NGN, upgrade=True, key="k", since=current.as_of, final=True
+        )
+    assert caught.value.undone is True and paystack.subscriptions[code]["status"] == "active"
+    assert third.price == GROWTH_NGN
+
+
+async def test_paystack_change_enables_the_old_plan_again_when_the_new_one_fails(
+    paystack: fake_paystack.FakePaystack,
+) -> None:
+    _, events = await _paid_paystack(paystack)
+    code = events[1]["data"]["subscription_code"]
+    subs = registry.get("paystack").subscriptions
+    current = await subs.fetch(code)
+    paystack.refuse["/subscription"] = 400
+    with pytest.raises(ProviderError) as caught:
+        await subs.change(current, GROWTH_NGN, upgrade=True, key="k", since=current.as_of)
+    assert not caught.value.retry and caught.value.undone is True
+    assert paystack.subscriptions[code]["status"] == "active"
+    paystack.refuse["/subscription/enable"] = 400
+    with pytest.raises(ProviderError) as caught:
+        await subs.change(current, GROWTH_NGN, upgrade=True, key="k", since=current.as_of)
+    assert caught.value.undone is False
+    assert paystack.subscriptions[code]["status"] == "non-renewing"
+
+
+async def test_an_answer_over_the_cap_is_not_read_whole() -> None:
+    """Review nit: the 1 MiB cap holds while the answer streams in (no length sent)."""
+    sent = 0
+
+    async def chunks():  # type: ignore[no-untyped-def]
+        nonlocal sent
+        for _ in range(64):  # 4 MiB in all
+            sent += 1
+            yield b" " * (64 * 1024)
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=chunks())
+
+    http.set_transport(httpx.MockTransport(answer))
+    try:
+        with pytest.raises(ProviderError, match="too much"):
+            await http.call("stripe", "GET", "https://api.stripe.com/v1/x", secret="sk_test_x")  # noqa: S106 - a test value
+    finally:
+        http.set_transport(None)
+    assert sent <= 18, sent
 
 
 def test_providers_by_currency() -> None:

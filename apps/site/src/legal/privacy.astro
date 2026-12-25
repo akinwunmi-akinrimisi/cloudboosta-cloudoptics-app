@@ -258,7 +258,10 @@ const s = numbered(sections)
           <td data-label="Kept for"><Blank id="R1" /></td>
           <td data-label="How it is removed today">
             Deleted automatically {f.graceDays} days after the request (checked every {f.deletionPollMinutes} minutes); admins are emailed. The
-            audit log, the record of the deletion and any invoice records (amounts and dates only) are kept.
+            audit log, the record of the deletion and any invoice records are kept. Invoice records hold the invoice number, amounts,
+            currency, dates, status and the payment provider's references, with no names, emails or card details. If the workspace had a
+            paid plan, the payment provider's references to its subscription and checkouts (identifiers only) are also kept, so that a
+            later charge can be stopped.
           </td>
         </tr>
         <tr>

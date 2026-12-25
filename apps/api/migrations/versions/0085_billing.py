@@ -1,17 +1,21 @@
 """PRD v2 4a (ADR-032): plans and billing, in the payment providers' test modes.
 
-Expand only: four new tables and one lookup function; nothing existing changes.
+Expand only: six new tables and one lookup function; nothing existing changes.
 
 - ``billing_account``: one row per workspace that has started a checkout, holding the state
   machine's state (``billing/state.py``) and the provider's references (customer, subscription,
   the Stripe subscription item or the Paystack email token used to disable it, the price). No
-  card data, names or emails. Goes with the workspace (ON DELETE CASCADE). A subscription and a
-  customer belong to one workspace only (UNIQUE per provider), so a provider object can never
-  move two workspaces.
-- ``billing_checkout``: each hosted checkout started (and each scheduled Paystack plan
-  change): the catalogue price and amount the server chose, its status and provider references.
-  At most one open checkout per workspace (a partial UNIQUE index: two requests at once cannot
-  both start one, OWASP ASVS 5.0 2.3.4). Goes with the workspace.
+  card data, names or emails. Goes with the workspace (ON DELETE CASCADE). A subscription
+  belongs to one workspace only (UNIQUE per provider), so a provider object can never move two
+  workspaces. A Stripe customer is one workspace's too (each checkout makes its own); a
+  Paystack customer is not: Paystack keeps one customer per email, so a person paying for two
+  workspaces is one customer with two subscriptions (review round 1, B1).
+- ``billing_checkout``: each hosted checkout started (and each Paystack plan change): the
+  catalogue price and amount the server chose, its status, when it lapses (``expires_at``: the
+  Stripe session's own expiry; Paystack's transactions have none, so 30 minutes here) and
+  provider references. At most one open checkout per workspace (a partial UNIQUE index: two
+  requests at once cannot both start one, OWASP ASVS 5.0 2.3.4). Goes with the workspace. The
+  sweep reads it across workspaces (``scheduler_read``) for lapsed checkouts and due changes.
 - ``billing_invoice``: the invoices and payments read from the provider (amounts in minor
   units, status, dates, references; no hosted links, names or emails). Kept when the workspace
   is deleted (privacy/deletion.py KEPT: tax and accounting records), so it has no foreign key
@@ -19,10 +23,17 @@ Expand only: four new tables and one lookup function; nothing existing changes.
 - ``billing_event``: the webhook inbox, shared (no workspace data): a provider's event id or
   body hash, the event type and the reference of the object to read; never the body. Its
   primary key is the replay and duplicate guard.
+- ``billing_task``: the outbox of provider calls made after a commit (ADR-032 section 5):
+  end a subscription, expire a Stripe checkout, make a Paystack plan change, alert staff.
+  Shared, with provider references, our checkout id and a reason code only; one pending row
+  per call (a partial UNIQUE index), retried by the sweep.
+- ``billing_tombstone``: the provider references (subscription, checkout id, Stripe session) of
+  a deleted workspace, so a later payment or renewal is recognised, ended and reported to staff
+  (review round 1, B2). Shared: references and the deletion request's id; no personal data.
 - ``billing_owner(provider, kind, ref)``: a webhook is processed before any workspace scope
-  exists, so the job needs the workspace a checkout, session, subscription or customer belongs
-  to. SECURITY DEFINER with a fixed ``search_path``; it returns that workspace's id and nothing
-  else.
+  exists, so the job needs the workspace a checkout, session, subscription or (Stripe only)
+  customer belongs to. SECURITY DEFINER with a fixed ``search_path``; it returns that
+  workspace's id and nothing else.
 
 Revision ID: 0085
 Revises: 0076
@@ -60,10 +71,11 @@ CREATE TABLE billing_account (
   price_locked_until   timestamptz,
   updated_at           timestamptz NOT NULL DEFAULT now(),
   UNIQUE (provider, subscription_ref),
-  UNIQUE (provider, customer_ref),
   CHECK ((kept_plan IS NULL) = (kept_until IS NULL)),
   CHECK ((provider = 'paystack') = (currency = 'NGN'))
 );
+CREATE UNIQUE INDEX billing_account_stripe_customer ON billing_account (customer_ref)
+  WHERE provider = 'stripe';
 
 CREATE TABLE billing_checkout (
   id               uuid PRIMARY KEY,
@@ -83,6 +95,7 @@ CREATE TABLE billing_checkout (
   customer_ref     text CHECK (char_length(customer_ref) <= 255),
   subscription_ref text CHECK (char_length(subscription_ref) <= 255),
   starts_at        timestamptz,
+  expires_at       timestamptz,
   created_by       uuid,
   created_at       timestamptz NOT NULL DEFAULT now(),
   updated_at       timestamptz NOT NULL DEFAULT now(),
@@ -93,7 +106,8 @@ CREATE UNIQUE INDEX billing_checkout_one_open ON billing_checkout (tenant_id)
   WHERE status IN ('starting', 'open');
 CREATE INDEX ON billing_checkout (tenant_id, created_at DESC);
 CREATE INDEX ON billing_checkout (provider, subscription_ref) WHERE subscription_ref IS NOT NULL;
-CREATE INDEX ON billing_checkout (provider, customer_ref) WHERE customer_ref IS NOT NULL;
+CREATE INDEX ON billing_checkout (status, expires_at) WHERE status IN ('starting', 'open');
+CREATE INDEX ON billing_checkout (starts_at) WHERE kind = 'change' AND status = 'scheduled';
 
 CREATE TABLE billing_invoice (
   tenant_id         uuid NOT NULL,
@@ -126,6 +140,8 @@ BEGIN
   END LOOP;
 END $$;
 
+CREATE POLICY scheduler_read ON billing_checkout FOR SELECT USING (app_scheduler());
+
 GRANT SELECT, INSERT, UPDATE ON billing_account TO {APP_ROLE};
 GRANT SELECT, INSERT, UPDATE ON billing_checkout TO {APP_ROLE};
 GRANT SELECT, INSERT, UPDATE ON billing_invoice TO {APP_ROLE};
@@ -146,6 +162,36 @@ CREATE TABLE billing_event (
 CREATE INDEX billing_event_pending ON billing_event (received_at) WHERE status = 'pending';
 GRANT SELECT, INSERT, UPDATE, DELETE ON billing_event TO {APP_ROLE};
 
+CREATE TABLE billing_task (
+  id           uuid PRIMARY KEY,
+  kind         text NOT NULL
+                 CHECK (kind IN ('end_subscription', 'expire_checkout', 'change_plan', 'alert')),
+  provider     text NOT NULL CHECK (provider IN ('stripe', 'paystack')),
+  ref          text NOT NULL CHECK (char_length(ref) <= 255),
+  checkout_id  uuid,
+  reason       text NOT NULL CHECK (reason ~ '^[a-z_]{{1,64}}$'),
+  status       text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'done', 'failed')),
+  attempts     integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+  outcome      text CHECK (char_length(outcome) <= 64),
+  not_before   timestamptz NOT NULL DEFAULT now(),
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  processed_at timestamptz
+);
+CREATE UNIQUE INDEX billing_task_once ON billing_task (kind, provider, ref, reason)
+  WHERE status = 'pending';
+CREATE INDEX billing_task_due ON billing_task (not_before) WHERE status = 'pending';
+GRANT SELECT, INSERT, UPDATE, DELETE ON billing_task TO {APP_ROLE};
+
+CREATE TABLE billing_tombstone (
+  provider    text NOT NULL CHECK (provider IN ('stripe', 'paystack')),
+  kind        text NOT NULL CHECK (kind IN ('subscription', 'checkout', 'session')),
+  ref         text NOT NULL CHECK (char_length(ref) <= 255),
+  deletion_id uuid NOT NULL,
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (provider, kind, ref)
+);
+GRANT SELECT, INSERT ON billing_tombstone TO {APP_ROLE};
+
 CREATE FUNCTION billing_owner(p_provider text, p_kind text, p_ref text)
 RETURNS uuid
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
@@ -153,14 +199,14 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg_te
     SELECT a.tenant_id, 1 AS rank FROM public.billing_account a
     WHERE a.provider = p_provider AND (
       (p_kind = 'subscription' AND a.subscription_ref = p_ref) OR
-      (p_kind = 'customer' AND a.customer_ref = p_ref))
+      (p_kind = 'customer' AND p_provider = 'stripe' AND a.customer_ref = p_ref))
     UNION ALL
     SELECT c.tenant_id, 2 FROM public.billing_checkout c
     WHERE c.provider = p_provider AND (
       (p_kind = 'checkout' AND c.id::text = p_ref) OR
       (p_kind = 'session' AND c.session_ref = p_ref) OR
       (p_kind = 'subscription' AND c.subscription_ref = p_ref) OR
-      (p_kind = 'customer' AND c.customer_ref = p_ref))
+      (p_kind = 'customer' AND p_provider = 'stripe' AND c.customer_ref = p_ref))
   ) found
   ORDER BY rank
   LIMIT 1
@@ -184,6 +230,8 @@ END $$;
 
 DOWNGRADE = """
 DROP FUNCTION IF EXISTS billing_owner(text, text, text);
+DROP TABLE IF EXISTS billing_tombstone;
+DROP TABLE IF EXISTS billing_task;
 DROP TABLE IF EXISTS billing_event;
 DROP TABLE IF EXISTS billing_invoice;
 DROP TABLE IF EXISTS billing_checkout;

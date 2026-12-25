@@ -3,8 +3,15 @@ no superuser, no BYPASSRLS, so FORCE ROW LEVEL SECURITY binds it too.
 
 - The three workspace tables are FORCE RLS with the tenant policy; the app role may read, add
   and change rows but not delete them (deletion is the privacy job's, as the owner).
-- ``billing_event`` (the shared webhook inbox) has no workspace column and the app role may
-  delete from it (the sweep forgets closed events).
+- ``billing_event`` (the shared webhook inbox) and ``billing_task`` (the outbox of provider
+  calls) have no workspace column and the app role may delete from them (the sweep forgets
+  closed rows); ``billing_tombstone`` (the provider references of deleted workspaces) may only
+  be read and added to.
+- ``billing_checkout`` has the scheduler's read policy (the sweep finds lapsed checkouts and
+  due plan changes across workspaces, review S3 and S5).
+- A Paystack customer may pay for more than one workspace (one customer per email, review B1),
+  and ``billing_owner`` never finds a workspace by a Paystack customer; a Stripe customer is
+  still one workspace's.
 - ``billing_owner`` is SECURITY DEFINER with a fixed ``search_path``, not executable by PUBLIC,
   and still finds a subscription's workspace when its owner is a plain role (the owner's
   SELECT policies).
@@ -35,6 +42,11 @@ ACCOUNT = (
     "customer_ref, subscription_ref, plan, status) "
     "VALUES (%s, 'stripe', 'USD', 'month', 'cus_1', 'sub_1', 'starter', 'active')"
 )
+PAYSTACK_ACCOUNT = (
+    "INSERT INTO billing_account (tenant_id, provider, currency, billing_interval, "
+    "customer_ref, subscription_ref, plan, status) "
+    "VALUES (%s, 'paystack', 'NGN', 'month', 'CUS_1', %s, 'starter', 'active')"
+)
 CHECKOUT = (
     "INSERT INTO billing_checkout (id, tenant_id, kind, provider, currency, billing_interval, "
     "plan, price_ref, amount_minor, status) "
@@ -56,6 +68,17 @@ def shape(conn: psycopg.Connection) -> tuple[object, ...]:
             " FROM information_schema.role_table_grants "
             " WHERE table_name = %s AND grantee = 'cloudoptics_app')",
             (f"public.{table}", table, table, table),
+        ).fetchone()
+        assert row is not None
+        tables.append(tuple(row))
+    for shared in ("billing_task", "billing_tombstone"):
+        row = conn.execute(
+            "SELECT to_regclass(%s)::text, "
+            "(SELECT relrowsecurity FROM pg_class WHERE relname = %s), "
+            "(SELECT string_agg(privilege_type, ',' ORDER BY privilege_type) "
+            " FROM information_schema.role_table_grants "
+            " WHERE table_name = %s AND grantee = 'cloudoptics_app')",
+            (f"public.{shared}", shared, shared),
         ).fetchone()
         assert row is not None
         tables.append(tuple(row))
@@ -94,11 +117,13 @@ def test_0085_round_trip_as_a_plain_owner() -> None:
             assert up[1] == (
                 "billing_checkout",
                 True,
-                f"billing_checkout_owner true, {policy}",
+                f"billing_checkout_owner true, scheduler_read app_scheduler(), {policy}",
                 "INSERT,SELECT,UPDATE",
             )
             assert up[2] == ("billing_invoice", True, policy, "INSERT,SELECT,UPDATE")
-            assert up[3:] == (
+            assert up[3] == ("billing_task", False, "DELETE,INSERT,SELECT,UPDATE")
+            assert up[4] == ("billing_tombstone", False, "INSERT,SELECT")
+            assert up[5:] == (
                 "DELETE,INSERT,SELECT,UPDATE",
                 False,
                 "true search_path=pg_catalog, public, pg_temp",
@@ -130,6 +155,24 @@ def test_0085_round_trip_as_a_plain_owner() -> None:
             # A second open checkout for the same workspace is refused.
             with pytest.raises(psycopg.errors.UniqueViolation):
                 conn.execute(CHECKOUT, (uuid.uuid4(), tenant))
+            # One Paystack customer pays for two workspaces; a Paystack customer never names
+            # a workspace. A Stripe customer is one workspace's.
+            naira = [uuid.uuid4(), uuid.uuid4()]
+            for n, other in enumerate(naira):
+                conn.execute(TENANT, (other,))
+                conn.execute(PAYSTACK_ACCOUNT, (other, f"SUB_{n}"))
+            conn.execute("SET ROLE cloudoptics_app")
+            try:
+                assert conn.execute(
+                    "SELECT billing_owner('paystack', 'customer', 'CUS_1'), "
+                    "billing_owner('paystack', 'subscription', 'SUB_1')"
+                ).fetchone() == (None, naira[1])
+            finally:
+                conn.execute("RESET ROLE")
+            stripe_again = uuid.uuid4()
+            conn.execute(TENANT, (stripe_again,))
+            with pytest.raises(psycopg.errors.UniqueViolation):
+                conn.execute(ACCOUNT.replace("'sub_1'", "'sub_2'"), (stripe_again,))
 
             command.downgrade(cfg, before)
             down = shape(conn)
@@ -137,6 +180,8 @@ def test_0085_round_trip_as_a_plain_owner() -> None:
                 (None, None, None, None),
                 (None, None, None, None),
                 (None, None, None, None),
+                (None, None, None),
+                (None, None, None),
                 None,
                 None,
                 None,

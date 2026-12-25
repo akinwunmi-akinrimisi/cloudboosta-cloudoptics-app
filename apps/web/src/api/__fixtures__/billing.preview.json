@@ -1,0 +1,10 @@
+{
+  "amountDue": "0.67",
+  "currency": "USD",
+  "newAmount": "2.00",
+  "plan": "growth",
+  "prorationDate": 1800000000,
+  "startsAt": "2027-01-25T09:00:00Z",
+  "upgrade": true,
+  "when": "now"
+}

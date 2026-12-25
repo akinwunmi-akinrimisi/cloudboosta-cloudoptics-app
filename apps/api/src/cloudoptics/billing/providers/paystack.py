@@ -1,20 +1,34 @@
-"""Paystack (naira), in test mode only (ADR-032; docs read 25 Dec 2026).
+"""Paystack (naira), in test mode only (ADR-032; docs read 25 Dec 2026 at docs-v2.paystack.com,
+paystack.com/docs answering 403 to automated reads).
 
-- Checkout: Initialize Transaction with the catalogue plan code (``plan`` "will override the
-  amount", paystack.com/docs/api/transaction) and our own reference, then Paystack's hosted
-  page (PCI DSS SAQ A: card details never reach us). Paying it subscribes the customer to the
-  plan. Amounts are in kobo (the naira's subunit, x100).
+- Checkout: Initialize Transaction with the catalogue plan code (``plan`` "would invalidate the
+  value provided in amount") and our own reference, then Paystack's hosted page (PCI DSS SAQ
+  A: card details never reach us). Paying it subscribes the customer to the plan. Amounts are
+  in kobo (the naira's subunit, x100). Paystack documents no expiry for an initialized
+  transaction: a checkout that lapsed here can still be paid, and the service handles that.
+- Who a payment belongs to: Paystack keeps one customer per email, so one payer can hold the
+  subscriptions of several workspaces, and it creates the subscription after the charge. A
+  verified charge therefore names its *candidates*: the payer's live subscriptions created at
+  or after the payment, oldest first; the service binds the first on the checkout's plan that
+  no other workspace holds (review round 1, B1). A charge that is not one of our checkouts (a
+  renewal) is not read further: the renewal arrives as the subscription's ``invoice.update``.
 - Webhooks: ``Paystack-Signature`` (or, with no signing secret configured, the legacy
   ``x-paystack-signature``) checked on the raw body (``signatures.verify_paystack``). The body
   only names the object to read: a transaction is checked with Verify Transaction ("verify the
   status and amount of the transaction before you give value"), a subscription is fetched.
 - Plan changes: Paystack has no in-place change; "pass a start_date parameter ... when you
-  want to switch a customer to a different plan" (paystack.com/docs/payments/subscriptions).
-  The current subscription is disabled first (so the customer can never be charged twice) and
-  a new one on the new plan starts on its next payment date: a change applies at the next
-  cycle, with no proration (founder decision D6).
+  want to switch a customer to a different plan" (Subscriptions guide). The current
+  subscription is disabled first (so the customer can never be charged twice; founder decision
+  D6, still open) and a new one on the new plan starts on its next payment date: a change
+  applies at the next cycle, with no proration. The change runs as an outbox task and may be
+  retried, so before creating, a subscription already created for it (same customer, plan
+  and start date, created since the change began) is reused; if creating fails, the old one is
+  enabled again (review round 1, S4).
+- Ending a subscription (a duplicate, or a deleted workspace's) disables it: "non-renewing",
+  so it is never charged again.
 - Paystack has no idempotency keys; a transaction reference is unique, so starting the same
   checkout twice cannot charge twice.
+- The addresses webhooks come from are the setting ``billing_paystack_webhook_ips``.
 """
 
 from __future__ import annotations
@@ -24,7 +38,7 @@ import json
 import re
 import uuid
 from collections.abc import Mapping
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import quote, urlsplit
 
@@ -35,10 +49,12 @@ from cloudoptics.billing.providers.base import (
     CheckoutRequest,
     CheckoutStarted,
     CheckoutStatus,
+    Ended,
     InvoiceReading,
     InvoiceStatus,
     PaymentProvider,
     PlanChange,
+    PlanPreview,
     ProviderError,
     Reading,
     RefusedReadingError,
@@ -48,8 +64,6 @@ from cloudoptics.billing.providers.base import (
 from cloudoptics.platform.settings import get_settings
 
 API = "https://api.paystack.co"
-#: paystack.com/docs/payments/webhooks, "IP whitelisting", read 25 Dec 2026 (test and live).
-WEBHOOK_IPS = frozenset({"52.31.139.75", "52.49.173.169", "52.214.14.220"})
 CHECKOUT_HOSTS = frozenset({"checkout.paystack.com"})
 #: Our checkout reference: "co-" and the checkout id (Paystack allows only ``-``, ``.``, ``=``
 #: and alphanumerics in a reference).
@@ -77,6 +91,11 @@ _INVOICE_STATUS: dict[str, InvoiceStatus] = {
     "failed": "failed",
 }
 LIVE_SUBSCRIPTION = ("active", "non-renewing", "attention")
+#: Subscriptions Paystack will still charge (disabling one makes it non-renewing).
+CHARGING = ("active", "attention")
+#: List Subscriptions: the documented page size, and how many pages a payer's list is read to.
+PER_PAGE = 50
+MAX_PAGES = 4
 
 
 def _secret() -> str:
@@ -142,10 +161,22 @@ def _price(plan: object) -> catalogue.Price:
     return found
 
 
+def _due_since(sub: Mapping[str, Any]) -> datetime | None:
+    """For a subscription in ``attention``: when its most recent invoice was raised (the charge
+    that failed), as Paystack reports it."""
+    if sub.get("status") != "attention":
+        return None
+    inv = sub.get("most_recent_invoice")
+    if not isinstance(inv, dict):
+        return None
+    return _time(inv.get("created_at") or inv.get("period_start"))
+
+
 def subscription_reading(sub: Mapping[str, Any], as_of: datetime) -> SubscriptionReading:
     _test_mode(sub)
     status, cancel = state.from_paystack(str(sub.get("status")))
     customer = sub.get("customer")
+    created = sub.get("createdAt") or sub.get("created_at")
     return SubscriptionReading(
         subscription_ref=_match(_SUBSCRIPTION, sub.get("subscription_code"), "subscription"),
         customer_ref=_match(
@@ -159,6 +190,8 @@ def subscription_reading(sub: Mapping[str, Any], as_of: datetime) -> Subscriptio
         price=_price(sub.get("plan")),
         item_ref=_match(_TOKEN, sub.get("email_token"), "email token"),
         as_of=as_of,
+        due_since=_due_since(sub),
+        created_at=_time(created) if isinstance(created, str) else None,
     )
 
 
@@ -293,32 +326,57 @@ class Paystack:
         return Reading()
 
     async def _read_transaction(self, reference: str) -> Reading:
+        if not REFERENCE.fullmatch(reference):
+            # Not one of our checkouts (a renewal's charge): its subscription and invoice come
+            # with the subscription's own events, and it names no workspace.
+            return Reading()
         tx = await _get(f"/transaction/verify/{quote(reference, safe='')}")
         if not isinstance(tx, dict):
             raise RefusedReadingError("Paystack answered no transaction")
         checkout, invoice = transaction_reading(tx)
-        if checkout is not None and checkout.session_ref != reference:
+        if checkout is None or checkout.session_ref != reference:
             raise RefusedReadingError("Paystack answered another transaction")
-        sub = None
-        if checkout is not None and checkout.status == "paid":
-            sub = await self._subscription_of(tx)
-        return Reading(subscription=sub, invoice=invoice, checkout=checkout)
+        candidates: tuple[SubscriptionReading, ...] = ()
+        if checkout.status == "paid":
+            candidates = await self._candidates(tx)
+        return Reading(invoice=invoice, checkout=checkout, candidates=candidates)
 
-    async def _subscription_of(self, tx: Mapping[str, Any]) -> SubscriptionReading | None:
-        """The subscription paying the plan created (Paystack creates it after the charge; it
-        may not exist yet, and the ``subscription.create`` event brings it then)."""
-        customer = tx.get("customer")
+    async def _subscriptions_of(self, customer: object) -> list[dict[str, Any]]:
+        """The customer's subscriptions (List Subscriptions, ``customer`` is the customer's
+        integer id), read page by page up to ``MAX_PAGES``."""
         customer_id = customer.get("id") if isinstance(customer, dict) else None
         if not isinstance(customer_id, int) or isinstance(customer_id, bool):
-            return None
-        subs = await _get("/subscription", params={"customer": str(customer_id)})
-        if not isinstance(subs, list):
-            return None
-        live = [s for s in subs if isinstance(s, dict) and s.get("status") in LIVE_SUBSCRIPTION]
-        if not live:
-            return None
-        newest = max(live, key=lambda s: str(s.get("createdAt", "")))
-        return subscription_reading(newest, datetime.now(UTC))
+            return []
+        found: list[dict[str, Any]] = []
+        for page in range(1, MAX_PAGES + 1):
+            params = {"customer": str(customer_id), "perPage": str(PER_PAGE), "page": str(page)}
+            subs = await _get("/subscription", params=params)
+            if not isinstance(subs, list):
+                break
+            found.extend(s for s in subs if isinstance(s, dict))
+            if len(subs) < PER_PAGE:
+                break
+        return found
+
+    async def _candidates(self, tx: Mapping[str, Any]) -> tuple[SubscriptionReading, ...]:
+        """The payer's live subscriptions created at or after the payment, oldest first. Only
+        ones on catalogue plans are named (another plan of the payer's is never ours)."""
+        paid_at = _time(tx.get("paid_at"))
+        if paid_at is None:
+            return ()
+        now = datetime.now(UTC)
+        named = []
+        for sub in await self._subscriptions_of(tx.get("customer")):
+            if sub.get("status") not in LIVE_SUBSCRIPTION:
+                continue
+            try:
+                reading = subscription_reading(sub, now)
+            except RefusedReadingError:
+                continue  # not a catalogue plan, or live mode: never one of ours
+            if reading.created_at is not None and reading.created_at >= paid_at:
+                named.append(reading)
+        named.sort(key=lambda r: (r.created_at, r.subscription_ref))
+        return tuple(named)
 
     async def _raw_subscription(self, code: str) -> dict[str, Any]:
         sub = await _get(f"/subscription/{_match(_SUBSCRIPTION, code, 'subscription')}")
@@ -358,14 +416,37 @@ class Paystack:
             raise RefusedReadingError("not this checkout's reference")
         return await self._read_transaction(session_ref)
 
+    async def expire(self, session_ref: str) -> CheckoutStatus:
+        raise ProviderError("a Paystack transaction cannot be expired", retry=False)
+
     # --- Subscriptions ----------------------------------------------------------------------
 
     async def fetch(self, subscription_ref: str) -> SubscriptionReading:
         return subscription_reading(await self._raw_subscription(subscription_ref), _now())
 
+    async def preview(
+        self, current: SubscriptionReading, price: catalogue.Price, *, upgrade: bool
+    ) -> PlanPreview:
+        """Nothing is charged now: the new plan starts on the next payment date."""
+        return PlanPreview(amount_minor=0, currency="NGN")
+
     async def change(
-        self, current: SubscriptionReading, price: catalogue.Price, *, upgrade: bool, key: str
+        self,
+        current: SubscriptionReading,
+        price: catalogue.Price,
+        *,
+        upgrade: bool,
+        key: str,
+        proration_date: int | None = None,
+        since: datetime | None = None,
+        final: bool = False,
     ) -> PlanChange:
+        """Disable the current subscription, then create the new one from its next payment
+        date. Safe to run again: a subscription this change already made is reused. When
+        creating fails for certain (a 4xx), or on the ``final`` attempt, the old one is enabled
+        again (``ProviderError.undone`` says whether that worked); when the outcome is unknown
+        (no answer, a 5xx) the old one stays disabled and the caller tries again, so the two
+        are never both charging."""
         sub = await self._raw_subscription(current.subscription_ref)
         reading = subscription_reading(sub, _now())
         starts = reading.period_end
@@ -375,26 +456,87 @@ class Paystack:
         )
         if starts is None or not isinstance(auth_code, str):
             raise ProviderError("the Paystack subscription cannot be moved", retry=False)
-        if sub.get("status") in ("active", "attention"):
-            # Disabled first: if creating the new one then fails, the customer keeps the paid
-            # period and is never charged twice.
-            await _post(
-                "/subscription/disable",
-                {"code": current.subscription_ref, "token": reading.item_ref},
+        toggle = {"code": current.subscription_ref, "token": reading.item_ref}
+        if sub.get("status") in CHARGING:
+            # Disabled first (D6): the customer is never charged twice.
+            await _post("/subscription/disable", toggle)
+        made = await self._made_for(sub, price, starts, since)
+        if made is not None:
+            return PlanChange(reading=None, scheduled_ref=made, starts_at=starts)
+        try:
+            created = await _post(
+                "/subscription",
+                {
+                    "customer": reading.customer_ref,
+                    "plan": price.provider_ref,
+                    "authorization": auth_code,
+                    "start_date": starts.isoformat().replace("+00:00", "Z"),
+                },
             )
-        created = await _post(
-            "/subscription",
-            {
-                "customer": reading.customer_ref,
-                "plan": price.provider_ref,
-                "authorization": auth_code,
-                "start_date": starts.isoformat().replace("+00:00", "Z"),
-            },
-        )
+        except ProviderError as exc:
+            # Created after all (the answer was lost)? Then it is the change.
+            made = await self._made_for(sub, price, starts, since)
+            if made is not None:
+                return PlanChange(reading=None, scheduled_ref=made, starts_at=starts)
+            if exc.retry and not final:
+                raise  # unknown: tried again later, the old one still disabled
+            # The old one was disabled for this change: enable it again.
+            try:
+                await _post("/subscription/enable", toggle)
+                undone = True
+            except ProviderError:
+                undone = False
+            raise ProviderError(
+                str(exc), status=exc.status, retry=exc.retry, code=exc.code, undone=undone
+            ) from None
         if not isinstance(created, dict):
             raise RefusedReadingError("Paystack answered no subscription")
         code = _match(_SUBSCRIPTION, created.get("subscription_code"), "subscription")
         return PlanChange(reading=None, scheduled_ref=code, starts_at=starts)
+
+    async def _made_for(
+        self,
+        sub: Mapping[str, Any],
+        price: catalogue.Price,
+        starts: datetime,
+        since: datetime | None,
+    ) -> str | None:
+        """A subscription this change already created: the same customer, on the new plan,
+        starting on the same date, created since the change began."""
+        if since is None:
+            return None
+        floor = since.astimezone(UTC).replace(microsecond=0)
+        for other in await self._subscriptions_of(sub.get("customer")):
+            plan = other.get("plan")
+            code = other.get("subscription_code")
+            if (
+                code == sub.get("subscription_code")
+                or not isinstance(plan, dict)
+                or plan.get("plan_code") != price.provider_ref
+                or other.get("status") not in CHARGING
+            ):
+                continue
+            try:
+                start = _time(other.get("next_payment_date"))
+                created = _time(other.get("createdAt") or other.get("created_at"))
+            except RefusedReadingError:
+                continue
+            if (
+                start is not None
+                and created is not None
+                and abs(start - starts) < timedelta(minutes=1)
+                and created >= floor
+            ):
+                return _match(_SUBSCRIPTION, code, "subscription")
+        return None
+
+    async def end(self, subscription_ref: str) -> Ended:
+        sub = await self._raw_subscription(subscription_ref)
+        if sub.get("status") not in CHARGING:
+            return "already_ended"
+        token = _match(_TOKEN, sub.get("email_token"), "email token")
+        await _post("/subscription/disable", {"code": subscription_ref, "token": token})
+        return "ended"
 
     async def cancel(self, current: SubscriptionReading, *, key: str) -> SubscriptionReading:
         await _post(
@@ -428,6 +570,9 @@ class _CheckoutCapability:
     async def read(self, session_ref: str, checkout_id: str) -> Reading:
         return await self._impl.read_checkout(session_ref, checkout_id)
 
+    async def expire(self, session_ref: str) -> CheckoutStatus:
+        return await self._impl.expire(session_ref)
+
 
 def build() -> PaymentProvider:
     impl = Paystack()
@@ -438,6 +583,5 @@ def build() -> PaymentProvider:
         webhooks=impl,
         checkout=_CheckoutCapability(impl),
         subscriptions=impl,
-        webhook_ips=WEBHOOK_IPS,
         checkout_hosts=CHECKOUT_HOSTS,
     )

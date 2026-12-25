@@ -21,6 +21,8 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from cloudoptics.audit import log as audit
+from cloudoptics.billing import outbox as billing_outbox
+from cloudoptics.billing import service as billing_service
 from cloudoptics.connectors import aws
 from cloudoptics.notifications import email as mail
 from cloudoptics.notifications.email import Email, EmailError, get_mailer
@@ -354,6 +356,8 @@ class Outcome:
     email: Email | None = None
     # The email can be logged only while the workspace exists.
     log_email: bool = True
+    # Provider calls queued by the deletion (ending the workspace's plan): made after commit.
+    billing_tasks: tuple[uuid.UUID, ...] = ()
 
 
 async def run_due(
@@ -414,6 +418,11 @@ async def run_due(
     removals = await removal_steps(session, tenant_id)
     # Every Google Cloud connection's own account goes before its record does (ADR-019).
     await gcp_identity.retire_all(session, tenant_id, actor)
+    # Its plan, and any scheduled plan change, is ended at the provider (an outbox row, made
+    # after the commit) and a tombstone of the provider references kept, before the billing rows
+    # go: nothing charges for a workspace that no longer exists (ADR-032, review B2).
+    await billing_service.end_for_deletion(session, tenant_id, deletion_id)
+    billing_tasks = tuple(billing_outbox.take(session))
     verification = await delete_tenant_data(session, tenant_id)
     await _complete(session, deletion_id, verification)
     await audit.record(
@@ -426,4 +435,4 @@ async def run_due(
         after=verification,
     )
     email = tenant_deleted_email(recipients, name, verification, steps, removals)
-    return Outcome("completed", email, False)
+    return Outcome("completed", email, False, billing_tasks)
