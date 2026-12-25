@@ -857,6 +857,10 @@ def test_rds_type_or_deployment_changed_in_the_window_is_left_alone() -> None:
         lines = until(bill(before), date(2026, 9, 20)) + since(bill(after), date(2026, 9, 21))
         for order in (lines, lines[::-1]):
             assert found(run(order), PIOPS) == []
+    # The IOPS line the same all month but the storage line changed: left alone too.
+    storage_changed = bill(io1()[1]) + until(bill(io1()[0]), date(2026, 9, 20))
+    storage_changed += since(bill(io2[0]), date(2026, 9, 21))
+    assert found(run(storage_changed), PIOPS) == []
     # io2 all month: io2 now, priced at its own rates.
     c = one(run(bill(io2)), PIOPS)
     assert c.current_config["storageType"] == evidence(c)["volumeType"] == "io2"
@@ -1166,6 +1170,10 @@ def test_s3_reads_must_come_back_week_after_week() -> None:
     assert found(run(read_on(3, 4, 10, 11)), IA) == []  # two weeks of four
     assert one(run(read_on(3, 4, 10, 30)), IA).savings == pytest.approx(29.5, abs=0.01)
     assert found(run(read_on(1, 2, 3, 4, 5, 6, 7)), IA) == []  # one week
+    # Days 22 to 30 are one week (the fourth): reads on 22 and 29 count once.
+    assert found(run(read_on(3, 4, 22, 29)), IA) == []
+    # Week boundaries: days 7 | 8 and 14 | 15.
+    assert one(run(read_on(7, 8, 14, 15)), IA).savings == pytest.approx(29.5, abs=0.01)
     assert storage.MIN_FEE_WEEKS == 3
 
 
