@@ -273,6 +273,7 @@ items:
       - "apps/api/tests/test_perf_gate.py::test_3a_2_index_scan_with_workspace_and_dates_in_index_cond_passes"
       - "apps/api/tests/test_perf_gate.py::test_3a_2_xl_cold_time_over_its_ceiling_is_reported_not_failed"
       - "apps/api/tests/test_perf_gate.py::test_3a_2_xl_cold_blocks_are_held_to_a_ceiling"
+      - "apps/api/tests/test_perf_gate.py::test_3a_2_xl_cold_blocks_ceiling_is_derived_from_the_measured_figure"
       - "apps/api/tests/test_perf_gate.py::test_3a_2_cold_time_is_advisory_and_everything_else_fails_ci"
       - "apps/api/tests/test_perf_gate.py::test_3a_2_cold_time_becomes_a_warning_annotation"
       - "apps/api/tests/test_perf_gate.py::test_3a_2_the_cli_reports_cold_time_and_exits_on_the_rest"

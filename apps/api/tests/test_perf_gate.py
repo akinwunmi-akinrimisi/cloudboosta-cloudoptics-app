@@ -310,26 +310,43 @@ def blocks_result(total: int, tier: str = "xl", ms: float = 1.0) -> g.WorkspaceR
     return r
 
 
+def test_3a_2_xl_cold_blocks_ceiling_is_derived_from_the_measured_figure() -> None:
+    """The ceiling is not a number typed in: it is CI's measured XL cold blocks with the fixed
+    seed (3a-2c) times the headroom first set on 25 Dec 2026, 52,000 over 48,985 (about +6.2%),
+    rounded up to the next 1,000 (controller's decision, ADR-028 §4.2). Re-baselining changes
+    the measured figure and its evidence, in its own PR."""
+    assert g.BLOCK_HEADROOM == (52_000, 48_985)
+    assert g.ceiling_for(48_985) == 52_000
+    assert g.ceiling_for(48_986) == 53_000
+    assert g.ceiling_for(50_000) == 54_000  # 53,077 rounded up
+    assert g.ceiling_for(1) == 1_000
+    assert {"xl": g.ceiling_for(g.XL_COLD_BLOCKS_MEASURED)} == g.COLD_BLOCK_CEILING
+    # The headroom stays under one more full XL month read (about 5,200 blocks).
+    most = g.COLD_BLOCK_CEILING["xl"]
+    assert most - g.XL_COLD_BLOCKS_MEASURED < 5_200
+    # Above 58,000 measured the controller decides first (coordinator, 25 Dec 2026).
+    assert g.XL_COLD_BLOCKS_MEASURED <= 58_000
+
+
 def test_3a_2_xl_cold_blocks_are_held_to_a_ceiling() -> None:
     """Blocks read do not change with the runner the way time does: on 24 Dec 2026 the same SQL
     read 52,642 to 56,943 blocks cold in twelve CI runs while its time went from 1,019 to
     4,700 ms. The seed's four jobs writing cost_daily at once spread them by about 8%; with one
-    writer (3a-2c) four CI runs on 25 Dec 2026 read 48,985 every time, and 52,000 is about 6%
-    over that: one more full XL month read (about 5,200 blocks) fails. A plan that reads more
-    fails on any runner, on the first run (ADR-028 §4.2)."""
-    assert g.COLD_BLOCK_CEILING == {"xl": 52_000}
-    assert g.verdict([blocks_result(51_999)], cold=True).ok
-    assert g.verdict([blocks_result(52_000)], cold=True).ok
-    over = g.verdict([blocks_result(52_001)], cold=True)
+    writer (3a-2c) CI reads the same figure every run. A plan that reads more than the ceiling,
+    or one more full XL month (about 5,200 blocks), fails on any runner, on the first run
+    (ADR-028 §4.2)."""
+    most = g.COLD_BLOCK_CEILING["xl"]
+    assert g.verdict([blocks_result(most - 1)], cold=True).ok
+    assert g.verdict([blocks_result(most)], cold=True).ok
+    over = g.verdict([blocks_result(most + 1)], cold=True)
     assert not over.ok and over.timing == []
     assert over.problems == [
-        "xl: cold Overview read 52001 blocks > its 52000 block ceiling (ADR-028 §4.2)"
+        f"xl: cold Overview read {most + 1} blocks > its {most} block ceiling (ADR-028 §4.2)"
     ]
-    # One more XL month read (about 5,200 heap blocks) on top of the 48,985 measured fails.
-    assert not g.verdict([blocks_result(48_985 + 5_200)], cold=True).ok
+    assert not g.verdict([blocks_result(g.XL_COLD_BLOCKS_MEASURED + 5_200)], cold=True).ok
     # Every statement's blocks count.
-    split = blocks_result(26_001)
-    split.statements[1].blocks = 26_000
+    split = blocks_result(most // 2 + 1)
+    split.statements[1].blocks = most - most // 2
     assert not g.verdict([split], cold=True).ok
     # The other tiers have no block ceiling, and a warm run is judged on its time.
     assert g.verdict([blocks_result(100_000, tier="t5")], cold=True).ok
@@ -358,9 +375,10 @@ def test_3a_2_cold_time_is_advisory_and_everything_else_fails_ci() -> None:
     found = g.verdict([shape], cold=True)
     assert not found.ok and len(found.problems) == 1 and len(found.timing) == 1
     assert g.exit_code(found) == 1
-    heavy = g.verdict([blocks_result(52_001, ms=3000.0 / n + 0.01)], cold=True)
+    most = g.COLD_BLOCK_CEILING["xl"]
+    heavy = g.verdict([blocks_result(most + 1, ms=3000.0 / n + 0.01)], cold=True)
     assert heavy.problems == [
-        "xl: cold Overview read 52001 blocks > its 52000 block ceiling (ADR-028 §4.2)"
+        f"xl: cold Overview read {most + 1} blocks > its {most} block ceiling (ADR-028 §4.2)"
     ]
     assert len(heavy.timing) == 1 and g.exit_code(heavy) == 1
     empty = g.verdict([slow_xl, g.WorkspaceResult("t", "t5", [])], cold=True)

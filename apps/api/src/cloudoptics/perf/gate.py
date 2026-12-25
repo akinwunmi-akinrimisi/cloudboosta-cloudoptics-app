@@ -36,13 +36,15 @@ a slower warm run.
 
 The XL workspace (three times the largest customer): founder decision 24 Dec 2026, its first
 Overview after a restart may take up to about 2.4 s, so its cold time is reported only above
-3,000 ms (2.4 s plus about 25%), and its cold Overview is held to 52,000 blocks read (shared hit
-plus read, every statement). With the calendar pinned (``--today``: the seed and the Overview's
-cost requests use one fixed day) blocks follow the plans and the data, not the runner's disk.
-They spread by about 8% (52,642 to 57,367 cold in CI) while the seed's four jobs wrote
-``cost_daily`` at once; since 3a-2c one connection writes it in a fixed order, and four CI runs on
-25 Dec 2026 read 48,985 every time. 52,000 is about 6% over that, so one more full XL month read
-(about 5,200 blocks) fails (ADR-028 §4.2). The block ceiling fails at once.
+3,000 ms (2.4 s plus about 25%), and its cold Overview is held to a ceiling on blocks read
+(shared hit plus read, every statement). With the calendar pinned (``--today``: the seed and the
+Overview's cost requests use one fixed day) blocks follow the plans and the data, not the
+runner's disk. They spread by about 8% (52,642 to 57,367 cold in CI) while the seed's four jobs
+wrote ``cost_daily`` at once; since 3a-2c one connection writes it in a fixed order and CI reads
+the same figure every run. The ceiling is that measured figure (``XL_COLD_BLOCKS_MEASURED``) plus
+the headroom first set on 25 Dec 2026, 52,000 over 48,985 (about +6.2%), rounded up to the next
+1,000: one more full XL month read (about 5,200 blocks) fails (ADR-028 §4.2). The block ceiling
+fails at once.
 
 A warm run also replays each statement once as a generic plan (``plan_cache_mode`` =
 ``force_generic_plan``, through PREPARE and EXPLAIN EXECUTE): psycopg prepares a statement on a
@@ -82,12 +84,28 @@ XL_COLD_ACCEPTED_MS = workload.XL_COLD_ACCEPTED_MS  # founder decision 24 Dec 20
 #: accepted 2.4 s plus about 25%. Cold time never fails the gate: it measures the runner's disk
 #: (ADR-028 §4.2, §6.3).
 COLD_CEILING_MS: dict[str, float] = {"xl": 3_000.0}
-#: Blocks one cold Overview may read (shared hit plus read, every statement), per tier: about 6%
-#: over the 48,985 that four CI runs read on 25 Dec 2026 with one seed writer (3a-2c), so one more
-#: full XL month read (about 5,200 blocks) fails. The runner's disk does not change them. If a
-#: PostgreSQL minor update or a planner change moves them, re-measure on 3 CI runs and change this
-#: in its own PR with the evidence (ADR-028 §4.2).
-COLD_BLOCK_CEILING: dict[str, int] = {"xl": 52_000}
+#: The XL workspace's cold Overview blocks (shared hit plus read, every statement) in CI with one
+#: seed writer (3a-2c): 48,985 in each of four runs on 25 Dec 2026 (51690832236, 51693098141,
+#: 51693733643, 51694363921). The runner's disk does not change them. If a PostgreSQL minor
+#: update, a planner change or new SQL moves them, re-measure on 3 CI runs and change this, with
+#: the evidence, in its own PR (ADR-028 §4.2).
+XL_COLD_BLOCKS_MEASURED = 48_985
+#: The ceiling's headroom over the measured figure, as a fraction: 52,000 over 48,985 (about
+#: +6.2%), first set on 25 Dec 2026 (controller's decision). It leaves room for ANALYZE's sample
+#: and the catalog after a restart, and stays under one more full XL month read (about 5,200
+#: blocks), which fails.
+BLOCK_HEADROOM = (52_000, 48_985)
+
+
+def ceiling_for(measured: int) -> int:
+    """``measured`` times ``BLOCK_HEADROOM``, rounded up to the next 1,000 (integer arithmetic,
+    so 48,985 gives exactly 52,000)."""
+    over, base = BLOCK_HEADROOM
+    return -(-measured * over // (base * 1_000)) * 1_000
+
+
+#: Blocks one cold Overview may read, per tier (ADR-028 §4.2).
+COLD_BLOCK_CEILING: dict[str, int] = {"xl": ceiling_for(XL_COLD_BLOCKS_MEASURED)}
 OVERVIEW_REQUESTS: tuple[str, ...] = tuple(name for name, _, _ in workload.OVERVIEW)
 
 #: Tables whose scans must use the workspace's index (they grow with volume).
