@@ -92,10 +92,12 @@ XL_COLD_ACCEPTED_MS = workload.XL_COLD_ACCEPTED_MS  # founder decision 24 Dec 20
 #: (ADR-028 §4.2, §6.3).
 COLD_CEILING_MS: dict[str, float] = {"xl": 3_000.0}
 #: The XL workspace's cold Overview blocks (shared hit plus read, every statement) in CI with one
-#: seed writer (3a-2c), the most a run read: 49,364 cold (49,105 warm) on main f84f875, which
-#: added CUR's per-day currency join (#195; CI run 51709489055, 25 Dec 2026). Before CUR five
-#: runs read 48,985 cold (48,730 warm) every time (51690832236, 51693098141, 51693733643,
-#: 51694363921, 51705422900). The runner's disk does not change them. If a PostgreSQL minor
+#: seed writer (3a-2c): 49,364 cold (49,105 warm) on main f84f875, which added CUR's per-day
+#: currency join (#195), in each of four runs, every statement the same (51709489055,
+#: 51711051261, 51711680856, 51714180807; 25 Dec 2026). Before CUR five runs read 48,985 cold
+#: (48,730 warm) every time (51690832236, 51693098141, 51693733643, 51694363921, 51705422900).
+#: Main's four-writer seed read 52,219 to 55,572 warm. The runner's disk does not change them;
+#: the row order does, which the one writer fixes (ADR-028 §3, §4.2). If a PostgreSQL minor
 #: update, a planner change or new SQL moves them, re-measure on 3 CI runs and change this, with
 #: the evidence, in its own PR (ADR-028 §4.2).
 XL_COLD_BLOCKS_MEASURED = 49_364
