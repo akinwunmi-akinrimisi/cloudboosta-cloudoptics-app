@@ -30,6 +30,7 @@ from pydantic import SecretStr
 from test_data_deletion import member, workspace
 from test_outside_calls import NOTHING_HELD, Gate, while_outside
 
+from cloudoptics.audit import log as audit
 from cloudoptics.integrations.jira import client, jobs, tokens
 from cloudoptics.platform.db import get_sessionmaker, scope
 from cloudoptics.platform.settings import get_settings
@@ -941,3 +942,51 @@ async def test_an_admin_who_leaves_during_their_sign_in_connects_nothing(
     # The admin who stayed connects with their own account.
     again = await connect(client, tenant, second, jira)
     assert again["status"] == "connected"
+
+
+def _waiting_on_a_lock(owner_sql: Sql) -> bool:
+    return bool(
+        owner_sql(
+            "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+            "AND wait_event_type = 'Lock'"
+        )[0][0]
+    )
+
+
+@pytest.mark.timing
+async def test_a_removal_while_the_grant_is_being_saved_waits_and_then_ends_it(
+    client: AsyncClient, login, jira: FakeAtlassian, owner_sql: Sql, monkeypatch
+) -> None:
+    """The other order: the callback has read the role (FOR SHARE) and is saving when the
+    admin is removed. The removal waits for the save (its FOR UPDATE on the memberships), then
+    ends the grant it finds. Marked timing: the removal is given until it waits on the lock (at
+    most 5 s); a slower start only makes the test pass without showing the wait."""
+    tenant, first = await workspace(client, login)
+    second = await member(client, login, owner_sql, tenant, "admin")
+    who = await user_id(client, first)
+    back = await sign_in(client, tenant, first, jira)
+    saving, go_on = asyncio.Event(), asyncio.Event()
+    record = audit.record
+
+    async def held(session: Any, **kw: Any) -> Any:
+        if kw.get("action") == "jira.connected":
+            saving.set()
+            await go_on.wait()
+        return await record(session, **kw)
+
+    monkeypatch.setattr(audit, "record", held)
+    callback = asyncio.create_task(finish(client, tenant, first, back))
+    await asyncio.wait_for(saving.wait(), 30)
+    removal = asyncio.create_task(
+        client.delete(f"/v1/tenants/{tenant}/members/{who}", headers=second)
+    )
+    for _ in range(500):
+        if removal.done() or _waiting_on_a_lock(owner_sql):
+            break
+        await asyncio.sleep(0.01)
+    go_on.set()
+    assert (await callback).status_code == 200
+    assert (await removal).status_code == 204
+    stored = row(owner_sql, tenant)
+    assert (stored["status"], stored["last_error"]) == ("reconnect", "admin_removed")
+    assert stored["access_enc"] is None and stored["refresh_enc"] is None
