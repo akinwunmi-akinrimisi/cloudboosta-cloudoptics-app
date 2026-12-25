@@ -170,6 +170,8 @@ CONSOLE_PAGES = {
     "rds_cluster": "rds/home?region={region}#database:id={id};is-cluster=true",
     "eks_cluster": "eks/home?region={region}#/clusters/{id}",
     "nat_gateway": "vpc/home?region={region}#NatGatewayDetails:natGatewayId={id}",
+    "vpc_endpoint": "vpcconsole/home?region={region}#EndpointDetails:vpcEndpointId={id}",
+    "s3_bucket": "s3/buckets/{id}?region={region}&tab=management",
 }
 
 
