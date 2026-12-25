@@ -86,6 +86,7 @@ async def test_stripe_checkout_sends_the_catalogue_price_and_no_email(
 ) -> None:
     provider = registry.get("stripe")
     req = request_for(STARTER_USD, email="person@example.com")
+    before = int(time.time())  # read first: a slow runner only widens the margin
     started = await provider.checkout.start(req)
     assert started.url.startswith("https://checkout.stripe.com/")
     sent = stripe.requests[-1]
@@ -98,7 +99,7 @@ async def test_stripe_checkout_sends_the_catalogue_price_and_no_email(
     assert "customer_email" not in form and "person@example.com" not in sent.content.decode()
     assert sent.headers["idempotency-key"] == f"checkout-{req.checkout_id}"
     assert sent.headers["stripe-version"] == "2026-12-16.endive"
-    assert int(form["expires_at"]) >= int(time.time()) + 30 * 60
+    assert int(form["expires_at"]) >= before + 30 * 60  # Stripe's minimum
 
 
 async def test_stripe_the_same_checkout_twice_is_the_same_session(
