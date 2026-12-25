@@ -53,6 +53,11 @@ const FACTORS: Record<string, string> = {
   lower_latency_lost: 'gp3 responds more slowly than io2',
   loses_automatic_tiering: 'Data no longer moves to a cheaper tier when reads stop',
   rare_jobs_may_use_it: 'A job that runs less than monthly may need it',
+  performance_99_percent: 'gp3 delivers its IOPS 99% of the time, io1 99.9%',
+  table_class_change_limit: 'The table class can change only twice in 30 days',
+  emergency_access_stops: 'Nobody can connect through it until a subnet is added back',
+  capacity_may_not_come_back: 'AWS may not have the capacity if you need it again',
+  cold_starts_return: 'Some requests start more slowly without it',
 }
 
 const NOTES: Record<string, string> = {
@@ -93,6 +98,13 @@ const NOTES: Record<string, string> = {
   one_off_copy_cost: 'Moving the objects already there costs a one-off amount, shown below with how long the saving takes to pay it back.',
   access_pattern_may_change: 'Based on the last 30 days: if reads stop, Intelligent-Tiering would save.',
   throughput_not_on_bill: 'The bill does not show disk throughput: check it in CloudWatch first.',
+  gp3_list_price: 'gp3 is priced at the AWS list price for this region; with a discount the saving is larger.',
+  requests_cost_more_in_ia: 'Reads and writes cost more in Standard-IA; the saving already counts that.',
+  routes_removed_with_subnet:
+    'Removing a subnet also removes the routes made for it; add them back if you associate it again.',
+  end_date_not_on_bill: 'The bill does not show when the reservation ends; check that first.',
+  covered_by_savings_plan:
+    'A Savings Plan covered part of this charge: the saving is the discounted amount, and the plan then covers other usage.',
 }
 
 const REVERSIBILITY: Record<Recommendation['reversibility'], string> = {
@@ -797,6 +809,23 @@ const EVIDENCE: Record<string, string> = {
   provisionedIops: 'Provisioned IOPS (highest)',
   gp3IncludedIops: 'IOPS gp3 includes',
   iopsUsdMonth: 'IOPS charge',
+  volumeIops: 'Provisioned IOPS',
+  volumeGib: 'Size (GiB)',
+  gp3Throughput: 'gp3 throughput set to (MiB/s)',
+  storageUsd: 'Storage charge',
+  throughputUsd: 'Read and write charge',
+  storedGbMonth: 'Data stored (GB-months)',
+  dataWritten: 'Data written',
+  streamMode: 'Capacity mode',
+  shards: 'Shards',
+  connectionHours: 'Connection hours',
+  subnetAssociations: 'Subnets associated',
+  instanceType: 'Instance type',
+  reservedInstances: 'Instances reserved',
+  usedHours: 'Hours an instance ran in it',
+  provisionedConcurrencyUsd: 'Provisioned concurrency charge',
+  provisionedGbSeconds: 'Provisioned concurrency billed (GB-seconds)',
+  provisionedRequestGbSeconds: 'Requests it served (GB-seconds)',
   endpointBytes: 'Data processed (GB)',
   availabilityZones: 'Availability Zones',
   extendedSupportUsd: 'Extended Support charge',
@@ -825,7 +854,16 @@ const PERCENT = new Set([
 ])
 const MONEY = new Set(['stopSavesUsdMonth', 'volumesUsdMonth', 'nettedSavingsUsdMonth', 'iopsUsdMonth'])
 // Amounts over the window shown (or once, without days).
-const MONEY_WINDOW = new Set(['extendedSupportUsd', 'retrievalUsd', 'earlyDeleteUsd', 'monitoringUsd', 'oneOffUsd'])
+const MONEY_WINDOW = new Set([
+  'extendedSupportUsd',
+  'retrievalUsd',
+  'earlyDeleteUsd',
+  'monitoringUsd',
+  'oneOffUsd',
+  'storageUsd',
+  'throughputUsd',
+  'provisionedConcurrencyUsd',
+])
 const MONEY_HOUR = new Set(['eligibleOnDemandUsdHour', 'baselineP10UsdHour', 'awsHourlyCommitmentUsd'])
 const DATES = new Set(['created', 'lastSnapshot', 'started', 'billedThrough'])
 
@@ -841,6 +879,8 @@ function evidenceValue(e: Recommendation['evidence'][number], money: (usd: numbe
   if (e.kind === 'paybackMonths' && typeof v === 'number') return `${v} months`
   if (e.kind === 'monitoredObjects' && typeof v === 'number') return v.toLocaleString('en-GB')
   if (e.kind === 'bucketVersioning' && v === 'unknown') return 'Not on the bill: the first step checks it'
+  if ((e.kind === 'provisionedGbSeconds' || e.kind === 'provisionedRequestGbSeconds') && typeof v === 'number')
+    return `${v.toLocaleString('en-GB', { maximumFractionDigits: 0 })}${days}`
   // Hourly prices AWS sets in USD stay in USD, labelled (CUR AC4 exception), as the API sent them.
   if (MONEY_HOUR.has(e.kind) && typeof v === 'number') return `${formatAmount(String(v), 'USD', { code: true })}/h${days}`
   if (e.kind === 'busiestDayNetworkMb' && typeof v === 'number') return `${v} MB${days}`
