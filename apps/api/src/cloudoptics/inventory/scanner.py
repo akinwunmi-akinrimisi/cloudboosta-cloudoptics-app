@@ -504,10 +504,11 @@ async def scan_connection(tenant_id: uuid.UUID, connection_id: uuid.UUID) -> Sca
                 session_name(tenant_id, "inventory"),
             )
         except ClientError as exc:
-            if about_us(exc):
-                # Our own credentials failed (a refused broker renewal, ``aws.about_us``): no
-                # answer about any account. The run is recorded as failed and retried, and
-                # every account keeps its stored access, never "no access" (#221 review).
+            if about_us(exc) or not_now(exc):
+                # Our own credentials failed (a refused broker renewal, ``aws.about_us``) or AWS
+                # said "not now" (``aws.not_now``): no answer about any account. The run is
+                # recorded as failed and retried, and every account keeps its stored access,
+                # never "no access" (#221 review, ADR-029 §8).
                 raise
             progress.account_regions(0)
             scan = AccountScan(account_id, access=False)

@@ -27,7 +27,7 @@ from starlette.concurrency import run_in_threadpool
 
 from cloudoptics.analysis.rules import Candidate, Resource
 from cloudoptics.commitments import advisor, aws
-from cloudoptics.connectors.aws import resource_role_arn, session_name
+from cloudoptics.connectors.aws import about_us, resource_role_arn, session_name
 from cloudoptics.connectors.crypto import get_encryptor
 from cloudoptics.connectors.service import get_connection, get_session_factory
 from cloudoptics.connectors.validation import CE_CALL_COST_USD
@@ -102,7 +102,9 @@ def fetch(
             )
             regions = aws.regions(session)
         except (ClientError, BotoCoreError) as exc:
-            if aws.code(exc) not in ("AccessDenied", "AccessDeniedException"):
+            # A member account without the resource role is skipped quietly; a denial about
+            # our own credentials (``aws.about_us``) is recorded (ADR-029 §8).
+            if aws.code(exc) not in ("AccessDenied", "AccessDeniedException") or about_us(exc):
                 out.errors.append(f"{account}: {aws.code(exc)}")
             continue
         for region in regions:

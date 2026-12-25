@@ -450,6 +450,39 @@ async def test_3a_3_our_own_credentials_failing_never_store_no_access(
     assert last["status"] == "failed"
 
 
+@pytest.mark.parametrize(("code", "http"), [("Throttling", 400), ("ServiceUnavailable", 503)])
+async def test_3a_3_aws_saying_not_now_never_stores_no_access(
+    client: AsyncClient, login, owner_sql, world, code: str, http: int
+) -> None:
+    """AWS answering "not now" to an account's AssumeRole (throttled, a server error) says
+    nothing about the account's role either: the scan is recorded as failed and retried by
+    the queue, and every account keeps the access it had (ADR-029 §8)."""
+    from botocore.exceptions import ClientError
+
+    tenant, connection, account, headers = await setup(client, login, owner_sql)
+    tid, cid = uuid.UUID(tenant), uuid.UUID(connection)
+    assert await scanner.scan_connection(tid, cid) == "succeeded"
+    stored = (
+        "SELECT provider_account_id, resource_access FROM cloud_account WHERE connection_id = %s"
+    )
+    assert dict(owner_sql(stored, connection)) == {account: True, "555555555555": True}
+
+    class NotNow:
+        def assume(self, *_: Any, **__: Any) -> Any:
+            raise ClientError(
+                {"Error": {"Code": code}, "ResponseMetadata": {"HTTPStatusCode": http}},
+                "AssumeRole",
+            )
+
+    connectors.set_session_factory(NotNow())
+    with pytest.raises(ClientError):
+        await scanner.scan_connection(tid, cid)
+    assert dict(owner_sql(stored, connection)) == {account: True, "555555555555": True}
+    summary = (await client.get(f"/v1/tenants/{tenant}/resources/summary", headers=headers)).json()
+    [last] = summary["scans"]
+    assert last["status"] == "failed"
+
+
 async def test_no_access_anywhere_is_skipped(client: AsyncClient, login, owner_sql, world) -> None:
     tenant, connection, account, headers = await setup(client, login, owner_sql)
     world.no_access = {account, "555555555555"}

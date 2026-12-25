@@ -255,7 +255,7 @@ class CloudWatch:
     def __init__(self) -> None:
         self.days: dict[str, list[tuple[date, float]]] = {}
         self.error: str | None = None
-        self.assume_error: str | None = None
+        self.assume_error: str | Exception | None = None
         self.page_size = 2  # results per page, so NextToken is followed
         self.calls: list[dict[str, Any]] = []
         self.assumed: list[tuple[str, str]] = []
@@ -320,6 +320,8 @@ class Factory:
 
     def assume(self, role_arn: str, external_id: str, name: str) -> Session:
         self.cw.assumed.append((role_arn, name))
+        if isinstance(self.cw.assume_error, Exception):
+            raise self.cw.assume_error
         if self.cw.assume_error:
             raise client_error(self.cw.assume_error)
         return Session(self.cw)
@@ -513,6 +515,23 @@ async def test_other_errors_recorded_as_error(client: AsyncClient, login, owner_
         cw.assume_error = "AccessDenied"
         assert await alb_metrics.pull_requests(tenant, connection, snap, PERIOD) == "partial"
         assert {v[:2] for v in sums(owner_sql, connection).values()} == {(None, "denied")}
+    finally:
+        clear_budget(owner_sql, tenant)
+
+
+async def test_3a_3_our_refused_renewal_is_an_error_not_denied(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, cw
+) -> None:
+    """The broker's renewal refused (``BrokerRenewalError`` keeps AWS's AccessDenied) says
+    nothing about the customer's resource role: an error, read again next time, never
+    "denied", which the map shows as access denied and offers a stack update for (ADR-029
+    §8)."""
+    tenant, connection, snap = await messy_snapshot(client, login, owner_sql)
+    try:
+        denied = client_error("AccessDenied")
+        cw.assume_error = aws.BrokerRenewalError(denied.response, "AssumeRole")
+        assert await alb_metrics.pull_requests(tenant, connection, snap, PERIOD) == "partial"
+        assert {v[:2] for v in sums(owner_sql, connection).values()} == {(None, "error")}
     finally:
         clear_budget(owner_sql, tenant)
 
