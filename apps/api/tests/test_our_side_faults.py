@@ -1,0 +1,451 @@
+"""A fault on Cloudoptics' side is never the customer's problem (3a-HOLD-3, ADR-029 §8).
+
+Validation (a queued check, an admin's "Check again" and the 6-hourly health check) assumes
+the customer's billing role through the broker. When AWS gives no answer about that role (our
+broker's renewal refused, our credentials refused, throttled, a server error, unreachable),
+nothing is decided: the connection keeps the status it had, no alert or email goes out, the
+error is logged with AWS's code and the ids, and the queue retries the job within its bounds.
+A denial by the customer's role is still an answer: failed, and its admins are told.
+
+The faults are made where AWS makes them, through the real ``SessionFactory``: the process's
+AssumeRole of the broker role, or the broker's AssumeRole of the customer's role.
+"""
+
+from __future__ import annotations
+
+import logging
+import secrets
+import traceback
+from typing import Any, ClassVar
+
+import pytest
+from botocore.exceptions import ClientError, EndpointConnectionError
+from fake_aws import FakeSessionFactory, healthy_clients
+from httpx import AsyncClient
+from test_session_factory import BROKER, NOW, FakeSession
+
+from cloudoptics.connectors import service
+from cloudoptics.connectors.aws import SessionFactory
+from cloudoptics.notifications.email import Email, set_mailer
+
+STATE = (
+    "SELECT status, health, permission_checks, last_error, last_validated_at, pending_stack "
+    "FROM cloud_connection WHERE id = %s"
+)
+
+
+def sts_error(code: str, status: int) -> ClientError:
+    """STS's answer, with the kind of message AWS writes (an ARN in it, never to be logged)."""
+    return ClientError(
+        {
+            "Error": {
+                "Code": code,
+                "Message": "User: arn:aws:sts::111111111111:assumed-role/CloudopticsBroker/x "
+                "is not authorized to perform: sts:AssumeRole",
+            },
+            "ResponseMetadata": {"HTTPStatusCode": status},
+        },
+        "AssumeRole",
+    )
+
+
+class Faulty(FakeSession):
+    """STS for ``SessionFactory``: the AssumeRole made by ``who`` ("process": our identity
+    renewing the broker role; "broker": the broker assuming the customer's role) raises
+    ``fault``; the others answer."""
+
+    who: ClassVar[str] = "broker"
+    fault: ClassVar[BaseException | None] = None
+
+    def client(self, service: str, region_name: str | None = None, config: Any = None) -> Any:
+        sts = super().client(service, region_name, config)
+        mine = "process" if self.key == "process" else "broker"
+
+        class Sts:
+            def assume_role(self, **kw: Any) -> Any:
+                if Faulty.fault is not None and Faulty.who == mine:
+                    raise Faulty.fault
+                return sts.assume_role(**kw)
+
+        return Sts()
+
+
+#: (case, whose AssumeRole fails, the fault, the code logged)
+OURS = [
+    ("broker_renewal_refused", "process", sts_error("AccessDenied", 403), "AccessDenied"),
+    ("our_key_revoked", "process", sts_error("InvalidClientTokenId", 403), "InvalidClientTokenId"),
+    ("our_token_expired", "broker", sts_error("ExpiredToken", 400), "ExpiredToken"),
+    ("throttled", "broker", sts_error("Throttling", 400), "Throttling"),
+    ("sts_unavailable", "broker", sts_error("ServiceUnavailable", 503), "ServiceUnavailable"),
+    (
+        "unreachable",
+        "broker",
+        EndpointConnectionError(endpoint_url="https://sts.us-east-1.amazonaws.com"),
+        "EndpointConnectionError",
+    ),
+]
+
+
+class Mailer:
+    def __init__(self) -> None:
+        self.sent: list[Email] = []
+
+    async def send(self, email: Email) -> None:
+        self.sent.append(email)
+
+
+@pytest.fixture
+def mailer():  # type: ignore[no-untyped-def]
+    m = Mailer()
+    set_mailer(m)
+    yield m
+    set_mailer(None)
+
+
+@pytest.fixture
+def alerts(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, Any]]]:
+    """The jobs queued by validation (the connection alert among them), not run."""
+    from cloudoptics.notifications import jobs as notification_jobs
+
+    queued: list[tuple[str, dict[str, Any]]] = []
+
+    async def record(app: Any, name: str, lock: str, **kwargs: Any) -> None:
+        queued.append((name, kwargs))
+
+    monkeypatch.setattr(notification_jobs, "defer_once", record)
+    monkeypatch.setattr("cloudoptics.platform.jobs.get_job_app", lambda: None)
+    return queued
+
+
+@pytest.fixture
+def broker():  # type: ignore[no-untyped-def]
+    """Swaps in the real ``SessionFactory`` over ``Faulty`` STS (call it to swap)."""
+
+    def use(who: str, fault: BaseException | None) -> None:
+        Faulty.who, Faulty.fault = who, fault
+        service.set_session_factory(
+            SessionFactory(broker_role_arn=BROKER, make_session=Faulty, clock=lambda: NOW)
+        )
+
+    yield use
+    Faulty.who, Faulty.fault = "broker", None
+    service.set_session_factory(None)
+
+
+async def healthy_connection(
+    client: AsyncClient, login, email: str
+) -> tuple[str, str, dict[str, str]]:  # type: ignore[no-untyped-def]
+    """A connection validated healthy (with the usual fake AWS), as an admin left it."""
+    account = "".join(secrets.choice("0123456789") for _ in range(12))
+    service.set_session_factory(FakeSessionFactory(healthy_clients(account)))
+    headers = await login(email)
+    tenant = (
+        await client.post("/v1/tenants", json={"name": "W", "countryCode": "KE"}, headers=headers)
+    ).json()["id"]
+    r = await client.post(
+        f"/v1/tenants/{tenant}/connections", json={"awsAccountId": account}, headers=headers
+    )
+    connection = r.json()["connection"]["id"]
+    r = await client.post(
+        f"/v1/tenants/{tenant}/connections/{connection}/validate", headers=headers
+    )
+    assert r.status_code == 200 and r.json()["status"] == "healthy", r.text
+    return tenant, connection, headers
+
+
+def history(owner_sql, tenant: str, connection: str) -> tuple[Any, ...]:  # type: ignore[no-untyped-def]
+    """What a check leaves behind besides the row: its run, audit rows, notifications."""
+    return (
+        owner_sql(
+            "SELECT count(*) FROM sync_run WHERE connection_id = %s "
+            "AND job_type = 'connection.validate'",
+            connection,
+        ),
+        owner_sql(
+            "SELECT action FROM audit_log WHERE tenant_id = %s AND action LIKE 'connection.%%' "
+            "ORDER BY id",
+            tenant,
+        ),
+        owner_sql("SELECT kind FROM notification WHERE tenant_id = %s", tenant),
+    )
+
+
+@pytest.mark.parametrize(("case", "who", "fault", "code"), OURS, ids=[c[0] for c in OURS])
+async def test_3a_3_a_fault_on_our_side_decides_nothing_and_alerts_no_one(
+    client: AsyncClient,
+    login,
+    owner_sql,
+    mailer,
+    alerts,
+    broker,
+    caplog: pytest.LogCaptureFixture,
+    case: str,
+    who: str,
+    fault: BaseException,
+    code: str,
+) -> None:  # type: ignore[no-untyped-def]
+    """The 6-hourly health check of a healthy connection while AWS gives no answer about the
+    customer's role: the connection keeps everything it had (status, health, checks, last
+    validated, no run, no audit row), no alert is queued and no email sent, one ERROR line
+    names AWS's code and the ids (never AWS's message or an ARN), and the job fails so the
+    queue retries it."""
+    from cloudoptics.connectors import jobs
+    from cloudoptics.connectors.validation import CouldNotCheck
+
+    tenant, connection, _ = await healthy_connection(client, login, f"ours-{case}@example.com")
+    before = owner_sql(STATE, connection)
+    done = history(owner_sql, tenant, connection)
+    broker(who, fault)
+    caplog.set_level(logging.ERROR, logger="cloudoptics.connectors.service")
+    with pytest.raises(CouldNotCheck) as caught:
+        await jobs.check_connection(tenant, connection)
+    # The queue logs a failed job with its traceback: AWS's error (its message names an ARN)
+    # is not in it.
+    assert "arn:" not in "".join(traceback.format_exception(caught.value))
+    assert owner_sql(STATE, connection) == before
+    assert history(owner_sql, tenant, connection) == done
+    assert alerts == [] and mailer.sent == []
+    said = [
+        (r.levelno, r.getMessage())
+        for r in caplog.records
+        if r.name == "cloudoptics.connectors.service"
+    ]
+    assert said == [
+        (
+            logging.ERROR,
+            f"connection {connection} of tenant {tenant} not checked: AWS gave no answer "
+            f"at assume_role ({code})",
+        )
+    ]
+
+
+@pytest.mark.parametrize(("case", "who", "fault", "code"), OURS[:4], ids=[c[0] for c in OURS[:4]])
+async def test_3a_3_a_queued_check_that_could_not_be_made_gives_the_status_back(
+    client: AsyncClient,
+    login,
+    owner_sql,
+    mailer,
+    alerts,
+    broker,
+    case: str,
+    who: str,
+    fault: BaseException,
+    code: str,
+) -> None:  # type: ignore[no-untyped-def]
+    """ "Check again" with jobs queued sets the connection to validating; when the job can
+    decide nothing, the connection has its own status back (never "Checking…" for good, and
+    the 6-hourly check, which skips validating connections, keeps checking it)."""
+    from cloudoptics.connectors import jobs
+    from cloudoptics.connectors.validation import CouldNotCheck
+
+    tenant, connection, _ = await healthy_connection(client, login, f"queued-{case}@example.com")
+    before = owner_sql(STATE, connection)
+    owner_sql("UPDATE cloud_connection SET status = 'validating' WHERE id = %s", connection)
+    broker(who, fault)
+    with pytest.raises(CouldNotCheck):
+        await jobs.validate_connection(tenant, connection)
+    assert owner_sql(STATE, connection) == before
+    assert alerts == [] and mailer.sent == []
+
+
+async def test_3a_3_a_queued_check_of_a_new_connection_goes_back_to_pending(
+    client: AsyncClient, login, owner_sql, mailer, alerts, broker
+) -> None:  # type: ignore[no-untyped-def]
+    from cloudoptics.connectors import jobs
+    from cloudoptics.connectors.validation import CouldNotCheck
+
+    account = "".join(secrets.choice("0123456789") for _ in range(12))
+    headers = await login("queued-new@example.com")
+    tenant = (
+        await client.post("/v1/tenants", json={"name": "W", "countryCode": "KE"}, headers=headers)
+    ).json()["id"]
+    r = await client.post(
+        f"/v1/tenants/{tenant}/connections", json={"awsAccountId": account}, headers=headers
+    )
+    connection = r.json()["connection"]["id"]
+    owner_sql("UPDATE cloud_connection SET status = 'validating' WHERE id = %s", connection)
+    broker("process", sts_error("AccessDenied", 403))
+    with pytest.raises(CouldNotCheck):
+        await jobs.validate_connection(tenant, connection)
+    assert owner_sql("SELECT status, health FROM cloud_connection WHERE id = %s", connection) == [
+        ("pending", None)
+    ]
+
+
+async def test_3a_3_a_queued_check_that_fails_on_our_side_otherwise_gives_the_status_back(
+    client: AsyncClient, login, owner_sql, mailer, alerts, monkeypatch: pytest.MonkeyPatch
+) -> None:  # type: ignore[no-untyped-def]
+    """KMS failing (or any other fault before a result) leaves nothing stored either: the
+    connection has its status back, not validating for good."""
+    from cloudoptics.connectors import jobs
+
+    tenant, connection, _ = await healthy_connection(client, login, "queued-kms@example.com")
+    before = owner_sql(STATE, connection)
+    owner_sql("UPDATE cloud_connection SET status = 'validating' WHERE id = %s", connection)
+
+    async def kms_down(*_: Any, **__: Any) -> str:
+        raise TimeoutError
+
+    monkeypatch.setattr(service, "read_external_id", kms_down)
+    with pytest.raises(TimeoutError):
+        await jobs.validate_connection(tenant, connection)
+    assert owner_sql(STATE, connection) == before
+    assert alerts == [] and mailer.sent == []
+
+
+#: (check, service, call): every check validation makes once the role is assumed.
+LATER = [
+    ("cost_explorer", "ce", "get_cost_and_usage"),
+    ("cur_export", "bcm-data-exports", "list_exports"),
+    ("cur_delivery", "s3", "list_objects_v2"),
+    ("organization", "organizations", "describe_organization"),
+    ("savings_plans", "savingsplans", "describe_savings_plans"),
+]
+
+
+@pytest.mark.parametrize(("check", "aws_service", "call"), LATER, ids=[c[0] for c in LATER])
+async def test_3a_3_no_answer_at_a_later_check_decides_nothing_either(
+    client: AsyncClient,
+    login,
+    owner_sql,
+    mailer,
+    alerts,
+    caplog: pytest.LogCaptureFixture,
+    check: str,
+    aws_service: str,
+    call: str,
+) -> None:  # type: ignore[no-untyped-def]
+    """The role assumed, then AWS answers "not now" at one of the checks: that is no answer
+    about the role's permissions either, so the connection stays healthy (never degraded on
+    a server error) and no one is told."""
+    from fake_aws import FakeClient
+
+    from cloudoptics.connectors import jobs
+    from cloudoptics.connectors.validation import CouldNotCheck
+
+    tenant, connection, _ = await healthy_connection(client, login, f"later-{check}@example.com")
+    before = owner_sql(STATE, connection)
+    done = history(owner_sql, tenant, connection)
+    factory = service.get_session_factory()
+    factory.clients[aws_service] = FakeClient(**{call: sts_error("ServiceUnavailable", 503)})
+    caplog.set_level(logging.ERROR, logger="cloudoptics.connectors.service")
+    with pytest.raises(CouldNotCheck):
+        await jobs.check_connection(tenant, connection)
+    assert owner_sql(STATE, connection) == before
+    assert history(owner_sql, tenant, connection) == done
+    assert alerts == [] and mailer.sent == []
+    assert [
+        r.getMessage() for r in caplog.records if r.name == "cloudoptics.connectors.service"
+    ] == [
+        f"connection {connection} of tenant {tenant} not checked: AWS gave no answer "
+        f"at {check} (ServiceUnavailable)"
+    ]
+
+
+async def test_3a_3_a_denied_later_check_still_degrades_and_alerts(
+    client: AsyncClient, login, owner_sql, mailer, alerts
+) -> None:  # type: ignore[no-untyped-def]
+    """A denial at a later check is an answer about the role's permissions: degraded, and the
+    admins are told, as before."""
+    from fake_aws import FakeClient, client_error
+
+    from cloudoptics.connectors import jobs
+
+    tenant, connection, _ = await healthy_connection(client, login, "later-denied@example.com")
+    factory = service.get_session_factory()
+    factory.clients["savingsplans"] = FakeClient(
+        describe_savings_plans=client_error("AccessDeniedException")
+    )
+    assert await jobs.check_connection(tenant, connection) == "degraded"
+    [(status, health, _, error, *_)] = owner_sql(STATE, connection)
+    assert (status, health, error) == (
+        "degraded",
+        "degraded",
+        {"code": "check_failed", "check": "savings_plans"},
+    )
+    assert [name for name, _ in alerts] == ["notifications:connection.alert"]
+
+
+async def test_3a_3_the_customers_role_refusing_us_still_fails_and_alerts(
+    client: AsyncClient, login, owner_sql, mailer, alerts, broker
+) -> None:  # type: ignore[no-untyped-def]
+    """A plain AccessDenied from the customer's role (its trust policy no longer trusts us with
+    this External ID) is an answer about the role: failed, and its admins are told, as
+    before."""
+    from cloudoptics.connectors import jobs
+
+    tenant, connection, _ = await healthy_connection(client, login, "theirs@example.com")
+    broker("broker", sts_error("AccessDenied", 403))
+    assert await jobs.check_connection(tenant, connection) == "failed"
+    [(status, health, checks, error, *_)] = owner_sql(STATE, connection)
+    assert (status, health) == ("failed", "failed")
+    assert error == {"code": "AccessDenied", "check": "assume_role"}
+    assert [c["status"] for c in checks if c["id"] == "assume_role"] == ["error"]
+    assert [name for name, _ in alerts] == ["notifications:connection.alert"]
+
+
+@pytest.mark.parametrize(("case", "who", "fault", "code"), OURS[::2], ids=[c[0] for c in OURS[::2]])
+async def test_3a_3_check_again_says_it_could_not_check_just_now(
+    client: AsyncClient,
+    login,
+    owner_sql,
+    mailer,
+    alerts,
+    broker,
+    case: str,
+    who: str,
+    fault: BaseException,
+    code: str,
+) -> None:  # type: ignore[no-untyped-def]
+    """An admin's "Check again" answered inline: the problem shape (503, a code, a title and
+    Retry-After, as the busy answer), and the connection as it was."""
+    tenant, connection, headers = await healthy_connection(
+        client, login, f"again-{case}@example.com"
+    )
+    before = owner_sql(STATE, connection)
+    broker(who, fault)
+    r = await client.post(
+        f"/v1/tenants/{tenant}/connections/{connection}/validate", headers=headers
+    )
+    assert r.status_code == 503, r.text
+    assert r.headers["content-type"].startswith("application/problem+json")
+    assert r.headers["retry-after"] == "60"
+    body = r.json()
+    assert body["code"] == "check_unavailable"
+    assert body["title"] == (
+        "We couldn't check this connection just now. Nothing about it has changed; "
+        "try again in a few minutes."
+    )
+    assert "arn:" not in r.text and code not in r.text
+    assert owner_sql(STATE, connection) == before
+    assert alerts == [] and mailer.sent == []
+
+
+async def test_3a_3_the_health_check_queues_one_check_per_connection(
+    client: AsyncClient, login, owner_sql
+) -> None:  # type: ignore[no-untyped-def]
+    """A check that keeps failing on our side is retried within its job's bounds; the
+    6-hourly run queues no second one beside it (its queueing lock, ``check:<id>``, allows one
+    job in todo: Procrastinate's queueing locks)."""
+    from test_callback_lifecycle import QueueMode
+
+    from cloudoptics.connectors.jobs import CHECK_TASK
+    from cloudoptics.platform.jobs import defer_once, get_job_app
+
+    tenant, connection, _ = await healthy_connection(client, login, "flood@example.com")
+    try:
+        with QueueMode():
+            for _ in range(3):  # three 6-hourly runs while the first check waits its turn
+                await defer_once(
+                    get_job_app(),
+                    CHECK_TASK,
+                    f"check:{connection}",
+                    tenant_id=tenant,
+                    connection_id=connection,
+                )
+        assert owner_sql(
+            "SELECT task_name, status FROM procrastinate_jobs WHERE args->>'connection_id' = %s",
+            connection,
+        ) == [(CHECK_TASK, "todo")]
+    finally:
+        owner_sql("DELETE FROM procrastinate_jobs WHERE args->>'connection_id' = %s", connection)

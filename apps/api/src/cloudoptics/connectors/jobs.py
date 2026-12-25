@@ -59,9 +59,27 @@ async def _validate(tenant_id: str, connection_id: str) -> ValidationOutcome | s
     return result
 
 
+#: A queued check that decided nothing gives the connection its status back: what it was
+#: when last checked, or pending if it never was. Every provider stores the status it found
+#: as ``health`` too.
+GIVE_STATUS_BACK = text(
+    "UPDATE cloud_connection SET status = COALESCE(health, 'pending') "
+    "WHERE id = :c AND status = 'validating'"
+)
+
+
 @blueprint.task(name="connection.validate", queue="connections", retry=2)
 async def validate_connection(tenant_id: str, connection_id: str) -> str:
-    result = await _validate(tenant_id, connection_id)
+    try:
+        result = await _validate(tenant_id, connection_id)
+    except Exception:
+        # Nothing was decided (AWS gave no answer, KMS failed): the check's transaction rolled
+        # back, so the "validating" the route set is undone too. Never left for good: the
+        # 6-hourly check skips validating connections. The job is retried within its bounds.
+        async with get_sessionmaker()() as session, session.begin():
+            await scope(session, tenant_id=uuid.UUID(tenant_id))
+            await session.execute(GIVE_STATUS_BACK, {"c": uuid.UUID(connection_id)})
+        raise
     if result is None:
         return "disconnected"
     if isinstance(result, str):

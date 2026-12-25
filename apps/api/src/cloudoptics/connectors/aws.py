@@ -14,7 +14,7 @@ from urllib.parse import urlencode
 
 import boto3
 from botocore.config import Config
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError
 
 STACK_REGION = "us-east-1"  # BCM Data Exports (CUR 2.0) is created in us-east-1
 BILLING_ROLE_NAME = "CloudopticsBillingReadOnly"
@@ -356,6 +356,44 @@ def about_us(exc: BaseException) -> bool:
     answer is never "no access", "map lost" or "role gone": the caller keeps what it knew."""
     return isinstance(exc, BrokerRenewalError) or (
         isinstance(exc, ClientError) and _answer(exc) in OUR_CREDENTIALS
+    )
+
+
+#: AWS's "not now" answers: throttling (the boto3 retries guide's standard-mode throttling
+#: codes; STS documents ``ThrottlingException``) and server errors (HTTP 500 and above; STS
+#: documents ``InternalFailure`` 500 and ``ServiceUnavailable`` 503). They say nothing about
+#: whether the role can be assumed, so no check treats them as an answer (ADR-029 §8).
+THROTTLED = frozenset(
+    {
+        "Throttling",
+        "ThrottlingException",
+        "ThrottledException",
+        "RequestThrottledException",
+        "TooManyRequestsException",
+        "ProvisionedThroughputExceededException",
+        "TransactionInProgressException",
+        "RequestLimitExceeded",
+        "BandwidthLimitExceeded",
+        "LimitExceededException",
+        "RequestThrottled",
+        "SlowDown",
+        "EC2ThrottledException",
+    }
+)
+
+
+def not_now(exc: ClientError) -> bool:
+    """Whether AWS answered "not now" (throttled, or a server error) rather than yes or no."""
+    status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode") or 0
+    return _answer(exc) in THROTTLED or int(status) >= 500
+
+
+def no_answer(exc: BaseException) -> bool:
+    """Whether a failed AWS call says nothing about the customer's role: AWS answered about our
+    own credentials (``about_us``) or "not now" (``not_now``), or never answered (botocore's
+    ``BotoCoreError``: unreachable, timed out). Nothing is decided on it (ADR-029 §8)."""
+    return isinstance(exc, BotoCoreError) or (
+        isinstance(exc, ClientError) and (about_us(exc) or not_now(exc))
     )
 
 

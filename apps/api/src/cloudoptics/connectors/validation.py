@@ -15,9 +15,23 @@ from typing import Any, Literal
 
 from botocore.exceptions import BotoCoreError, ClientError
 
+from cloudoptics.connectors.aws import no_answer
+
 CheckStatus = Literal["ok", "warning", "error", "skipped"]
 ConnectionStatus = Literal["healthy", "degraded", "failed"]
 CE_CALL_COST_USD = 0.01
+
+
+class CouldNotCheck(Exception):  # noqa: N818 (an outcome, like the checks' own)
+    """AWS gave no answer at one check (``aws.no_answer``: our own credentials refused, "not
+    now", unreachable): nothing about the customer's role was learnt, so nothing is decided,
+    stored or sent (ADR-029 §8). ``check`` is the check's id; ``code`` is AWS's code or the
+    exception's type, never its message."""
+
+    def __init__(self, check: str, code: str) -> None:
+        super().__init__(check, code)
+        self.check = check
+        self.code = code
 
 
 @dataclass
@@ -61,6 +75,13 @@ def _denied(code: str) -> bool:
     return code in {"AccessDenied", "AccessDeniedException", "UnauthorizedOperation"}
 
 
+def _answered(exc: Exception, check: str) -> None:
+    """Raises ``CouldNotCheck`` unless AWS answered about the customer's role. Raised without
+    the AWS error attached, whose message may name an ARN."""
+    if no_answer(exc):
+        raise CouldNotCheck(check, _code(exc)) from None
+
+
 def validate_billing_access(
     open_session: Callable[[], Any],
     *,
@@ -75,6 +96,7 @@ def validate_billing_access(
     try:
         session = open_session()
     except (ClientError, BotoCoreError) as exc:
+        _answered(exc, "assume_role")
         code = _code(exc)
         checks.append(
             Check(
@@ -103,6 +125,7 @@ def validate_billing_access(
         )
         checks.append(Check("cost_explorer", "Read Cost Explorer", "ok", "Cost data readable."))
     except ClientError as exc:
+        _answered(exc, "cost_explorer")
         code = _code(exc)
         if code == "DataUnavailableException":
             checks.append(
@@ -164,6 +187,7 @@ def validate_billing_access(
                 )
             )
     except ClientError as exc:
+        _answered(exc, "cur_export")
         code = _code(exc)
         checks.append(
             Check(
@@ -196,6 +220,7 @@ def validate_billing_access(
                     Check("cur_delivery", "Read the export bucket", "ok", "Export files found.")
                 )
         except ClientError as exc:
+            _answered(exc, "cur_delivery")
             code = _code(exc)
             checks.append(
                 Check(
@@ -234,6 +259,7 @@ def validate_billing_access(
                 Check("organization", "Check the account type", "ok", "Account type confirmed.")
             )
     except ClientError as exc:
+        _answered(exc, "organization")
         code = _code(exc)
         if code == "AWSOrganizationsNotInUseException":
             status: CheckStatus = "warning" if account_type == "management" else "ok"
@@ -264,6 +290,7 @@ def validate_billing_access(
         session.client("savingsplans").describe_savings_plans(maxResults=1)
         checks.append(Check("savings_plans", "Read Savings Plans", "ok", "Savings Plans readable."))
     except ClientError as exc:
+        _answered(exc, "savings_plans")
         checks.append(
             Check(
                 "savings_plans",
