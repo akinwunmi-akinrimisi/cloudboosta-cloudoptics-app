@@ -5,7 +5,17 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { APP_BUDGET_KB, WORKER_BUDGET_KB, WORKER_SOURCE, classify, measure } from './check-bundle-size.mjs'
+import {
+  APP_BUDGET_KB,
+  FIRST_LOAD_BUDGET_KB,
+  areaImportErrors,
+  dynamicImports,
+  staticImports,
+  WORKER_BUDGET_KB,
+  WORKER_SOURCE,
+  classify,
+  measure,
+} from './check-bundle-size.mjs'
 
 let dist
 beforeEach(() => {
@@ -78,5 +88,103 @@ describe('size script', () => {
     // The ELK worker says "topology" in its own documentation strings; it is not ours.
     write('Moves-abc.js', 'export const x = "a.p50 + b.p50"')
     expect(measure(dist).errors).toEqual([])
+  })
+
+  it('fails when the first page load is over its budget, even if all chunks are under theirs', () => {
+    write('elk-worker.min-abc.js', worker)
+    // A lazy chunk wrongly pulled into the first load (a code-splitting group that swallowed
+    // modules the entry needs) shows up here, not in the all-chunks total.
+    write('index-abc.js', randomBytes((FIRST_LOAD_BUDGET_KB + 5) * 1024))
+    writeFileSync(join(dist, 'index.html'), html(['index-abc.js']))
+    const r = measure(dist)
+    expect(r.errors.join('\n')).toMatch(/First load JS budget exceeded/)
+    expect(r.errors.join('\n')).not.toMatch(/App JS budget exceeded/)
+  })
+
+  it('reads static imports and dynamic imports apart', () => {
+    const code =
+      'import{a as b}from"./index-abc.js";import"./side-abc.js";export{x}from"./re-abc.js";const l=()=>import("./Lazy-abc.js"),m=()=>import(`./Tick-abc.js`);'
+    expect(staticImports(code)).toEqual(['index-abc.js', 'side-abc.js', 're-abc.js'])
+    expect(dynamicImports(code)).toEqual(['Lazy-abc.js', 'Tick-abc.js'])
+  })
+
+  describe('area chunks (shared lazy code)', () => {
+    // chunks: file -> { imports: static, lazy: import() }
+    const app = (name, { imports = [], lazy = [] }) =>
+      write(
+        name,
+        `${imports.map((i) => `import"./${i}";`).join('')}${lazy.map((l) => `const x${l.length}=()=>import("./${l}");`).join('')}console.log("${name}")`,
+      )
+    const setup = (chunks, scripts = ['index-abc.js']) => {
+      write('elk-worker.min-abc.js', worker)
+      for (const [name, edges] of Object.entries(chunks)) app(name, Array.isArray(edges) ? { imports: edges } : edges)
+      writeFileSync(join(dist, 'index.html'), html(scripts))
+    }
+    const errors = () => measure(dist).errors.join('\n')
+    const routes = ['Settings-abc.js', 'area-applications-abc.js', 'area-spend-abc.js']
+
+    it('passes when areas load only from their routes and share code through a common chunk', () => {
+      setup({
+        'index-abc.js': { lazy: [...routes, 'lazy-common-abc.js'] },
+        'lazy-common-abc.js': ['index-abc.js'],
+        'area-applications-abc.js': { imports: ['index-abc.js', 'lazy-common-abc.js'], lazy: ['exports-abc.js'] },
+        'area-spend-abc.js': ['index-abc.js', 'lazy-common-abc.js'],
+        'Settings-abc.js': ['index-abc.js', 'lazy-common-abc.js'],
+        // The diagram's own lazy chunk, loaded only from inside area-applications.
+        'exports-abc.js': ['index-abc.js', 'area-applications-abc.js'],
+      })
+      expect(errors()).toBe('')
+    })
+
+    it('fails when the first load reaches an area or the shared lazy chunk, directly or through another chunk', () => {
+      setup({ 'index-abc.js': ['mid-abc.js'], 'mid-abc.js': ['area-spend-abc.js', 'lazy-common-abc.js'], 'area-spend-abc.js': [], 'lazy-common-abc.js': [] })
+      expect(errors()).toMatch(/First load reaches the lazy chunk area-spend-abc\.js/)
+      expect(errors()).toMatch(/First load reaches the lazy chunk lazy-common-abc\.js/)
+    })
+
+    it('fails when a page outside the areas imports an area (it would fetch the whole area)', () => {
+      setup({
+        'index-abc.js': { lazy: ['Settings-abc.js'] },
+        'Settings-abc.js': ['area-applications-abc.js'],
+        'area-applications-abc.js': [],
+      })
+      expect(errors()).toMatch(/Settings-abc\.js imports the area chunk area-applications-abc\.js/)
+    })
+
+    it('fails when one area imports another', () => {
+      setup({ 'index-abc.js': [], 'area-staff-abc.js': ['area-applications-abc.js'], 'area-applications-abc.js': [] })
+      expect(errors()).toMatch(/area-staff-abc\.js imports the area chunk area-applications-abc\.js/)
+    })
+
+    it('does not trust a chunk name: an exports chunk a page outside the area loads may not import the area', () => {
+      setup({
+        'index-abc.js': { lazy: ['Settings-abc.js', 'area-applications-abc.js'] },
+        'Settings-abc.js': { lazy: ['exports-b-abc.js'] },
+        'exports-b-abc.js': ['area-applications-abc.js'],
+        'area-applications-abc.js': [],
+      })
+      expect(errors()).toMatch(/exports-b-abc\.js imports the area chunk area-applications-abc\.js/)
+    })
+
+    it('an exports chunk loaded from both its area and a page outside it is not allowed either', () => {
+      setup({
+        'index-abc.js': { lazy: ['Settings-abc.js', 'area-applications-abc.js'] },
+        'Settings-abc.js': { lazy: ['exports-abc.js'] },
+        'area-applications-abc.js': { lazy: ['exports-abc.js'] },
+        'exports-abc.js': ['area-applications-abc.js'],
+      })
+      expect(errors()).toMatch(/exports-abc\.js imports the area chunk area-applications-abc\.js/)
+    })
+
+    it('areaImportErrors names each bad edge once', () => {
+      const edge = (imports = [], lazy = []) => ({ imports, lazy })
+      const graph = new Map([
+        ['index-abc.js', edge([], ['A-abc.js'])],
+        ['A-abc.js', edge(['area-x-abc.js'])],
+        ['area-x-abc.js', edge(['area-y-abc.js'])],
+        ['area-y-abc.js', edge()],
+      ])
+      expect(areaImportErrors(graph, ['index-abc.js'])).toHaveLength(2)
+    })
   })
 })
