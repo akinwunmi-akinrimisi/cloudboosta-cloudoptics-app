@@ -147,6 +147,8 @@ Amounts are integers in the payer's currency's ISO 4217 minor unit (cents, pence
 
 A workspace with a live paid subscription cannot be scheduled for deletion (409 `paid_plan_active`): cancel first, so nobody is charged for a deleted workspace. Expand only; the down migration drops the four tables and the function.
 
+The legal pages' facts (ADR-025, `apps/site/src/data/legal.json`) follow the code: `api.stripe.com` and `api.paystack.co` are classified as "Stripe and Paystack (not switched on)", and `billing_invoice` is in the tables a workspace deletion keeps, which the privacy notice's retention table states.
+
 ### 10. Settings and secrets
 
 `billing_enabled` (off), `billing_catalogue_json`, `billing_stripe_secret_key`, `billing_stripe_webhook_secret`, `billing_paystack_secret_key`, `billing_paystack_webhook_secret`, `billing_webhook_check_ip` (on), `billing_design_partners`, `billing_design_partner_until`. The four secrets are `SecretStr`, read from the environment only, never logged or returned. Webhook secrets are separate from API keys and must start with `whsec_`; API keys must be test keys. Settings use `hide_input_in_errors`, so a refused value is never echoed in an error. In staging and production, the settings guard refuses to start with billing on if a secret is missing or the catalogue is the placeholder. They are not in `infra/digitalocean/provision.py`: the owner sets them when turning billing on (owner actions).
@@ -212,6 +214,7 @@ Settings → Plan and billing (`/settings/billing`), admins only, behind the sam
 - **D5** Past-due grace period (14 days built).
 - **D6** Paystack plan changes take effect at the next payment date with no proration (built), or a one-off charge for the difference.
 - **D7** Whether an AWS Organization (management account with members) counts as one cloud account on Free.
+- **D8** For the legal review of the ADR-025 pages, before payments go live: whether Stripe and Paystack act as sub-processors or for themselves (Paystack receives the payer's email; both take card details on their own pages), and how long invoice records are kept after a workspace is deleted (no purge is built yet).
 
 ## Owner actions (before the flag goes on in staging)
 
