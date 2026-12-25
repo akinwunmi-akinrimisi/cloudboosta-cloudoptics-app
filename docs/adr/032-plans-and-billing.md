@@ -155,7 +155,7 @@ The legal pages' facts (ADR-025, `apps/site/src/data/legal.json`) follow the cod
 
 ### 11. Off by default
 
-With `billing_enabled` off, every billing route (the webhooks too) answers 404 from a router dependency before authentication or the database, the limit checks return at once, the sweep does nothing and no provider is called (tested by counting fake-provider requests). The workspace read (`GET /v1/tenants/{id}`) carries `billing` (true only while it is on), so the web shows the Settings page to admins only then.
+With `billing_enabled` off, every billing route answers 404 from a router dependency, the limit checks return at once, the sweep does nothing and no provider is called (tested by counting fake-provider requests). The webhooks answer 404 before anything is read. The workspace routes check the caller first, as every workspace route does, so the API-wide checks hold for them too: no sign-in is 401, a connect-invite session is refused (`test_connect_invites.py`), and a support session's write is 403 `support_read_only` (`test_support_access.py`). The webhook route is listed among the public routes, proven by its signature. The workspace read (`GET /v1/tenants/{id}`) carries `billing` (true only while it is on), so the web shows the Settings page to admins only then.
 
 ### 12. The web page
 

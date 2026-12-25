@@ -156,9 +156,12 @@ async def test_flag_off_every_route_is_404_and_nothing_is_called(
         ("POST", f"{base(tenant)}/checkout/{uuid.uuid4()}/refresh", None),
     ]
     for method, url, body in calls:
-        for h in (headers, {}):  # signed in or not: it does not exist
-            r = await client.request(method, url, json=body, headers=h)
-            assert r.status_code == 404, (method, url, r.status_code)
+        # To the admin it does not exist; without a sign-in it is refused first, as every
+        # workspace route is (test_connect_invites, test_support_access check the whole API).
+        r = await client.request(method, url, json=body, headers=headers)
+        assert r.status_code == 404, (method, url, r.status_code)
+        r = await client.request(method, url, json=body)
+        assert r.status_code == 401, (method, url, r.status_code)
     for provider in ("stripe", "paystack"):
         r = await hook(client, provider, {"id": "evt_1", "object": "event", "type": "x"})
         assert r.status_code == 404

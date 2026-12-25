@@ -1,5 +1,6 @@
 """Plans and billing routes (PRD v2 4a, ADR-032). Off (``billing_enabled``), every one of them
-answers 404 before anything else runs, and nothing calls a provider.
+answers 404 and nothing calls a provider. The workspace routes check the caller first, as every
+workspace route does (sign-in, admin role, support read-only); the webhooks check nothing first.
 
 - ``/v1/tenants/{t}/billing``: workspace admins only. The plan, band and limits; a hosted
   checkout (the server picks the catalogue price; the client names only plan, currency and
@@ -63,10 +64,21 @@ SET_STARTS = text("UPDATE billing_checkout SET starts_at = :starts WHERE id = :i
 CONNECTIONS_IN_USE = service.CONNECTIONS_IN_USE
 
 
-async def billing_on() -> None:
-    """Router dependency: with billing off, every billing route is 404 (it does not exist)."""
+def _require_on() -> None:
     if not get_settings().billing_enabled:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Not Found")
+
+
+async def billing_on(_: AdminAccess) -> None:
+    """Workspace router dependency. The caller is checked first, as on every workspace route: no
+    sign-in is 401, a member or viewer 403, a support session's write 403 ``support_read_only``.
+    Then, with billing off, the route is 404 (it does not exist) and nothing else runs."""
+    _require_on()
+
+
+async def webhooks_on() -> None:
+    """Webhook router dependency: with billing off, 404 before anything is read."""
+    _require_on()
 
 
 router = APIRouter(
@@ -75,7 +87,7 @@ router = APIRouter(
     dependencies=[Depends(billing_on)],
 )
 webhook_router = APIRouter(
-    prefix="/v1/billing/webhooks", tags=["billing"], dependencies=[Depends(billing_on)]
+    prefix="/v1/billing/webhooks", tags=["billing"], dependencies=[Depends(webhooks_on)]
 )
 
 
