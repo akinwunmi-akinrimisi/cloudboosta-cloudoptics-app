@@ -1115,8 +1115,9 @@ def test_a_crossed_option_that_left_the_top_three_cant_win_on_its_frozen_window(
     (crossed) and its window of 0.90s (days 1-10). From day 31 B saves the most, at A's margin.
     The report ignores a window stepped more than MAX_GAP_DAYS before its day, so B can't
     replace A on readings three weeks old (it would, on its 10 readings against A's last 10);
-    the drift check then restarts B's run (a gap over 2 days), its window starts again, and at
-    A's margin B never replaces A."""
+    the drift check then restarts B's run (a gap over 2 days, under WINDOW_GAP_DAYS: its window
+    goes on), B waits until it has as many readings as A's 28, and at A's margin its week never
+    beats A's: B never replaces A."""
     d = "app_runner"
 
     def numbers(k: int) -> dict[str, Today]:
@@ -1136,7 +1137,8 @@ def test_a_crossed_option_that_left_the_top_three_cant_win_on_its_frozen_window(
     assert key(B) not in frozen[-1].crossed_margins  # day 31: frozen since day 10
     assert {r[B] for k, r in world.reports if k >= 31} == {("listed", KEEPS_CURRENT)}
     assert set(world.status(A)) == {"recommended"}
-    assert world.states[B].margins == (Decimal("0.20"),) * (45 - 30)  # restarted on day 31
+    # Its run restarted on day 31; its window kept days 1-10 and goes on from day 31.
+    assert world.states[B].margins == (Decimal("0.90"),) * 10 + (Decimal("0.20"),) * (45 - 30)
 
 
 def with_others(
@@ -1159,7 +1161,11 @@ def with_others(
         ("4-weekly, 0.20 each way", 40, 2, None),
         ("4-weekly, 0.20 each way", 40, 3, None),
         ("4-weekly, 0.10 each way", 40, 2, None),
-        ("4-weekly, 0.20 each way, a week on", 25, 2, 20),
+        ("4-weekly, 0.20 each way, a week on", 25, 2, 18),  # day 1 unread: the swap is day 18
+        # The bound: the longest outage under 0.70 / a for each amplitude a.
+        ("4-weekly, 0.10 each way", 40, 6, None),
+        ("4-weekly, 0.14 each way", 40, 4, None),
+        ("4-weekly, 0.30 each way", 40, 2, None),
     ],
 )
 def test_a_short_outage_doesnt_reopen_the_fill_period(
@@ -1170,10 +1176,19 @@ def test_a_short_outage_doesnt_reopen_the_fill_period(
     windows too, so after each outage the long window was short again and the cycle flipped
     the recommendation while it refilled (2 flips in 120 days, 3 in the reviewer's 150). The
     window now outlives a short outage, so over 150 days the recommendation changes at most
-    once (``first``: A's fill-period swap in the first four weeks) and never back."""
+    once (``first``: A's fill-period swap in the first four weeks) and never back.
+
+    How short: a cycle that repeats within 28 days (a gap of +a and -a here) has the same sum over
+    any 28 days in a row; an outage of k days moves the window's 28 readings k days on, which
+    shifts that sum by at most k x 2a. Under the band's 1.40 (28 x 0.05) no swap can follow, so
+    an outage of k < 0.70 / a days is harmless: 6 days at 0.10, 4 at 0.14, 3 at 0.20, 2 at 0.30
+    (the last three rows; the round-6 code flipped 3 times on each). One day more can swap
+    (ADR-024 X16 1(d), the residual)."""
     cycles = {
         "4-weekly, 0.20 each way": blocks(14, "0.20"),
         "4-weekly, 0.10 each way": blocks(14, "0.10"),
+        "4-weekly, 0.14 each way": blocks(14, "0.14"),
+        "4-weekly, 0.30 each way": blocks(14, "0.30"),
         "4-weekly, 0.20 each way, a week on": blocks(14, "0.20", phase=7),
     }
     world = simulate(150, crossed_pair(cycles[cycle]), read=lambda k: k % every >= length)

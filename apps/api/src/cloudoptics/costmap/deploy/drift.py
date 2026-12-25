@@ -39,18 +39,30 @@ item's last ``rank.LONG_WINDOW`` (28) margins, oldest first (``DriftState.margin
 item carries them to the report boundary (``Boundary.crossed_margins``) while its last step is
 at most ``MAX_GAP_DAYS`` old (``boundary``), where a crossed rival replaces a crossed incumbent
 only when its mean over the last 7 beats the incumbent's by ``rank.SWAP_GAP`` and its mean
-over the last 28 (fewer after a restart) by ``rank.LONG_BAND``. Seven daily readings are one
-week, so a weekly traffic cycle has the same mean whichever day it is read on; 28 are four
-weeks, so a fortnightly or 4-weekly cycle has too, and a month-end week moves the long mean
-too little to swap back. A crossing needs ``WATCH_DAYS`` (7) consecutive readings, so a newly
-crossed item always has at least its week.
+over the incumbent's last 28 (fewer while the incumbent's window fills) by ``rank.LONG_BAND``.
+Seven daily readings are one week, so a weekly traffic cycle has the same mean whichever day
+it is read on; 28 are four weeks, so a fortnightly or 4-weekly cycle has too, and a month-end
+week moves the long mean too little to swap back. A crossing needs ``WATCH_DAYS`` (7)
+consecutive readings, so a newly crossed item always has at least its week. The window
+outlives a short gap (round 6 verify): a run restart (below) keeps it, so an outage of a few
+days, or an item out of the top three for a few days, doesn't send the long window back to a
+week, where a longer cycle flipped the recommendation again while it refilled. (An outage of
+k days shifts which days the 28 readings cover, so it moves a 4-weekly cycle's sum by at most
+k times its swing: one shorter than 0.70 / a days can't swap a cycle of +a and -a; a longer
+one still can, usually once: the residual in ADR-024 X16 1(d).) Only more than
+``WINDOW_GAP_DAYS`` (28) days without a step empty it, then the window's newest reading is
+older than a whole window of daily readings and no longer describes the traffic of the weeks
+it is compared over; so does the N5 reset of an item no longer advised (``drift_jobs``). While
+an item isn't stepped its window is frozen and the report ignores it (``boundary``), so a
+kept window is used only once the item is read again.
 
 **A day without a reading** (no new data since the last step, the gate didn't pass, the present
 or the option couldn't be priced, no shared draws, a number that isn't finite) is no step at all:
 the state is left as it is, fail closed. Such a day neither counts towards a run nor breaks one;
 consecutive means consecutive days with a reading, except that a run restarts when more than
 ``MAX_GAP_DAYS`` (2) days passed since the last step (``DriftState.updated``): a restart only
-resets the counts and empties the margin window, it never makes a transition by itself.
+resets the counts (the margin window stays, up to ``WINDOW_GAP_DAYS``), it never makes a
+transition by itself.
 
 Pure (S40) and deterministic (S49): the same contexts give the same readings, since the draws
 are the report's own stable streams (X10) and every sort has a total key.
@@ -80,6 +92,7 @@ __all__ = [
     "MAX_GAP_DAYS",
     "TOP_ALTERNATIVES",
     "WATCH_DAYS",
+    "WINDOW_GAP_DAYS",
     "WITHDRAW_DAYS",
     "DriftState",
     "Followed",
@@ -104,6 +117,10 @@ CLEAR_DAYS = 14
 WITHDRAW_DAYS = 14
 #: More days than this since the last step restart a run (module docstring).
 MAX_GAP_DAYS = 2
+#: More days than this since the last step empty the margin window too: a whole window of daily
+#: readings (``rank.LONG_WINDOW``), so its newest reading predates the weeks it would be
+#: compared over (module docstring).
+WINDOW_GAP_DAYS = LONG_WINDOW
 #: The alternatives followed per workload: the latest report's first three (§7 step 3).
 TOP_ALTERNATIVES = 3
 #: The plan statuses of an option still advised.
@@ -125,8 +142,8 @@ class DriftState:
     withdraw_days: int
     #: The day of the last step (``map_drift_state.updated_at``); None: not known.
     updated: date | None = None
-    #: The last readings' margins, oldest first, at most ``rank.LONG_WINDOW``; a run restart
-    #: empties it (module docstring; ``map_drift_state.margins``).
+    #: The last readings' margins, oldest first, at most ``rank.LONG_WINDOW``; more than
+    #: ``WINDOW_GAP_DAYS`` without a step empty it (module docstring; ``map_drift_state.margins``).
     margins: tuple[Decimal, ...] = ()
 
     @property
@@ -173,13 +190,14 @@ def step(
     ``shown``: the item is recommended in the latest ready report (sticky, module docstring)."""
     if prev is None:
         prev = DriftState("clear", 0, Decimal(0), today, False, 0)
-    elif prev.updated is not None and (today - prev.updated).days > MAX_GAP_DAYS:
+    elif prev.updated is not None and (gap := (today - prev.updated).days) > MAX_GAP_DAYS:
         # The run restarts: today is its first day again, and no transition is due from it.
-        # The margin window restarts too: it holds consecutive readings only.
+        # The margin window goes on unless the gap is longer than a whole window.
         kept = prev.withdraw_days if prev.withdrawn else 0
         since = today if prev.state == "watching" else prev.since
+        window = () if gap > WINDOW_GAP_DAYS else prev.margins
         prev = DriftState(
-            prev.state, 0, prev.last_margin, since, prev.shown, kept, prev.updated, margins=()
+            prev.state, 0, prev.last_margin, since, prev.shown, kept, prev.updated, window
         )
     window = (*prev.margins, margin)[-LONG_WINDOW:]
     passing = margin >= ENTER and p10_saving_positive
@@ -282,9 +300,11 @@ def boundary(
     gate passed (it had re-platform options), or when the drift check has a row for it; a
     crossed item carries its margin window (``crossed_margins``) only when it was stepped at
     most ``MAX_GAP_DAYS`` before ``today`` (the report's UTC day): an older window is frozen (the
-    item left the drift check's list, or its readings stopped), and its next step would restart
-    the run anyway, so the item can't replace an incumbent on it, nor keep one on it (fail
-    closed: without a window on either side the incumbent stays)."""
+    item left the drift check's list, or its readings stopped), so the item can't replace an
+    incumbent on it, nor keep one on it (fail closed: without a window on either side the
+    incumbent stays). Its next step restarts the run but keeps the window (unless more than
+    ``WINDOW_GAP_DAYS`` passed) and makes it current again; as a rival it then waits until it
+    has as many readings as the incumbent's span (``rank._overtakes``)."""
     held: set[tuple[str, str, str]] = set()
     seen: set[str] = set()
     plan = previous or {}

@@ -56,6 +56,7 @@ from cloudoptics.costmap.deploy.drift import (
     EXIT,
     MAX_GAP_DAYS,
     WATCH_DAYS,
+    WINDOW_GAP_DAYS,
     WITHDRAW_DAYS,
     DriftState,
     Reading,
@@ -221,20 +222,28 @@ def test_withdrawal_after_fourteen_days_at_or_below_zero() -> None:
 
 def test_the_margin_window_keeps_the_last_28_readings() -> None:
     """3d-37b: each step keeps the item's last LONG_WINDOW (28, round 6) margins, oldest
-    first, whatever its state; a day without a reading adds nothing, and a run restart (more
-    than two days since the last step) empties the window before today's margin goes in."""
+    first, whatever its state; a day without a reading adds nothing. A run restart (more than
+    two days since the last step) keeps the window (round 6 verify); only more than
+    WINDOW_GAP_DAYS (28) days without a step empty it before today's margin goes in."""
     margins = [Decimal("0.11") + Decimal("0.01") * k for k in range(31)]  # all passing
     got = walk([(m, True) for m in margins])
     assert [s.margins for s in got] == [tuple(margins[max(0, k - 27) : k + 1]) for k in range(31)]
     assert len(got[6].margins) == SWAP_WINDOW and got[6].state == "crossed"  # a full week
     assert len(got[27].margins) == LONG_WINDOW == len(got[-1].margins)  # four, and no more
     assert got[-1].margins == tuple(margins[3:]) and got[-1].last_margin == margins[-1]
-    # Two days since the last step: the window goes on; three: it restarts with today's.
+    # Two days since the last step: the run and the window go on. Three: the run restarts
+    # (days_in_state 0), the window still goes on; so up to WINDOW_GAP_DAYS (28) days. More:
+    # it restarts with today's margin.
     last = got[-1]
     two = step(last, P, True, D0 + timedelta(days=32))
     assert two.margins == (*margins[4:], P)
-    three = step(last, P, True, D0 + timedelta(days=33))
-    assert three.margins == (P,) and three.state == "crossed"
+    for gap in (MAX_GAP_DAYS + 1, WINDOW_GAP_DAYS):
+        kept = step(last, P, True, D0 + timedelta(days=30 + gap))
+        assert kept.margins == (*margins[4:], P) and kept.state == "crossed", gap
+        assert kept.days_in_state == 0 and kept.since == last.since
+    long = step(last, P, True, D0 + timedelta(days=30 + WINDOW_GAP_DAYS + 1))
+    assert long.margins == (P,) and long.state == "crossed"
+    assert WINDOW_GAP_DAYS == LONG_WINDOW
     # Whatever the state: clear and watching items keep theirs too.
     assert walk([("0.01", False)] * 30)[-1].margins == (Decimal("0.01"),) * LONG_WINDOW
     assert step(None, LOW, False, D0).margins == (LOW,)
@@ -746,8 +755,9 @@ async def test_the_job_keeps_each_items_margin_window(  # type: ignore[no-untype
     """3d-37b (0082): each step stores the item's last LONG_WINDOW (28) margins, oldest first;
     the next step reads them back and the report's boundary carries a crossed item's window
     while its last step is at most MAX_GAP_DAYS old (``BOUNDARY_ROWS`` reads ``updated_at``;
-    an older window is frozen, round 6). More than two days without a step restart the window
-    with the day's margin. The column refuses more than 28 margins or a NULL one."""
+    an older window is frozen, round 6). More than two days without a step restart the run but
+    keep the window (round 6 verify); more than WINDOW_GAP_DAYS (28) restart the window with the
+    day's margin. The column refuses more than 28 margins or a NULL one."""
     w, group, wid, feed, _ = await _drift_app(client, login, owner_sql, monkeypatch)
 
     async def boundary_on(k: int) -> Boundary:
@@ -770,9 +780,15 @@ async def test_the_job_keeps_each_items_margin_window(  # type: ignore[no-untype
             assert (await boundary_on(k)).crossed_margins == {fargate: tuple(days[3:])}
         frozen = await boundary_on(last + MAX_GAP_DAYS + 1)
         assert fargate in frozen.crossed and frozen.crossed_margins == {}
-        # Days 31-33 without a step, then day 34: the run and its window restart.
+        # Days 31-33 without a step, then day 34: the run restarts, the window goes on (and
+        # the report uses it again, its last step being today's).
         feed.today = {wid: [(FARGATE, P, True)]}
-        await run_day(owner_sql, w, last + MAX_GAP_DAYS + 2)
+        back = last + MAX_GAP_DAYS + 2
+        await run_day(owner_sql, w, back)
+        assert window(owner_sql, w, FARGATE) == [*days[4:], P]
+        assert (await boundary_on(back)).crossed_margins == {fargate: (*days[4:], P)}
+        # More than WINDOW_GAP_DAYS without a step: the window starts again with the day's.
+        await run_day(owner_sql, w, back + WINDOW_GAP_DAYS + 1)
         assert window(owner_sql, w, FARGATE) == [P]
         for bad in ("{" + ",".join(["0.1"] * (LONG_WINDOW + 1)) + "}", "{0.1,NULL}"):
             with pytest.raises(psycopg.errors.CheckViolation, match="margins_window"):

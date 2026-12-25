@@ -40,10 +40,13 @@ are unchanged). ``recommend`` first ranks today's numbers as above, then, per wo
   (``Boundary.crossed_margins``, the drift state's ``margins``; both measured against the same
   T-present, so a gap is extra saving): **the week** (round 5), its mean margin over its last
   ``SWAP_WINDOW`` (7) readings beats the incumbent's by at least ``SWAP_GAP`` (ENTER, 0.10);
-  and **the long window** (round 6, the veto), its mean over the last ``span = min(n,
-  LONG_WINDOW)`` readings, n the readings both have (an expanding mean up to 28; with 7 it is
-  the week's, so the week's rule alone decides), beats the incumbent's by at least
-  ``LONG_BAND`` (0.05). Both means are over the same readings of the two, so they are compared
+  and **the long window** (round 6, the veto), its mean over the last ``span =
+  min(len(incumbent's window), LONG_WINDOW)`` readings (the incumbent's: an expanding mean up
+  to 28; with 7 it is the week's, so the week's rule alone decides) beats the incumbent's by at
+  least ``LONG_BAND`` (0.05). A rival with fewer readings than the span waits (round 6 verify:
+  a rival back from a restart with a week of readings would otherwise be judged on that week
+  alone, against an incumbent with four, and could swap straight back while its own window
+  filled). Both means are over the same most recent readings of the two, so they are compared
   exactly as sums (28 margins of 5 places are exact at 28 digits): ``sum(rival) -
   sum(incumbent) >= 7 x 0.10`` over the week and ``>= span x 0.05`` over the span. Which of
   the two crossed first plays no part (fix round 4). **Why a week** (round 5): on the last
@@ -58,9 +61,11 @@ are unchanged). ``recommend`` first ranks today's numbers as above, then, per wo
   ``LONG_WINDOW`` (28) such readings, however long or large the incumbent's lead was (after
   28 the window holds the rival's lead alone); after j readings of lead P following an
   incumbent's lead G over the whole window, once j >= max(7, 28 (G + 0.05) / (G + P)): 14
-  readings from level, 21 after a lead of 0.10, 24 after 0.20. It fails closed (the incumbent
-  stays) while either of the two has fewer than 7 readings since its last run restart, or
-  isn't in the window at all (a window older than ``drift.MAX_GAP_DAYS``). A rank that
+  readings from level, 21 after a lead of 0.10, 24 after 0.20; a rival whose window was emptied
+  (an N5 reset, or more than ``drift.WINDOW_GAP_DAYS`` without a reading) counts its readings
+  from then, so the same 28 bound its lead. It fails closed (the incumbent stays) while the
+  incumbent has fewer than 7 readings, the rival fewer than the incumbent's span, or either
+  has no window at the boundary (its last step older than ``drift.MAX_GAP_DAYS``). A rank that
   alternates between two steady options doesn't flap either.
 - **No incumbent**: today's recommendation stands only on the workload's first ready report
   (``Boundary.seen`` doesn't hold it), when its drift state is ``crossed``
@@ -342,12 +347,12 @@ def _overtakes(rival: OptionEval, incumbent: OptionEval, b: Boundary) -> bool:
     if i not in b.crossed:
         return True
     r_w, i_w = b.crossed_margins.get(r, ()), b.crossed_margins.get(i, ())
-    # The long window: the readings both have, up to LONG_WINDOW (an expanding mean).
-    span = min(len(r_w), len(i_w), LONG_WINDOW)
-    if span < SWAP_WINDOW:
-        return False  # not a week of readings since a run restart: the incumbent stays
-    # Both means over the same readings, compared exactly as sums (whatever the thread's
-    # decimal context: 28 margins of numeric(8, 5) need at most 10 digits).
+    # The long window is the incumbent's: its readings, up to LONG_WINDOW (an expanding mean).
+    span = min(len(i_w), LONG_WINDOW)
+    if span < SWAP_WINDOW or len(r_w) < span:
+        return False  # a week each, and the rival as many readings as the span: else it waits
+    # Both means over the same most recent readings, compared exactly as sums (whatever the
+    # thread's decimal context: 28 margins of numeric(8, 5) need at most 10 digits).
     with localcontext(prec=28):
         week = sum(r_w[-SWAP_WINDOW:], Decimal(0)) - sum(i_w[-SWAP_WINDOW:], Decimal(0))
         long = sum(r_w[-span:], Decimal(0)) - sum(i_w[-span:], Decimal(0))
