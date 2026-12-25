@@ -25,7 +25,12 @@ from sqlalchemy import text
 from cloudoptics.audit import log as audit
 from cloudoptics.connectors import aws
 from cloudoptics.connectors.routes import access_link
-from cloudoptics.connectors.service import ConnectionNotFoundError, get_connection, read_external_id
+from cloudoptics.connectors.service import (
+    ConnectionNotFoundError,
+    get_connection,
+    read_external_id,
+    ready_to_read,
+)
 from cloudoptics.costmap.collectors.account import EXPLORER, OTHER_REGION_BUCKETS
 from cloudoptics.costmap.jobs import discover_after_commit
 from cloudoptics.fx.shown import ShownMoney
@@ -346,10 +351,14 @@ async def enable_map(
     access stack, created with the map on), or 409 when quick-create links are off."""
     try:
         row = await get_connection(session, connection_id)
+        if row.provider != "aws" or row.tenant_id != access.tenant_id:
+            raise ConnectionNotFoundError(connection_id)
+        if row.stack_name != aws.ACCESS_STACK_NAME:
+            # The move link below carries the External ID: KMS with nothing held (ADR-029 §8),
+            # nothing written before, and then the row as it is now (#221 review).
+            row = await ready_to_read(session, row, access.tenant_id)
     except ConnectionNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Connection not found") from exc
-    if row.provider != "aws" or row.tenant_id != access.tenant_id:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Connection not found")
     settings = get_settings()
     link: Literal["stack_update", "move"]
     if row.stack_name == aws.ACCESS_STACK_NAME:
@@ -360,7 +369,7 @@ async def enable_map(
         # link creates the combined access stack, with the map on, for this same connection.
         moved = access_link(
             settings,
-            external_id=await read_external_id(session, row, access.tenant_id),
+            external_id=await read_external_id(session, row, access.tenant_id, waited=True),
             connection_ref=f"c:{row.id}",
             tenant_id=row.tenant_id,
             enable_map=True,

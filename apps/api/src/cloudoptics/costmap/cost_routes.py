@@ -1014,6 +1014,6 @@ async def check_split_data(
             f"This account was checked a moment ago. Try again in {retry} seconds.",
             headers={"Retry-After": str(retry)},
         )
-    # The check reads AWS and writes on its own sessions; this one holds no row lock.
-    await split_data.check_export(access.tenant_id, connection_id)
+    # The check gives this request's connection back while AWS answers (ADR-029 §8).
+    await split_data.check_now(session, access.tenant_id, connection_id)
     return await _split_data(session, access, connection_id)

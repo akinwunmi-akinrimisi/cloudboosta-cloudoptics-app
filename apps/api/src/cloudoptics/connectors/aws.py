@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import secrets
 import threading
 import uuid
@@ -13,6 +14,7 @@ from urllib.parse import urlencode
 
 import boto3
 from botocore.config import Config
+from botocore.exceptions import ClientError
 
 STACK_REGION = "us-east-1"  # BCM Data Exports (CUR 2.0) is created in us-east-1
 BILLING_ROLE_NAME = "CloudopticsBillingReadOnly"
@@ -304,8 +306,71 @@ class CredentialSource(Protocol):
     def fetch(self) -> dict[str, Any]: ...
 
 
+log = logging.getLogger(__name__)
+
 # Broker credentials are renewed this long before they expire.
 REFRESH_BEFORE = timedelta(minutes=5)
+#: How long a caller with no usable broker credentials waits for another caller's renewal
+#: (ADR-029 §8): past one bounded renewal (``CHECK_CONFIG``: two attempts of at most 2 s to
+#: connect and 4 s to read), so a stalled renewal never holds a thread for good.
+RENEW_WAIT_S = 15.0
+
+
+class BrokerRenewalError(ClientError):
+    """AWS refused to renew Cloudoptics' own credentials (the broker role, or the process
+    identity's): an answer about us, never about a customer's role (``about_us``), so no check
+    counts it as "no access" or "role gone" (ADR-029 §8). AWS's code is kept."""
+
+
+def _answer(exc: Exception) -> str:
+    """What a failed AWS call is logged as: AWS's error code, or the exception's type; never
+    its message."""
+    if isinstance(exc, ClientError):
+        return str(exc.response.get("Error", {}).get("Code", "ClientError"))
+    return type(exc).__name__
+
+
+#: AWS answering about the caller's own credentials, not the customer's role: STS's common
+#: error types (ExpiredTokenException, IncompleteSignature, MissingAuthenticationToken,
+#: OptInRequired, RequestExpired, UnrecognizedClientException), AssumeRole's ExpiredToken,
+#: and InvalidClientTokenId, the code STS answers for an unknown or revoked key (ADR-029 §8,
+#: "Where the documents disagree"). botocore treats ExpiredToken and ExpiredTokenException
+#: as invalid credentials too (``botocore.utils.INVALID_CREDENTIAL_ERROR_CODES``).
+OUR_CREDENTIALS = frozenset(
+    {
+        "ExpiredToken",
+        "ExpiredTokenException",
+        "IncompleteSignature",
+        "InvalidClientTokenId",
+        "MissingAuthenticationToken",
+        "OptInRequired",
+        "RequestExpired",
+        "UnrecognizedClientException",
+    }
+)
+
+
+def about_us(exc: BaseException) -> bool:
+    """Whether AWS answered about Cloudoptics' own credentials (a refused renewal of the
+    broker's, or one of ``OUR_CREDENTIALS``) rather than about the customer's role. Such an
+    answer is never "no access", "map lost" or "role gone": the caller keeps what it knew."""
+    return isinstance(exc, BrokerRenewalError) or (
+        isinstance(exc, ClientError) and _answer(exc) in OUR_CREDENTIALS
+    )
+
+
+@dataclass
+class _Renewable:
+    """Credentials renewed before they expire, by one caller at a time (``_renewed``)."""
+
+    session: Any = None
+    expires: datetime | None = None
+    renewing: threading.Event | None = None
+
+    def usable(self, now: datetime, margin: timedelta = timedelta(0)) -> Any:
+        if self.session is None or self.expires is None or self.expires - now <= margin:
+            return None
+        return self.session
 
 
 class SessionFactory:
@@ -335,9 +400,9 @@ class SessionFactory:
         self._broker_role_arn = broker_role_arn
         self._make_session = make_session
         self._clock = clock
-        self._process: tuple[Any, datetime] | None = None
-        self._broker: tuple[Any, datetime] | None = None
-        self._clients: dict[tuple[str, str, Config], tuple[Any, Any]] = {}
+        self._process = _Renewable()
+        self._broker = _Renewable()
+        self._clients: dict[tuple[str, str, Config | None], tuple[Any, Any]] = {}
         self._lock = threading.RLock()
 
     def _from_credentials(self, creds: dict[str, Any]) -> Any:
@@ -347,44 +412,103 @@ class SessionFactory:
             aws_session_token=creds["SessionToken"],
         )
 
-    def _fresh(self, held: tuple[Any, datetime] | None) -> bool:
-        return held is not None and held[1] - self._clock() > REFRESH_BEFORE
+    def _renewed(self, held: _Renewable, renew: Callable[[], dict[str, Any]]) -> Any:
+        """``held``'s session, renewed first when it is due (``REFRESH_BEFORE``).
+
+        The renewal is a network call (STS, Roles Anywhere) and is made without the factory's
+        lock: one caller renews while the others keep using the current credentials until
+        they expire, so a slow or stalled renewal holds no one else up. A caller with nothing
+        usable waits for that renewal at most ``RENEW_WAIT_S``, then fails (``TimeoutError``).
+
+        A renewal that fails while the current credentials are still valid is logged (AWS's
+        code or the type) and the renewer uses them too; the next caller tries again. They are
+        checked again once the renewal has failed, since a slow refusal can outlast them. With
+        nothing usable, AWS refusing is raised as ``BrokerRenewalError``: about us, not about
+        the customer's role the caller wanted."""
+        with self._lock:
+            now = self._clock()
+            fresh = held.usable(now, REFRESH_BEFORE)
+            if fresh is not None:
+                return fresh
+            current = held.usable(now)
+            event = held.renewing
+            mine = event is None
+            if event is None:
+                held.renewing = event = threading.Event()
+        if not mine:
+            if current is not None:
+                return current
+            if event.wait(RENEW_WAIT_S):
+                with self._lock:
+                    renewed = held.usable(self._clock())
+                if renewed is not None:
+                    return renewed
+            raise TimeoutError("the broker's credentials are being renewed or could not be")
+        try:
+            try:
+                creds = renew()
+            except Exception as exc:
+                with self._lock:  # still valid now, after a renewal that may have been slow
+                    current = held.usable(self._clock())
+                if current is not None:
+                    log.warning(
+                        "broker credentials not renewed, the current ones are used until they "
+                        "expire: %s",
+                        _answer(exc),
+                    )
+                    return current
+                if isinstance(exc, ClientError) and not isinstance(exc, BrokerRenewalError):
+                    raise BrokerRenewalError(exc.response, exc.operation_name) from exc
+                raise
+            session = self._from_credentials(creds)
+            with self._lock:
+                held.session, held.expires = session, creds["Expiration"]
+            return session
+        finally:
+            with self._lock:
+                held.renewing = None
+            event.set()
 
     def _process_session(self) -> Any:
         if self._credentials is None:
             return self._base
-        if not self._fresh(self._process):
-            creds = self._credentials.fetch()
-            self._process = (self._from_credentials(creds), creds["Expiration"])
-        assert self._process is not None
-        return self._process[0]
+        return self._renewed(self._process, self._credentials.fetch)
 
     def _source(self) -> Any:
-        with self._lock:
-            if not self._broker_role_arn:
-                return self._process_session()
-            if self._fresh(self._broker):
-                assert self._broker is not None
-                return self._broker[0]
-            creds = (
-                self._process_session()
-                .client("sts", region_name=STACK_REGION)
-                .assume_role(
-                    RoleArn=self._broker_role_arn,
-                    RoleSessionName="cloudoptics-broker",
-                    DurationSeconds=3600,
-                )["Credentials"]
+        if not self._broker_role_arn:
+            return self._process_session()
+        role_arn = self._broker_role_arn
+
+        def renew() -> dict[str, Any]:
+            # Bounded like a request's AWS calls (ADR-029 §8): botocore's defaults would let
+            # a stalled STS take minutes, and every caller due a renewal would wait on it.
+            sts = self._process_session().client(
+                "sts", region_name=STACK_REGION, config=CHECK_CONFIG
             )
-            self._broker = (self._from_credentials(creds), creds["Expiration"])
-            return self._broker[0]
+            creds: dict[str, Any] = sts.assume_role(
+                RoleArn=role_arn, RoleSessionName="cloudoptics-broker", DurationSeconds=3600
+            )["Credentials"]
+            return creds
+
+        return self._renewed(self._broker, renew)
 
     def broker_session(self) -> Any:
-        """The broker's own session (KMS in Cloudoptics' account uses it)."""
+        """The broker's own session. Its callers build their clients from it themselves,
+        outside the factory's lock: the price source (``costmap/price_source.py``) and Google
+        Cloud's federation (``providers/gcp/client.py``), both in the worker only. A client
+        that several threads share should come from ``broker_client`` instead."""
         return self._source()
 
-    def broker_client(self, service: str, region: str, config: Config = CLIENT_CONFIG) -> Any:
+    def broker_client(
+        self, service: str, region: str, config: Config | None = CLIENT_CONFIG
+    ) -> Any:
         """A client on the broker session, rebuilt only when the session was renewed; one per
-        ``config`` (a request's KMS calls use ``CHECK_CONFIG``, ADR-029 §8)."""
+        ``config`` (a request's KMS calls use ``CHECK_CONFIG``, ADR-029 §8). Every thread
+        shares it: boto3's clients are thread-safe, its sessions are not ("Session objects
+        are not thread safe and should not be shared across threads and processes", boto3
+        Session guide), so the clients made here are made under the lock. ``broker_session``
+        hands the same session to callers that make their own clients without it (the
+        worker's price source and Google Cloud federation; ADR-029 §8)."""
         session = self._source()
         key = (service, region, config)  # a Config hashes by identity
         with self._lock:
@@ -398,8 +522,11 @@ class SessionFactory:
         self, role_arn: str, external_id: str, name: str, *, config: Config | None = None
     ) -> AssumedSession:
         """AssumeRole with the customer's External ID; ``config`` bounds the STS call (a
-        request passes ``CHECK_CONFIG``; jobs keep botocore's defaults)."""
-        sts = self._source().client("sts", region_name=STACK_REGION, config=config)
+        request passes ``CHECK_CONFIG``; jobs keep botocore's defaults). The STS client is the
+        broker's shared one (``broker_client``), so threads calling this at once (the scan
+        check's accounts, in parallel) never use the broker's session together; each gets
+        its own session for the customer's role."""
+        sts = self.broker_client("sts", STACK_REGION, config)
         creds = sts.assume_role(
             RoleArn=role_arn,
             RoleSessionName=name,

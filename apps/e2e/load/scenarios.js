@@ -55,8 +55,9 @@ const authFailed = new Rate('auth_failed')
 const dbWait = new Trend('db_wait_ms', true)
 const busyAnswers = new Counter('busy_answers')
 // The 2xx answers that came without their db-wait (the #217 review): an empty db_wait_ms would
-// pass its p95 threshold on no data. A busy 503 is not counted: it never got a connection, so it
-// carries no db-wait (busy_answers counts it; the wait itself is a known gap, ADR-028 §5).
+// pass its p95 threshold on no data. A busy 503 is not counted: it never got a connection
+// (busy_answers counts it). Since 3a-HOLD-2 (PR #221) its failed wait is in its db-wait, so
+// db_wait_ms has it; a job queue's busy shows only the request connection's wait (ADR-028 §5).
 const dbWaitMissing = new Rate('db_wait_missing')
 
 /** Records one API response's wait for its connection, whether it was a busy answer (0 or 1, so

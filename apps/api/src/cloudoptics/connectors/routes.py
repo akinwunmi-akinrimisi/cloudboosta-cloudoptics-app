@@ -13,7 +13,7 @@ from functools import partial
 from typing import Any, Literal
 
 import anyio.to_thread
-from botocore.exceptions import ConnectTimeoutError, ReadTimeoutError
+from botocore.exceptions import ClientError, ConnectTimeoutError, ReadTimeoutError
 from fastapi import APIRouter, HTTPException, Request, Response, status
 from procrastinate.exceptions import AlreadyEnqueued
 from pydantic import Field
@@ -22,7 +22,7 @@ from sqlalchemy.exc import IntegrityError
 
 from cloudoptics import providers
 from cloudoptics.audit import log as audit
-from cloudoptics.connectors import accounts, aws
+from cloudoptics.connectors import accounts, aws, crypto
 from cloudoptics.connectors.crypto import get_encryptor
 from cloudoptics.connectors.service import (
     LIST_CONNECTIONS,
@@ -33,6 +33,7 @@ from cloudoptics.connectors.service import (
     mark_disconnected,
     open_external_id,
     read_external_id,
+    ready_to_read,
     record_delete_ignored,
     run_validation,
     secret_tag,
@@ -288,6 +289,9 @@ async def _load(session: Session, connection_id: uuid.UUID) -> Any:
 async def create_connection(
     body: ConnectionCreate, request: Request, access: AdminAccess, session: Session
 ) -> ConnectionSetup:
+    # A new data key, when the tenant's is not cached, before anything is written or locked:
+    # KMS is called with the connection given back (ADR-029 §8).
+    await crypto.ready(session, access.tenant_id, encrypting=True)
     external_id = aws.new_external_id()
     existing = (
         await session.execute(
@@ -323,7 +327,7 @@ async def create_connection(
                     "acct": body.aws_account_id,
                     "type": body.account_type,
                     "arn": aws.billing_role_arn(body.aws_account_id),
-                    "ext": get_encryptor().encrypt(external_id, access.tenant_id),
+                    "ext": crypto.waited(get_encryptor()).encrypt(external_id, access.tenant_id),
                     "stack": aws.STACK_NAME,
                     "cur": body.create_cur_export and not body.existing_cur_bucket_name,
                     "bucket": body.existing_cur_bucket_name,
@@ -370,7 +374,7 @@ async def _reconnect(
             "id": connection_id,
             "type": body.account_type,
             "arn": aws.billing_role_arn(body.aws_account_id),
-            "ext": get_encryptor().encrypt(external_id, access.tenant_id),
+            "ext": crypto.waited(get_encryptor()).encrypt(external_id, access.tenant_id),
             "stack": aws.STACK_NAME,
             "cur": body.create_cur_export and not body.existing_cur_bucket_name,
             "bucket": body.existing_cur_bucket_name,
@@ -412,7 +416,11 @@ async def get_setup(
         raise HTTPException(
             status.HTTP_409_CONFLICT, "Only AWS connections are set up with a stack."
         )
-    return _setup(row, await read_external_id(session, row, access.tenant_id))
+    try:  # KMS with nothing held (ADR-029 §8), then the row as it is now
+        row = await ready_to_read(session, row, access.tenant_id)
+    except ConnectionNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Connection not found") from exc
+    return _setup(row, await read_external_id(session, row, access.tenant_id, waited=True))
 
 
 @router.post(
@@ -503,7 +511,8 @@ async def start_removal_check(
     Inline jobs check straight away and answer ``disconnected`` or ``kept``; queued jobs
     answer ``verifying`` and the worker checks later (``connectors:connection.verify_removed``).
     """
-    tag = secret_tag(get_encryptor().decrypt(bytes(conn.external_id_enc), tenant_id))
+    # The data key was fetched before the callback locked anything (``crypto.ready``).
+    tag = secret_tag(crypto.waited(get_encryptor()).decrypt(bytes(conn.external_id_enc), tenant_id))
     if get_settings().jobs_mode == "inline":
         outcome, code = await check_stack_removed(
             session,
@@ -532,6 +541,9 @@ async def start_removal_check(
 #: no connection (ADR-029 §8). With every pool's full wait the request's worst case is 29 s,
 #: under App Platform's 30 s request time (ADR-029 §8 has the sum).
 CHECK_DEADLINE_S = 8.0
+#: The scan check's accounts are checked this many at a time, each in its own thread with its
+#: own session (``SessionFactory.assume``), all within ``CHECK_DEADLINE_S``.
+CHECK_PARALLEL = 8
 #: The error of an account AWS did not answer in time (the deadline, or botocore's own).
 TIMED_OUT = "Timeout"
 
@@ -549,18 +561,30 @@ class _Checked:
     upgraded: bytes | None = None
 
 
-async def _until(deadline: float, fn: Callable[..., Any], *args: Any) -> Any:
+async def _until(
+    deadline: float,
+    fn: Callable[..., Any],
+    *args: Any,
+    limiter: anyio.CapacityLimiter | None = None,
+) -> Any:
     """``fn`` in the threadpool, given up at ``deadline`` (the event loop's clock): the thread
     is left to finish on its own (botocore's own limits, ``CHECK_CONFIG``) and its result
-    dropped, so the request never waits past the deadline."""
+    dropped, so the request never waits past the deadline. ``limiter`` bounds how many run
+    at once (a call still waiting for its turn at the deadline is never started)."""
     async with asyncio.timeout_at(deadline):
-        return await anyio.to_thread.run_sync(partial(fn, *args), abandon_on_cancel=True)
+        return await anyio.to_thread.run_sync(
+            partial(fn, *args), abandon_on_cancel=True, limiter=limiter
+        )
 
 
 def _failure(exc: Exception, what: str, tenant_id: uuid.UUID) -> str:
     """The error recorded for a check that did not finish, logged by type and ids only."""
-    timed_out = isinstance(exc, TimeoutError | ConnectTimeoutError | ReadTimeoutError)
-    failed = TIMED_OUT if timed_out else type(exc).__name__
+    if isinstance(exc, TimeoutError | ConnectTimeoutError | ReadTimeoutError):
+        failed = TIMED_OUT
+    elif isinstance(exc, ClientError):  # "not now", or about our credentials: AWS's code
+        failed = str(exc.response.get("Error", {}).get("Code", "ClientError"))
+    else:
+        failed = type(exc).__name__
     log.warning("scan check %s for tenant %s did not finish: %s", what, tenant_id, failed)
     return failed
 
@@ -586,20 +610,31 @@ async def _check_outside(row: Any, account_ids: list[str], tenant_id: uuid.UUID)
             unchecked=set(account_ids),
         )
     checked = _Checked(accounts=[], upgraded=upgraded)
-    for account_id in account_ids:
+    # The accounts are checked in parallel (one thread and one boto3 session each), so in a
+    # large organisation the deadline covers more than the first few.
+    limiter = anyio.CapacityLimiter(CHECK_PARALLEL)
+
+    async def check(account_id: str) -> AccountAccess:
         error: str | None
         try:
             if loop.time() >= deadline:
                 raise TimeoutError
             error = await _until(
-                deadline, check_access, factory, account_id, external_id, tenant_id, row.stack_name
+                deadline,
+                check_access,
+                factory,
+                account_id,
+                external_id,
+                tenant_id,
+                row.stack_name,
+                limiter=limiter,
             )
         except Exception as exc:
             error = _failure(exc, f"of account {account_id}", tenant_id)
             checked.unchecked.add(account_id)
-        checked.accounts.append(
-            AccountAccess(aws_account_id=account_id, access=error is None, error=error)
-        )
+        return AccountAccess(aws_account_id=account_id, access=error is None, error=error)
+
+    checked.accounts = list(await asyncio.gather(*(check(a) for a in account_ids)))
     if (
         row.stack_name == aws.ACCESS_STACK_NAME
         and row.account_type == "management"

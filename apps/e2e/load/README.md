@@ -45,8 +45,9 @@ that the API reports as `Server-Timing: db-wait;dur=<ms>` (W3C Server Timing; AD
 2xx answers of requests that take a connection came without their `db-wait` (`db_wait_missing`,
 so the p95 is never judged on no data; a busy 503 never got a connection and is not counted).
 The other scenarios record them, and the soak verdict lists them under "recorded". Known
-limitation (PR #218's review): a wait that timed out answers busy without `db-wait`, so
-`db_wait_ms` leaves out the longest waits; read it with `busy_answers` until 3a-HOLD-2.
+limitation (PR #218's review), narrowed by 3a-HOLD-2 (PR #221): a request-pool wait that
+timed out now answers busy with that wait in `db-wait`, but a busy answer from the job queue
+shows only the request connection's wait; read `db_wait_ms` with `busy_answers`.
 
 Local run against a seeded database (no staging):
 

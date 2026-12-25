@@ -85,18 +85,25 @@ class PostmarkMailer:
             raise EmailError(f"postmark_{response.status_code}: {message}")
 
 
-async def send_now(email: Email, *, what: str, ref: object) -> bool:
-    """Send one email while a person waits, after the request gave its database connection
-    back (ADR-029 §8): True when the mailer accepted it. Never raises: a failure, or
-    ``SEND_TIMEOUT_S`` passing, is False, logged as ``<what> email <ref> not sent: <type>``
-    with the exception's type only (its message can hold an address, and Postmark's words)."""
+async def deliver(email: Email, *, what: str, ref: object) -> tuple[str, str | None]:
+    """Send one email with no database connection held (ADR-029 §8), within
+    ``SEND_TIMEOUT_S``: ``("sent", None)``, or ``("failed", error)`` for the email log (the
+    mailer's own words for an ``EmailError``, else the exception's type). Never raises; the
+    log line, ``<what> email <ref> not sent: <type>``, has the exception's type only (its
+    message can hold an address, and Postmark's words) and no traceback."""
     try:
         async with asyncio.timeout(SEND_TIMEOUT_S):
             await get_mailer().send(email)
     except Exception as exc:  # any failure is "not sent": the answer says so, never a 500
         log.warning("%s email %s not sent: %s", what, ref, type(exc).__name__)
-        return False
-    return True
+        return "failed", str(exc) if isinstance(exc, EmailError) else type(exc).__name__
+    return "sent", None
+
+
+async def send_now(email: Email, *, what: str, ref: object) -> bool:
+    """Send one email while a person waits, after the request gave its database connection
+    back (ADR-029 §8): True when the mailer accepted it (``deliver``)."""
+    return (await deliver(email, what=what, ref=ref))[0] == "sent"
 
 
 _mailer: Mailer | None = None

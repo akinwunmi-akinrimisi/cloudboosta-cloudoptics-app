@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import dataclasses
+import html
 import re
 import secrets
 import uuid
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from typing import Any
 
 import psycopg
@@ -371,3 +373,29 @@ async def test_every_workspace_route_is_read_only_under_support_access(
             else:
                 assert r.status_code == 403, (method, route, r.text)
                 assert r.json()["code"] == "support_read_only", route
+
+
+def test_the_grant_email_says_what_the_audit_log_shows() -> None:
+    """The admins' email promises only what the workspace can see: the grant (who, why, until
+    when) is in its audit log, and each request under it is recorded for review, which only
+    the staff console reads (``support_access_request``), so no "every use" claim."""
+    email = service.granted_email(
+        ["admin@example.com"],
+        "Acme",
+        "Sam",
+        "Billing question",
+        "T-1",
+        datetime(2026, 11, 20, 9, 30, tzinfo=UTC),
+    )
+    link = f"{get_settings().app_url.rstrip('/')}/settings?section=security"
+    shows = (
+        "Your workspace's audit log shows when this access was opened, why, and when it ends: "
+        f"{link}"
+    )
+    kept = "Cloudoptics also keeps a record of each request support makes while it lasts."
+    lines = email.text.split("\n\n")
+    assert shows in lines and kept in lines
+    paragraphs = re.findall(r"<p>(.*?)</p>", email.html)
+    assert html.escape(shows) in paragraphs and html.escape(kept) in paragraphs
+    for body in (email.text, email.html):
+        assert "Every use" not in body and "every use" not in body

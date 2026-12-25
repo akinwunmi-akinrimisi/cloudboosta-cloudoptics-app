@@ -20,6 +20,7 @@ records one data key encrypts, so KMS is called once per tenant per few minutes,
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import copy
 import os
@@ -28,14 +29,18 @@ import threading
 import time
 import uuid
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from functools import lru_cache
-from typing import Any, Protocol
+from functools import lru_cache, partial
+from typing import TYPE_CHECKING, Any, Protocol
 
+import anyio
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from cloudoptics.platform.settings import DEV_DATA_KEY, get_settings
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 VERSION = b"\x01"
 VERSION_KMS = b"\x02"
@@ -43,6 +48,12 @@ _NONCE = 12
 # Bound into the AES associated data of version 2, with the header and the tenant ID.
 _AAD_LABEL = b"cloudoptics/connection-secret/v2"
 PURPOSE = "connection-secret"
+#: ``ready`` fetches a data key again when the cached one would expire within this many
+#: seconds, so the request's own encryption or decryption a moment later still finds it.
+READY_MARGIN_S = 60.0
+#: A request's KMS calls in ``ready`` end within this many seconds (each call is bounded by
+#: ``CHECK_CONFIG``; the scan check's budget, ADR-029 §8).
+READY_DEADLINE_S = 8.0
 
 
 class Encryptor(Protocol):
@@ -110,6 +121,14 @@ class _TtlCache:
             self._data.move_to_end(key)
             while len(self._data) > self._entries:
                 self._data.popitem(last=False)
+
+    def fresh(self, key: Any, margin: float) -> _DataKey | None:
+        """The entry if it will still be served ``margin`` seconds from now."""
+        with self._lock:
+            item = self._data.get(key)
+            if item is None or self._clock() - item.created >= self._ttl - margin:
+                return None
+            return item
 
     def drop(self, key: Any) -> None:
         with self._lock:
@@ -214,6 +233,46 @@ class KmsEnvelopeEncryptor:
     def needs_upgrade(self, ciphertext: bytes) -> bool:
         return bytes(ciphertext[:1]) != VERSION_KMS
 
+    @staticmethod
+    def _edk(ciphertext: bytes) -> bytes | None:
+        """The encrypted data key in a version 2 ciphertext's header (None for others)."""
+        ciphertext = bytes(ciphertext)
+        if ciphertext[:1] != VERSION_KMS or len(ciphertext) < 3:
+            return None
+        (size,) = struct.unpack(">H", ciphertext[1:3])
+        edk = ciphertext[3 : 3 + size]
+        return edk if len(edk) == size else None
+
+    def missing(
+        self, tenant_id: uuid.UUID, ciphertexts: Sequence[bytes] = (), *, encrypting: bool = False
+    ) -> bool:
+        """Whether decrypting ``ciphertexts`` or encrypting for ``tenant_id`` would call KMS
+        now or within ``READY_MARGIN_S`` (a cached data key expiring or used up meanwhile)."""
+        if encrypting:
+            item = self._enc_keys.fresh(tenant_id, READY_MARGIN_S)
+            if item is None or item.uses >= self._max_uses - 1:
+                return True
+        return any(
+            self._dec_keys.fresh((tenant_id, edk), READY_MARGIN_S) is None
+            for edk in map(self._edk, ciphertexts)
+            if edk is not None
+        )
+
+    def warm(
+        self, tenant_id: uuid.UUID, ciphertexts: Sequence[bytes] = (), *, encrypting: bool = False
+    ) -> None:
+        """Make the KMS calls ``missing`` finds, so the encryption or decryption that follows
+        is served from the caches (blocking: run it in a thread)."""
+        if encrypting:
+            item = self._enc_keys.fresh(tenant_id, READY_MARGIN_S)
+            if item is None or item.uses >= self._max_uses - 1:
+                self._enc_keys.drop(tenant_id)
+                self._data_key(tenant_id).uses -= 1  # fetched, not yet used
+        for edk in {e for e in map(self._edk, ciphertexts) if e is not None}:
+            if self._dec_keys.fresh((tenant_id, edk), READY_MARGIN_S) is None:
+                self._dec_keys.drop((tenant_id, edk))
+                self._plaintext_key(tenant_id, edk)
+
     def using(self, kms: Callable[[], Any]) -> KmsEnvelopeEncryptor:
         """The same key and the same data-key caches, with KMS requests made through ``kms``
         (a request's bounded client, ``waited``)."""
@@ -259,6 +318,39 @@ def waited(encryptor: Encryptor) -> Encryptor:
     if isinstance(encryptor, KmsEnvelopeEncryptor):
         return encryptor.using(_waited_kms_client)
     return encryptor
+
+
+async def ready(
+    session: AsyncSession, tenant_id: uuid.UUID, *ciphertexts: bytes, encrypting: bool = False
+) -> bool:
+    """Before a request decrypts ``ciphertexts`` or encrypts for ``tenant_id`` (ADR-029 §8):
+    when that needs KMS (a data-key cache miss), the request's transaction commits and gives
+    its connection back (``db.release``), KMS answers in a thread with the request's bounded
+    client (``waited``) within ``READY_DEADLINE_S``, and a second transaction with the same
+    context follows (``db.resume``); the encryption or decryption then uses the cache. With
+    the local key, or the data keys cached, nothing happens. Call it before the request
+    writes or locks anything: the release commits what it did so far. A KMS failure or the
+    deadline is raised after the second transaction began.
+
+    Whether the connection was given back: rows read before may have changed meanwhile."""
+    encryptor = get_encryptor()
+    if not isinstance(encryptor, KmsEnvelopeEncryptor):
+        return False
+    if not encryptor.missing(tenant_id, ciphertexts, encrypting=encrypting):
+        return False
+    from cloudoptics.platform import db
+
+    bounded = encryptor.using(_waited_kms_client)
+    await db.release(session)
+    try:
+        async with asyncio.timeout(READY_DEADLINE_S):
+            await anyio.to_thread.run_sync(
+                partial(bounded.warm, tenant_id, ciphertexts, encrypting=encrypting),
+                abandon_on_cancel=True,
+            )
+    finally:
+        await db.resume(session)
+    return True
 
 
 @lru_cache

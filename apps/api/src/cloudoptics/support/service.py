@@ -4,7 +4,8 @@ A Cloudoptics staff member (``CLOUDOPTICS_PLATFORM_ADMIN_EMAILS``, verified emai
 asks for read-only access to one workspace with a written justification. Access starts at
 once; the workspace's admins are emailed and the workspace's own audit log shows who, why,
 when and for how long. No tenant approval step: neither the PRD nor docs/10/11b asks for
-one, and support is often needed when the admins cannot help (the tenant can see every use).
+one, and support is often needed when the admins cannot help (each grant is in the tenant's
+audit log; each request under it is recorded for review).
 
 While a grant is active, ``identity.deps.require_role`` lets the staff member through
 viewer routes of that workspace only, for safe methods only, and makes the request's
@@ -26,7 +27,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from cloudoptics.notifications.email import Email, EmailError, get_mailer
+from cloudoptics.notifications.email import Email, deliver
 from cloudoptics.platform import db
 from cloudoptics.platform.db import get_side_engine
 from cloudoptics.platform.ids import uuid7
@@ -170,7 +171,9 @@ def granted_email(
         f"Support ticket: {ticket}",
         f"The access ends automatically at {until}. Support can view your workspace but "
         "cannot change anything in it or in your cloud accounts.",
-        f"Every use is in your workspace's audit log: {link}",
+        "Your workspace's audit log shows when this access was opened, why, and when it ends: "
+        f"{link}",
+        "Cloudoptics also keeps a record of each request support makes while it lasts.",
         "If you did not expect this, reply to this email or contact Cloudoptics support.",
     ]
     body = "".join(f"<p>{html.escape(line)}</p>" for line in lines)
@@ -183,26 +186,32 @@ def granted_email(
     )
 
 
-async def notify_admins(session: AsyncSession, tenant_id: uuid.UUID, email: Email) -> str:
-    """Send the email to the workspace admins and record it in the email log."""
-    sent, error = "skipped", None
-    if email.to:
-        try:
-            await get_mailer().send(email)
-            sent = "sent"
-        except EmailError as exc:
-            sent, error = "failed", str(exc)
-            log.warning("support access email not sent: %s", exc)
-    await session.execute(
-        RECORD_NOTIFICATION,
-        {
-            "id": uuid7(),
-            "t": tenant_id,
-            "k": f"support:{uuid7()}",
-            "to": email.to,
-            "subject": email.subject,
-            "status": sent,
-            "error": error,
-        },
-    )
-    return sent
+def notify_admins(session: AsyncSession, tenant_id: uuid.UUID, email: Email) -> None:
+    """Email the workspace admins and record it in the email log, once the grant and its
+    audit row are committed (``db.after_commit``, ADR-029 §8): the email goes out with no
+    connection or lock held, and its log line is written in a second transaction with the
+    request's tenant scope (``db.resume``; the email log needs no other setting). A grant
+    that rolls back sends nothing."""
+
+    async def send(after: AsyncSession) -> None:
+        sent, error = (
+            await deliver(email, what="support access", ref=f"for tenant {tenant_id}")
+            if email.to
+            else ("skipped", None)
+        )
+        await db.resume(after)
+        await after.execute(
+            RECORD_NOTIFICATION,
+            {
+                "id": uuid7(),
+                "t": tenant_id,
+                "k": f"support:{uuid7()}",
+                "to": email.to,
+                "subject": email.subject,
+                "status": sent,
+                "error": error,
+            },
+        )
+        await after.commit()
+
+    db.after_commit(session, send, ids=f"tenant {tenant_id}")

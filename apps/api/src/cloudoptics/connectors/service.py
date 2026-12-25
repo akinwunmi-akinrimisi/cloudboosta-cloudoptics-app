@@ -19,7 +19,7 @@ from cloudoptics.analytics import funnel
 from cloudoptics.audit import log as audit
 from cloudoptics.audit.log import Actor
 from cloudoptics.connectors import crypto
-from cloudoptics.connectors.aws import SessionFactory, map_role_arn, session_name
+from cloudoptics.connectors.aws import SessionFactory, about_us, map_role_arn, session_name
 from cloudoptics.connectors.crypto import get_encryptor
 from cloudoptics.connectors.validation import Check, ValidationResult, validate_billing_access
 from cloudoptics.costmap.access import apply_map_check, check_map_access
@@ -358,7 +358,8 @@ async def mark_disconnected(
 
 
 # STS answers AccessDenied when the role is gone or no longer trusts Cloudoptics with this
-# External ID; IAM says NoSuchEntity.
+# External ID; IAM says NoSuchEntity. Not when the AccessDenied is about our own credentials
+# (``aws.about_us``: the broker's renewal refused): that is "unknown" (#221 review).
 ROLE_GONE = {"AccessDenied", "AccessDeniedException", "NoSuchEntity", "NoSuchEntityException"}
 RemovalCheck = Literal["disconnected", "kept", "unknown", "skipped"]
 
@@ -383,13 +384,43 @@ UPGRADE_CONNECTION_SECRET = text(
 )
 
 
-async def read_external_id(session: AsyncSession, conn: Any, tenant_id: uuid.UUID) -> str:
+async def read_external_id(
+    session: AsyncSession, conn: Any, tenant_id: uuid.UUID, *, waited: bool = False
+) -> str:
     """Decrypt a connection's External ID; a ciphertext written before KMS is rewritten under
     KMS in the caller's transaction (lazy re-encryption). The update only applies while the
-    row still holds the old ciphertext, so racing readers and reconnects are safe."""
-    external_id, new = open_external_id(conn, tenant_id)
+    row still holds the old ciphertext, so racing readers and reconnects are safe.
+
+    ``waited``: a request, which has fetched the data keys first with nothing held
+    (``ready_to_read``), so KMS is not called here; should the cache have lost them since, the
+    request's bounded client answers (``crypto.waited``), never the jobs' one."""
+    external_id, new = open_external_id(conn, tenant_id, waited=waited)
     await store_external_id(session, conn, new)
     return external_id
+
+
+#: How many times ``ready_to_read`` waits for KMS for one request at most.
+READY_ROUNDS = 2
+
+
+async def ready_to_read(session: AsyncSession, conn: Any, tenant_id: uuid.UUID) -> Any:
+    """Before a request reads ``conn``'s External ID (ADR-029 §8): the data key that decrypts
+    it, and for a secret from before KMS the one that rewrites it, fetched with no connection
+    held when the caches lack them (``crypto.ready``, which commits the request's transaction
+    first: call it before writing or locking anything).
+
+    The row to read it from: ``conn`` itself, or when the connection was given back the row
+    read again, since another admin may have reconnected meanwhile (a new External ID, #221
+    review). A changed secret may need another data key, so that is fetched the same way, at
+    most ``READY_ROUNDS`` waits in all; after that ``read_external_id``'s fallback answers.
+    Raises ``ConnectionNotFoundError`` when the row is gone."""
+    for _ in range(READY_ROUNDS):
+        enc = bytes(conn.external_id_enc)
+        encrypting = get_encryptor().needs_upgrade(enc)
+        if not await crypto.ready(session, tenant_id, enc, encrypting=encrypting):
+            return conn
+        conn = await get_connection(session, conn.id)
+    return conn
 
 
 def open_external_id(
@@ -431,7 +462,9 @@ async def check_stack_removed(
     External ID in the customer's account can send it (security audit run 1, leads 1 and 2).
 
     ``kept`` (the role still works) goes to the audit log when ``final``; ``unknown`` (AWS
-    gave another error) is left to the caller to retry or record.
+    gave another error, or answered about our own credentials, ``aws.about_us``, whatever
+    its code) is left to the caller to retry or record. Only a disconnect destroys, so only
+    an answer about the customer's role may lead to one.
     """
     conn = await get_connection(session, connection_id)
     if conn.status == "disconnected" or conn.stack_name != stack_name:
@@ -442,17 +475,19 @@ async def check_stack_removed(
         return "skipped", None
     factory = get_session_factory()
 
-    def _assume() -> str | None:
+    def _assume() -> tuple[str | None, bool]:
+        """AWS's code (None when the role works), and whether it was about our own
+        credentials."""
         try:
             factory.assume(conn.role_arn, external_id, session_name(tenant_id, "verify"))
         except ClientError as exc:
-            return str(exc.response.get("Error", {}).get("Code", "ClientError"))
+            return str(exc.response.get("Error", {}).get("Code", "ClientError")), about_us(exc)
         except BotoCoreError as exc:
-            return type(exc).__name__
-        return None
+            return type(exc).__name__, False
+        return None, False
 
-    code = await run_in_threadpool(_assume)
-    if code in ROLE_GONE:
+    code, ours = await run_in_threadpool(_assume)
+    if code in ROLE_GONE and not ours:
         await mark_disconnected(
             session, tenant_id, connection_id, conn.status, Actor(type="system")
         )

@@ -412,6 +412,44 @@ async def test_a_crashed_scan_is_recorded_as_failed(
     assert last["status"] == "failed" and last["errors"] == ["RuntimeError"]
 
 
+@pytest.mark.parametrize("ours", ["renewal", "ExpiredToken", "InvalidClientTokenId"])
+async def test_3a_3_our_own_credentials_failing_never_store_no_access(
+    client: AsyncClient, login, owner_sql, world, ours: str
+) -> None:
+    """The scan job (every 12 hours, every workspace): the broker's renewal refused
+    (``BrokerRenewalError`` keeps AWS's AccessDenied) or AWS answering about our own
+    credentials says nothing about the customer's roles. The scan is recorded as failed and
+    retried by the queue; every account keeps the access it had, never "no access" (#221
+    review)."""
+    from botocore.exceptions import ClientError
+
+    from cloudoptics.connectors import aws
+
+    tenant, connection, account, headers = await setup(client, login, owner_sql)
+    world.no_access = {"555555555555"}
+    tid, cid = uuid.UUID(tenant), uuid.UUID(connection)
+    assert await scanner.scan_connection(tid, cid) == "succeeded"
+    stored = (
+        "SELECT provider_account_id, resource_access FROM cloud_account WHERE connection_id = %s"
+    )
+    assert dict(owner_sql(stored, connection)) == {account: True, "555555555555": False}
+
+    class Ours:
+        def assume(self, *_: Any, **__: Any) -> Any:
+            if ours == "renewal":
+                denied = client_error("AccessDenied", "AssumeRole")
+                raise aws.BrokerRenewalError(denied.response, "AssumeRole")
+            raise client_error(ours, "AssumeRole")
+
+    connectors.set_session_factory(Ours())
+    with pytest.raises(ClientError):
+        await scanner.scan_connection(tid, cid)
+    assert dict(owner_sql(stored, connection)) == {account: True, "555555555555": False}
+    summary = (await client.get(f"/v1/tenants/{tenant}/resources/summary", headers=headers)).json()
+    [last] = summary["scans"]
+    assert last["status"] == "failed"
+
+
 async def test_no_access_anywhere_is_skipped(client: AsyncClient, login, owner_sql, world) -> None:
     tenant, connection, account, headers = await setup(client, login, owner_sql)
     world.no_access = {account, "555555555555"}

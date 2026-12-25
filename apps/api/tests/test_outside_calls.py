@@ -582,7 +582,47 @@ async def test_3a_3_aws_that_never_answers_ends_the_check_with_timeout_not_500(
     assert not any(r.exc_info for r in said)
 
 
+async def test_3a_3_a_scans_accounts_are_checked_at_once_within_the_deadline(
+    client: AsyncClient, login, owner_sql: Sql, aws_world, queued, monkeypatch
+) -> None:  # type: ignore[no-untyped-def]
+    """The accounts are checked in parallel (3a-HOLD-2): each AssumeRole waits here until the
+    other has started too, which one-after-another checks never do. ``CHECK_PARALLEL`` bounds
+    how many run at once: at 1 they cannot meet, and each ends as an unanswered account."""
+    tenant, connection, account, headers = await setup(client, login, owner_sql)
+    url = f"/v1/tenants/{tenant}/connections/{connection}/scan"
+    meet = threading.Barrier(2, timeout=3)
+
+    class Together(FakeFactory):
+        def assume(self, role_arn: str, external_id: str, name: str, **_: Any) -> Any:
+            meet.wait()
+            return super().assume(role_arn, external_id, name)
+
+    service.set_session_factory(Together(aws_world))
+    r = await client.post(url, headers=headers)
+    assert r.status_code == 202, r.text
+    answered = sorted([(account, True, None), ("555555555555", False, "AccessDenied")])
+    assert [(a["awsAccountId"], a["access"], a["error"]) for a in r.json()["accounts"]] == answered
+    monkeypatch.setattr(connection_routes, "CHECK_PARALLEL", 1)
+    meet = threading.Barrier(2, timeout=0.5)
+    r = await client.post(url, headers=headers)
+    assert r.status_code == 200, r.text  # skipped: no account answered
+    assert {(a["access"], a["error"]) for a in r.json()["accounts"]} == {
+        (False, "BrokenBarrierError")
+    }
+
+
 STS_URL = "https://sts.eu-west-2.amazonaws.com"
+
+
+def sts_error(code: str, status: int) -> Any:
+    """A ClientError as botocore raises it for STS's answer (STS API reference, Common
+    Errors: ThrottlingException 400, InternalFailure 500, ServiceUnavailable 503)."""
+    from botocore.exceptions import ClientError
+
+    return ClientError(
+        {"Error": {"Code": code, "Message": code}, "ResponseMetadata": {"HTTPStatusCode": status}},
+        "AssumeRole",
+    )
 
 
 @pytest.mark.parametrize(
@@ -591,6 +631,21 @@ STS_URL = "https://sts.eu-west-2.amazonaws.com"
         (EndpointConnectionError(endpoint_url=STS_URL), "EndpointConnectionError"),
         (ConnectTimeoutError(endpoint_url=STS_URL), "Timeout"),
         (ReadTimeoutError(endpoint_url=STS_URL), "Timeout"),
+        # 3a-HOLD-2: AWS answering "not now" is no answer either.
+        (sts_error("Throttling", 400), "Throttling"),
+        (sts_error("ThrottlingException", 400), "ThrottlingException"),
+        (sts_error("RequestLimitExceeded", 400), "RequestLimitExceeded"),
+        (sts_error("InternalFailure", 500), "InternalFailure"),
+        (sts_error("ServiceUnavailable", 503), "ServiceUnavailable"),
+        (sts_error("SomethingNew", 502), "SomethingNew"),
+        # Round 1: AWS answering about our own credentials is no answer about the customer's.
+        (sts_error("ExpiredToken", 400), "ExpiredToken"),
+        (sts_error("InvalidClientTokenId", 403), "InvalidClientTokenId"),
+        (sts_error("RequestExpired", 400), "RequestExpired"),
+        (
+            aws.BrokerRenewalError(sts_error("AccessDenied", 403).response, "AssumeRole"),
+            "AccessDenied",
+        ),
     ],
 )
 async def test_3a_3_aws_unreachable_is_no_answer_not_no_access(
@@ -598,7 +653,9 @@ async def test_3a_3_aws_unreachable_is_no_answer_not_no_access(
 ) -> None:  # type: ignore[no-untyped-def]
     """botocore not reaching STS or not hearing back (a ``BotoCoreError``) is no answer, like
     the deadline: the account shows ``access: false`` with the error, and its stored access is
-    kept. Only an answer from AWS (a ``ClientError`` such as AccessDenied) is "no access"."""
+    kept. So is AWS answering "not now" (throttled, or HTTP 500 and above), or about our own
+    credentials (expired, unknown, a refused renewal of the broker's). Only a real answer
+    about the customer's role (a ``ClientError`` such as AccessDenied) is "no access"."""
     tenant, connection, account, headers = await setup(client, login, owner_sql)
     aws_world.no_access = set()
     first, last = sorted([account, "555555555555"])
@@ -969,31 +1026,77 @@ async def test_3a_3_a_released_session_refuses_every_query_not_only_the_first(ap
     assert engine.pool.checkedout() == 0
 
 
-async def test_3a_3_a_second_transaction_refuses_a_connection_that_carries_a_context(
-    app, one_connection
-) -> None:  # type: ignore[no-untyped-def]
-    """Fail closed: a pooled connection still carrying a tenant (a session-level setting no
-    code should make) is refused, never used under the request's own context; and the
-    session cannot be used between giving its connection back and the second transaction."""
+async def pollute(engine: Any, tenant: uuid.UUID) -> int:
+    """Leave a session-level tenant on a pooled connection (no code does this); its pid."""
+    async with engine.connect() as conn:
+        await conn.execute(
+            text("SELECT set_config('app.tenant_id', :t, false)"), {"t": str(tenant)}
+        )
+        await conn.commit()
+        return int((await conn.execute(text("SELECT pg_backend_pid()"))).scalar_one())
+
+
+async def test_3a_3_the_checkout_check_lends_an_idle_connection(app) -> None:  # type: ignore[no-untyped-def]
+    """The leftover-settings check runs with autocommit on and puts it back, as SQLAlchemy's
+    own pre-ping does (``do_ping``), so the connection a pool lends has no transaction open:
+    psycopg reports it IDLE, and the caller may still choose its isolation level (AUTOCOMMIT
+    included), which psycopg refuses inside a transaction ("can't change 'autocommit' now")."""
+    import psycopg
+
     engine = db.get_engine()
+    await engine.dispose()
+    for _ in range(2):  # a new connection, then the pooled one
+        async with engine.connect() as conn:
+            raw = await conn.get_raw_connection()
+            status = raw.driver_connection.info.transaction_status
+            assert psycopg.pq.TransactionStatus(status).name == "IDLE"
+            await conn.execution_options(isolation_level="AUTOCOMMIT")
+            one = (await conn.execute(text("SELECT 1"))).scalar_one()
+            assert one == 1
+    async with engine.connect() as conn:
+        raw = await conn.get_raw_connection()
+        assert raw.driver_connection.autocommit is False  # put back for the next borrower
+    await engine.dispose()
+
+
+async def test_3a_3_a_connection_that_carries_a_context_is_never_handed_out(
+    app, one_connection, caplog
+) -> None:  # type: ignore[no-untyped-def]
+    """Every checkout, a request's first transaction as well as its second (3a-HOLD-2): a
+    pooled connection still carrying a tenant (a session-level setting no code should make)
+    is never used; the pool drops it and hands out a fresh one, which carries only the
+    request's own context. Logged at ERROR with the setting's name, never its value."""
+    caplog.set_level(logging.ERROR, logger="cloudoptics.platform.db")
+    engine = db.get_engine()
+    stranger = uuid.uuid4()
     request = SimpleNamespace(state=SimpleNamespace(), scope={}, method="POST")
-    async with db.get_sessionmaker()() as session:
-        session.info[db.REQUEST_KEY] = request
-        await db.scope(session, user_id=uuid.uuid4(), tenant_id=uuid.uuid4())
-        await db.release(session)
-        assert engine.pool.checkedout() == 0
-        with pytest.raises(db.ConnectionReleasedError):
-            await session.execute(text("SELECT 1"))
-        await session.rollback()
-        async with engine.connect() as conn:  # leaves a session-level tenant on the connection
-            await conn.execute(
-                text("SELECT set_config('app.tenant_id', :t, false)"), {"t": str(uuid.uuid4())}
-            )
-            await conn.commit()
-        with pytest.raises(db.ContextLeftOverError):
-            await db.resume(session)
-        await session.rollback()
-    # The connection that carried it was dropped: the pool's next one carries nothing.
+    own = uuid.uuid4()
+    for second in (False, True):
+        async with db.get_sessionmaker()() as session:
+            session.info[db.REQUEST_KEY] = request
+            if second:
+                await db.scope(session, user_id=uuid.uuid4(), tenant_id=own)
+                await db.release(session)
+            polluted = await pollute(engine, stranger)
+            if second:
+                await db.resume(session)
+            else:
+                await db._take_connection(session)
+                await db.scope(session, user_id=uuid.uuid4(), tenant_id=own)
+            pid, context = (
+                await session.execute(
+                    text("SELECT pg_backend_pid(), current_setting('app.tenant_id', true)")
+                )
+            ).one()
+            assert pid != polluted
+            assert context == str(own)
+            await session.rollback()
+    said = [r for r in caplog.records if r.name == "cloudoptics.platform.db"]
+    assert [(r.levelno, r.getMessage()) for r in said] == [
+        (logging.ERROR, "a pooled connection still carried context settings: app.tenant_id")
+    ] * 2
+    assert not any(str(stranger) in r.getMessage() for r in said)
+    # The pool's connection now carries nothing.
     async with engine.connect() as conn:
         left = await conn.execute(text("SELECT current_setting('app.tenant_id', true)"))
         assert left.scalar_one() in ("", None)
@@ -1052,6 +1155,36 @@ async def test_3a_3_both_waits_for_a_connection_count_in_db_wait(
     assert float(timing.split("=", 1)[1]) >= 750
 
 
+def db_wait_ms(response: Any) -> float:
+    [timing] = response.headers.get_list("server-timing")
+    assert timing.startswith("db-wait;dur="), timing
+    return float(timing.removeprefix("db-wait;dur="))
+
+
+async def test_3a_3_a_failed_wait_for_a_connection_still_counts_in_db_wait(
+    client: AsyncClient, login, owner_sql: Sql, no_mailer, small_pool: int
+) -> None:  # type: ignore[no-untyped-def]
+    """A wait that ends in the pool's timeout still counts in ``db-wait``: the person waited
+    for it. Both the connect invite answered after a busy second transaction and a plain
+    "busy" 503 report at least the pool's timeout (0.5 s here), in one header."""
+    tenant, headers = await workspace(client, login, "Waited Ltd")
+    r, _ = await full_after_the_send(
+        small_pool, lambda: send_connect_invite(client, tenant, headers)
+    )
+    assert r.status_code == 201, r.text
+    assert db_wait_ms(r) >= 500
+
+    engine = db.get_engine()
+    held = [await engine.connect() for _ in range(small_pool)]
+    try:
+        r = await client.get(f"/v1/tenants/{tenant}/connect-invites", headers=headers)
+    finally:
+        for conn in held:
+            await conn.close()
+    assert r.status_code == 503, r.text
+    assert db_wait_ms(r) >= 500
+
+
 async def test_3a_3_a_support_sessions_second_transaction_stays_read_only(
     app, one_connection
 ) -> None:  # type: ignore[no-untyped-def]
@@ -1064,3 +1197,756 @@ async def test_3a_3_a_support_sessions_second_transaction_stays_read_only(
         await db.resume(session)
         mode = await session.execute(text("SHOW transaction_read_only"))
         assert mode.scalar_one() == "on"
+
+
+# --- 3a-HOLD-2: the split cost data check (costmap/split_data.py check_now) ----------------
+
+
+async def split_workspace(client: AsyncClient, login, owner_sql: Sql, monkeypatch) -> Any:  # type: ignore[no-untyped-def]
+    from test_costmap_cost_routes import workspace as map_workspace
+    from test_costmap_split_data import EXPORT_ARN
+
+    from cloudoptics.costmap import split_data
+
+    w = await map_workspace(client, login, owner_sql, "three_tier", None)
+    owner_sql(
+        "UPDATE cloud_connection SET cur_export_arn = %s, role_arn = %s WHERE id = %s",
+        EXPORT_ARN,
+        "arn:aws:iam::111122223333:role/CloudopticsBillingReader",
+        w.connection,
+    )
+    monkeypatch.setattr(get_settings(), "costmap_split_offer", True)
+    recosted: list[tuple[str, Any, dict[str, int]]] = []
+
+    async def recost(tenant_id: uuid.UUID, connection_id: uuid.UUID) -> None:
+        # What costing would read when queued, and what the app holds meanwhile.
+        seen = split_stored(owner_sql, connection_id), database_now(owner_sql)
+        recosted.append((str(connection_id), *seen))
+
+    monkeypatch.setattr(split_data, "_start_cost", recost)
+    return w, recosted
+
+
+def split_stored(owner_sql: Sql, connection: Any) -> tuple[Any, ...]:
+    [row] = owner_sql(
+        "SELECT split_export, split_checked_at IS NOT NULL FROM cloud_connection WHERE id = %s",
+        str(connection),
+    )
+    return tuple(row)
+
+
+async def test_3a_3_the_split_data_check_reads_aws_with_no_connection_held(
+    client: AsyncClient, login, owner_sql: Sql, monkeypatch
+) -> None:  # type: ignore[no-untyped-def]
+    """``POST …/map/split-data/{id}/check``: the request reads the connection, commits and
+    gives its connection back; the External ID, AssumeRole and GetExport run with nothing
+    held, each AWS call bounded (``CHECK_CONFIG``); the result is stored in the request's
+    second transaction, the map's recost is queued after its commit, and the answer is as
+    before."""
+    from test_costmap_split_data import Billing, Factory
+
+    w, recosted = await split_workspace(client, login, owner_sql, monkeypatch)
+    gate = Gate()
+    billing = Billing()
+
+    class Gated(Factory):
+        def assume(self, role_arn: str, external_id: str, name: str, **kwargs: Any) -> Any:
+            gate.stop()
+            return super().assume(role_arn, external_id, name, **kwargs)
+
+    service.set_session_factory(Gated(billing))
+    try:
+        before = split_stored(owner_sql, w.connection)
+        task = asyncio.create_task(
+            client.post(f"{w.base}/split-data/{w.connection}/check", headers=w.headers)
+        )
+        seen = await while_outside(
+            gate, owner_sql, lambda: {"stored": split_stored(owner_sql, w.connection)}
+        )
+        r = await task
+    finally:
+        service.set_session_factory(None)
+    assert seen == {**NOTHING_HELD, "stored": before}
+    assert r.status_code == 200, r.text
+    assert (r.json()["export"], r.json()["state"]) == ("on", "waiting")
+    assert split_stored(owner_sql, w.connection) == ("on", True)
+    assert billing.configs == [("sts", aws.CHECK_CONFIG), ("exports", aws.CHECK_CONFIG)]
+    # The map is costed again once the new value is committed (``jobs.start_cost``), with no
+    # row lock held while the job is queued.
+    assert recosted == [(str(w.connection), ("on", True), NOTHING_HELD)]
+
+
+async def test_3a_3_aws_that_never_answers_the_split_data_check_is_unknown_not_held(
+    client: AsyncClient, login, owner_sql: Sql, monkeypatch, caplog
+) -> None:  # type: ignore[no-untyped-def]
+    """Past ``CHECK_DEADLINE_S`` the export is ``unknown`` (as botocore's own timeouts were),
+    stored, and logged with the connection and ``Timeout`` only."""
+    from test_costmap_split_data import Billing, Factory
+
+    from cloudoptics.costmap import split_data
+
+    caplog.set_level(logging.WARNING, logger="cloudoptics.costmap.split_data")
+    w, _ = await split_workspace(client, login, owner_sql, monkeypatch)
+    hung = Gate()
+
+    class Hangs(Factory):
+        def assume(self, role_arn: str, external_id: str, name: str, **kwargs: Any) -> Any:
+            hung.stop()
+            return super().assume(role_arn, external_id, name, **kwargs)
+
+    service.set_session_factory(Hangs(Billing()))
+    monkeypatch.setattr(split_data, "CHECK_DEADLINE_S", 0.5)
+    started = time.monotonic()
+    try:
+        r = await client.post(f"{w.base}/split-data/{w.connection}/check", headers=w.headers)
+    finally:
+        hung.go.set()
+        service.set_session_factory(None)
+    assert time.monotonic() - started < 5
+    assert r.status_code == 200, r.text
+    assert r.json()["export"] == "unknown"
+    assert split_stored(owner_sql, w.connection) == ("unknown", True)
+    said = [r.getMessage() for r in caplog.records if r.name == "cloudoptics.costmap.split_data"]
+    assert said == [f"costmap split data: connection {w.connection} export check (Timeout)"]
+
+
+# --- 3a-HOLD-2: emails that followed a lock (db.after_commit) -------------------------------
+
+
+class Kept:
+    """A mailer that keeps what it was given (the emails before the gated one)."""
+
+    def __init__(self) -> None:
+        self.sent: list[Email] = []
+
+    async def send(self, email: Email) -> None:
+        self.sent.append(email)
+
+
+async def expired_invite(
+    client: AsyncClient, tenant: str, headers: dict[str, str], owner_sql: Sql
+) -> tuple[str, str]:
+    """An open connect invite past its expiry: its id and the address it went to."""
+    set_mailer(Kept())
+    r = await send_connect_invite(client, tenant, headers)
+    assert r.status_code == 201, r.text
+    owner_sql(
+        "UPDATE connect_invite SET expires_at = now() - interval '1 minute' WHERE id = %s",
+        r.json()["id"],
+    )
+    return str(r.json()["id"]), str(r.json()["email"])
+
+
+class GatedFor(GatedOutbox):
+    """Stops only the email about ``needle``: the sweep settles every workspace's invites, so
+    other tests' expired ones may be emailed in the same run."""
+
+    def __init__(self, gate: Gate, needle: str) -> None:
+        super().__init__(gate)
+        self.needle = needle
+
+    async def send(self, email: Email) -> None:
+        if self.needle in email.subject:
+            await self.gate.astop()
+        self.sent.append(email)
+
+
+def invite_outcome(owner_sql: Sql, invite: str) -> dict[str, Any]:
+    return {
+        "told": owner_sql(
+            "SELECT expiry_notified_at IS NOT NULL FROM connect_invite WHERE id = %s", invite
+        )[0][0],
+        "audited": owner_sql(
+            "SELECT count(*) FROM audit_log WHERE target_id = %s "
+            "AND action = 'connect_invite.expired'",
+            invite,
+        )[0][0],
+        "logged": owner_sql(
+            "SELECT count(*) FROM notification WHERE dedupe_key = %s",
+            f"connect_invite:{invite}:expired",
+        )[0][0],
+    }
+
+
+async def test_3a_3_a_connect_invites_outcome_email_goes_out_after_the_commit(
+    client: AsyncClient, login, owner_sql: Sql, no_mailer
+) -> None:  # type: ignore[no-untyped-def]
+    """``handoff.settle`` (listing invites settles each open one; the 15-minute sweep too):
+    the expiry, its audit row and the invite row's update commit first, which releases the
+    row and the audit chain's lock and gives the connection back; then the email to the
+    sender; then its email-log line, in a second transaction. The answer is unchanged."""
+    tenant, headers = await workspace(client, login, "Lapsed Ltd")
+    from cloudoptics.connectors import handoff
+
+    for settle in ("list", "sweep"):
+        invite, invitee = await expired_invite(client, tenant, headers, owner_sql)
+        gate = Gate()
+        outbox = GatedFor(gate, invitee)
+        set_mailer(outbox)
+        call = (
+            client.get(f"/v1/tenants/{tenant}/connect-invites", headers=headers)
+            if settle == "list"
+            else handoff.sweep()
+        )
+        task = asyncio.create_task(call)
+        seen = await while_outside(
+            gate, owner_sql, lambda invite=invite: invite_outcome(owner_sql, invite)
+        )
+        done = await task
+        assert seen == {**NOTHING_HELD, "told": True, "audited": 1, "logged": 0}, settle
+        assert invite_outcome(owner_sql, invite) == {"told": True, "audited": 1, "logged": 1}
+        [email] = [e for e in outbox.sent if invitee in e.subject]
+        assert email.tag == "connect-invite-expired"
+        if settle == "list":
+            assert done.status_code == 200, done.text
+            assert {i["id"]: i["status"] for i in done.json()}[invite] == "expired"
+        else:
+            assert done >= 1
+    statuses = owner_sql(
+        "SELECT DISTINCT status FROM notification WHERE tenant_id = %s "
+        "AND kind = 'connect_invite_expired'",
+        tenant,
+    )
+    assert statuses == [("sent",)]
+
+
+async def test_3a_3_an_outcome_whose_record_finds_the_pool_full_is_logged_with_its_ids(
+    client: AsyncClient, login, owner_sql: Sql, no_mailer, small_pool: int, caplog
+) -> None:  # type: ignore[no-untyped-def]
+    """The outcome email went out, then its second transaction found the pool full: the
+    answer stands, the email-log line is missing (as after a crash), nothing is sent twice,
+    and the warning names the invite and the tenant with the exception's type, never an
+    address (ADR-029 §8)."""
+    caplog.set_level(logging.WARNING, logger="cloudoptics.platform.db")
+    tenant, headers = await workspace(client, login, "Busy Record Ltd")
+    invite, invitee = await expired_invite(client, tenant, headers, owner_sql)
+    engine = db.get_engine()
+    held: list[Any] = []
+
+    class FillsThePool(Kept):
+        async def send(self, email: Email) -> None:
+            self.sent.append(email)
+            if invitee in email.subject:
+                held.extend([await engine.connect() for _ in range(small_pool)])
+
+    mailer = FillsThePool()
+    set_mailer(mailer)
+    try:
+        r = await client.get(f"/v1/tenants/{tenant}/connect-invites", headers=headers)
+    finally:
+        for conn in held:
+            await conn.close()
+    assert r.status_code == 200, r.text
+    assert invite_outcome(owner_sql, invite) == {"told": True, "audited": 1, "logged": 0}
+    r = await client.get(f"/v1/tenants/{tenant}/connect-invites", headers=headers)
+    assert r.status_code == 200, r.text
+    owner_sql("UPDATE connect_invite SET revoked_at = now() WHERE id = %s", invite)
+    assert len([e for e in mailer.sent if invitee in e.subject]) == 1
+    [said] = [r.getMessage() for r in caplog.records if "after-commit" in r.getMessage()]
+    assert f"invite {invite}" in said and f"tenant {tenant}" in said, said
+    assert said.endswith(": TimeoutError") and "@" not in said, said  # the pool's timeout
+
+
+async def test_3a_3_an_outcome_that_rolls_back_sends_nothing(
+    client: AsyncClient, login, owner_sql: Sql, no_mailer, monkeypatch
+) -> None:  # type: ignore[no-untyped-def]
+    """The email is queued with the outcome and runs only after the commit: a request that
+    fails after settling (here the list's final read) rolls the outcome back and sends no
+    email, where before the email had already gone."""
+    from cloudoptics.connectors import handoff
+
+    tenant, headers = await workspace(client, login, "Rolled Back Ltd")
+    invite, _ = await expired_invite(client, tenant, headers, owner_sql)
+    kept = Kept()
+    set_mailer(kept)
+
+    def broken(row: Any) -> Any:
+        raise RuntimeError("the answer could not be made")
+
+    monkeypatch.setattr(handoff, "_model", broken)
+    try:
+        r = await client.get(f"/v1/tenants/{tenant}/connect-invites", headers=headers)
+        assert r.status_code == 500
+    except RuntimeError:
+        pass  # the test client re-raises the app's error
+    assert kept.sent == []
+    assert invite_outcome(owner_sql, invite) == {"told": False, "audited": 0, "logged": 0}
+    # Revoked, so no later sweep (another test's) settles and emails it.
+    owner_sql("UPDATE connect_invite SET revoked_at = now() WHERE id = %s", invite)
+
+
+async def test_3a_3_the_support_grant_email_goes_out_after_the_commit(
+    client: AsyncClient, login, owner_sql: Sql, no_mailer
+) -> None:  # type: ignore[no-untyped-def]
+    """``POST /v1/support/access``: the grant and its audit row commit (the chain's lock
+    released, the connection given back), then the email to the workspace's admins, then its
+    email-log line in a second transaction with the request's tenant scope."""
+    from test_support_access import BASE, JUSTIFICATION
+    from test_support_access import workspace as support_workspace
+
+    settings = get_settings()
+    staff_email = f"support-{uuid.uuid4().hex[:6]}@cloudoptics.example"
+    old = settings.platform_admin_emails
+    settings.platform_admin_emails = staff_email
+    try:
+        tenant, _, admin = await support_workspace(client, login)
+        staff = await login(staff_email, mfa=True)
+        gate = Gate()
+        outbox = GatedOutbox(gate)
+        set_mailer(outbox)
+
+        def committed() -> dict[str, Any]:
+            return {
+                "granted": owner_sql(
+                    "SELECT count(*) FROM support_access_grant WHERE tenant_id = %s", tenant
+                )[0][0],
+                "audited": owner_sql(
+                    "SELECT count(*) FROM audit_log WHERE tenant_id = %s "
+                    "AND action = 'support_access.granted'",
+                    tenant,
+                )[0][0],
+                "logged": owner_sql(
+                    "SELECT count(*) FROM notification WHERE tenant_id = %s "
+                    "AND kind = 'support_access'",
+                    tenant,
+                )[0][0],
+            }
+
+        body = {"tenantId": tenant, "justification": JUSTIFICATION, "ticketRef": "SUP-9"}
+        task = asyncio.create_task(client.post(BASE, json=body, headers=staff))
+        seen = await while_outside(gate, owner_sql, committed)
+        r = await task
+    finally:
+        settings.platform_admin_emails = old
+    assert seen == {**NOTHING_HELD, "granted": 1, "audited": 1, "logged": 0}
+    assert r.status_code == 201, r.text
+    assert committed() == {"granted": 1, "audited": 1, "logged": 1}
+    [email] = outbox.sent
+    assert email.to == [admin]
+    logged = owner_sql(
+        "SELECT status FROM notification WHERE tenant_id = %s AND kind = 'support_access'", tenant
+    )
+    assert logged == [("sent",)]
+
+
+async def report_workspace(client: AsyncClient, login, owner_sql: Sql) -> Any:  # type: ignore[no-untyped-def]
+    """A workspace with September's bills and two recipients (its admin, an extra address)."""
+    from datetime import date, timedelta
+
+    from test_anomalies import cost
+    from test_budgets import workspace as budget_workspace
+
+    tenant, admin, connection = await budget_workspace(client, login, owner_sql)
+    owner_sql("UPDATE tenant SET time_zone = 'Africa/Lagos' WHERE id = %s", tenant["id"])
+    for i in range(30):
+        cost(owner_sql, tenant, connection, date(2026, 9, 1) + timedelta(days=i), 10)
+    r = await client.put(
+        f"/v1/tenants/{tenant['id']}/reports/settings",
+        json={"emails": ["board@example.com"]},
+        headers=admin,
+    )
+    assert r.status_code == 200, r.text
+    return tenant["id"], admin
+
+
+def report_state(owner_sql: Sql, tenant: str) -> dict[str, Any]:
+    return {
+        "stored": owner_sql("SELECT count(*) FROM monthly_report WHERE tenant_id = %s", tenant)[0][
+            0
+        ],
+        "logged": owner_sql(
+            "SELECT count(*) FROM notification WHERE tenant_id = %s AND kind = 'monthly_report'",
+            tenant,
+        )[0][0],
+        "audited": owner_sql(
+            "SELECT count(*) FROM audit_log WHERE tenant_id = %s AND action = 'report.sent'",
+            tenant,
+        )[0][0],
+    }
+
+
+async def test_3a_3_the_monthly_reports_emails_go_out_after_the_report_row_is_released(
+    client: AsyncClient, login, owner_sql: Sql, no_mailer
+) -> None:  # type: ignore[no-untyped-def]
+    """``POST …/reports/{month}/send`` and the monthly job: the report is stored (its row
+    locked by the upsert) and commits; then its emails go out at once, both recipients'
+    sends in flight together (the gate opens only when both arrived); then the email log
+    and, for the route, the audit row saying how many went out."""
+    from datetime import UTC, datetime
+
+    from cloudoptics.reporting import monthly
+
+    tenant, admin = await report_workspace(client, login, owner_sql)
+    gate = Gate(calls=2)
+    outbox = GatedOutbox(gate)
+    set_mailer(outbox)
+    task = asyncio.create_task(
+        client.post(f"/v1/tenants/{tenant}/reports/2026-09/send", headers=admin)
+    )
+    seen = await while_outside(gate, owner_sql, lambda: report_state(owner_sql, tenant))
+    r = await task
+    assert seen == {**NOTHING_HELD, "stored": 1, "logged": 0, "audited": 0}
+    assert r.status_code == 200, r.text
+    assert r.json()["sentTo"] == 2
+    assert report_state(owner_sql, tenant) == {"stored": 1, "logged": 2, "audited": 1}
+    [after] = owner_sql(
+        "SELECT after FROM audit_log WHERE tenant_id = %s AND action = 'report.sent'", tenant
+    )[0]
+    assert after == {"sentTo": 2}
+    # The job: the report is stored already; this month's emails are "done", so they are
+    # logged as not yet sent first, to be sent again.
+    owner_sql(
+        "UPDATE notification SET status = 'failed' WHERE tenant_id = %s "
+        "AND kind = 'monthly_report'",
+        tenant,
+    )
+    owner_sql("DELETE FROM monthly_report WHERE tenant_id = %s", tenant)
+    gate = Gate(calls=2)
+    outbox = GatedOutbox(gate)
+    set_mailer(outbox)
+    due = datetime(2026, 10, 5, 5, 30, tzinfo=UTC)  # 06:30 in Lagos, the third working day
+    job = asyncio.create_task(monthly.send_due(uuid.UUID(tenant), due))
+    seen = await while_outside(gate, owner_sql, lambda: report_state(owner_sql, tenant))
+    assert await job == 2
+    assert seen == {**NOTHING_HELD, "stored": 1, "logged": 2, "audited": 1}
+    statuses = owner_sql(
+        "SELECT status FROM notification WHERE tenant_id = %s AND kind = 'monthly_report'",
+        tenant,
+    )
+    assert statuses == [("sent",), ("sent",)]
+
+
+# --- 3a-HOLD-2: KMS on a data-key cache miss (connectors/crypto.py ready) -------------------
+
+
+class CountingKms:
+    """KMS that hands out one data key and counts its calls."""
+
+    def __init__(self) -> None:
+        self.key = os.urandom(32)
+        self.calls: list[Any] = []
+
+    def generate_data_key(self, **_: Any) -> dict[str, bytes]:
+        self.calls.append("GenerateDataKey")
+        return {"Plaintext": self.key, "CiphertextBlob": b"edk-1"}
+
+    def decrypt(self, **kw: Any) -> dict[str, bytes]:
+        self.calls.append(("Decrypt", kw["CiphertextBlob"]))
+        return {"Plaintext": self.key}
+
+
+def test_3a_3_ready_fetches_only_the_data_keys_the_caches_lack() -> None:
+    """``missing`` says whether encrypting or decrypting would call KMS now or within
+    ``READY_MARGIN_S``; ``warm`` makes exactly those calls, so what follows is served from the
+    caches."""
+    kms = CountingKms()
+    now = [0.0]
+    tenant = uuid.uuid4()
+
+    def encryptor() -> crypto.KmsEnvelopeEncryptor:
+        return crypto.KmsEnvelopeEncryptor(
+            "alias/t", lambda: kms, cache_seconds=300, max_uses=5, clock=lambda: now[0]
+        )
+
+    enc = encryptor()
+    assert enc.missing(tenant, encrypting=True)
+    enc.warm(tenant, encrypting=True)
+    assert kms.calls == ["GenerateDataKey"]
+    assert not enc.missing(tenant, encrypting=True)
+    sealed = enc.encrypt("the external id", tenant)
+    assert kms.calls == ["GenerateDataKey"]  # served from the cache
+    assert not enc.missing(tenant, [sealed])  # the key that wrote it reads it
+    # Another process: nothing cached. One Decrypt of the data key, then none.
+    other = encryptor()
+    assert other.missing(tenant, [sealed, sealed])
+    other.warm(tenant, [sealed, sealed])
+    assert kms.calls == ["GenerateDataKey", ("Decrypt", b"edk-1")]
+    assert other.decrypt(sealed, tenant) == "the external id"
+    assert len(kms.calls) == 2
+    # A key that would expire before the request uses it is fetched again.
+    now[0] = 300 - crypto.READY_MARGIN_S + 1
+    assert enc.missing(tenant, encrypting=True) and enc.missing(tenant, [sealed])
+    assert not enc.missing(tenant, [])  # nothing to decrypt, nothing to encrypt
+    now[0] = 0.0
+    # A key about to be used up is replaced too (each encryption counts).
+    for _ in range(3):
+        enc.encrypt("x", tenant)
+    assert enc.missing(tenant, encrypting=True)
+    # A version 1 ciphertext (the local key) needs no KMS to read.
+    assert not enc.missing(tenant, [b"\x01" + os.urandom(40)])
+
+
+async def test_3a_3_kms_on_a_cache_miss_runs_with_no_connection_held(
+    client: AsyncClient, login, owner_sql: Sql, monkeypatch, quick_create, fake_aws
+) -> None:  # type: ignore[no-untyped-def]
+    """A new link (GenerateDataKey), the stack's callback (Decrypt, before the intent's
+    ``FOR UPDATE``) and a new connection (GenerateDataKey), each with nothing cached: KMS
+    answers with no request connection, transaction or lock held, through the request's
+    bounded client. The jobs' client is never used. KMS failing at the callback is the
+    "unknown link" 404 it always was."""
+    from fake_aws import healthy_clients
+    from test_access_connect import account, callback_body, link_params, new_link
+    from test_connections import workspace as connections_workspace
+
+    tenant, headers = await connections_workspace(client, login)
+    key = os.urandom(32)
+    seen: list[tuple[str, str, dict[str, int]]] = []
+    broken = [False]
+
+    def kms(which: str) -> Any:
+        class Kms:
+            def generate_data_key(self, **_: Any) -> dict[str, bytes]:
+                seen.append((which, "GenerateDataKey", database_now(owner_sql)))
+                return {"Plaintext": key, "CiphertextBlob": b"edk-under-kms"}
+
+            def decrypt(self, **_: Any) -> dict[str, bytes]:
+                seen.append((which, "Decrypt", database_now(owner_sql)))
+                if broken[0]:
+                    raise client_error("KMSInternalException", "Decrypt")
+                return {"Plaintext": key}
+
+        return Kms()
+
+    monkeypatch.setattr(crypto, "_waited_kms_client", lambda: kms("waited"))
+    monkeypatch.setattr(crypto, "_broker_kms_client", lambda: kms("jobs"))
+    monkeypatch.setattr(get_settings(), "kms_key_id", "alias/test")
+    crypto.get_encryptor.cache_clear()
+    try:
+        setup = await new_link(client, tenant, headers)
+        crypto.get_encryptor.cache_clear()  # a fresh process: nothing cached
+        params = link_params(setup["quickCreateUrl"])
+        acct = account()
+        fake_aws.clients = healthy_clients(acct)
+        r = await client.post("/v1/cfn/callback", json=callback_body(params, acct))
+        assert r.status_code == 200, r.text
+        crypto.get_encryptor.cache_clear()
+        r = await client.post(
+            f"/v1/tenants/{tenant}/connections",
+            json={"awsAccountId": account(), "accountType": "standalone"},
+            headers=headers,
+        )
+        assert r.status_code == 201, r.text
+        crypto.get_encryptor.cache_clear()
+        broken[0] = True
+        body = callback_body(params, acct, requestType="Update")
+        r = await client.post("/v1/cfn/callback", json=body)
+        assert r.status_code == 404, r.text
+    finally:
+        crypto.get_encryptor.cache_clear()
+    assert seen == [
+        ("waited", "GenerateDataKey", NOTHING_HELD),
+        ("waited", "Decrypt", NOTHING_HELD),
+        ("waited", "GenerateDataKey", NOTHING_HELD),
+        ("waited", "Decrypt", NOTHING_HELD),
+    ]
+
+
+async def test_3a_3_setup_and_map_enable_decrypt_with_the_requests_client(
+    client: AsyncClient, login, owner_sql: Sql, monkeypatch, quick_create, fake_aws
+) -> None:  # type: ignore[no-untyped-def]
+    """Should the data key be gone from the cache between ``ready_to_read`` and the
+    decryption (here: ``ready_to_read`` does nothing), the two routes still call KMS through
+    the request's bounded client (``crypto.waited``), never the jobs' one."""
+    from test_access_connect import account
+    from test_connections import workspace as connections_workspace
+
+    from cloudoptics.costmap import routes as map_routes
+
+    tenant, headers = await connections_workspace(client, login)
+    key = os.urandom(32)
+    used: list[str] = []
+
+    def kms(which: str) -> Any:
+        class Kms:
+            def generate_data_key(self, **_: Any) -> dict[str, bytes]:
+                used.append(which)
+                return {"Plaintext": key, "CiphertextBlob": b"edk-under-kms"}
+
+            def decrypt(self, **_: Any) -> dict[str, bytes]:
+                used.append(which)
+                return {"Plaintext": key}
+
+        return Kms()
+
+    async def nothing(_: Any, conn: Any, __: Any) -> Any:
+        return conn
+
+    monkeypatch.setattr(crypto, "_waited_kms_client", lambda: kms("waited"))
+    monkeypatch.setattr(crypto, "_broker_kms_client", lambda: kms("jobs"))
+    monkeypatch.setattr(get_settings(), "kms_key_id", "alias/test")
+    monkeypatch.setattr(connection_routes, "ready_to_read", nothing)
+    monkeypatch.setattr(map_routes, "ready_to_read", nothing)
+    try:
+        crypto.get_encryptor.cache_clear()
+        r = await client.post(
+            f"/v1/tenants/{tenant}/connections",
+            json={"awsAccountId": account(), "accountType": "standalone"},
+            headers=headers,
+        )
+        assert r.status_code == 201, r.text
+        connection = r.json()["connection"]["id"]
+        owner_sql(
+            "UPDATE cloud_connection SET stack_name = %s WHERE id = %s", aws.STACK_NAME, connection
+        )
+        used.clear()
+        crypto.get_encryptor.cache_clear()
+        r = await client.get(
+            f"/v1/tenants/{tenant}/connections/{connection}/setup", headers=headers
+        )
+        assert r.status_code == 200, r.text
+        crypto.get_encryptor.cache_clear()
+        r = await client.post(
+            f"/v1/tenants/{tenant}/connections/{connection}/map/enable", headers=headers
+        )
+        assert r.status_code == 200, r.text
+    finally:
+        crypto.get_encryptor.cache_clear()
+    assert used == ["waited", "waited"]
+
+
+async def test_3a_3_setup_and_map_enable_read_the_row_again_after_the_kms_wait(
+    client: AsyncClient, login, owner_sql: Sql, monkeypatch, quick_create, fake_aws
+) -> None:  # type: ignore[no-untyped-def]
+    """While the request waits for KMS with its connection given back (``crypto.ready``),
+    another admin reconnects and a new External ID is stored. The setup page and the map's
+    move link show the External ID stored now, never the one read before the wait (#221
+    review)."""
+    from urllib.parse import unquote
+
+    from test_access_connect import account
+    from test_connections import workspace as connections_workspace
+
+    tenant, headers = await connections_workspace(client, login)
+    crypto.get_encryptor.cache_clear()
+    local = crypto.get_encryptor()  # no KMS key yet: version 1 secrets, the local key
+    r = await client.post(
+        f"/v1/tenants/{tenant}/connections",
+        json={"awsAccountId": account(), "accountType": "standalone"},
+        headers=headers,
+    )
+    assert r.status_code == 201, r.text
+    connection = r.json()["connection"]["id"]
+    old = r.json()["externalId"]
+    owner_sql(
+        "UPDATE cloud_connection SET stack_name = %s WHERE id = %s", aws.STACK_NAME, connection
+    )
+    key = os.urandom(32)
+    stored: list[str] = []
+
+    def reconnect() -> None:
+        """Another admin's reconnect, once per request, while this one waits for KMS."""
+        if len(stored) < wanted[0]:
+            new = uuid.uuid4().hex
+            owner_sql(
+                "UPDATE cloud_connection SET external_id_enc = %s WHERE id = %s",
+                local.encrypt(new, uuid.UUID(tenant)),
+                connection,
+            )
+            stored.append(new)
+
+    class Kms:
+        def generate_data_key(self, **_: Any) -> dict[str, bytes]:
+            reconnect()
+            return {"Plaintext": key, "CiphertextBlob": b"edk-under-kms"}
+
+        def decrypt(self, **_: Any) -> dict[str, bytes]:
+            reconnect()
+            return {"Plaintext": key}
+
+    wanted = [1]
+    monkeypatch.setattr(crypto, "_waited_kms_client", Kms)
+    monkeypatch.setattr(crypto, "_broker_kms_client", Kms)
+    monkeypatch.setattr(get_settings(), "kms_key_id", "alias/test")
+    try:
+        crypto.get_encryptor.cache_clear()  # nothing cached: the request waits for KMS
+        r = await client.get(
+            f"/v1/tenants/{tenant}/connections/{connection}/setup", headers=headers
+        )
+        assert r.status_code == 200, r.text
+        [first] = stored
+        assert r.json()["externalId"] == first != old
+
+        wanted[0] = 2
+        crypto.get_encryptor.cache_clear()
+        r = await client.post(
+            f"/v1/tenants/{tenant}/connections/{connection}/map/enable", headers=headers
+        )
+        assert r.status_code == 200, r.text
+        assert r.json()["link"] == "move"
+        second = stored[1]
+        url = unquote(r.json()["updateUrl"])
+        assert f"param_ExternalId={second}" in url and first not in url
+    finally:
+        crypto.get_encryptor.cache_clear()
+
+
+async def test_3a_3_setup_and_map_enable_read_the_external_id_with_nothing_held(
+    client: AsyncClient, login, owner_sql: Sql, monkeypatch, quick_create, fake_aws
+) -> None:  # type: ignore[no-untyped-def]
+    """``GET …/connections/{id}/setup`` and ``POST …/map/enable`` (an older stack: the move
+    link carries the External ID) on a data-key cache miss: KMS answers through the request's
+    bounded client, in a thread, with no request connection, transaction or lock held. A
+    secret from before KMS is rewritten under KMS (GenerateDataKey) the same way."""
+    from test_access_connect import account
+    from test_connections import workspace as connections_workspace
+
+    tenant, headers = await connections_workspace(client, login)
+    r = await client.post(  # the local key: a version 1 secret, rewritten on its next read
+        f"/v1/tenants/{tenant}/connections",
+        json={"awsAccountId": account(), "accountType": "standalone"},
+        headers=headers,
+    )
+    assert r.status_code == 201, r.text
+    connection = r.json()["connection"]["id"]
+    owner_sql(
+        "UPDATE cloud_connection SET stack_name = %s WHERE id = %s", aws.STACK_NAME, connection
+    )
+    key = os.urandom(32)
+    loop_thread = threading.get_ident()
+    seen: list[tuple[str, str, dict[str, int], bool]] = []
+
+    def kms(which: str) -> Any:
+        def call(name: str) -> None:
+            on_loop = threading.get_ident() == loop_thread
+            seen.append((which, name, database_now(owner_sql), on_loop))
+
+        class Kms:
+            def generate_data_key(self, **_: Any) -> dict[str, bytes]:
+                call("GenerateDataKey")
+                return {"Plaintext": key, "CiphertextBlob": b"edk-under-kms"}
+
+            def decrypt(self, **_: Any) -> dict[str, bytes]:
+                call("Decrypt")
+                return {"Plaintext": key}
+
+        return Kms()
+
+    monkeypatch.setattr(crypto, "_waited_kms_client", lambda: kms("waited"))
+    monkeypatch.setattr(crypto, "_broker_kms_client", lambda: kms("jobs"))
+    monkeypatch.setattr(get_settings(), "kms_key_id", "alias/test")
+    setup_path = f"/v1/tenants/{tenant}/connections/{connection}/setup"
+    try:
+        crypto.get_encryptor.cache_clear()
+        first = await client.get(setup_path, headers=headers)
+        assert first.status_code == 200, first.text
+        [(enc,)] = owner_sql(
+            "SELECT external_id_enc FROM cloud_connection WHERE id = %s", connection
+        )
+        assert bytes(enc)[:1] == b"\x02"  # rewritten under KMS
+        crypto.get_encryptor.cache_clear()  # a fresh process (or the cache's 5 minutes later)
+        again = await client.get(setup_path, headers=headers)
+        assert again.status_code == 200, again.text
+        assert again.json()["externalId"] == first.json()["externalId"]
+        crypto.get_encryptor.cache_clear()
+        r = await client.post(
+            f"/v1/tenants/{tenant}/connections/{connection}/map/enable", headers=headers
+        )
+        assert r.status_code == 200, r.text
+        assert r.json()["link"] == "move"
+    finally:
+        crypto.get_encryptor.cache_clear()
+    assert seen == [
+        ("waited", "GenerateDataKey", NOTHING_HELD, False),
+        ("waited", "Decrypt", NOTHING_HELD, False),
+        ("waited", "Decrypt", NOTHING_HELD, False),
+    ]

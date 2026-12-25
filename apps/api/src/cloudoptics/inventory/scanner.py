@@ -35,6 +35,7 @@ from cloudoptics.connectors.accounts import scan_account_ids
 from cloudoptics.connectors.aws import (
     CHECK_CONFIG,
     STACK_REGION,
+    about_us,
     resource_role_arn,
     session_name,
 )
@@ -117,6 +118,35 @@ def _code(exc: Exception) -> str:
     return type(exc).__name__
 
 
+#: AWS's "not now" answers: throttling (the boto3 retries guide's standard-mode throttling
+#: codes; STS documents ``ThrottlingException``) and server errors (HTTP 500 and above; STS
+#: documents ``InternalFailure`` 500 and ``ServiceUnavailable`` 503). They say nothing about
+#: whether the role can be assumed, so the scan check treats them as no answer (ADR-029 §8).
+THROTTLED = frozenset(
+    {
+        "Throttling",
+        "ThrottlingException",
+        "ThrottledException",
+        "RequestThrottledException",
+        "TooManyRequestsException",
+        "ProvisionedThroughputExceededException",
+        "TransactionInProgressException",
+        "RequestLimitExceeded",
+        "BandwidthLimitExceeded",
+        "LimitExceededException",
+        "RequestThrottled",
+        "SlowDown",
+        "EC2ThrottledException",
+    }
+)
+
+
+def not_now(exc: ClientError) -> bool:
+    """Whether AWS answered "not now" (throttled, or a server error) rather than yes or no."""
+    status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode") or 0
+    return _code(exc) in THROTTLED or int(status) >= 500
+
+
 def check_access(
     factory: Any,
     account_id: str,
@@ -127,8 +157,10 @@ def check_access(
     """Assume the resource role once: None when it works, else the error code AWS answered.
 
     Made while a person waits (the scan route), so the STS call is bounded (``CHECK_CONFIG``).
-    AWS giving no answer (botocore's ``BotoCoreError``: unreachable, timed out) is not a "no":
-    it is raised, and the caller keeps the account's stored access (ADR-029 §8)."""
+    AWS giving no answer (botocore's ``BotoCoreError``: unreachable, timed out), answering
+    "not now" (``not_now``: throttled, a server error) or answering about our own
+    credentials (``about_us``) is not a "no": it is raised, and the caller keeps the
+    account's stored access (ADR-029 §8)."""
     try:
         factory.assume(
             resource_role_arn(account_id, stack_name),
@@ -137,6 +169,8 @@ def check_access(
             config=CHECK_CONFIG,
         )
     except ClientError as exc:
+        if not_now(exc) or about_us(exc):
+            raise
         return _code(exc)
     return None
 
@@ -498,6 +532,11 @@ async def scan_connection(tenant_id: uuid.UUID, connection_id: uuid.UUID) -> Sca
                 session_name(tenant_id, "inventory"),
             )
         except ClientError as exc:
+            if about_us(exc):
+                # Our own credentials failed (a refused broker renewal, ``aws.about_us``): no
+                # answer about any account. The run is recorded as failed and retried, and
+                # every account keeps its stored access, never "no access" (#221 review).
+                raise
             progress.account_regions(0)
             scan = AccountScan(account_id, access=False)
             if _code(exc) not in NO_ACCESS:

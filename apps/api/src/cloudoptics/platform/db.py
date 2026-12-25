@@ -15,13 +15,13 @@ from __future__ import annotations
 import logging
 import time
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from functools import lru_cache
 from typing import Any, Literal, NoReturn, cast
 
 from fastapi import Request
-from sqlalchemy import text
-from sqlalchemy.exc import OperationalError
+from sqlalchemy import event, text
+from sqlalchemy.exc import DisconnectionError, OperationalError
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -67,10 +67,10 @@ SCOPE_KEY = "cloudoptics.scope"
 READ_ONLY_KEY = "cloudoptics.read_only"
 #: ``session.info`` key: the engine a released session gives back to at ``resume``.
 _BIND_KEY = "cloudoptics.bind"
-#: The context settings still set on a connection (their names), at most all of them.
-_CONTEXT_LEFT = text(
-    "SELECT n FROM unnest(CAST(:names AS text[])) AS n "
-    "WHERE coalesce(current_setting(n, true), '') <> ''"
+#: The context settings still set on a connection (their names), at most all of them. Run on
+#: the pool's adapted DBAPI cursor (psycopg's ``%s`` placeholders), a constant statement.
+_CONTEXT_LEFT = (
+    "SELECT n FROM unnest(%s::text[]) AS n WHERE coalesce(current_setting(n, true), '') <> ''"
 )
 
 log = logging.getLogger(__name__)
@@ -92,10 +92,6 @@ class _Released:
 
 
 _RELEASED = _Released()
-
-
-class ContextLeftOverError(RuntimeError):
-    """A pooled connection still carried a context setting at the start of a transaction."""
 
 
 def pool_settings(pool: Pool, settings: Settings | None = None) -> dict[str, Any]:
@@ -130,13 +126,44 @@ def _connect_args() -> dict[str, Any]:
 
 def _engine(pool: Pool) -> AsyncEngine:
     """Every engine of the app is built here, as the app's runtime role (one place for the
-    connection arguments)."""
-    return create_async_engine(
+    connection arguments), each checking every checkout for a leftover context."""
+    engine = create_async_engine(
         get_settings().app_database_url,
         pool_pre_ping=True,
         connect_args=_connect_args(),
         **pool_settings(pool),
     )
+    event.listen(engine.sync_engine, "checkout", _refuse_leftover_context)
+    return engine
+
+
+def _refuse_leftover_context(dbapi_connection: Any, _record: Any, _proxy: Any) -> None:
+    """Every checkout from every app pool, a request's first transaction and its second alike
+    (ADR-029 §8): a connection still carrying one of the settings the RLS policies read (a
+    session-level ``set_config``, which no code makes) carries someone else's context. It is
+    never handed out: SQLAlchemy disposes of it and takes a fresh one ("If you raise a
+    DisconnectionError, the current connection will be disposed and a fresh connection
+    retrieved", PoolEvents.checkout). Logged at ERROR with the settings' names, never their
+    values, so it can drive an alert. The pool's adapted DBAPI cursor runs the check in
+    sync style (SQLAlchemy asyncio, "Using events with the asyncio extension"), with
+    autocommit on and then put back, as SQLAlchemy's own pre-ping does (``do_ping``): the
+    connection is lent with no transaction open, so its borrower can still set autocommit or
+    an isolation level, which psycopg refuses inside a transaction. Switching autocommit
+    sends nothing to the server (psycopg)."""
+    before = dbapi_connection.autocommit
+    if not before:
+        dbapi_connection.autocommit = True
+    cursor = dbapi_connection.cursor()
+    try:
+        cursor.execute(_CONTEXT_LEFT, (list(CONTEXT_SETTINGS),))
+        left = [str(row[0]) for row in cursor.fetchall()]
+    finally:
+        cursor.close()
+        if not before and not dbapi_connection.closed:
+            dbapi_connection.autocommit = before
+    if left:
+        log.error("a pooled connection still carried context settings: %s", ", ".join(left))
+        raise DisconnectionError("a pooled connection still carries a context setting")
 
 
 async def dispose_engines() -> None:
@@ -195,17 +222,49 @@ def get_sessionmaker() -> async_sessionmaker[AsyncSession]:
 
 async def _take_connection(session: AsyncSession) -> None:
     """Begin the session's transaction and take its connection, timing the wait (ADR-029 §9):
-    a request that takes two (``resume``) reports the sum of both waits as its ``db-wait``."""
+    a request that takes two (``resume``) reports the sum of both waits as its ``db-wait``. A
+    wait that fails (the pool's timeout, PostgreSQL's 53300) counts too: the person waited."""
     request: Request | None = session.info.get(REQUEST_KEY)
     started = time.perf_counter()
-    await session.connection()
-    waited_ms = (time.perf_counter() - started) * 1000
-    if request is None:
-        return
-    request.state.db_wait_ms = getattr(request.state, "db_wait_ms", 0.0) + waited_ms
-    if waited_ms > DB_WAIT_WARN_MS:
-        route = getattr(request.scope.get("route"), "path", "unknown")
-        log.warning("db wait %.0f ms on %s %s", waited_ms, request.method, route)
+    try:
+        await session.connection()
+    finally:
+        waited_ms = (time.perf_counter() - started) * 1000
+        if request is not None:
+            request.state.db_wait_ms = getattr(request.state, "db_wait_ms", 0.0) + waited_ms
+            if waited_ms > DB_WAIT_WARN_MS:
+                route = getattr(request.scope.get("route"), "path", "unknown")
+                log.warning("db wait %.0f ms on %s %s", waited_ms, request.method, route)
+
+
+AFTER_COMMIT_KEY = "cloudoptics.after_commit"
+AfterCommit = Callable[[AsyncSession], Awaitable[None]]
+
+
+def after_commit(session: AsyncSession, work: AfterCommit, *, ids: str) -> None:
+    """Queue ``work`` (an outside call, such as an email, and its record) for once the
+    session's transaction has committed and given its connection back (ADR-029 §8):
+    ``session_dependency`` runs it for a request, a job calls ``run_after_commit`` after its
+    own commit. A transaction that rolls back drops it: what it follows never happened.
+    ``ids`` names what it is about in the log should it fail (ids only, never an address)."""
+    session.info.setdefault(AFTER_COMMIT_KEY, []).append((work, ids))
+
+
+async def run_after_commit(session: AsyncSession) -> None:
+    """The work ``after_commit`` queued, in order, each given the session with no
+    transaction open: it makes its outside call with no connection held, then ``resume``s
+    for a second transaction with the same context and commits it. A failure (a busy
+    database included) is logged with its type and never raised: the change the work
+    follows is committed, and an error now would only have the person repeat it."""
+    for work, ids in session.info.pop(AFTER_COMMIT_KEY, []):
+        try:
+            await work(session)
+        except Exception as exc:
+            name = getattr(work, "__qualname__", None) or getattr(
+                getattr(work, "func", None), "__qualname__", "work"
+            )
+            log.warning("after-commit %s for %s not finished: %s", name, ids, type(exc).__name__)
+            await session.rollback()
 
 
 async def session_dependency(request: Request) -> AsyncIterator[AsyncSession]:
@@ -217,7 +276,7 @@ async def session_dependency(request: Request) -> AsyncIterator[AsyncSession]:
 
     A handler that gave the connection back for an outside call (``release``) and took one
     again after it (``resume``) ends in that second transaction, committed here like the
-    first."""
+    first. Then the work the request queued for after its commit (``after_commit``) runs."""
     async with get_sessionmaker()() as session:
         session.info[REQUEST_KEY] = request
         await _take_connection(session)
@@ -228,6 +287,7 @@ async def session_dependency(request: Request) -> AsyncIterator[AsyncSession]:
             raise
         if session.in_transaction():
             await session.commit()
+        await run_after_commit(session)
 
 
 def _released(session: AsyncSession) -> bool:
@@ -254,18 +314,14 @@ async def release(session: AsyncSession) -> None:
 
 async def resume(session: AsyncSession) -> None:
     """The request's second transaction, after its outside call: a connection from the same
-    request pool (the wait added to ``db-wait``), checked to carry no context setting, then
-    the same context the first transaction had, set through ``scope``, and the support
-    read-only mark if the request had it. A connection still carrying a setting is dropped
-    and the request fails. Without a recorded scope the context stays empty, which RLS reads
-    as no tenant: no rows (fail closed)."""
+    request pool (the wait added to ``db-wait``; checked at checkout to carry no context
+    setting, ``_refuse_leftover_context``), then the same context the first transaction had,
+    set through ``scope``, and the support read-only mark if the request had it. Without a
+    recorded scope the context stays empty, which RLS reads as no tenant: no rows (fail
+    closed)."""
     if _released(session):
         session.sync_session.bind = session.info.pop(_BIND_KEY)
     await _take_connection(session)
-    if (await session.execute(_CONTEXT_LEFT, {"names": list(CONTEXT_SETTINGS)})).first():
-        # Never run under it, and never hand it out again: the pool drops it.
-        await (await session.connection()).invalidate()
-        raise ContextLeftOverError("a pooled connection still carries a context setting")
     user_id, tenant_id = session.info.get(SCOPE_KEY, (None, None))
     await scope(session, user_id=user_id, tenant_id=tenant_id)
     if session.info.get(READ_ONLY_KEY):
