@@ -9,17 +9,22 @@ membership check, as every S5b route does (``deploy_routes.DeployNotAvailableErr
 
 **Reads only** (AC8: no apply endpoint, no AWS call, no outside service, no AI): the group and its
 answers; the connection's newest costed snapshot (``cost_routes._costed``), whose period scales
-bill figures to a month; the application's memberships with a share; the network of their VPCs
+bill figures to a month; the application's memberships with a share above 0 (a share of 0 is a
+"possible" use the allocation did not count: not the application's; #233 review B1); the
+network of their VPCs
 (subnets, route tables, NAT gateways, gateway endpoints); each node's bill by usage group
-(``map_cost``); the answers of every application using those NAT gateways; the open, primary
+(``map_cost``); the answers of every application using those NAT gateways (the system "Shared"
+group is none: it never answers; review I2); the open, primary
 recommendations of the linked analysis rules (M2, M3, M6, M8, M10) in the application's accounts;
 each function's x86 duration lines (``deploy_jobs.priced_lines``); and our cached Price List
 (``price_source.load_rate_card``). The planner (``arch.plan``) is pure. References the cache
 cannot answer are queued for ``costmap.arch_prices`` once the request commits (``arch_jobs``).
 
 Money is USD in ``…Usd`` and the reader's currency at today's rate in ``…Shown``, converted and
-rounded here, never on the web (CUR AC7, as ``deploy_routes._shown``). Labels are names or short
-ids, never ARNs. M9 is deferred to PR A2 (``deferred``).
+rounded here, never on the web (CUR AC7, as ``deploy_routes._shown``); a total shown is the sum
+of the counted cards as shown, so the cards add up to it in every currency. Labels are names or
+short ids, never ARNs. M9 is deferred to PR A2 (``deferred``). Past ``MAX_NODES`` members or
+network nodes the moves cover the first ones and ``notes`` says so, never silently.
 """
 
 from __future__ import annotations
@@ -42,6 +47,7 @@ from cloudoptics.costmap import (
     price_source,
 )
 from cloudoptics.costmap import deploy_views as dv
+from cloudoptics.costmap.arch import detect
 from cloudoptics.costmap.arch import plan as arch_plan
 from cloudoptics.costmap.arch.model import (
     ArchInput,
@@ -54,10 +60,11 @@ from cloudoptics.costmap.arch.model import (
 )
 from cloudoptics.costmap.deploy_routes import DeployNotAvailableError
 from cloudoptics.costmap.model import MapNodeRecord
-from cloudoptics.costmap.moves.catalogue import load_moves
+from cloudoptics.costmap.moves.catalogue import load_moves, render_iac
+from cloudoptics.costmap.moves.schema import Move
 from cloudoptics.costmap.options.rates import bare_usage_type
 from cloudoptics.fx import view as fx_view
-from cloudoptics.fx.shown import ShownMoney
+from cloudoptics.fx.shown import ShownMoney, decimal_text
 from cloudoptics.identity.deps import Session, ViewerAccess
 from cloudoptics.platform.api import ApiModel
 from cloudoptics.platform.settings import get_settings
@@ -75,6 +82,8 @@ router = APIRouter(
 )
 
 MAX_NODES = 5000
+MEMBERS_CUT = "We couldn't see all members of this application: the moves cover the first {n}."
+NETWORK_CUT = "We couldn't see all of the network around it: the moves cover the first {n} parts."
 #: ``analysis.engine.OPEN``: a dismissed, snoozed or done recommendation is not a move.
 OPEN = ["new", "assigned", "in_progress"]
 NETWORK_KINDS = ["subnet", "route_table", "nat_gateway", "vpce_gateway"]
@@ -84,7 +93,7 @@ MEMBERS = text(
     "n.vpc_id, n.subnet_id, n.name, n.tags, n.cfn_stack, n.attrs "
     "FROM map_membership m JOIN map_node n ON n.snapshot_id = m.snapshot_id "
     "AND n.node_id = m.node_id WHERE m.snapshot_id = :s AND m.group_id = :g "
-    "AND m.share IS NOT NULL ORDER BY m.node_id LIMIT :limit"
+    "AND m.share > 0 ORDER BY m.node_id LIMIT :limit"
 )
 SUBNETS = text(
     "SELECT DISTINCT vpc_id FROM map_node WHERE snapshot_id = :s AND kind = 'subnet' "
@@ -101,12 +110,13 @@ COSTS = text(
     "GROUP BY node_id, usage_type_group ORDER BY node_id, usage_type_group"
 )
 # Every application (not rejected, not merged away) using one of the NAT gateways, with its
-# answers (null when unanswered).
+# answers (null when unanswered). The system "Shared" group (signal 'shared') is no application
+# and never answers, so it is not one (#233 review I2).
 NAT_USERS = text(
     "SELECT m.node_id, a.live, a.downtime FROM map_membership m "
     "JOIN map_group g ON g.id = m.group_id LEFT JOIN map_group_answer a ON a.group_id = g.id "
     "WHERE m.snapshot_id = :s AND m.node_id = ANY(:ids) AND g.status <> 'rejected' "
-    "AND g.merged_into IS NULL ORDER BY m.node_id, m.group_id"
+    "AND g.signal <> 'shared' AND g.merged_into IS NULL ORDER BY m.node_id, m.group_id"
 )
 RECS = text(
     "SELECT r.id, r.rule_id, r.provider_account_id AS account_id, r.region_id, r.resource_id, "
@@ -190,12 +200,15 @@ class ArchMovesView(ApiModel):
     snapshot_id: uuid.UUID | None
     #: ``no_costs``: no costed snapshot yet, so no moves.
     state: Literal["ready", "no_costs"]
-    moves_version: str
+    #: The architecture moves' catalogue version (never S5b's moves version).
+    arch_version: str
     order: list[str]
     deferred: list[str]
     period_days: int | None
     #: Prices we don't have yet are being fetched: read again later.
     prices_pending: bool
+    #: What the moves could not cover (``MEMBERS_CUT``, ``NETWORK_CUT``).
+    notes: list[str]
     cards: list[ArchCard]
     totals: ArchTotals
 
@@ -212,24 +225,28 @@ async def _inputs(
     tenant_id: uuid.UUID,
     group: Any,
     costed: Any,
-) -> ArchInput:
+) -> tuple[ArchInput, list[str]]:
     s = costed.id
-    rows = list(await session.execute(MEMBERS, {"s": s, "g": group.id, "limit": MAX_NODES}))
+    cap = MAX_NODES
+    notes: list[str] = []
+    rows = list(await session.execute(MEMBERS, {"s": s, "g": group.id, "limit": cap + 1}))
+    if len(rows) > cap:
+        rows = rows[:cap]
+        notes.append(MEMBERS_CUT.format(n=f"{cap:,}"))
     shares = {r.node_id: Decimal(str(r.share)) for r in rows}
     nodes = {r.node_id: build._record(r) for r in rows}
-    natives: set[str] = set()
-    vpcs: set[str] = set()
-    for x in nodes.values():
-        vpcs.update(v for v in (x.vpc_id,) if v)
-        network = x.attrs.get("networkConfiguration")
-        config = (network.get("awsvpcConfiguration") if isinstance(network, dict) else None) or {}
-        natives.update(str(v) for v in [x.subnet_id, *(config.get("subnets") or [])] if v)
+    vpcs = {x.vpc_id for x in nodes.values() if x.vpc_id}
+    natives = {sid for x in nodes.values() for sid in detect.subnet_ids(x)}
     if natives:
         found = await session.execute(SUBNETS, {"s": s, "natives": sorted(natives)})
         vpcs.update(r.vpc_id for r in found)
     if vpcs:
-        params = {"s": s, "kinds": NETWORK_KINDS, "vpcs": sorted(vpcs), "limit": MAX_NODES}
-        for r in await session.execute(NETWORK, params):
+        params = {"s": s, "kinds": NETWORK_KINDS, "vpcs": sorted(vpcs), "limit": cap + 1}
+        network = list(await session.execute(NETWORK, params))
+        if len(network) > cap:
+            network = network[:cap]
+            notes.append(NETWORK_CUT.format(n=f"{cap:,}"))
+        for r in network:
             nodes.setdefault(r.node_id, build._record(r))
     ids = sorted(nodes)
     cost: dict[str, dict[str, Decimal]] = {}
@@ -277,7 +294,7 @@ async def _inputs(
             was.x86_gb_seconds + line.usage_quantity, was.x86_cost_usd + line.effective_cost_usd
         )
     answers = {"live": group.live, "downtime": group.downtime, "sensitivity": group.sensitivity}
-    return ArchInput(
+    inp = ArchInput(
         nodes=tuple(nodes[i] for i in ids),
         shares=shares,
         answers=answers,
@@ -287,6 +304,7 @@ async def _inputs(
         recs=recs,
         lambda_use=lambda_use,
     )
+    return inp, notes
 
 
 def _days(start: date, through: date) -> int:
@@ -297,6 +315,13 @@ def _label(node: MapNodeRecord | None, node_id: str) -> str:
     if node is None:
         return group_routes.short_id(node_id)
     return node.name or group_routes.short_id(node.native_id)
+
+
+def _iac(move: Move, kinds: tuple[str, ...]) -> str | None:
+    """The templates for the card's subject (#233 review minor 5): those naming one of its kinds,
+    and those naming none. Text only; nothing is applied (AC8)."""
+    picked = [t for t in move.iac if not t.kinds or set(t.kinds) & set(kinds)]
+    return "\n".join(render_iac(t.template, {}) for t in picked) or None
 
 
 def _card(card: Card, nodes: dict[str, MapNodeRecord]) -> ArchCard:
@@ -341,7 +366,7 @@ def _card(card: Card, nodes: dict[str, MapNodeRecord]) -> ArchCard:
         pillars=dv._pillars(move),
         wa_ids=dv._wa(move),
         steps=list(move.steps),
-        iac=dv._iac(move),
+        iac=_iac(move, card.iac),
         rollback=move.rollback,
         sources=dv._sources(move.sources),
     )
@@ -361,16 +386,17 @@ async def architecture_moves(
         group_id=group_id,
         snapshot_id=None,
         state="no_costs",
-        moves_version=load_moves().moves_version,
+        arch_version=load_moves().arch_version,
         order=list(arch_plan.ORDER),
         deferred=list(arch_plan.DEFERRED),
         period_days=None,
         prices_pending=False,
+        notes=[],
         cards=[],
         totals=ArchTotals(saves_low_usd=zero, saves_high_usd=zero, costs_more_usd=zero),
     )
     if costed is not None and costed.start is not None:
-        inp = await _inputs(session, t, group, costed)
+        inp, view.notes = await _inputs(session, t, group, costed)
         regions = sorted({x.region for x in inp.nodes if x.region})
         now = datetime.now(UTC)
         card = await price_source.load_rate_card(session, regions, now.date())
@@ -395,4 +421,26 @@ async def architecture_moves(
         arch_jobs.prices_after_commit(session, t, plan.missing)
     shower = await fx_view.reader_shower(session, t, access.user.id, [], datetime.now(UTC).date())
     dv.show_ranges(view, shower)
+    _add_up(view)
     return view
+
+
+def _add_up(view: ArchMovesView) -> None:
+    """Each total shown is the sum of the counted cards as shown, so the cards the reader sees
+    add up to the total they see, in any currency (#233 review nit)."""
+    t = view.totals
+    for total, part, direction in (
+        ("saves_low_shown", "low_shown", "saves"),
+        ("saves_high_shown", "high_shown", "saves"),
+        ("costs_more_shown", "high_shown", "costs_more"),
+    ):
+        shown: ShownMoney | None = getattr(t, total)
+        parts = [
+            getattr(c.money, part)
+            for c in view.cards
+            if c.counted and c.money is not None and c.money.direction == direction
+        ]
+        if shown is None or not parts or any(x is None for x in parts):
+            continue
+        amount = sum((Decimal(x.amount) for x in parts), Decimal(0))
+        setattr(t, total, shown.model_copy(update={"amount": decimal_text(amount)}))

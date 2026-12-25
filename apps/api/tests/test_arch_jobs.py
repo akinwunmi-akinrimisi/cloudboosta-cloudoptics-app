@@ -10,7 +10,7 @@ filter that would match nothing at AWS matches nothing here (data transfer rows 
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -130,6 +130,68 @@ async def test_a_failed_fetch_logs_its_type_only(app, owner_sql, monkeypatch) ->
     assert {"error": "RuntimeError"}.items() <= next(
         x for x in logs if x["event"] == "costmap.arch_prices.fetch_failed"
     ).items()
+
+
+async def test_a_failed_fetch_is_asked_again_later_then_left(app, owner_sql, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    """#233 review minor 7: a failure queues the same payload again after a wait (15 minutes,
+    an hour, four hours), then stops. While a retry waits it holds the payload's queueing lock,
+    so reading the page meanwhile queues nothing."""
+    reset(owner_sql)
+    monkeypatch.setattr(get_settings(), "costmap_moves", True)
+    queued: list[tuple[str, int, datetime | None]] = []
+
+    async def later(payload: str, *, attempt: int = 0, at: datetime | None = None) -> None:
+        queued.append((payload, attempt, at))
+
+    async def refused(ref: PriceRef, region: str) -> list[str]:
+        raise RuntimeError("no")
+
+    monkeypatch.setattr(arch_jobs, "defer_prices", later)
+    payload = arch_jobs.encode(REFS)
+    for attempt in range(len(arch_jobs.BACKOFF) + 1):
+        await arch_jobs.arch_prices_run(payload, fetch=refused, now=NOW, attempt=attempt)
+    waits = (timedelta(minutes=15), timedelta(hours=1), timedelta(hours=4))
+    assert waits == arch_jobs.BACKOFF
+    assert queued == [(payload, i + 1, NOW + w) for i, w in enumerate(arch_jobs.BACKOFF)]
+    # A fetch that works queues nothing more.
+    queued.clear()
+    assert await arch_jobs.arch_prices_run(payload, fetch=fetch, now=NOW, attempt=1) == len(REFS)
+    assert queued == []
+    reset(owner_sql)
+
+
+async def test_a_retry_holds_the_reads_queueing_lock(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    calls: list[tuple[str, str, str | None, dict[str, Any]]] = []
+
+    async def record(
+        app: Any, name: str, lock: str, run_lock: str | None = None, **kw: Any
+    ) -> None:
+        calls.append((name, lock, run_lock, kw))
+
+    monkeypatch.setattr(platform_jobs, "defer_once", record)
+    monkeypatch.setattr(platform_jobs, "get_job_app", lambda: None)
+    payload = arch_jobs.encode(REFS)
+    at = NOW + timedelta(minutes=15)
+    await arch_jobs.defer_prices(payload)
+    await arch_jobs.defer_prices(payload, attempt=1, at=at)
+    (name1, lock1, run1, kw1), (name2, lock2, run2, kw2) = calls
+    assert name1 == name2 == arch_jobs.TASK and lock1 == lock2 and run1 == run2 == arch_jobs.LOCK
+    assert kw1 == {"refs": payload, "attempt": "0"}
+    assert kw2 == {"refs": payload, "attempt": "1", "schedule_at": at, "lock_mode": "mutex"}
+
+
+async def test_the_task_passes_its_attempt(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    seen: list[int] = []
+
+    async def run(payload: str, *, attempt: int = 0) -> int:
+        seen.append(attempt)
+        return 0
+
+    monkeypatch.setattr(arch_jobs, "arch_prices_run", run)
+    await arch_jobs.arch_prices(refs="[]", attempt="2")
+    await arch_jobs.arch_prices(refs="[]")
+    await arch_jobs.arch_prices(refs="[]", attempt="x")
+    assert seen == [2, 0, 0]
 
 
 def test_the_task_is_registered_with_a_deadline() -> None:

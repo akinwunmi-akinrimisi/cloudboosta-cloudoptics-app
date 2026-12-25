@@ -1,16 +1,16 @@
 {
   "assumptions": [
-    "The standby doubles the instance hours; storage is the bill's storage times the Multi-AZ to Single-AZ storage price ratio."
+    "The removed gateways' traffic crosses zones to the one kept and is charged twice, going out of one zone and coming into the other (AWS's billing guide charges transfer between zones in both directions); to be checked on a real bill. Its volume is their data processing on the bill."
   ],
-  "confidence": "high",
+  "confidence": "medium",
   "counted": true,
-  "formula": "Added cost, not a saving - the Multi-AZ minus the Single-AZ on-demand price of the class times the hours in a month, plus the storage on the bill times the Multi-AZ to Single-AZ storage price ratio minus one (Price List deployment option).",
-  "iac": "Database:\n  Type: AWS::RDS::DBInstance\n  Properties:\n    MultiAZ: true\n",
+  "formula": "The NAT gateways removed times the NAT gateway hourly price times the hours in a month, minus the data transfer between Availability Zones the remaining one adds, charged in both directions (an estimate).",
+  "iac": "PrivateRouteZoneB:\n  Type: AWS::EC2::Route\n  Properties:\n    RouteTableId: !Ref PrivateRouteTableZoneB\n    DestinationCidrBlock: 0.0.0.0/0\n    NatGatewayId: !Ref KeptNatGateway\n",
   "money": {
     "basis": "bill_and_price_list",
-    "direction": "costs_more",
+    "direction": "saves",
     "highShown": {
-      "amount": "226.79",
+      "amount": "33.46",
       "basis": null,
       "currency": "USD",
       "estimated": false,
@@ -19,9 +19,9 @@
       "rate": null,
       "rateDate": null
     },
-    "highUsd": "226.79",
+    "highUsd": "33.46",
     "lowShown": {
-      "amount": "226.79",
+      "amount": "33.46",
       "basis": null,
       "currency": "USD",
       "estimated": false,
@@ -30,15 +30,17 @@
       "rate": null,
       "rateDate": null
     },
-    "lowUsd": "226.79"
+    "lowUsd": "33.46"
   },
-  "moveId": "M12",
-  "notes": [],
+  "moveId": "M7",
+  "notes": [
+    "Security: this changes how traffic leaves or crosses the network, and the application holds personal or payment or health data. Check the new path with whoever approves security changes before you make it."
+  ],
   "pillars": [
     {
-      "effect": "better",
+      "effect": "same",
       "pillar": "Operational excellence",
-      "reason": "Failover to the standby is automatic; nobody has to rebuild the database by hand."
+      "reason": "Fewer gateways and routes to keep."
     },
     {
       "effect": "same",
@@ -46,100 +48,87 @@
       "reason": "No change for this pillar."
     },
     {
-      "effect": "better",
+      "effect": "worse",
       "pillar": "Reliability",
-      "reason": "A standby in another zone takes over when the primary's zone fails."
+      "reason": "If the remaining gateway's zone fails, the other zones lose internet access."
     },
     {
       "effect": "same",
       "pillar": "Performance efficiency",
-      "reason": "0 in the ADR; AWS notes write and commit latency can be higher than Single-AZ."
+      "reason": "No change for this pillar."
     },
     {
-      "effect": "worse",
+      "effect": "better",
       "pillar": "Cost optimisation",
-      "reason": "The standby is charged like a second instance and its storage."
+      "reason": "The removed gateways' hourly charges stop; some traffic now crosses zones."
     },
     {
-      "effect": "worse",
+      "effect": "better",
       "pillar": "Sustainability",
-      "reason": "A second instance runs all the time."
+      "reason": "Fewer always-on gateways."
     }
   ],
   "prices": [
     {
-      "name": "Single-AZ hour",
-      "priceUsd": "0.2940000000",
-      "publicationDate": "2026-12-18T17:57:24+00:00",
-      "sku": "NG5U8NFEWSCB3ZSC",
+      "name": "NAT gateway hour",
+      "priceUsd": "0.0500000000",
+      "publicationDate": "2026-12-16T09:00:00Z",
+      "sku": "D8BXG95NJW6MV3B3",
       "unit": "Hrs",
-      "version": "20261218175724"
+      "version": "20261222000154"
     },
     {
-      "name": "Multi-AZ hour",
-      "priceUsd": "0.5880000000",
-      "publicationDate": "2026-12-18T17:57:24+00:00",
-      "sku": "747F46G54XFQ6WSR",
-      "unit": "Hrs",
-      "version": "20261218175724"
+      "name": "NAT gateway GB processed",
+      "priceUsd": "0.0500000000",
+      "publicationDate": "2026-12-16T09:00:00Z",
+      "sku": "ZECE57EY4F96YNAQ",
+      "unit": "GB",
+      "version": "20261222000154"
     },
     {
-      "name": "Single-AZ storage GB-month",
-      "priceUsd": "0.1330000000",
-      "publicationDate": "2026-12-18T17:57:24+00:00",
-      "sku": "TZ3NMVQHVWKUR3Y4",
-      "unit": "GB-Mo",
-      "version": "20261218175724"
-    },
-    {
-      "name": "Multi-AZ storage GB-month",
-      "priceUsd": "0.2660000000",
-      "publicationDate": "2026-12-18T17:57:24+00:00",
-      "sku": "VUG2HGVQQDQW5MT6",
-      "unit": "GB-Mo",
-      "version": "20261218175724"
+      "name": "Data transfer between zones, GB",
+      "priceUsd": "0.0100000000",
+      "publicationDate": "2026-12-16T09:00:00Z",
+      "sku": "AZWZGVDMDUNKBDTF",
+      "unit": "GB",
+      "version": "20261216201215"
     }
   ],
   "reason": null,
   "recommendationId": null,
-  "rollback": "Modify the DB instance back to Single-AZ; the standby is removed.",
+  "rollback": "Create a NAT gateway in each zone's public subnet again and point each zone's default route at its own.",
   "ruleId": null,
   "sources": [
     {
       "readOn": "2026-12-25",
-      "title": "A Multi-AZ DB instance deployment has one standby DB instance that provides failover support, but doesn't serve read traffic.",
-      "url": "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Concepts.MultiAZ.html"
+      "title": "if the NAT gateway's Availability Zone is down, resources in the other Availability Zones lose internet access.",
+      "url": "https://docs.aws.amazon.com/vpc/latest/userguide/nat-gateway-basics.html"
     },
     {
       "readOn": "2026-12-25",
-      "title": "Your production workloads run in at least two isolated locations",
-      "url": "https://docs.aws.amazon.com/wellarchitected/latest/framework/rel10-bp01.html"
+      "title": "you are charged for each hour that your NAT gateway is available and each gigabyte of data that it processes",
+      "url": "https://docs.aws.amazon.com/vpc/latest/userguide/nat-gateway-pricing.html"
     }
   ],
   "status": "recommended",
   "steps": [
-    "Take a snapshot first.",
-    "Modify the DB instance to Multi-AZ, applied in the next maintenance window.",
-    "Test a reboot with failover in a quiet hour."
+    "Keep the NAT gateway that processes the most traffic.",
+    "Point the default route of the other zones' private route tables at it.",
+    "Delete the other NAT gateways and release their Elastic IP addresses."
   ],
   "subject": [
     {
-      "kind": "rds_instance",
-      "label": "db1",
-      "nodeId": "rds-db1"
+      "kind": "nat_gateway",
+      "label": "shop-nat-b",
+      "nodeId": "111122223333:us-east-1:nat-0a3t00000000000b"
     }
   ],
-  "title": "Multi-AZ for a single-AZ production database",
+  "title": "One NAT gateway instead of one per Availability Zone",
   "waIds": [
     {
-      "id": "REL10-BP01",
-      "title": "Deploy the workload to multiple locations",
-      "url": "https://docs.aws.amazon.com/wellarchitected/latest/framework/rel10-bp01.html"
-    },
-    {
-      "id": "REL09-BP01",
-      "title": "Identify and back up all data that needs to be backed up, or reproduce the data from sources",
-      "url": "https://docs.aws.amazon.com/wellarchitected/latest/framework/rel09-bp01.html"
+      "id": "COST08-BP03",
+      "title": "Deploy resources dynamically",
+      "url": "https://docs.aws.amazon.com/wellarchitected/latest/framework/cost08-bp03.html"
     }
   ]
 }

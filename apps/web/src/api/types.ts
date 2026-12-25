@@ -2132,13 +2132,17 @@ export interface ArchMovesView {
   groupId: string
   snapshotId: string | null
   state: 'ready' | 'no_costs'
-  movesVersion: string
+  /** The architecture moves' catalogue version (not S5b's moves version). */
+  archVersion: string
   order: string[]
   /** Moves not in this release (M9). */
   deferred: string[]
   periodDays: number | null
   pricesPending: boolean
+  /** What the moves could not cover ("We couldn't see all members…"); shown as written. */
+  notes: string[]
   cards: ArchMoveCard[]
+  /** Each total shown is the sum of the counted cards as shown, in every currency. */
   totals: {
     savesLowUsd: string
     savesLowShown: Shown | null

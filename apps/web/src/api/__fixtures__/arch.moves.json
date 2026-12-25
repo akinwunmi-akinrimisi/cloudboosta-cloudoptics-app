@@ -1,10 +1,11 @@
 {
+  "archVersion": "a9b0725270163",
   "cards": [
     {
       "assumptions": [],
       "confidence": "medium",
       "counted": false,
-      "formula": "The NAT gateways removed times the NAT gateway hourly price times the hours in a month, minus the data transfer between Availability Zones the remaining one adds (an estimate).",
+      "formula": "The NAT gateways removed times the NAT gateway hourly price times the hours in a month, minus the data transfer between Availability Zones the remaining one adds, charged in both directions (an estimate).",
       "iac": "PrivateRouteZoneB:\n  Type: AWS::EC2::Route\n  Properties:\n    RouteTableId: !Ref PrivateRouteTableZoneB\n    DestinationCidrBlock: 0.0.0.0/0\n    NatGatewayId: !Ref KeptNatGateway\n",
       "money": null,
       "moveId": "M7",
@@ -101,7 +102,7 @@
           "rate": null,
           "rateDate": null
         },
-        "highUsd": "6.080000",
+        "highUsd": "6.08",
         "lowShown": {
           "amount": "6.08",
           "basis": null,
@@ -112,7 +113,7 @@
           "rate": null,
           "rateDate": null
         },
-        "lowUsd": "6.080000"
+        "lowUsd": "6.08"
       },
       "moveId": "M3",
       "notes": [],
@@ -333,7 +334,7 @@
     "M9"
   ],
   "groupId": "00000000-0000-4000-8000-000000000002",
-  "movesVersion": "m5f8bda6cad7c",
+  "notes": [],
   "order": [
     "M11",
     "M12",
@@ -373,7 +374,7 @@
       "rate": null,
       "rateDate": null
     },
-    "savesHighUsd": "28.890000",
+    "savesHighUsd": "28.89",
     "savesLowShown": {
       "amount": "6.08",
       "basis": null,
@@ -384,6 +385,6 @@
       "rate": null,
       "rateDate": null
     },
-    "savesLowUsd": "6.080000"
+    "savesLowUsd": "6.08"
   }
 }

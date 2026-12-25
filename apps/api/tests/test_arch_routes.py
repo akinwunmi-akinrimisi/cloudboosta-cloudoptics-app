@@ -7,31 +7,43 @@ The route reads only; its Price List copy for us-east-1 is empty here, so the mo
 price say "couldn't check" and the price job is queued with the references (never a resource
 name). Roles, the off setting's exact 404, another workspace and the capture the web's type
 reads are checked.
+
+The priced test caches real eu-west-2 Price List rows through the price job itself
+(``arch_jobs.arch_prices_run`` with a fetch that answers as ``GetProducts`` does over
+``fixtures/pricing``), after labelling the snapshot's nodes eu-west-2: the fixture rows are
+eu-west-2's, and a us-east-1 label on them would show prices AWS does not charge there.
 """
 
 from __future__ import annotations
 
 import json
 import uuid
-from decimal import Decimal
+from datetime import UTC, datetime
+from decimal import ROUND_HALF_EVEN, Decimal
+from pathlib import Path
 from typing import Any
 
 import pytest
 from costmap_bills import bill, res, three_tier_resources
 from httpx import AsyncClient
+from test_arch_jobs import _matches
 from test_costmap_cost_routes import WEB1, W, member_group, workspace
 from test_costmap_group_routes import WEB_FIXTURES, stable
 from test_costmap_routes import as_role
+from test_cur_rates import add_rates
 from test_ingestion import connected
 
-from cloudoptics.costmap import arch_jobs
+from cloudoptics.costmap import arch_jobs, arch_routes
 from cloudoptics.costmap import jobs as costmap_jobs
 from cloudoptics.costmap.arch import detect, plan
 from cloudoptics.costmap.moves.catalogue import load_moves
+from cloudoptics.costmap.options.schema import PriceRef
 from cloudoptics.platform.settings import get_settings
 
 ACCT = "111122223333"
 NAT_B = f"arn:aws:ec2:us-east-1:{ACCT}:natgateway/nat-0a3t00000000000b"
+NAT_A_NODE = f"{ACCT}:us-east-1:nat-0a3t00000000000a"
+NAT_B_NODE = f"{ACCT}:us-east-1:nat-0a3t00000000000b"
 WEB2 = "i-0a3tweb00000000002"
 NOT_AVAILABLE = {"detail": "Not available for this workspace."}
 QUIET = {"live": "internal", "downtime": "day", "sensitivity": "personal"}
@@ -105,6 +117,50 @@ def by_move(view: dict[str, Any], move_id: str) -> list[dict[str, Any]]:
     return [c for c in view["cards"] if c["moveId"] == move_id]
 
 
+PRICING = Path(__file__).parent / "fixtures" / "pricing"
+#: The rows a filter can match (``_matches`` reads ``productFamily``, which a few rows lack).
+PRICE_DOCS: list[dict[str, Any]] = [
+    doc
+    for name in ("other", "compute", "arch")
+    for doc in json.loads(
+        (PRICING / f"price_list_eu_west_2_{name}.json").read_text(encoding="utf-8")
+    )
+    if "productFamily" in doc["product"]
+]
+
+
+async def price_list(ref: PriceRef, region: str) -> list[str]:
+    """``GetProducts`` over the real eu-west-2 rows (``test_arch_jobs``)."""
+    return [json.dumps(d) for d in PRICE_DOCS if _matches(d, ref, region)]
+
+
+def another_app(owner_sql, w: W, node: str, signal: str = "component") -> str:  # type: ignore[no-untyped-def]
+    """Another group using ``node``. ``shared`` is the system "Shared" group the build keeps for
+    a VPC's shared resources: never an application, so never answered."""
+    [(gid,)] = owner_sql(
+        "INSERT INTO map_group (id, tenant_id, connection_id, seed_key, name, signal, rules, "
+        "status, shared, confirmed_at) VALUES (gen_random_uuid(), %s, %s, %s, %s, %s, '{}', "
+        "'confirmed', %s, now()) RETURNING id",
+        w.tenant,
+        w.connection,
+        f"{signal}:{uuid.uuid4()}",
+        f"{signal} group",
+        signal,
+        signal == "shared",
+    )
+    owner_sql(
+        "INSERT INTO map_membership (tenant_id, snapshot_id, group_id, node_id, role, reason, "
+        "share) VALUES (%s, %s, %s, %s, %s, 'test', %s)",
+        w.tenant,
+        str(w.snapshot),
+        gid,
+        node,
+        "member" if signal == "shared" else "shared_use",
+        0 if signal == "shared" else 0.5,
+    )
+    return str(gid)
+
+
 async def test_off_or_not_listed_answers_the_s5b_404(  # type: ignore[no-untyped-def]
     client: AsyncClient, login, owner_sql, monkeypatch
 ) -> None:
@@ -148,7 +204,7 @@ async def test_a_viewer_reads_the_moves_in_the_conflict_order(  # type: ignore[n
 
     assert view["state"] == "ready" and view["order"] == list(plan.ORDER)
     assert view["deferred"] == ["M9"] and view["periodDays"] == 29
-    assert view["movesVersion"] == load_moves().moves_version
+    assert view["archVersion"] == load_moves().arch_version and view["notes"] == []
     shown = [c["moveId"] for c in view["cards"]]
     assert shown == sorted(shown, key=plan.ORDER.index)
     # Linked moves: the open recommendation's saving, as stored; dismissed and done ones are
@@ -258,6 +314,20 @@ def test_the_router_only_reads() -> None:
     assert methods == {"GET"}
 
 
+def test_a_card_shows_the_templates_of_its_subject() -> None:
+    """#233 review minor 5: an ElastiCache M4 card shows the ElastiCache template, never the
+    first one (RDS's); M1 shows the endpoint of each service missing one."""
+    moves = load_moves().moves
+    cache = arch_routes._iac(moves["M4"], ("elasticache",)) or ""
+    assert "AWS::ElastiCache::ReplicationGroup" in cache and "DBInstance" not in cache
+    rds = arch_routes._iac(moves["M4"], ("rds_instance",)) or ""
+    assert "AWS::RDS::DBInstance" in rds and "ElastiCache" not in rds
+    both = arch_routes._iac(moves["M1"], ("s3_bucket", "dynamodb_table")) or ""
+    assert ".s3]]" in both and ".dynamodb]]" in both
+    assert ".s3]]" not in (arch_routes._iac(moves["M1"], ("dynamodb_table",)) or "")
+    assert arch_routes._iac(moves["M7"], ("nat_gateway",))  # one template for every card
+
+
 async def test_reading_the_moves_builds_no_aws_client(  # type: ignore[no-untyped-def]
     client: AsyncClient, login, owner_sql, monkeypatch
 ) -> None:
@@ -295,3 +365,125 @@ async def test_response_capture_written(  # type: ignore[no-untyped-def]
     out = WEB_FIXTURES / "arch.moves.json"
     out.write_text(json.dumps(stable(view, {}), indent=2, sort_keys=True) + "\n", "utf-8")
     assert json.loads(out.read_text(encoding="utf-8"))["cards"]
+
+
+async def test_a_possible_use_is_not_the_applications_own(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch
+) -> None:
+    """#233 review B1: the second web instance is only a possible use (share 0, as the
+    allocation stores one, rule ``excluded_low_confidence``): its open schedule is no move."""
+    w = await workspace(client, login, owner_sql, "three_tier", tier_bill())
+    gid = member_group(owner_sql, w, WEB1)
+    on(monkeypatch, w.tenant)
+    answer(owner_sql, w, gid, QUIET)
+    recommend(owner_sql, w, "R7_schedule_ec2", WEB2, "30.37", "10.12")
+    assert by_move(await get(client, w, gid), "M8")
+    owner_sql(
+        "UPDATE map_membership SET share = 0 WHERE snapshot_id = %s AND group_id = %s "
+        "AND node_id LIKE %s",
+        str(w.snapshot),
+        gid,
+        f"%{WEB2}",
+    )
+    view = await get(client, w, gid)
+    assert not by_move(view, "M8") and Decimal(view["totals"]["savesLowUsd"]) == 0
+
+
+async def test_priced_moves_ignore_the_shared_group_and_wait_for_other_apps(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch
+) -> None:
+    """The read queues the prices, the job caches them, the next read prices M7 (#233 review
+    nit: the priced capture comes through the route). NAT gateway B is also in the system
+    "Shared" group, which never answers: that is no application (review I2). Another
+    application on NAT gateway A that hasn't answered makes M7 wait for it, saying so."""
+    w = await workspace(client, login, owner_sql, "three_tier", tier_bill())
+    gid = member_group(owner_sql, w, WEB1)
+    on(monkeypatch, w.tenant)
+    answer(owner_sql, w, gid, QUIET)
+    another_app(owner_sql, w, NAT_B_NODE, "shared")
+    owner_sql("UPDATE map_node SET region = 'eu-west-2' WHERE snapshot_id = %s", str(w.snapshot))
+    owner_sql("TRUNCATE aws_price_rate, aws_price_miss")
+    queued: list[str] = []
+
+    async def capture(payload: str) -> None:
+        queued.append(payload)
+
+    monkeypatch.setattr(get_settings(), "jobs_mode", "queue")
+    monkeypatch.setattr(arch_jobs, "defer_prices", capture)
+    try:
+        [m7] = by_move(await get(client, w, gid), "M7")
+        await costmap_jobs.settle()
+        assert m7["reason"] == detect.NOT_CACHED
+        [payload] = queued
+        now = datetime.now(UTC)
+        assert await arch_jobs.arch_prices_run(payload, fetch=price_list, now=now) == 3
+        view = await get(client, w, gid)
+        [m7] = by_move(view, "M7")
+        assert (m7["status"], m7["counted"], view["pricesPending"]) == ("recommended", True, False)
+        # NAT B goes (it processed less): 0.05 x 730 = 36.50 a month, less its bytes crossing
+        # zones twice: 0.25 x 29 days -> 7.6042 a 730-hour month / 0.05 a GB = 152.083 GB,
+        # x 0.01 x 2 = 3.0417; 36.50 - 3.04 = 33.46.
+        assert m7["money"]["highUsd"] == "33.46" and m7["money"]["basis"] == "bill_and_price_list"
+        assert [p["sku"] for p in m7["prices"]] == [
+            "D8BXG95NJW6MV3B3",
+            "ZECE57EY4F96YNAQ",
+            "AZWZGVDMDUNKBDTF",
+        ]
+        out = WEB_FIXTURES / "arch.card.priced.json"
+        out.write_text(json.dumps(stable(m7, {}), indent=2, sort_keys=True) + "\n", "utf-8")
+        # Another application on NAT gateway A, not answered yet.
+        other = another_app(owner_sql, w, NAT_A_NODE)
+        [m7] = by_move(await get(client, w, gid), "M7")
+        assert (m7["status"], m7["reason"]) == ("couldnt_check", detect.OTHERS_UNANSWERED)
+        answer(owner_sql, w, other, {"live": "pre_launch"})
+        [m7] = by_move(await get(client, w, gid), "M7")
+        assert m7["status"] == "recommended"
+    finally:
+        owner_sql("TRUNCATE aws_price_rate, aws_price_miss")
+
+
+async def test_shown_cards_add_up_to_the_shown_total(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch
+) -> None:
+    """#233 review nit: an NGN reader at 1600.5 sees each card converted once, and the totals
+    are the sum of the counted cards as shown (never a second rounding that differs)."""
+    w = await workspace(client, login, owner_sql, "three_tier", tier_bill())
+    gid = member_group(owner_sql, w, WEB1)
+    on(monkeypatch, w.tenant)
+    answer(owner_sql, w, gid, QUIET)
+    recommend(owner_sql, w, "R6_graviton", "i-0a3tweb00000000001", "30.37", "24.29")
+    recommend(owner_sql, w, "R7_schedule_ec2", WEB2, "30.37", "10.12")
+    add_rates(owner_sql, [("NGN", datetime.now(UTC).date(), "official", "1600.5", "manual")])
+    assert (await client.patch("/v1/me", json={"currency": "NGN"}, headers=w.headers)).is_success
+    view = await get(client, w, gid)
+    counted = [c["money"] for c in view["cards"] if c["counted"] and c["money"]]
+    assert len(counted) == 3  # M3, M8 and M1
+    for m in counted:
+        for k in ("low", "high"):
+            exact = (Decimal(m[f"{k}Usd"]) * Decimal("1600.5")).quantize(
+                Decimal("0.01"), ROUND_HALF_EVEN
+            )
+            assert (m[f"{k}Shown"]["currency"], m[f"{k}Shown"]["amount"]) == ("NGN", str(exact))
+    totals = view["totals"]
+    for k in ("low", "high"):
+        cards_sum = sum(Decimal(m[f"{k}Shown"]["amount"]) for m in counted)
+        shown = totals[f"saves{k.capitalize()}Shown"]
+        assert (shown["currency"], Decimal(shown["amount"])) == ("NGN", cards_sum)
+    assert totals["costsMoreShown"]["amount"] == "0.00"
+
+
+async def test_a_cut_member_list_says_so(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch
+) -> None:
+    """#233 review nit: past ``MAX_NODES`` members the moves cover the first ones, and the view
+    says it couldn't see them all, never silently."""
+    w = await workspace(client, login, owner_sql, "three_tier", tier_bill())
+    gid = member_group(owner_sql, w, WEB1)
+    on(monkeypatch, w.tenant)
+    answer(owner_sql, w, gid, QUIET)
+    assert (await get(client, w, gid))["notes"] == []
+    monkeypatch.setattr(arch_routes, "MAX_NODES", 3)
+    assert (await get(client, w, gid))["notes"] == [
+        arch_routes.MEMBERS_CUT.format(n="3"),
+        arch_routes.NETWORK_CUT.format(n="3"),
+    ]

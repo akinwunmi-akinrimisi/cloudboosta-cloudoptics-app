@@ -13,7 +13,10 @@ never a customer's resource name or id). The job, like the daily ``pricing.missi
 - remembers a reference AWS lists nothing for (``aws_price_miss``): the move then says AWS lists
   no price, and the reference is not asked for again for a week.
 
-A failure is logged with the exception's type only.
+A failed fetch is logged with the exception's type only and queued again for later
+(``BACKOFF``: 15 minutes, an hour, four hours, then left; #233 review minor 7). The retry holds
+the payload's queueing lock while it waits, so reading the page meanwhile queues nothing: the
+Price List is not asked again on every read.
 """
 
 from __future__ import annotations
@@ -44,6 +47,8 @@ QUEUE = "costmap"
 TASK = "costmap:costmap.arch_prices"
 LOCK = "costmap-arch-prices"
 MAX_REFS = 40
+#: How long a failed fetch waits before it is asked again; after the last, the next read queues.
+BACKOFF = (timedelta(minutes=15), timedelta(hours=1), timedelta(hours=4))
 #: The Price List services the moves read: NAT gateway (AmazonEC2), RDS, ElastiCache, data
 #: transfer between zones and Lambda duration.
 SERVICES = frozenset(
@@ -81,11 +86,19 @@ def _uncached(card: RateCard, ref: PriceRef, region: str) -> bool:
     return isinstance(got, CouldntPrice) and got.reason in UNCACHED
 
 
-async def defer_prices(payload: str) -> None:
+async def defer_prices(payload: str, *, attempt: int = 0, at: datetime | None = None) -> None:
+    """Queue the fetch once per payload (its queueing lock). A retry (``at``) waits as a
+    ``mutex`` job, holding nothing while it waits for its time."""
     from cloudoptics.platform import jobs
 
     digest = hashlib.sha256(payload.encode()).hexdigest()[:16]
-    await jobs.defer_once(jobs.get_job_app(), TASK, f"{LOCK}:{digest}", LOCK, refs=payload)
+    app, lock = jobs.get_job_app(), f"{LOCK}:{digest}"
+    if at is None:
+        await jobs.defer_once(app, TASK, lock, LOCK, refs=payload, attempt=str(attempt))
+        return
+    await jobs.defer_once(
+        app, TASK, lock, LOCK, schedule_at=at, lock_mode="mutex", refs=payload, attempt=str(attempt)
+    )
 
 
 def prices_after_commit(
@@ -108,10 +121,14 @@ def prices_after_commit(
 
 
 async def arch_prices_run(
-    payload: str, *, fetch: price_source.Fetch | None = None, now: datetime | None = None
+    payload: str,
+    *,
+    fetch: price_source.Fetch | None = None,
+    now: datetime | None = None,
+    attempt: int = 0,
 ) -> int:
     """Fetch the payload's references the cache still cannot answer. Returns how many were
-    asked for."""
+    asked for (0 when the fetch failed: it is queued again, ``BACKOFF``)."""
     if not get_settings().costmap_moves:
         return 0
     refs = decode(payload)
@@ -135,20 +152,32 @@ async def arch_prices_run(
             wanted[key] = (ref, region)
         if not wanted:
             return 0
+        failed = False
         try:
             result = await price_source.refresh_prices(
                 db, list(wanted.values()), fetch=fetch, now=at
             )
-        except Exception as exc:  # ours_session or the fetch: asked again on the next read
+        except Exception as exc:  # ours_session or the fetch: asked again later
             log.error(
-                "costmap.arch_prices.fetch_failed", refs=len(wanted), error=type(exc).__name__
+                "costmap.arch_prices.fetch_failed",
+                refs=len(wanted),
+                attempt=attempt,
+                error=type(exc).__name__,
             )
-            return 0
-        async with db.begin():
-            await price_source.record_misses(db, price_source.misses_of(result, wanted), at)
-    return len(wanted)
+            failed = True
+        else:
+            async with db.begin():
+                await price_source.record_misses(db, price_source.misses_of(result, wanted), at)
+    if not failed:
+        return len(wanted)
+    if attempt < len(BACKOFF):  # queued with no session open
+        try:
+            await defer_prices(payload, attempt=attempt + 1, at=at + BACKOFF[attempt])
+        except Exception as exc:
+            log.warning("costmap.arch_prices.not_queued", error=type(exc).__name__)
+    return 0
 
 
 @blueprint.task(name="costmap.arch_prices", queue=QUEUE, retry=0)
-async def arch_prices(refs: str) -> int:
-    return await arch_prices_run(refs)
+async def arch_prices(refs: str, attempt: str = "0") -> int:
+    return await arch_prices_run(refs, attempt=int(attempt) if attempt.isdigit() else 0)

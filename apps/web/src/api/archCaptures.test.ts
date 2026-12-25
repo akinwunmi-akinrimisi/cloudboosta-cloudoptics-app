@@ -2,8 +2,9 @@
 // (ArchMovesView, ArchMoveCard), field for field. Written by the API's tests:
 //   - src/api/__fixtures__/arch.moves.json: GET …/map/applications/{g}/architecture-moves on the
 //     three-tier fixture account (apps/api/tests/test_arch_routes.py)
-//   - src/api/__fixtures__/arch.card.priced.json: one card with the Price List rows it read
-//     (apps/api/tests/test_arch_moves.py::test_priced_card_capture_written)
+//   - src/api/__fixtures__/arch.card.priced.json: M7 priced from the Price List rows the price job
+//     cached, read through the same route
+//     (apps/api/tests/test_arch_routes.py::test_priced_moves_ignore_the_shared_group_and_wait_for_other_apps)
 import { describe, expect, it } from 'vitest'
 
 import pricedCard from './__fixtures__/arch.card.priced.json'
@@ -52,11 +53,12 @@ export const ARCH_MOVES: Shape = {
   groupId: 'string',
   snapshotId: 'string|null',
   state: { oneOf: ['ready', 'no_costs'] },
-  movesVersion: 'string',
+  archVersion: 'string',
   order: ['string'],
   deferred: ['string'],
   periodDays: 'number|null',
   pricesPending: 'boolean',
+  notes: ['string'],
   cards: [ARCH_CARD],
   totals: {
     savesLowUsd: 'string',
@@ -76,8 +78,9 @@ describe('5b-MOVES captures', () => {
     const view = moves as unknown as ArchMovesView
     const card = pricedCard as unknown as ArchMoveCard
     expect(view.deferred).toEqual(['M9'])
-    expect(card.prices.map((p) => p.sku)).toHaveLength(4)
-    expect(card.money?.direction).toBe('costs_more')
+    expect(card.prices.map((p) => p.sku)).toHaveLength(3)
+    expect(card.money?.direction).toBe('saves')
+    expect(card.moveId).toBe('M7')
   })
 
   it('the capture covers each status the route sent and money in both forms', () => {
@@ -91,7 +94,7 @@ describe('5b-MOVES captures', () => {
     const [first] = moves.cards
     expect(mismatch({ ...moves, cards: [{ ...first!, status: 'blocked' }] }, ARCH_MOVES)).toMatch(/status/)
     expect(mismatch({ ...pricedCard, rollback: ['undo'] }, ARCH_CARD)).toMatch(/rollback/)
-    expect(mismatch({ ...pricedCard, money: { ...pricedCard.money, lowUsd: 226.79 } }, ARCH_CARD)).toMatch(/money/)
+    expect(mismatch({ ...pricedCard, money: { ...pricedCard.money, lowUsd: 33.46 } }, ARCH_CARD)).toMatch(/money/)
     expect(mismatch({ ...moves, periodDays: '29' }, ARCH_MOVES)).toMatch(/periodDays/)
   })
 })
