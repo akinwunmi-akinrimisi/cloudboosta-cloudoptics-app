@@ -20,13 +20,13 @@ superuser and has no BYPASSRLS, so the seed lifts FORCE for itself and puts it b
 ``credit_alert`` gets FORCE after its seed rows are in.
 
 Revision ID: 0083
-Revises: 0082
+Revises: 0076
 """
 
 from cloudoptics.platform.migration_sql import run_sql
 
 revision = "0083"
-down_revision = "0082"
+down_revision = "0076"
 branch_labels = None
 depends_on = None
 
