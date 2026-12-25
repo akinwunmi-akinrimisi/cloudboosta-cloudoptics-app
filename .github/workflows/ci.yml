@@ -126,8 +126,8 @@ jobs:
           uv run python -m cloudoptics.perf.gate --database-url "$APP_URL" --manifest perf-seed.json \
             --no-seqscan --captured perf-sql.json --report perf-gate-warm.json --summary "$GITHUB_STEP_SUMMARY"
       - name: Gate, cold (PostgreSQL restarted, the runner's page cache dropped)
-        # Fails on the plan rules, spills, an empty capture and the XL workspace's 52,000 blocks
-        # read, which no runner changes (48,985 in four runs since 3a-2c). Cold time is reported in the summary and as a warning
+        # Fails on the plan rules, spills, an empty capture and the XL workspace's 53,000 blocks
+        # read, which no runner changes (49,364 measured with CUR, perf/gate.py ceiling_for). Cold time is reported in the summary and as a warning
         # annotation above 1,400 ms (3,000 ms for XL: founder decision 24 Dec 2026, ~2.4 s accepted,
         # plus about 25%), never failed: the same SQL took 1,019 to 4,700 ms on different runners
         # and 3,324 ms on one runner's retry. The staging run decides cold time (ADR-028 §4.2).
