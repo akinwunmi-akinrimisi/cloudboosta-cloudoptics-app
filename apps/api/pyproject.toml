@@ -28,7 +28,7 @@ dependencies = [
     "regex>=2024.11",
     "sqlalchemy[asyncio]>=2.1.9",
     "structlog>=24.4",
-    "uvicorn[standard]>=0.54.0",
+    "uvicorn[standard]>=0.58.0",
     "tzdata>=2026.5",
 ]
 
