@@ -54,6 +54,8 @@ steps:
 - Watch the NAT gateway's processed bytes fall over the next week.
 iac:
 - format: cloudformation
+  kinds:
+  - s3_bucket
   template: |
     S3GatewayEndpoint:
       Type: AWS::EC2::VPCEndpoint
@@ -61,6 +63,17 @@ iac:
         VpcEndpointType: Gateway
         VpcId: !Ref VpcId
         ServiceName: !Join ['', [com.amazonaws., !Ref 'AWS::Region', .s3]]
+        RouteTableIds: !Ref PrivateRouteTableIds
+- format: cloudformation
+  kinds:
+  - dynamodb_table
+  template: |
+    DynamoDBGatewayEndpoint:
+      Type: AWS::EC2::VPCEndpoint
+      Properties:
+        VpcEndpointType: Gateway
+        VpcId: !Ref VpcId
+        ServiceName: !Join ['', [com.amazonaws., !Ref 'AWS::Region', .dynamodb]]
         RouteTableIds: !Ref PrivateRouteTableIds
 rollback: Delete the gateway endpoint; its routes go with it and traffic returns to the NAT gateway.
 safe_without_answers: 'yes'

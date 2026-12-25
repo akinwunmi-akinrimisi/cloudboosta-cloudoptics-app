@@ -1,18 +1,12 @@
 # Well-Architected best-practice ids the moves cite (consolidated framework, release 11-16-2026).
 # DC13 (read 20 Dec 2026): REL07 -> REL07-BP01 (M13), COST05 -> COST05-BP03 (M24-M26),
-# COST04 -> COST04-BP03 (M32). The ADR-023 architecture moves (M1-M12) add SEC05-BP02,
-# COST03-BP02, REL09-BP01, REL10-BP01 and SUS02-BP02 (pages read 25 Dec 2026; COST06-BP04
-# comes with M9). `retired` lists ids withdrawn before 16 Nov 2026 that must not be cited; the
-# release notes read on 20 Dec 2026 and again on 25 Dec 2026 name none, so it is empty.
+# COST04 -> COST04-BP03 (M32). `retired` lists ids withdrawn before 16 Nov 2026 that must not be
+# cited; the release notes read on 20 Dec 2026 name none, so it is empty.
 release: 11-16-2026
 release_notes: https://docs.aws.amazon.com/wellarchitected/latest/framework/release-notes.html
 release_quote: The six individual pillar whitepapers have been consolidated into a single unified AWS
   Well-Architected Framework document.
 ids:
-- id: COST03-BP02
-  title: Implement efficient resource lifecycle management
-  url: https://docs.aws.amazon.com/wellarchitected/latest/framework/cost03-bp02.html
-  retrieved: 2026-12-25
 - id: COST04-BP03
   title: Optimize services to reduce data transfer costs
   url: https://docs.aws.amazon.com/wellarchitected/latest/framework/cost04-bp03.html
@@ -69,26 +63,10 @@ ids:
   title: Use automation when obtaining or scaling resources
   url: https://docs.aws.amazon.com/wellarchitected/latest/framework/rel07-bp01.html
   retrieved: 2026-12-20
-- id: REL09-BP01
-  title: Identify and back up all data that needs to be backed up, or reproduce the data from sources
-  url: https://docs.aws.amazon.com/wellarchitected/latest/framework/rel09-bp01.html
-  retrieved: 2026-12-25
-- id: REL10-BP01
-  title: Deploy the workload to multiple locations
-  url: https://docs.aws.amazon.com/wellarchitected/latest/framework/rel10-bp01.html
-  retrieved: 2026-12-25
-- id: SEC05-BP02
-  title: Control traffic flow within your network layers
-  url: https://docs.aws.amazon.com/wellarchitected/latest/framework/sec05-bp02.html
-  retrieved: 2026-12-25
 - id: SUS02-BP01
   title: Implement elasticity for variable workloads
   url: https://docs.aws.amazon.com/wellarchitected/latest/framework/sus02-bp01.html
   retrieved: 2026-12-20
-- id: SUS02-BP02
-  title: Provision development, build, and test resources dynamically
-  url: https://docs.aws.amazon.com/wellarchitected/latest/framework/sus02-bp02.html
-  retrieved: 2026-12-25
 - id: SUS02-BP04
   title: Define the baseload for predictable and steady-state workloads
   url: https://docs.aws.amazon.com/wellarchitected/latest/framework/sus02-bp04.html

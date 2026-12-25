@@ -64,6 +64,9 @@ class Pillar(_Model):
 class IacSnippet(_Model):
     format: Literal["cloudformation", "terraform"]
     template: str = Field(min_length=1)
+    #: Architecture moves: the map node kinds this template is for, so an ElastiCache card shows
+    #: the ElastiCache template (#233 review minor 5); empty: every card of the move.
+    kinds: list[str] = Field(default_factory=list)
 
 
 class Move(_Model):

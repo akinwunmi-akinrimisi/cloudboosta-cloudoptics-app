@@ -8,7 +8,8 @@ detect: arch.rule_open
 requires: []
 conflicts_with: []
 target_options: []
-saving: The saving of the open idle load balancer recommendation, as that rule works it out.
+saving: The saving of the open idle load balancer recommendation (rule R2 - an active load balancer
+  with no healthy targets), as that rule works it out.
 pillars:
 - pillar: operational_excellence
   score: 0
@@ -31,12 +32,19 @@ pillars:
 wa_bp:
 - COST03-BP02
 sources:
-- key: ta_idle_lb
+- key: healthy_targets
+  url: https://docs.aws.amazon.com/elasticloadbalancing/latest/application/target-group-health-checks.html
+  retrieved: 2026-12-25
+  quote: Each load balancer node routes requests only to the healthy targets in the enabled Availability
+    Zones for the load balancer.
+- key: ta_classic_only
   url: https://docs.aws.amazon.com/awssupport/latest/user/cost-optimization-checks.html
   retrieved: 2026-12-25
-  quote: A load balancer has had less than 100 requests per day for the last 7 days.
+  quote: This check currently only checks for Classic Load Balancer type within ELB service.
 confidence_rules: []
 steps:
+- Check its RequestCount in CloudWatch first. With only unhealthy targets a load balancer still sends
+  them requests (it fails open), so no healthy target does not always mean no traffic.
 - Check that no DNS record or client still points at the load balancer.
 - Delete the load balancer, then its unused target groups.
 iac:

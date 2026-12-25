@@ -210,14 +210,18 @@ def test_wa_ids_known(tmp_path: Path) -> None:
         assert set(move.wa_bp) <= cat.wa_ids, move.id
         assert move.wa_bp == [DC13.get(w, w) for w in expected[move.id][1]], move.id
         assert all(re.fullmatch(r"[A-Z]{3,4}\d{2}-BP\d{2}", w) for w in move.wa_bp), move.id
-    raw = yaml.safe_load((MOVES_DIR / "wa_ids.yaml").read_text(encoding="utf-8"))
-    for item in raw["ids"]:
+    items = [
+        item
+        for name in ("wa_ids.yaml", "arch_wa_ids.yaml")
+        for item in yaml.safe_load((MOVES_DIR / name).read_text(encoding="utf-8"))["ids"]
+    ]
+    for item in items:
         assert item["url"] == (
             "https://docs.aws.amazon.com/wellarchitected/latest/framework/"
             f"{item['id'].lower()}.html"
         )
         assert item["title"] and item["retrieved"] >= date(2026, 12, 20)
-    assert {i["id"] for i in raw["ids"]} == {w for m in cat.moves.values() for w in m.wa_bp}
+    assert {i["id"] for i in items} == {w for m in cat.moves.values() for w in m.wa_bp}
     with pytest.raises(CatalogueError, match=r"not in wa_ids\.yaml"):
         _load_modified("m13.yaml", lambda d: d["wa_bp"].append("COST99-BP01"), tmp_path)
 
@@ -475,3 +479,107 @@ def test_architecture_schema_rules(
 ) -> None:
     with pytest.raises(CatalogueError, match=message):
         _load_modified(name, change, tmp_path)
+
+
+# --- #233 review I3: the architecture moves never move S5b's versions --------------------------
+
+#: S5b's catalogue versions on main at f0dbcff (#222), worked out from the git blobs as
+#: ``version_of`` does. S5b's approvals are tied to them (``deploy.plan.decision_key``), so the
+#: architecture moves, their facts and their WA ids must never change them. A deliberate change
+#: to an S5b option or move updates these values (and asks S5b's approvals again, as it should).
+MAIN_OPTIONS_VERSION = "oc9ddf9561df5"
+MAIN_MOVES_VERSION = "mbbce0d44b974"
+
+
+def test_s5b_versions_are_mains() -> None:
+    from cloudoptics.costmap.options.catalogue import load_catalogue
+
+    assert load_catalogue().options_version == MAIN_OPTIONS_VERSION
+    assert load_moves().moves_version == MAIN_MOVES_VERSION
+    assert re.fullmatch(r"a[0-9a-f]{12}", load_moves().arch_version)
+
+
+def _edited(tmp_path: Path, name: str, change: Callable[[str], str]) -> Path:
+    root = Path(tempfile.mkdtemp(dir=tmp_path)) / "moves"
+    shutil.copytree(MOVES_DIR, root, ignore=shutil.ignore_patterns("*.py", "__pycache__"))
+    path = root / name
+    path.write_text(change(path.read_text(encoding="utf-8")), encoding="utf-8")
+    return root
+
+
+@pytest.mark.parametrize(
+    "name,change",
+    [
+        ("m1.yaml", lambda s: s.replace("Watch the NAT gateway's", "Watch the NAT gateway's own")),
+        ("m12.yaml", lambda s: s + "# an edit\n"),
+        ("arch_facts.yaml", lambda s: s + "# an edit\n"),
+        ("arch_wa_ids.yaml", lambda s: s + "# an edit\n"),
+    ],
+)
+def test_editing_an_architecture_move_never_changes_s5bs_versions(
+    name: str, change: Callable[[str], str], tmp_path: Path
+) -> None:
+    from cloudoptics.costmap.options.catalogue import load_catalogue
+
+    before = load_moves.__wrapped__(MOVES_DIR)
+    after = load_moves.__wrapped__(_edited(tmp_path, name, change))
+    assert after.moves_version == before.moves_version == MAIN_MOVES_VERSION
+    assert after.arch_version != before.arch_version
+    assert load_catalogue().options_version == MAIN_OPTIONS_VERSION
+
+
+def test_editing_an_s5b_move_changes_its_version_not_the_architecture_one(tmp_path: Path) -> None:
+    before = load_moves.__wrapped__(MOVES_DIR)
+    after = load_moves.__wrapped__(_edited(tmp_path, "m13.yaml", lambda s: s + "# an edit\n"))
+    assert after.moves_version != before.moves_version
+    assert after.arch_version == before.arch_version
+
+
+def test_architecture_facts_and_wa_ids_live_apart() -> None:
+    """The ``arch.*`` facts are declared in moves/arch_facts.yaml only (options/facts.yaml is
+    S5b's and hashed into its options version), and the WA ids only M1-M12 cite are in
+    arch_wa_ids.yaml."""
+    options = yaml.safe_load(
+        (MOVES_DIR.parent / "options" / "facts.yaml").read_text(encoding="utf-8")
+    )
+    assert "arch" not in options["facts"]
+    arch = yaml.safe_load((MOVES_DIR / "arch_facts.yaml").read_text(encoding="utf-8"))
+    assert list(arch["facts"]) == ["arch"]
+    assert {f"arch.{k}" for k in arch["facts"]["arch"]} == {
+        k for k in fact_specs() if k.startswith("arch.")
+    }
+    cat = load_moves()
+    s5b = yaml.safe_load((MOVES_DIR / "wa_ids.yaml").read_text(encoding="utf-8"))
+    own = yaml.safe_load((MOVES_DIR / "arch_wa_ids.yaml").read_text(encoding="utf-8"))
+    s5b_ids = {i["id"] for i in s5b["ids"]}
+    own_ids = {i["id"] for i in own["ids"]}
+    assert not s5b_ids & own_ids and len(own_ids) == 5
+    cited = {i: set(m.wa_bp) for i, m in cat.moves.items()}
+    assert (
+        own_ids
+        == {w for i, ws in cited.items() for w in ws if cat.moves[i].kind == "architecture"}
+        - s5b_ids
+    )
+    s5b_cited = {w for i, ws in cited.items() for w in ws if cat.moves[i].kind != "architecture"}
+    assert not own_ids & s5b_cited
+
+
+def test_an_s5b_move_cannot_cite_an_architecture_wa_id(tmp_path: Path) -> None:
+    with pytest.raises(CatalogueError, match=r"not in wa_ids\.yaml"):
+        _load_modified("m13.yaml", lambda d: d["wa_bp"].append("REL10-BP01"), tmp_path)
+
+
+def test_m10_and_m4_cite_what_their_detection_reads() -> None:
+    """#233 review minor 9: M10 cites R2's own test (no healthy targets) and gives Trusted
+    Advisor's idle check as Classic-only context; M4's ElastiCache source is the supported node
+    types page, not data tiering."""
+    moves = load_moves().moves
+    m10 = {s.key: s for s in moves["M10"].sources}
+    assert "only to the healthy targets" in m10["healthy_targets"].quote
+    assert "Classic Load Balancer" in m10["ta_classic_only"].quote
+    m4 = {str(s.url) for s in moves["M4"].sources}
+    assert (
+        "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/CacheNodes.SupportedTypes.html"
+        in m4
+    )
+    assert not any("R6gd" in s.quote for s in moves["M4"].sources)

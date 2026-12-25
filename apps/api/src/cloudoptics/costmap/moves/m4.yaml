@@ -38,10 +38,10 @@ sources:
   url: https://aws.amazon.com/ec2/graviton/
   retrieved: 2026-12-25
   quote: available in popular managed AWS services, such as Amazon Aurora, Amazon RDS, and Amazon EKS.
-- key: elasticache_graviton
-  url: https://aws.amazon.com/elasticache/features/
+- key: elasticache_node_types
+  url: https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/CacheNodes.SupportedTypes.html
   retrieved: 2026-12-25
-  quote: on AWS Graviton2-based R6gd nodes.
+  quote: You can launch general-purpose burstable T4g and T3-Standard cache nodes in Amazon ElastiCache.
 confidence_rules: []
 steps:
 - Check that the engine version supports the Graviton class (the console lists only classes it can
@@ -50,12 +50,16 @@ steps:
 - Watch CPU, memory and latency for a week.
 iac:
 - format: cloudformation
+  kinds:
+  - rds_instance
   template: |
     Database:
       Type: AWS::RDS::DBInstance
       Properties:
         DBInstanceClass: !Ref GravitonDBInstanceClass
 - format: cloudformation
+  kinds:
+  - elasticache
   template: |
     ReplicationGroup:
       Type: AWS::ElastiCache::ReplicationGroup

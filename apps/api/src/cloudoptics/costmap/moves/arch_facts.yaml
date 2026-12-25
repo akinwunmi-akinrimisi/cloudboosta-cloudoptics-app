@@ -1,0 +1,16 @@
+# The facts the ADR-023 architecture moves (M1-M12) read, one candidate at a time
+# (costmap/arch/detect.py). Declared here, not in options/facts.yaml: S5b's options version hashes
+# that file, and its approvals are tied to that version (deploy.plan.decision_key), so an
+# architecture edit must never change it (#233 review I3). options.expr.fact_specs reads both.
+facts:
+  arch:
+    rule_open: {type: bool, source: "an open (new, assigned, in progress), primary recommendation of the move's linked analysis rule on this resource (M2, M3, M6, M8, M10)"}
+    nat_default_route: {type: bool, source: "M1: a route table of the application's subnets sends 0.0.0.0/0 to a NAT gateway (ec2:DescribeRouteTables)"}
+    endpoint_missing: {type: bool, source: "M1: the application has S3 buckets or DynamoDB tables in the VPC's Region, and one of those route tables has no gateway endpoint route for that service"}
+    graviton_class: {type: bool, source: "M4: an x86 class in the m, r or t family, which has Graviton classes of the same size"}
+    graviton_cheaper: {type: bool, source: "M4: one of those Graviton classes has a lower on-demand price in the Region (Price List)"}
+    x86_gb_seconds: {type: number, source: "M5: x86 GB-seconds of the function on the bill over the cost period (usage type Lambda-GB-Second)"}
+    nat_count: {type: number, source: "M7: NAT gateways in the VPC, after the moves kept before (ec2:DescribeNatGateways)"}
+    all_users_tolerant: {type: bool, source: "M7: every application using those NAT gateways (the system Shared group is not one) answered not live, or down time of a day or longer"}
+    azs_on_one_nat: {type: number, source: "M11: Availability Zones of the application's subnets routed to one NAT gateway"}
+    multi_az: {type: bool, source: "M12: rds_instance MultiAZ (rds:DescribeDBInstances), or set by a move kept before"}

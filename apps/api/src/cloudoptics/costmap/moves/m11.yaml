@@ -11,8 +11,9 @@ requires:
 conflicts_with:
 - M7
 target_options: []
-saving: Added cost, not a saving - the extra NAT gateways (zones minus one) times the NAT gateway hourly
-  price times the hours in a month.
+saving: Added cost, not a saving - a NAT gateway for each of the application's zones that has none of
+  its own, times the NAT gateway hourly price times the hours in a month. A zone that has one only
+  needs its route changed, which adds nothing.
 pillars:
 - pillar: operational_excellence
   score: 0

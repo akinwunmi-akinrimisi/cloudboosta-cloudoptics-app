@@ -11,7 +11,8 @@ conflicts_with:
 - M11
 target_options: []
 saving: The NAT gateways removed times the NAT gateway hourly price times the hours in a month, minus
-  the data transfer between Availability Zones the remaining one adds (an estimate).
+  the data transfer between Availability Zones the remaining one adds, charged in both directions (an
+  estimate).
 pillars:
 - pillar: operational_excellence
   score: 0
