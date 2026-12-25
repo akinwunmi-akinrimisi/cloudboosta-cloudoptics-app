@@ -137,6 +137,13 @@ RULE_IDS = [
     "R14_s3_ia_reads",
     "R14_s3_int_frequent",
     "R15_idle_vpc_endpoint",
+    # The second set from the bill (analysis/services.py; ADR-031 candidates).
+    "R3c_ebs_io1_gp3",
+    "R17_dynamodb_standard_ia",
+    "R19_idle_kinesis_stream",
+    "R20_idle_client_vpn",
+    "R22_unused_capacity_reservation",
+    "R16_lambda_provisioned_idle",
     "R8_savings_plan",
     # DigitalOcean (providers/digitalocean/rules.py, ADR-021).
     "DO1_unattached_volume",

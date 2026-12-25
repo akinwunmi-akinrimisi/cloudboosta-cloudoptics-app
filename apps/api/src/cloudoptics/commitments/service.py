@@ -52,7 +52,8 @@ EXPIRY_THRESHOLDS = (60, 30, 15)
 OPEN = ["new", "assigned", "in_progress"]
 # Open recommendations whose savings come out of the Savings-Plan-eligible baseline:
 # idle (R4), rightsizing (R5), newer generation / Graviton (R6) and schedules (R7).
-NETTED_RULES = r"^R[4-7](_|$)"
+# R4 to R7 on servers, and R16 (idle Lambda provisioned concurrency, Savings Plan eligible).
+NETTED_RULES = r"^(R[4-7]|R16_lambda_provisioned_idle)(_|$)"
 R8_RULE = "R8_savings_plan"
 PURCHASE_URL = "https://console.aws.amazon.com/costmanagement/home#/savings-plans/purchase"
 
@@ -469,8 +470,12 @@ async def eligible_daily(
 
 
 async def netted_savings(session: AsyncSession, accounts: list[str]) -> float:
-    """Monthly savings of open R4-R7 recommendations on EC2 servers in ``accounts``
-    (primaries only, so alternatives for one server are not counted twice)."""
+    """Monthly savings of open R4-R7 recommendations on EC2 servers and R16 ones on Lambda
+    provisioned concurrency in ``accounts`` (primaries only, so alternatives for one resource
+    are not counted twice). Both lower the Savings-Plan-eligible spend ``eligible_daily``
+    sums. R16's saving is the effective cost, discounted where a plan covered it, so netting
+    it may take off a little more than the plan would have paid for: R8 then commits less,
+    never more."""
     value = (
         await session.execute(
             text(
@@ -478,7 +483,8 @@ async def netted_savings(session: AsyncSession, accounts: list[str]) -> float:
                 "LEFT JOIN resource res ON res.id = r.resource_ref "
                 "WHERE r.status = ANY(:open) AND r.primary_of IS NULL AND r.rule_id ~ :rules "
                 "AND (res.resource_type = 'ec2_instance' OR "
-                "(res.id IS NULL AND r.resource_id LIKE 'i-%')) "
+                "(res.id IS NULL AND r.resource_id LIKE 'i-%') "
+                "OR r.rule_id = 'R16_lambda_provisioned_idle') "
                 "AND r.provider = 'aws' "
                 "AND trim(r.provider_account_id) = ANY(CAST(:accounts AS text[]))"
             ),

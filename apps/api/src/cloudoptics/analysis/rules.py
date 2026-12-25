@@ -65,6 +65,9 @@ class BilledUsage:
     cost: float
     quantity: float
     tags: dict[str, str] = field(default_factory=dict)
+    # The part of ``cost`` a Savings Plan or a reservation covered (``sp_effective_usd`` +
+    # ``ri_effective_usd``): such usage is already discounted (R17, R22 fail closed on it).
+    covered_cost: float = 0.0
 
 
 @dataclass
