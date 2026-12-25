@@ -18,7 +18,7 @@ The technical controls in the product are strong for a company of this size:
 
 - forced row-level security, tested in CI;
 - an append-only, hash-chained audit log;
-- secrets encrypted with KMS envelope encryption;
+- secrets encrypted with AES-256-GCM, bound to their workspace, with KMS envelope encryption built (turning KMS on is an owner step, CC6.1);
 - read-only AWS roles, with each permission documented;
 - signed container images;
 - security scanning on every pull request.
