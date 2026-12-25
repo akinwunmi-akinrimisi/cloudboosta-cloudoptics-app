@@ -152,6 +152,66 @@ async def test_3a_4_a_member_deletes_their_account(  # type: ignore[no-untyped-d
     assert again["id"] != me["id"] and again["memberships"] == []
 
 
+# One of the person's own requests holds their app_user row (the day's last_seen_at touch, or a
+# changed sign-in: FOR NO KEY UPDATE; a foreign key check, such as a recommendation event's
+# actor_id: FOR KEY SHARE, as PostgreSQL 16 ri_triggers.c takes it) and then writes an audit
+# entry in a workspace, which takes that workspace's chain lock (audit/log.py).
+HELD_BY_ANOTHER_REQUEST = {
+    "the day's touch": "UPDATE app_user SET last_seen_at = now() WHERE id = %s",
+    "a foreign key check": (
+        "SELECT 1 FROM ONLY public.app_user x WHERE x.id = %s FOR KEY SHARE OF x"
+    ),
+}
+CHAIN_LOCK = "SELECT pg_advisory_xact_lock(hashtextextended('audit:' || %s, 0))"
+WAITING_ON_A_LOCK = (
+    "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+    "AND usename = 'cloudoptics_app' AND wait_event_type = 'Lock'"
+)
+
+
+@pytest.mark.parametrize("held", sorted(HELD_BY_ANOTHER_REQUEST))
+async def test_3a_4_deleting_an_account_does_not_deadlock_with_the_persons_other_requests(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql: Sql, database: dict[str, str], held: str
+) -> None:
+    """Review of PR #200 (e81b1c2), the reviewer's probe: DELETE /v1/me wrote ``member.left``
+    (the workspace's chain lock) and then waited for the person's row in the tombstone, while
+    another of their requests held that row and waited for the same chain lock: PostgreSQL
+    aborted one of them (40P01). The deletion now locks the row first, in the tombstone's mode,
+    before any audit entry: it waits for the other request, which finishes, and then deletes."""
+    admin, _ = await _person(client, login)
+    tenant = await _workspace(client, admin, "Lock Order Ltd")
+    headers, me = await _person(client, login)
+    _join(owner_sql, tenant, me["id"], "member")
+    owner_url = _with_db(ADMIN_URL, database["name"])
+    async with (
+        await psycopg.AsyncConnection.connect(owner_url) as other,
+        await psycopg.AsyncConnection.connect(owner_url, autocommit=True) as watch,
+    ):
+        await other.execute("SET statement_timeout = '10s'")
+        await other.execute(HELD_BY_ANOTHER_REQUEST[held], (me["id"],))
+        deleting = asyncio.create_task(_delete(client, headers, me["email"]))
+        for _ in range(200):  # until the deletion waits for a lock (the row, held above)
+            row = await (await watch.execute(WAITING_ON_A_LOCK)).fetchone()
+            if row and row[0]:
+                break
+            await asyncio.sleep(0.02)
+        else:
+            pytest.fail("the deletion never waited for the row")
+        try:
+            await other.execute(CHAIN_LOCK, (tenant,))  # its audit entry in the workspace
+            await other.commit()
+            outcome = "committed"
+        except psycopg.errors.DeadlockDetected:
+            outcome = "deadlock"
+            await other.rollback()
+        r = await deleting
+    assert outcome == "committed"
+    assert r.status_code == 204, r.text
+    assert owner_sql("SELECT deleted_at IS NOT NULL FROM app_user WHERE id = %s", me["id"]) == [
+        (True,)
+    ]
+
+
 async def test_3a_4_the_last_admin_cannot_leave_a_workspace_without_an_admin(  # type: ignore[no-untyped-def]
     client: AsyncClient, login, owner_sql: Sql
 ) -> None:
@@ -840,8 +900,9 @@ async def test_3a_4_the_deletion_stands_when_its_job_cannot_be_queued(  # type: 
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """The erasure has committed when the job is queued: a full queue must not turn it into an
-    error. The outbox row stays due, and the sweep queues it within 10 minutes."""
+    """DELETE /v1/me queues the job inside its transaction, before the commit: a full queue
+    must not turn the erasure into an error (nor roll it back). The outbox row stays due, and
+    the sweep queues it within 10 minutes."""
     from cloudoptics.platform import jobs
 
     tried: list[uuid.UUID] = []

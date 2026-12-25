@@ -80,6 +80,9 @@ DELETION_SCHEDULED = text(
 DELETE_OWN_EXPORTS = text("DELETE FROM export_job WHERE tenant_id = :t AND requested_by = :u")
 DELETE_MEMBERSHIP = text("DELETE FROM membership WHERE tenant_id = :t AND user_id = :u")
 ERASE_SELF = text("SELECT app_user_erase_self(:h)")
+# The person's own row, in the mode the tombstone takes (it changes the sign-in ID and the
+# email, so ``FOR UPDATE``: PostgreSQL 16, explicit locking 13.3.2).
+LOCK_SELF = text("SELECT 1 FROM app_user WHERE id = :u FOR UPDATE")
 ERASE_IDLE = text("SELECT retention_erase_account(:u, :keep, :h)")
 DUE = text("SELECT account_provider_due(:n) AS id")
 CLAIM = text("SELECT user_id, subject FROM account_provider_claim(:id)")
@@ -145,7 +148,17 @@ def _names(names: list[str]) -> str:
 
 
 async def delete_own_account(request: Request, user: CurrentUser, session: AsyncSession) -> None:
-    """Steps 1-3 of the module docstring, in the request's transaction."""
+    """Steps 1-3 of the module docstring, in the request's transaction.
+
+    The person's row is locked first, before any audit entry. Their other requests lock it
+    (the day's ``last_seen_at``, a changed sign-in, a foreign key check) before writing audit
+    entries, which take the workspace's chain lock (``audit.record``). Writing ``member.left``
+    first and locking the row in the tombstone afterwards was the opposite order, and
+    PostgreSQL aborted one of the two (40P01; review of PR #200). Locking in the tombstone's
+    own mode (``FOR UPDATE``) means the erasure never has to strengthen its lock later, which
+    a foreign key check's ``FOR KEY SHARE`` would block."""
+    await scope(session, user_id=user.id)
+    await session.execute(LOCK_SELF, {"u": user.id})
     memberships = (await session.execute(MEMBERSHIPS, {"u": user.id})).all()
     blocked: list[str] = []
     for m in memberships:
@@ -221,10 +234,13 @@ async def erase_idle(user_id: uuid.UUID, subject: str, keep: list[str]) -> bool:
 
 
 async def queue_sign_in_deletion(outbox_id: uuid.UUID) -> None:
-    """Queue the provider call for after the commit (queue mode; inline mode has no worker,
-    and the sweep or a direct ``delete_sign_in`` call does it). The erasure has committed, so
-    a job that cannot be queued (a full job pool: ``JobQueueBusyError``) does not fail it: the
-    outbox row is due, and ``account.sign_in_sweep`` queues it within 10 minutes."""
+    """Queue the provider call (queue mode; inline mode has no worker, and the sweep or a
+    direct ``delete_sign_in`` call does it), ``FIRST_TRY_SECONDS`` later. ``erase_idle`` and
+    ``erase_on_request`` call this after their transaction has committed; ``DELETE /v1/me``
+    calls it inside the request's transaction, which commits after it. Either way a job that
+    cannot be queued (a full job pool: ``JobQueueBusyError``) does not fail the erasure: the
+    outbox row is due once the erasure commits, and ``account.sign_in_sweep`` queues it within
+    10 minutes."""
     if get_settings().jobs_mode != "queue":
         return
     from cloudoptics.platform.jobs import get_job_app

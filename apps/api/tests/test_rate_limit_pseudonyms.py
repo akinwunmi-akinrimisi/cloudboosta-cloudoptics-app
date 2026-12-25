@@ -253,4 +253,6 @@ async def test_3a_4_the_scheduled_purge_runs_whatever_the_traffic(app) -> None: 
 
     assert cron("platform:ratelimit.purge") == f"*/{ratelimit.PURGE_EVERY_MINUTES} * * * *"
     assert cron("privacy:retention.run") == "41 2 * * *"
+    # The sweep queues a due sign-in deletion within 10 minutes (account.queue_sign_in_deletion).
+    assert cron("privacy:account.sign_in_sweep") == "*/10 * * * *"
     assert ratelimit.PURGE_EVERY_MINUTES == 5
