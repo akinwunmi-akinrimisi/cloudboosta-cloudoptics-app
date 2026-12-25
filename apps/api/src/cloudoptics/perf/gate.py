@@ -34,6 +34,13 @@ ignores it; the staging run on real hardware decides cold time (RB-24). A slower
 as something that still fails on the first run: a plan finding, a spill, more blocks read or
 a slower warm run.
 
+Warm time over its budget with nothing else wrong is measured once more, in the same job on the
+same database with fresh runs, and fails only if it is over both times; the summary shows both
+(PR #219: one attempt's runner was about 1.9 times slower on every figure while the blocks held,
+ADR-028 §4.2). Plans, spills, an empty capture and the cold block ceiling are never measured
+again. Before each warm measurement a fixed CPU-only statement is timed (the runner's
+calibration) and reported, never used to scale the budget.
+
 The XL workspace (three times the largest customer): founder decision 24 Dec 2026, its first
 Overview after a restart may take up to about 2.4 s, so its cold time is reported only above
 3,000 ms (2.4 s plus about 25%), and its cold Overview is held to a ceiling on blocks read
@@ -336,6 +343,9 @@ class Verdict:
     problems: list[str]
     notes: list[str] = field(default_factory=list)  # cold over budget, within its ceiling
     timing: list[str] = field(default_factory=list)  # cold over budget or ceiling: reported only
+    warm: dict[str, float] = field(default_factory=dict)  # each tier's warm database time
+    slow: list[str] = field(default_factory=list)  # tiers whose warm time is over budget
+    remeasure: list[str] = field(default_factory=list)  # a time-only failure measured again
 
 
 def verdict(
@@ -359,6 +369,8 @@ def verdict(
     problems: list[str] = []
     notes: list[str] = []
     timing: list[str] = []
+    warm_ms: dict[str, float] = {}
+    slow: list[str] = []
     for r in results:
         for f in r.findings:
             problems.append(
@@ -369,9 +381,10 @@ def verdict(
             if name not in seen:
                 problems.append(f"{r.tier}: no SQL captured for {name}")
         if not cold:
-            warm = r.total_ms()
+            warm = warm_ms[r.tier] = r.total_ms()
             if warm > warm_budget_ms:
                 problems.append(f"{r.tier}: Overview SQL {warm:.0f} ms > {warm_budget_ms:.0f} ms")
+                slow.append(r.tier)
         elif r.statements:
             first = r.total_ms(0)
             ceiling = ceilings.get(r.tier)
@@ -396,7 +409,56 @@ def verdict(
                 timing.append(
                     f"{r.tier}: cold Overview SQL {first:.0f} ms > {cold_budget_ms:.0f} ms"
                 )
-    return Verdict(ok=not problems, problems=problems, notes=notes, timing=timing)
+    return Verdict(
+        ok=not problems, problems=problems, notes=notes, timing=timing, warm=warm_ms, slow=slow
+    )
+
+
+def time_only(v: Verdict) -> bool:
+    """A warm verdict that failed on time alone: every problem is a warm Overview over budget.
+    Plan findings (spills included), an empty capture and the cold block ceiling are never
+    re-measured (ADR-028 §4.2)."""
+    return not v.ok and bool(v.slow) and len(v.problems) == len(v.slow)
+
+
+def remeasured(
+    first: Verdict, second: Verdict, *, warm_budget_ms: float = WARM_BUDGET_MS
+) -> Verdict:
+    """The verdict after a time-only failure (``first``) was measured once more (``second``):
+    a tier fails on time only when it was over budget both times; every other problem of the
+    second measurement fails as usual. ``remeasure`` says what happened to each slow tier."""
+    budget = f"budget {warm_budget_ms:.0f} ms"
+    over_again = {f"{t}: Overview SQL {second.warm[t]:.0f} ms > {warm_budget_ms:.0f} ms"
+                  for t in second.slow}  # fmt: skip
+    problems = [p for p in second.problems if p not in over_again]
+    slow: list[str] = []
+    lines: list[str] = []
+    for tier in first.slow:
+        before, after = first.warm[tier], second.warm.get(tier, float("nan"))
+        if tier in second.slow:
+            slow.append(tier)
+            problems.append(
+                f"{tier}: Overview SQL {before:.0f} ms, then {after:.0f} ms re-measured > "
+                f"{warm_budget_ms:.0f} ms"
+            )
+            lines.append(
+                f"{tier}: {before:.0f} ms, then {after:.0f} ms on the re-measure: over the "
+                f"budget both times ({budget})"
+            )
+        else:
+            lines.append(
+                f"{tier}: {before:.0f} ms, then {after:.0f} ms on the re-measure: time-only "
+                f"failure re-measured; the runner was slow ({budget})"
+            )
+    return Verdict(
+        ok=not problems,
+        problems=problems,
+        notes=second.notes,
+        timing=second.timing,
+        warm=second.warm,
+        slow=slow,
+        remeasure=lines,
+    )
 
 
 def exit_code(v: Verdict) -> int:
@@ -427,28 +489,8 @@ def warning_commands(v: Verdict) -> list[str]:
     ]
 
 
-def summary_markdown(
-    results: list[WorkspaceResult],
-    v: Verdict,
-    cold: bool,
-    *,
-    no_seqscan: bool = False,
-) -> str:
-    if exit_code(v):
-        state = "FAILED"
-    elif v.timing:
-        state = "passed, cold time over (advisory)"
-    else:
-        state = "passed"
+def _table(results: list[WorkspaceResult], cold: bool) -> list[str]:
     lines = [
-        f"## Performance gate (Overview, 13 months): {state}",
-        "",
-        f"Budget: {WARM_BUDGET_MS:.0f} ms warm"
-        + (f", {COLD_BUDGET_MS:.0f} ms cold" if cold else "")
-        + f" of database time per Overview (ADR-028 §4.2, from the {workload.OVERVIEW_BAR_MS} ms"
-        " bar)."
-        + (" Planned with sequential scans off (scaled dataset, §4.3)." if no_seqscan else ""),
-        "",
         "| Workspace | Statements | "
         + ("Cold (first run)" if cold else "Warm (median)")
         + " ms | Blocks | Slowest request |",
@@ -462,10 +504,66 @@ def summary_markdown(
             f"| {r.tier} | {len(r.statements)} | {total:.1f} | "
             f"{r.blocks()} | {slow[0]} ({slow[1]:.1f} ms) |"
         )
+    return lines
+
+
+def summary_markdown(
+    results: list[WorkspaceResult],
+    v: Verdict,
+    cold: bool,
+    *,
+    no_seqscan: bool = False,
+    first: list[WorkspaceResult] | None = None,
+    calibration: list[float] | None = None,
+) -> str:
+    """The job summary. ``first``: the measurement a time-only failure was re-measured from
+    (``results`` is then the re-measure). ``calibration``: the runner's calibration before each
+    measurement."""
+    if exit_code(v):
+        state = "FAILED"
+    elif v.remeasure:
+        state = "passed (time-only failure re-measured; the runner was slow)"
+    elif v.timing:
+        state = "passed, cold time over (advisory)"
+    else:
+        state = "passed"
+    lines = [
+        f"## Performance gate (Overview, 13 months): {state}",
+        "",
+        f"Budget: {WARM_BUDGET_MS:.0f} ms warm"
+        + (f", {COLD_BUDGET_MS:.0f} ms cold" if cold else "")
+        + f" of database time per Overview (ADR-028 §4.2, from the {workload.OVERVIEW_BAR_MS} ms"
+        " bar)."
+        + (" Planned with sequential scans off (scaled dataset, §4.3)." if no_seqscan else ""),
+        "",
+    ]
+    if calibration:
+        each = (
+            f"{calibration[0]:.1f} ms"
+            if len(calibration) == 1
+            else f"{calibration[0]:.1f} ms before the first measurement, {calibration[1]:.1f} ms "
+            "before the re-measure"
+        )
+        lines += [
+            f"Runner calibration (CPU only, reads no table: a fixed generate_series aggregate, "
+            f"median of {CALIBRATION_RUNS}): {each}. Reported to show a slow runner, not used to "
+            "scale the budget.",
+            "",
+        ]
+    if first is not None:
+        lines += ["First measurement:", "", *_table(first, cold), "", "Re-measured (fresh runs, "
+                  "same database):", ""]  # fmt: skip
+    lines += _table(results, cold)
     generic = [r for r in results if r.generic]
     if generic:
         each = ", ".join(f"{r.tier} {sum(s.runs_ms[0] for s in r.generic):.1f} ms" for r in generic)
         lines += ["", f"Generic plans (plan_cache_mode force_generic_plan, one run each): {each}."]
+    if v.remeasure:
+        lines += [
+            "",
+            "Warm time over budget with nothing else wrong, measured once more (ADR-028 §4.2):",
+            "",
+        ] + [f"- {line}" for line in v.remeasure]
     if v.problems:
         lines += ["", "Problems:", ""] + [f"- {p}" for p in v.problems]
     if v.timing:
@@ -761,6 +859,47 @@ def explain_generic(
     return out
 
 
+#: A fixed, CPU-bound statement that reads no table, timed before each warm measurement so a
+#: slow runner shows in the summary (median of CALIBRATION_RUNS). The set-returning function is
+#: in the SELECT list, where PostgreSQL streams it (ProjectSet); in FROM it would be gathered
+#: into a tuplestore first, which spills to disk past work_mem. Reported, never used to scale
+#: the budget.
+CALIBRATE = (
+    "EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) SELECT sum(sqrt(i)) "
+    "FROM (SELECT generate_series(1, 1000000) AS i) AS s"
+)
+CALIBRATION_RUNS = 5
+
+
+def calibration_runs(
+    conn: Any, *, settings: list[str], runs: int = CALIBRATION_RUNS
+) -> list[float]:
+    """``CALIBRATE`` ``runs`` times under ``settings`` (the replay's JIT setting), each rolled
+    back: planning plus execution time, as the gate times the Overview."""
+    out: list[float] = []
+    for _ in range(runs):
+        with conn.transaction(force_rollback=True), conn.cursor() as cur:
+            for setting in settings:
+                cur.execute(setting)
+            cur.execute(CALIBRATE)
+            row = cur.fetchone()
+            plan = row[0] if isinstance(row[0], list) else json.loads(row[0])
+            out.append(timing_ms(plan))
+    return out
+
+
+def calibration_ms(database_url: str) -> float:
+    """The median of ``calibration_runs`` on the gate's database."""
+    import psycopg
+
+    from cloudoptics.platform.settings import get_settings
+
+    settings = replay_settings(jit=get_settings().db_jit, no_seqscan=False)
+    url = database_url.replace("postgresql+psycopg://", "postgresql://", 1)
+    with psycopg.connect(url, prepare_threshold=None) as conn:
+        return float(statistics.median(calibration_runs(conn, settings=settings)))
+
+
 def capture_workspace(email: str, tenant_id: str, today: date | None = None) -> list[Captured]:
     loop_factory = asyncio.SelectorEventLoop if sys.platform == "win32" else None
     return asyncio.run(capture(email, tenant_id, today), loop_factory=loop_factory)
@@ -871,20 +1010,37 @@ def main(argv: list[str] | None = None) -> int:
         save_capture(args.capture_only, captured)
         print(f"saved the SQL of {len(captured)} Overviews")
         return 0
-    results = [
-        check_workspace(
-            args.database_url,
-            t,
-            tier,
-            captured.get(tier, []),
-            args.runs,
-            no_seqscan=args.no_seqscan,
-            generic=not args.cold,
-        )
-        for tier, t in chosen.items()
-    ]
+    calibration: list[float] = []
+
+    def measure() -> list[WorkspaceResult]:
+        # Not before a cold run: it would bring the catalog into memory before the cold read.
+        if not args.cold:
+            calibration.append(calibration_ms(args.database_url))
+        return [
+            check_workspace(
+                args.database_url,
+                t,
+                tier,
+                captured.get(tier, []),
+                args.runs,
+                no_seqscan=args.no_seqscan,
+                generic=not args.cold,
+            )
+            for tier, t in chosen.items()
+        ]
+
+    results = measure()
     v = verdict(results, cold=args.cold)
-    text = summary_markdown(results, v, args.cold, no_seqscan=args.no_seqscan)
+    first: list[WorkspaceResult] | None = None
+    first_v: Verdict | None = None
+    if not args.cold and time_only(v):
+        # The runner, not the SQL, is the likely cause (ADR-028 §4.2): once more, fresh runs.
+        first, first_v = results, v
+        results = measure()
+        v = remeasured(first_v, verdict(results))
+    text = summary_markdown(
+        results, v, args.cold, no_seqscan=args.no_seqscan, first=first, calibration=calibration
+    )
     print(text)
     for line in warning_commands(v):
         print(line)
@@ -900,6 +1056,13 @@ def main(argv: list[str] | None = None) -> int:
                     "notes": v.notes,
                     "coldTime": v.timing,
                     "budgetMs": {"warm": WARM_BUDGET_MS, "cold": COLD_BUDGET_MS},
+                    "calibrationMs": calibration,
+                    "remeasured": v.remeasure,
+                    "firstMeasurement": None if first is None or first_v is None else {
+                        "problems": first_v.problems,
+                        "workspaces": [{"tier": r.tier, "totalMs": r.total_ms(),
+                                        "blocks": r.blocks()} for r in first],
+                    },
                     "workspaces": [
                         {
                             "tier": r.tier,

@@ -869,3 +869,192 @@ def test_3a_2_the_gate_reads_the_overviews_own_sql_and_its_indexes(
         cur.execute(s.SCOPE, {"t": str(w.tenant_id)})
         cur.execute("SELECT count(*) FROM ingest_batch")
         assert cur.fetchone() == (13,)
+
+
+# --- a warm time-only failure is re-measured once; the runner's speed is reported -------------
+
+
+def warm(tier: str = "xl", per_statement: float | None = None) -> g.WorkspaceResult:
+    """A warm Overview, every statement at ``per_statement`` ms (default: 1 ms)."""
+    return result(ten(1.0 if per_statement is None else per_statement), tier=tier)
+
+
+def over_budget(tier: str = "xl", ms: float = 718.0) -> g.WorkspaceResult:
+    return warm(tier, ms / len(workload.OVERVIEW))
+
+
+def test_3a_2_only_a_warm_failure_on_time_alone_is_re_measured() -> None:
+    """PR #219 ran the same code twice (run 51709374517): XL warm 718.0 ms on the first
+    attempt and 378.6 ms on the second, every figure about 1.9 times slower on the first, while
+    blocks held (53,860 against 53,152): the runner was slow, the queries were the same. So a
+    warm Overview over 700 ms with nothing else wrong is measured once more; plans, spills,
+    an empty capture and the cold block ceiling stay hard and are never re-measured (ADR-028
+    §4.2; Software Engineering at Google, ch. 11: rerunning limits a flaky test's cost but
+    "is only delaying the need to address the root cause")."""
+    slow = g.verdict([over_budget()])
+    assert not slow.ok and g.time_only(slow)
+    assert g.time_only(g.verdict([over_budget("xl"), over_budget("t5")]))
+    assert not g.time_only(g.verdict([warm()]))  # nothing to re-measure
+    found = over_budget()
+    found.findings.append(g.Finding("daily", 3, "cost_daily", "Seq Scan", "reads the whole table"))
+    assert not g.time_only(g.verdict([found]))
+    assert not g.time_only(g.verdict([over_budget(), g.WorkspaceResult("t", "t5", [])]))
+    most = g.COLD_BLOCK_CEILING["xl"]
+    assert not g.time_only(g.verdict([blocks_result(most + 1)], cold=True))
+    # A cold run's time never fails, so there is nothing of it to re-measure either.
+    assert not g.time_only(g.verdict([blocks_result(1, ms=3000.0)], cold=True))
+
+
+def test_3a_2_a_re_measured_warm_overview_fails_only_when_both_are_over() -> None:
+    slow = g.verdict([over_budget()])
+    passed = g.remeasured(slow, g.verdict([warm("xl", 378.6 / len(workload.OVERVIEW))]))
+    assert passed.ok and passed.problems == [] and g.exit_code(passed) == 0
+    assert passed.remeasure == [
+        "xl: 718 ms, then 379 ms on the re-measure: time-only failure re-measured; the runner "
+        "was slow (budget 700 ms)"
+    ]
+    both = g.remeasured(slow, g.verdict([over_budget(ms=734.8)]))
+    assert not both.ok and g.exit_code(both) == 1
+    assert both.problems == ["xl: Overview SQL 718 ms, then 735 ms re-measured > 700 ms"]
+    assert both.remeasure == [
+        "xl: 718 ms, then 735 ms on the re-measure: over the budget both times (budget 700 ms)"
+    ]
+    # Plans stay hard: a finding on the re-measure fails even when its time is fine.
+    found = warm()
+    found.findings.append(g.Finding("daily", 3, "cost_daily", "Seq Scan", "reads the whole table"))
+    hard = g.remeasured(slow, g.verdict([found]))
+    assert not hard.ok and hard.problems == [
+        "xl: daily statement 3: cost_daily Seq Scan: reads the whole table"
+    ]
+    # Only a tier over both times fails: one over only on the re-measure passes.
+    two = g.verdict([over_budget("xl"), warm("t5")])
+    mixed = g.remeasured(two, g.verdict([warm("xl"), over_budget("t5", 705.0)]))
+    assert mixed.ok, mixed.problems
+
+
+def test_3a_2_main_re_measures_a_time_only_warm_failure_once(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """main: a warm time-only failure is measured again in the same job, on the same database,
+    with fresh runs; the summary and the report show both measurements and the runner's
+    calibration before each. A plan finding, or a cold run, is measured once."""
+    tenant = "00000000-0000-0000-0000-000000000001"
+    manifest = tmp_path / "seed.json"
+    manifest.write_text(
+        json.dumps([{"tier": "xl", "tenantId": tenant, "emails": ["a@example.com"]}]),
+        encoding="utf-8",
+    )
+    sql = tmp_path / "sql.json"
+    g.save_capture(sql, {"xl": []})
+    monkeypatch.setattr(g, "_configure", lambda url: None)
+    measured: list[g.WorkspaceResult] = []
+    calibrated: list[float] = []
+
+    def run(answers: list[g.WorkspaceResult], cal: list[float], *extra: str) -> tuple[int, str]:
+        it, cals = iter(answers), iter(cal)
+        monkeypatch.setattr(
+            g, "check_workspace", lambda *a, **k: measured.append(r := next(it)) or r
+        )
+        monkeypatch.setattr(
+            g, "calibration_ms", lambda url: calibrated.append(c := next(cals)) or c
+        )
+        summary, report = tmp_path / "summary.md", tmp_path / "report.json"
+        summary.unlink(missing_ok=True)
+        args = ["--database-url", "postgresql://x", "--manifest", str(manifest), "--tiers", "xl",
+                "--captured", str(sql), "--summary", str(summary), "--report", str(report),
+                *extra]  # fmt: skip
+        code = g.main(args)
+        return code, summary.read_text(encoding="utf-8")
+
+    code, text = run([over_budget(), warm("xl", 378.6 / len(workload.OVERVIEW))], [61.0, 32.0])
+    assert code == 0 and len(measured) == 2 and calibrated == [61.0, 32.0]
+    assert "passed (time-only failure re-measured; the runner was slow)" in text
+    assert "First measurement" in text and "Re-measured" in text
+    n = len(workload.OVERVIEW)
+    assert f"| xl | {n} | 718.0 |" in text and f"| xl | {n} | 378.6 |" in text
+    assert text.index("First measurement") < text.index("718.0") < text.index("Re-measured")
+    assert "61.0 ms before the first measurement, 32.0 ms before the re-measure" in text
+    report = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))
+    assert report["ok"] is True and report["calibrationMs"] == [61.0, 32.0]
+    assert report["firstMeasurement"]["problems"] == ["xl: Overview SQL 718 ms > 700 ms"]
+    assert len(report["remeasured"]) == 1
+
+    measured.clear(), calibrated.clear()
+    code, text = run([over_budget(), over_budget(ms=734.8)], [61.0, 62.0])
+    assert code == 1 and len(measured) == 2 and "FAILED" in text
+    assert "over the budget both times" in text
+
+    # A plan finding is never re-measured.
+    measured.clear(), calibrated.clear()
+    found = over_budget()
+    found.findings.append(g.Finding("daily", 3, "cost_daily", "Seq Scan", "reads the whole table"))
+    code, text = run([found], [61.0])
+    assert code == 1 and len(measured) == 1 and "re-measure" not in text
+
+    # Within budget: one measurement, one calibration line.
+    measured.clear(), calibrated.clear()
+    code, text = run([warm()], [40.0])
+    assert code == 0 and len(measured) == 1
+    assert "Runner calibration" in text and "40.0 ms" in text and "re-measure" not in text
+
+    # Cold: the block ceiling is hard, there is no re-measure and no calibration (it would warm
+    # the catalog before the cold read).
+    measured.clear(), calibrated.clear()
+    most = g.COLD_BLOCK_CEILING["xl"]
+    code, text = run([blocks_result(most + 1)], [], "--cold", "--runs", "1")
+    assert code == 1 and len(measured) == 1 and calibrated == []
+    assert "Runner calibration" not in text
+
+
+def test_3a_2_the_calibration_is_cpu_only_and_never_scales_the_budget() -> None:
+    """A fixed statement that reads no table, timed as the gate times the Overview (planning
+    plus execution, JIT as the app has it), median of 5: it shows a slow runner in the summary.
+    The budget stays 700 ms whatever it says."""
+    assert g.CALIBRATION_RUNS == 5
+    assert "generate_series(1, 1000000)" in g.CALIBRATE and "FROM cost" not in g.CALIBRATE
+    assert g.CALIBRATE.startswith("EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) SELECT")
+    # The set-returning function stays in the SELECT list (ProjectSet streams it; in FROM it
+    # would be gathered into a tuplestore, which spills to disk past work_mem).
+    assert "FROM (SELECT generate_series" in g.CALIBRATE
+    assert g.WARM_BUDGET_MS == 700
+    text = g.summary_markdown([warm()], g.verdict([warm()]), False, calibration=[250.0])
+    assert "Runner calibration" in text and "250.0 ms" in text
+    assert "not used to scale the budget" in text and "Budget: 700 ms warm" in text
+
+
+def test_3a_2_the_calibration_runs_on_the_database_and_reads_no_table(
+    database: dict[str, str], gate_settings: Any
+) -> None:
+    import psycopg
+
+    url = database["app"].replace("postgresql+psycopg://", "postgresql://")
+    with psycopg.connect(url, prepare_threshold=None) as conn:
+        runs = g.calibration_runs(conn, settings=g.replay_settings(jit=False, no_seqscan=False))
+        plan = conn.execute(g.CALIBRATE).fetchone()[0]  # type: ignore[index]
+    assert len(runs) == g.CALIBRATION_RUNS and all(ms > 0 for ms in runs)
+    assert "Relation Name" not in json.dumps(plan)
+    assert g.calibration_ms(database["app"]) > 0
+
+
+def test_3a_2_the_calibration_is_the_median_of_its_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """One slow or fast run does not move the reported figure."""
+    import psycopg
+
+    class Conn:
+        def __enter__(self) -> Conn:
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            return None
+
+    seen: dict[str, Any] = {}
+
+    def runs(conn: Any, *, settings: list[str]) -> list[float]:
+        seen["settings"] = settings
+        return [50.0, 1.0, 30.0, 900.0, 40.0]
+
+    monkeypatch.setattr(psycopg, "connect", lambda url, **kw: seen.update(url=url) or Conn())
+    monkeypatch.setattr(g, "calibration_runs", runs)
+    assert g.calibration_ms("postgresql+psycopg://x/perf") == 40.0
+    assert seen["url"] == "postgresql://x/perf"
+    assert g.NO_JIT in seen["settings"] and g.NO_SEQSCAN not in seen["settings"]

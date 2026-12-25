@@ -120,6 +120,9 @@ jobs:
           docker exec "$PG" psql -q -U postgres -d perf \
             -c "ALTER TABLE cost_daily RESET (autovacuum_enabled)"
       - name: Gate, warm (median of 3 runs)
+        # Fails on the plan rules, spills, an empty capture and an Overview over 700 ms. A failure on
+        # time alone is measured once more in this step (fresh runs, same database) and fails only
+        # if over both times; the summary shows both and the runner's calibration (ADR-028 §4.2).
         run: |
           uv run python -m cloudoptics.perf.gate --database-url "$APP_URL" --manifest perf-seed.json \
             --no-seqscan --today "$PERF_TODAY" --capture-only perf-sql.json
@@ -127,9 +130,10 @@ jobs:
             --no-seqscan --captured perf-sql.json --report perf-gate-warm.json --summary "$GITHUB_STEP_SUMMARY"
       - name: Gate, cold (PostgreSQL restarted, the runner's page cache dropped)
         # Fails on the plan rules, spills, an empty capture and the XL workspace's 53,000 blocks
-        # read, which no runner changes (49,364 measured with CUR, perf/gate.py ceiling_for). Cold time is reported in the summary and as a warning
-        # annotation above 1,400 ms (3,000 ms for XL: founder decision 24 Dec 2026, ~2.4 s accepted,
-        # plus about 25%), never failed: the same SQL took 1,019 to 4,700 ms on different runners
+        # read, which no runner changes (49,364 measured with CUR, perf/gate.py ceiling_for).
+        # Cold time is reported in the summary and as a warning annotation above 1,400 ms
+        # (3,000 ms for XL: founder decision 24 Dec 2026, ~2.4 s accepted, plus about 25%), never
+        # failed: the same SQL took 1,019 to 4,700 ms on different runners
         # and 3,324 ms on one runner's retry. The staging run decides cold time (ADR-028 §4.2).
         run: |
           docker restart "$PG" > /dev/null
