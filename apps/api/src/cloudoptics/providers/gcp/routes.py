@@ -14,6 +14,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
 from cloudoptics.audit import log as audit
+from cloudoptics.billing import service as billing_service
 from cloudoptics.connectors.routes import Connection, _to_model
 from cloudoptics.connectors.service import ConnectionNotFoundError, get_connection
 from cloudoptics.identity.deps import AdminAccess, Session
@@ -152,6 +153,7 @@ async def create_gcp_connection(
             "This billing account is already connected to this workspace. Use Check now or "
             "Disconnect on the Connections page.",
         )
+    await billing_service.ensure_cloud_account_room(session, access.tenant_id)
     if existing is not None:
         connection_id = existing.id
         await session.execute(RECONNECT, {"id": connection_id, "by": access.user.id})

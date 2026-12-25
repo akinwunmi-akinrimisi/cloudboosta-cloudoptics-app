@@ -23,6 +23,7 @@ from sqlalchemy.exc import IntegrityError
 
 from cloudoptics.audit import log as audit
 from cloudoptics.audit.log import Actor
+from cloudoptics.billing import service as billing_service
 from cloudoptics.connectors.crypto import get_encryptor
 from cloudoptics.connectors.routes import PermissionCheck
 from cloudoptics.identity.deps import AdminAccess, Session
@@ -203,6 +204,7 @@ async def create_connection(
             status.HTTP_409_CONFLICT,
             "This Azure subscription or billing account is already connected to this workspace.",
         )
+    await billing_service.ensure_cloud_account_room(session, access.tenant_id)
     action = "connection.reconnected" if existing is not None else "connection.created"
     connection_id = existing.id if existing is not None else uuid7()
     try:
