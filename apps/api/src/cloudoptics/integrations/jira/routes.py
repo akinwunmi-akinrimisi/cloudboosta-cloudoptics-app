@@ -118,8 +118,8 @@ SAVE_CONNECTION = text(
     "token_version = jira_connection.token_version + 1, project_id = EXCLUDED.project_id, "
     "project_key = EXCLUDED.project_key, project_name = EXCLUDED.project_name, "
     "issue_type_id = EXCLUDED.issue_type_id, issue_type_name = EXCLUDED.issue_type_name, "
-    "connected_by = EXCLUDED.connected_by, connected_at = now(), updated_at = now(), "
-    "last_error = NULL WHERE jira_connection.id = EXCLUDED.id RETURNING id"
+    "connected_by = EXCLUDED.connected_by, connected_at = now(), last_used_at = now(), "
+    "updated_at = now(), last_error = NULL WHERE jira_connection.id = EXCLUDED.id RETURNING id"
 )
 SET_TARGET = text(
     "UPDATE jira_connection SET cloud_id = :cloud_id, site_name = :site_name, "
@@ -128,7 +128,15 @@ SET_TARGET = text(
     "issue_type_name = :issue_type_name, updated_at = now() "
     "WHERE id = :id AND status = 'connected' RETURNING id"
 )
-DELETE_CONNECTION = text("DELETE FROM jira_connection RETURNING id, cloud_id, site_url")
+# ``tenant_id`` as well as RLS (defence in depth).
+DELETE_CONNECTION = text(
+    "DELETE FROM jira_connection WHERE tenant_id = :t RETURNING id, cloud_id, site_url"
+)
+# Who connected Jira, for Settings ("Connected by ..."): a current member only.
+CONNECTED_BY = text(
+    "SELECT coalesce(nullif(u.display_name, ''), u.email::text) AS name FROM membership m "
+    "JOIN app_user u ON u.id = m.user_id WHERE m.tenant_id = :t AND m.user_id = :u"
+)
 LIST_LINKS = text(
     "SELECT id, recommendation_id, cloud_id, site_url, status, issue_key, issue_url, "
     "error_code, attempts, requested_at, created_at FROM jira_issue_link "
@@ -194,6 +202,10 @@ class JiraStatus(ApiModel):
     #: Issues can be created: connected, with a site, project and issue type chosen.
     ready: bool = False
     connected_at: datetime | None = None
+    #: The admin whose Atlassian sign-in is used (their name), while they are a member.
+    connected_by: str | None = None
+    #: The last sign-in or renewal: Atlassian ends a grant left unused for 90 days.
+    last_used_at: datetime | None = None
 
 
 class JiraStart(ApiModel):
@@ -259,6 +271,14 @@ def _reconnect() -> ApiProblem:
 
 def _problem(exc: client.JiraError) -> ApiProblem:
     """Atlassian's answer as one of ours. Never its body: it could echo what we sent."""
+    if exc.kind == "misconfigured":
+        return ApiProblem(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "jira_unavailable",
+            "Jira cannot be reached from Cloudoptics right now. Our team has been told; "
+            "try again later.",
+            headers={"Retry-After": "300"},
+        )
     if exc.kind in ("rate_limited", "unavailable", "unconfirmed", "bad_answer"):
         wait = exc.retry_after or 30
         return ApiProblem(
@@ -274,9 +294,11 @@ def _problem(exc: client.JiraError) -> ApiProblem:
     )
 
 
-def _sign_in_problem(exc: client.JiraError) -> ApiProblem:
+async def _sign_in_problem(exc: client.JiraError) -> ApiProblem:
     log.warning("jira sign-in not completed: %s %s", exc.kind, exc.code)
-    if exc.kind in ("refused", "unauthorized"):
+    if exc.kind == "misconfigured":
+        await tokens.signal_config_error(exc, "sign_in")
+    if exc.kind in ("refused", "unauthorized", "grant_gone"):
         return ApiProblem(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             "oauth_refused",
@@ -293,7 +315,7 @@ def _sites(conn: tokens.Connection) -> list[JiraSite]:
     return out
 
 
-def view(conn: tokens.Connection | None) -> JiraStatus:
+def view(conn: tokens.Connection | None, connected_by: str | None = None) -> JiraStatus:
     configured = get_settings().jira_configured
     if conn is None:
         return JiraStatus(configured=configured, status="not_connected")
@@ -321,7 +343,19 @@ def view(conn: tokens.Connection | None) -> JiraStatus:
         issue_type=issue_type,
         ready=conn.ready,
         connected_at=conn.connected_at,
+        connected_by=connected_by,
+        last_used_at=conn.last_used_at,
     )
+
+
+async def _status(session: AsyncSession) -> JiraStatus:
+    conn = await tokens.read(session)
+    name = None
+    if conn is not None and conn.connected_by is not None:
+        name = (
+            await session.execute(CONNECTED_BY, {"t": conn.tenant_id, "u": conn.connected_by})
+        ).scalar_one_or_none()
+    return view(conn, name)
 
 
 async def _connected(session: AsyncSession) -> tokens.Connection:
@@ -365,12 +399,13 @@ def _site_of(conn: tokens.Connection, site_id: str) -> JiraSite:
 
 @router.get("", response_model=JiraStatus)
 async def jira_status(access: JiraViewer, session: Session) -> JiraStatus:
-    return view(await tokens.read(session))
+    return await _status(session)
 
 
 @router.post("/oauth/start", response_model=JiraStart, status_code=status.HTTP_201_CREATED)
 async def oauth_start(access: JiraAdmin, session: Session) -> JiraStart:
     """A one-time sign-in link for this admin and workspace (10 minutes)."""
+    await _plan(session, access.tenant_id)
     _configured()
     state = secrets.token_urlsafe(32)
     await session.execute(PURGE_STATES)
@@ -426,7 +461,7 @@ async def oauth_callback(
     try:
         grant = await client.exchange(body.code)
     except client.JiraError as exc:
-        raise _sign_in_problem(exc) from None
+        raise await _sign_in_problem(exc) from None
     # Checked before the grant is used: without both Jira scopes it is not used at all.
     if client.missing_scopes(grant.scope):
         raise ApiProblem(
@@ -438,7 +473,7 @@ async def oauth_callback(
     try:
         sites = await client.sites(grant.access)
     except client.JiraError as exc:
-        raise _sign_in_problem(exc) from None
+        raise await _sign_in_problem(exc) from None
     if not sites:
         raise ApiProblem(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -486,7 +521,7 @@ async def oauth_callback(
         before={"status": before.status, "site": before.site_url} if before else None,
         after={"status": "connected", "site": chosen["site_url"], "sites": len(sites)},
     )
-    return view(await tokens.read(session))
+    return await _status(session)
 
 
 @router.get("/projects", response_model=list[JiraProject])
@@ -579,14 +614,14 @@ async def set_target(
         },
         after={"site": site.url, "project": project.key, "issueType": issue_type.name},
     )
-    return view(await tokens.read(session))
+    return await _status(session)
 
 
 @router.delete("", status_code=status.HTTP_204_NO_CONTENT)
 async def disconnect(request: Request, access: JiraAdmin, session: Session) -> Response:
     """Delete the stored tokens. Atlassian documents no revocation for 3LO apps: the admin
     removes the app in their Atlassian account (the web app says where)."""
-    gone = (await session.execute(DELETE_CONNECTION)).one_or_none()
+    gone = (await session.execute(DELETE_CONNECTION, {"t": access.tenant_id})).one_or_none()
     if gone is None:
         raise ApiProblem(status.HTTP_404_NOT_FOUND, "jira_not_connected", "Jira is not connected.")
     await audit.record(
@@ -613,6 +648,14 @@ async def plan_allows_jira(session: AsyncSession, tenant_id: uuid.UUID) -> bool:
     return True
 
 
+async def _plan(session: AsyncSession, tenant_id: uuid.UUID) -> None:
+    """403 ``plan_required`` before anything is written or Atlassian is asked."""
+    if not await plan_allows_jira(session, tenant_id):
+        raise ApiProblem(
+            status.HTTP_403_FORBIDDEN, "plan_required", "Jira issues need the Growth plan."
+        )
+
+
 def _link(row: Any) -> JiraIssueLink:
     return JiraIssueLink.model_validate(row)
 
@@ -636,10 +679,7 @@ async def create_issue(
 ) -> JiraIssueLink:
     """Ask for the recommendation's Jira issue (202: queued now). Asking again returns the same
     link (200); a failed one is queued again."""
-    if not await plan_allows_jira(session, access.tenant_id):  # pragma: no cover - TODO(4a-BILL)
-        raise ApiProblem(
-            status.HTTP_403_FORBIDDEN, "plan_required", "Jira issues need the Growth plan."
-        )
+    await _plan(session, access.tenant_id)
     conn = await tokens.read(session)
     if conn is not None and conn.status != "connected":
         raise _reconnect()

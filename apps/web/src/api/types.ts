@@ -209,6 +209,10 @@ export interface JiraStatus {
   issueType: { id: string; name: string } | null
   ready: boolean
   connectedAt: string | null
+  /** The admin whose Atlassian sign-in is used, while they are a member. */
+  connectedBy: string | null
+  /** The sign-in or the last renewal: Atlassian ends a grant unused for 90 days. */
+  lastUsedAt: string | null
 }
 
 /** A recommendation's Jira issue: one per recommendation and site. */
@@ -219,24 +223,20 @@ export interface JiraIssueLink {
   status: 'queued' | 'sending' | 'created' | 'failed'
   issueKey: string | null
   issueUrl: string | null
-  /** jira_refused, unconfirmed, reconnect, rate_limited, unavailable, site_changed, not_connected… */
+  /** jira_refused, unconfirmed, reconnect, rate_limited, unavailable, site_changed, not_connected,
+   *  not_prepared, bad_description */
   errorCode: string | null
   requestedAt: string
   createdAt: string | null
 }
 
-/** Jira (behind the workspace's `jiraIssues` flag). Admins connect; members create issues. */
+export type JiraMethod = 'GET' | 'POST' | 'PUT' | 'DELETE'
+
+/** Jira (behind the workspace's `jiraIssues` flag). Admins connect; members create issues. The nine
+ *  calls live in the lazy Jira chunk (pages/jira/api.ts); this one reaches only the Jira routes:
+ *  /v1/tenants/{t}/integrations/jira… and /v1/tenants/{t}/recommendations/{r}/jira-issue. */
 export interface JiraApi {
-  jiraStatus(tenantId: string): Promise<JiraStatus>
-  startJiraConnect(tenantId: string): Promise<{ authorizeUrl: string }>
-  finishJiraConnect(tenantId: string, code: string, state: string): Promise<JiraStatus>
-  jiraProjects(tenantId: string, site: string): Promise<{ id: string; key: string; name: string }[]>
-  jiraIssueTypes(tenantId: string, site: string, projectId: string): Promise<{ id: string; name: string }[]>
-  setJiraTarget(tenantId: string, target: { siteId: string; projectId: string; issueTypeId: string }): Promise<JiraStatus>
-  disconnectJira(tenantId: string): Promise<void>
-  jiraIssues(tenantId: string, recommendationId: string): Promise<{ items: JiraIssueLink[] }>
-  /** 202 queued (or 200: the existing issue). `checkedJira` after an unconfirmed try. */
-  createJiraIssue(tenantId: string, recommendationId: string, checkedJira?: boolean): Promise<JiraIssueLink>
+  jiraCall<T>(method: JiraMethod, path: string, body?: unknown): Promise<T>
 }
 
 export const ACCESS_STACK_NAME = 'cloudoptics-access'

@@ -25,7 +25,17 @@ includes a Retry-After header".
 
 Failures are classed by what a caller may do next (``JiraError.kind``):
 
-- ``refused``: a definite no (4xx other than 401 and 429); trying again will not help;
+- ``refused``: a definite no from the API (4xx other than 401 and 429); trying again will not
+  help;
+- ``grant_gone``: the token endpoint answered ``invalid_grant``: "The provided authorization
+  grant (e.g., authorization code, resource owner credentials) or refresh token is invalid,
+  expired, revoked, does not match the redirection URI used in the authorization request, or
+  was issued to another client" (RFC 6749 section 5.2). Atlassian answers it with 403 for a
+  refresh token that is unknown, expired or no longer valid (OAuth 2.0 (3LO) apps). Only this
+  says the customer's grant is no good;
+- ``misconfigured``: any other refusal from the token endpoint (``invalid_client``,
+  ``unauthorized_client``, ``invalid_request``, a body without a code): about our own client
+  (its id, secret or request), not the customer's grant. The grant is kept and staff are told;
 - ``unauthorized``: 401 from the API: renew the access token once, then try again;
 - ``rate_limited``: 429; wait ``retry_after`` seconds (the request was not carried out);
 - ``unavailable``: no answer, a 5xx to a read, or a connection that never opened: nothing was
@@ -79,7 +89,14 @@ DEFAULT_RETRY_AFTER = 60
 MAX_RETRY_AFTER = 3600
 
 Kind = Literal[
-    "refused", "unauthorized", "rate_limited", "unavailable", "unconfirmed", "bad_answer"
+    "refused",
+    "unauthorized",
+    "rate_limited",
+    "unavailable",
+    "unconfirmed",
+    "bad_answer",
+    "grant_gone",
+    "misconfigured",
 ]
 
 _transport: httpx.AsyncBaseTransport | None = None
@@ -228,7 +245,9 @@ async def _send(
     if status >= 500:
         raise JiraError("unconfirmed" if write else "unavailable", f"http_{status}", status)
     if oauth:
-        raise JiraError("refused", _oauth_code(response), status)
+        # RFC 6749 section 5.2: only invalid_grant is about the grant; the rest is our client.
+        code = _oauth_code(response)
+        raise JiraError("grant_gone" if code == "invalid_grant" else "misconfigured", code, status)
     if status == 401:
         raise JiraError("unauthorized", "http_401", status)
     raise JiraError("refused", f"http_{status}", status)

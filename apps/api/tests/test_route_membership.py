@@ -42,6 +42,17 @@ MINIMUM_ROLE: dict[tuple[str, str], str] = {
     # PRD v2 FXT AC2: the rate the workspace paid is entered (and removed) by an admin.
     ("PUT", "/v1/tenants/{tenant_id}/fx/paid/{month}"): "admin",
     ("DELETE", "/v1/tenants/{tenant_id}/fx/paid/{month}"): "admin",
+    # PRD v2 4b-JIRA (ADR-033): an admin connects Jira and picks where issues go; any member
+    # creates an issue from a recommendation; everyone sees the state.
+    ("GET", "/v1/tenants/{tenant_id}/integrations/jira"): "viewer",
+    ("POST", "/v1/tenants/{tenant_id}/integrations/jira/oauth/start"): "admin",
+    ("POST", "/v1/tenants/{tenant_id}/integrations/jira/oauth/callback"): "admin",
+    ("GET", "/v1/tenants/{tenant_id}/integrations/jira/projects"): "admin",
+    ("GET", "/v1/tenants/{tenant_id}/integrations/jira/projects/{project_id}/issue-types"): "admin",
+    ("PUT", "/v1/tenants/{tenant_id}/integrations/jira/target"): "admin",
+    ("DELETE", "/v1/tenants/{tenant_id}/integrations/jira"): "admin",
+    ("GET", "/v1/tenants/{tenant_id}/recommendations/{recommendation_id}/jira-issue"): "viewer",
+    ("POST", "/v1/tenants/{tenant_id}/recommendations/{recommendation_id}/jira-issue"): "member",
 }
 
 

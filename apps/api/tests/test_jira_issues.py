@@ -504,3 +504,144 @@ async def test_a_job_delivered_twice_sends_once(
     assert sorted(outcomes) == ["created", "skipped"]
     assert await jobs.send(t, link) == "skipped"
     assert create_calls(jira) == 1 and len(jira.issues) == 1
+
+
+async def test_our_client_refused_during_a_job_keeps_the_grant_and_tries_later(
+    client: AsyncClient, login, jira: FakeAtlassian, owner_sql: Sql, monkeypatch
+) -> None:
+    from pydantic import SecretStr
+
+    from cloudoptics.integrations.jira import tokens
+    from cloudoptics.platform.settings import get_settings
+
+    tenant, admin, rec = await ready(client, login, owner_sql, jira)
+    expire_access(owner_sql, tenant)
+    tokens.forget_config_signals()
+    monkeypatch.setattr(get_settings(), "jira_client_secret", SecretStr("rotated-not-deployed"))
+    assert (await ask(client, tenant, rec, admin)).status_code == 202
+    waiting = link_row(owner_sql, rec)
+    assert (waiting["status"], waiting["error_code"]) == ("queued", "unavailable")
+    assert row(owner_sql, tenant)["status"] == "connected"
+    assert create_calls(jira) == 0
+
+
+def queue_mode(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """Queue mode with the queue replaced: asking only writes the outbox row."""
+    queued: list[dict[str, Any]] = []
+
+    async def fake_defer(app: Any, name: str, lock: str, run_lock: str, **kw: Any) -> None:
+        queued.append(kw)
+
+    from cloudoptics.platform.settings import get_settings
+
+    monkeypatch.setattr("cloudoptics.integrations.jira.jobs.defer_once", fake_defer)
+    monkeypatch.setattr("cloudoptics.platform.jobs.get_job_app", lambda: object())
+    monkeypatch.setattr(get_settings(), "jobs_mode", "queue")
+    return queued
+
+
+async def test_a_preparation_error_fails_the_link_once_and_says_why(
+    client: AsyncClient, login, jira: FakeAtlassian, owner_sql: Sql, monkeypatch
+) -> None:
+    """Anything that breaks while the issue is written (an evidence shape the words do not
+    know, a database error) fails the link with a reason the page shows. It is not left
+    queued for the sweep to pick up every 5 minutes forever (reviewer probe S2)."""
+    tenant, admin, rec = await ready(client, login, owner_sql, jira)
+    original = jobs.words.issue_view
+
+    def broken(*_: Any, **__: Any) -> Any:
+        raise KeyError("unexpected evidence shape")
+
+    monkeypatch.setattr(jobs.words, "issue_view", broken)
+    assert (await ask(client, tenant, rec, admin)).status_code == 202
+    failed = link_row(owner_sql, rec)
+    assert (failed["status"], failed["error_code"], failed["attempts"]) == (
+        "failed",
+        "not_prepared",
+        1,
+    )
+    for _ in range(3):
+        await jobs.sweep()
+    assert link_row(owner_sql, rec) == failed
+    assert create_calls(jira) == 0
+    assert audit_actions(owner_sql, tenant).count("jira.issue_failed") == 1
+    [shown] = await links(client, tenant, rec, admin)
+    assert (shown["status"], shown["errorCode"]) == ("failed", "not_prepared")
+    # Mended: asking again creates the issue.
+    monkeypatch.setattr(jobs.words, "issue_view", original)
+    assert (await ask(client, tenant, rec, admin)).status_code == 202
+    assert link_row(owner_sql, rec)["status"] == "created"
+
+
+async def test_one_bad_link_does_not_stop_the_sweep(
+    client: AsyncClient, login, jira: FakeAtlassian, owner_sql: Sql, monkeypatch
+) -> None:
+    from cloudoptics.platform.settings import get_settings
+
+    tenant, admin, first = await ready(client, login, owner_sql, jira)
+    second = seed_recommendation(owner_sql, tenant, title="Delete the old snapshot snap-1")
+    queue_mode(monkeypatch)
+    assert (await ask(client, tenant, first, admin)).status_code == 202
+    assert (await ask(client, tenant, second, admin)).status_code == 202
+    bad = owner_sql("SELECT id FROM jira_issue_link WHERE recommendation_id = %s", first)[0][0]
+    send = jobs.send
+
+    async def poisoned(tenant_id: uuid.UUID, link_id: uuid.UUID) -> str:
+        if str(link_id) == str(bad):
+            raise RuntimeError("a row that cannot be sent")
+        return await send(tenant_id, link_id)
+
+    monkeypatch.setattr(jobs, "send", poisoned)
+    monkeypatch.setattr(get_settings(), "jobs_mode", "inline")
+    assert await jobs.sweep() == {"queued": 2, "unconfirmed": 0}
+    assert link_row(owner_sql, second)["status"] == "created"
+    assert link_row(owner_sql, first)["status"] == "queued"
+    assert len(jira.issues) == 1
+
+
+async def test_flag_off_a_queued_link_is_not_sent(
+    client: AsyncClient, login, jira: FakeAtlassian, owner_sql: Sql, monkeypatch
+) -> None:
+    """Turning the feature off stops the job and the sweep too, not only the routes
+    (reviewer probe S3; mutants M12a and M13a)."""
+    from cloudoptics.platform.settings import get_settings
+
+    tenant, admin, rec = await ready(client, login, owner_sql, jira)
+    queued = queue_mode(monkeypatch)
+    assert (await ask(client, tenant, rec, admin)).status_code == 202
+    monkeypatch.setattr(get_settings(), "jira_issues", False)
+    assert await jobs.send(uuid.UUID(tenant), uuid.UUID(queued[0]["link_id"])) == "skipped"
+    monkeypatch.setattr(get_settings(), "jobs_mode", "inline")
+    owner_sql(
+        "UPDATE jira_issue_link SET status = 'sending', sending_at = now() - interval '1 day' "
+        "WHERE recommendation_id = %s",
+        rec,
+    )
+    assert await jobs.sweep() == {"queued": 0, "unconfirmed": 0}
+    assert jira.issues == [] and create_calls(jira) == 0
+    assert link_row(owner_sql, rec)["status"] == "sending"
+
+
+async def test_a_plan_without_jira_refuses_before_anything(
+    client: AsyncClient, login, jira: FakeAtlassian, owner_sql: Sql, monkeypatch
+) -> None:
+    """Jira is on Growth and above (PRD v2 section 7). The plan check (``plan_allows_jira``,
+    TODO(4a-BILL)) answers before any row is written or Atlassian is asked, for creating an
+    issue and for starting a sign-in."""
+    tenant, admin, rec = await ready(client, login, owner_sql, jira)
+    calls = len(jira.calls)
+    states = owner_sql("SELECT count(*) FROM oauth_state WHERE tenant_id = %s", tenant)[0][0]
+
+    async def no(*_: Any) -> bool:
+        return False
+
+    monkeypatch.setattr("cloudoptics.integrations.jira.routes.plan_allows_jira", no)
+    r = await ask(client, tenant, rec, admin)
+    assert (r.status_code, r.json()["code"]) == (403, "plan_required"), r.text
+    assert owner_sql("SELECT count(*) FROM jira_issue_link WHERE recommendation_id = %s", rec) == [
+        (0,)
+    ]
+    r = await client.post(f"{base(tenant)}/oauth/start", headers=admin)
+    assert (r.status_code, r.json()["code"]) == (403, "plan_required"), r.text
+    assert owner_sql("SELECT count(*) FROM oauth_state WHERE tenant_id = %s", tenant) == [(states,)]
+    assert len(jira.calls) == calls

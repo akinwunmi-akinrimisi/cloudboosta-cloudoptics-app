@@ -20,13 +20,13 @@ Both tables: RLS ENABLE + FORCE with the tenant policy, like every tenant table.
 deletes the Jira states with FORCE lifted for the owner inside its transaction (0072, 0075).
 
 Revision ID: 0086
-Revises: 0082
+Revises: 0076 (main's head at f0dbcff: ... 0075 -> 0082 -> 0076)
 """
 
 from cloudoptics.platform.migration_sql import run_sql
 
 revision = "0086"
-down_revision = "0082"
+down_revision = "0076"
 branch_labels = None
 depends_on = None
 
@@ -57,6 +57,9 @@ CREATE TABLE jira_connection (
   issue_type_name    text CHECK (length(issue_type_name) BETWEEN 1 AND 200),
   connected_by       uuid,
   connected_at       timestamptz NOT NULL DEFAULT now(),
+  -- When the refresh token was last used (a sign-in or a renewal): Atlassian ends an unused
+  -- grant after 90 days.
+  last_used_at       timestamptz NOT NULL DEFAULT now(),
   updated_at         timestamptz NOT NULL DEFAULT now(),
   last_error         text CHECK (last_error ~ '^[a-z_]{{1,40}}$'),
   CONSTRAINT jira_connection_tokens CHECK (

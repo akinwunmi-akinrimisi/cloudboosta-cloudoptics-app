@@ -10,7 +10,10 @@ followed here are Atlassian's (read 25 Dec 2026):
 - ``bulletList`` holds one or more ``listItem``; a ``listItem``'s content starts with a
   ``paragraph`` "with no marks" (bulletList, listItem);
 - ``heading`` needs ``attrs.level`` 1 to 6 (heading);
-- a ``link`` mark needs ``attrs.href`` (link mark); only ``https``/``http`` addresses are linked.
+- a ``link`` mark needs ``attrs.href`` (link mark). The only link is back to Cloudoptics: the
+  configured web app's origin (``app_url``: scheme, host and port compared exactly, as the OWASP
+  SSRF Prevention Cheat Sheet asks of allow lists), over https; plain http only for the local
+  web app (``localhost``) in development.
 
 ``problems`` checks a document against those rules; the job refuses to send one that breaks
 them. Everything here is pure: the job reads the recommendation and the money words first.
@@ -22,6 +25,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlsplit
+
+from cloudoptics.platform.settings import get_settings
 
 #: Jira refuses a summary of 255 characters or more ("Summary must be less than 255
 #: characters", Jira's validation message; the REST reference states no limit).
@@ -69,11 +74,32 @@ def summary(title: str) -> str:
     return clean(title, MAX_SUMMARY) or FALLBACK_SUMMARY
 
 
+LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+def _origin(url: str) -> tuple[str, str, int | None] | None:
+    """(scheme, host, port) of an absolute http(s) URL with a host and no user info."""
+    try:
+        parts = urlsplit(url)
+        port = parts.port  # raises on a bad port
+    except ValueError:
+        return None
+    host = (parts.hostname or "").lower()
+    if parts.scheme not in ("https", "http") or not host or "@" in parts.netloc:
+        return None
+    return parts.scheme, host, port
+
+
 def web_link(url: str) -> str:
-    """``url`` if it is an http(s) address with a host and no user info, else ValueError."""
-    parts = urlsplit(url)
-    if parts.scheme not in ("https", "http") or not parts.hostname or "@" in parts.netloc:
-        raise ValueError("not a web link")
+    """``url`` if it is on the web app's own origin (``app_url``), else ValueError. https only,
+    but for the local web app in development (``http://localhost...``)."""
+    ours = _origin(get_settings().app_url)
+    theirs = _origin(url)
+    if ours is None or theirs != ours:
+        raise ValueError("not a link to the web app")
+    scheme, host, _ = ours
+    if scheme != "https" and host not in LOCAL_HOSTS:
+        raise ValueError("not a link to the web app")
     return url
 
 

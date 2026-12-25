@@ -7,8 +7,11 @@ send; a queue that was down leaves the row, which the sweep (every 5 minutes) qu
 
 One run:
 
-1. claims the row (``queued`` to ``sending``, one attempt more) and reads what the issue says,
-   in one short transaction, then gives the connection back;
+1. claims the row (``queued`` to ``sending``, one attempt more) in one short transaction that
+   commits on its own; then reads what the issue says in a second one. Anything that breaks
+   while the issue is written fails the link (``not_prepared``, or ``bad_description`` when the
+   document breaks Atlassian's rules): it is never rolled back to ``queued`` for the sweep to
+   pick up forever;
 2. calls Jira with no database connection held (ADR-029 §8): a renewal first if the access
    token is due, ``POST /rest/api/3/issue``, and on a 401 one forced renewal and one more try
    (a 401 is a definite "not created");
@@ -227,12 +230,20 @@ async def send(tenant_id: uuid.UUID, link_id: uuid.UUID) -> str:
     (not queued, not due, or the feature is off)."""
     if not get_settings().jira_issues:
         return "skipped"
+    # The claim commits on its own: whatever happens next, the row has left ``queued``.
     async with get_sessionmaker()() as s, s.begin():
         await scope(s, tenant_id=tenant_id)
         link = (await s.execute(CLAIM, {"id": link_id})).one_or_none()
-        if link is None:
-            return "skipped"
-        prepared = await _prepare(s, tenant_id, link)
+    if link is None:
+        return "skipped"
+    prepared: tuple[tokens.Connection, dict[str, Any]] | str
+    try:
+        async with get_sessionmaker()() as s, s.begin():
+            await scope(s, tenant_id=tenant_id)
+            prepared = await _prepare(s, tenant_id, link)
+    except Exception as exc:  # nothing was sent: a failure the page can name
+        log.warning("jira issue %s not prepared (%s)", link.id, type(exc).__name__)
+        prepared = "not_prepared"
     if isinstance(prepared, str):
         await _finish(tenant_id, link, prepared)
         return prepared
@@ -250,7 +261,11 @@ async def send(tenant_id: uuid.UUID, link_id: uuid.UUID) -> str:
         )
         return "rate_limited"
     except client.JiraError as exc:
-        if exc.kind in ("rate_limited", "unavailable") and link.attempts < MAX_ATTEMPTS:
+        # Nothing was sent yet (a busy renewal, a connection that never opened, our own app
+        # refused at renewal): try again later.
+        if exc.kind in ("rate_limited", "unavailable", "misconfigured") and (
+            link.attempts < MAX_ATTEMPTS
+        ):
             wait = backoff(link.attempts, exc.retry_after)
             code = "rate_limited" if exc.kind == "rate_limited" else "unavailable"
             again = await _finish(tenant_id, link, "queued", code=code, wait=wait)
@@ -262,6 +277,7 @@ async def send(tenant_id: uuid.UUID, link_id: uuid.UUID) -> str:
             "unauthorized": "jira_refused",
             "rate_limited": "rate_limited",
             "unavailable": "unavailable",
+            "misconfigured": "unavailable",
         }.get(exc.kind, "unconfirmed")
         log.warning("jira issue %s not created: %s %s", link.id, exc.kind, exc.code)
     except Exception as exc:  # the request may have gone out: never send it again on its own
@@ -362,6 +378,25 @@ async def create_issue_task(tenant_id: str, link_id: str) -> str:
     return await send(uuid.UUID(tenant_id), uuid.UUID(link_id))
 
 
+async def _fail_stale(tenant_id: uuid.UUID, link_id: uuid.UUID, stale_s: int) -> int:
+    """A link left ``sending`` too long (the worker died mid-call): ``unconfirmed``."""
+    async with get_sessionmaker()() as s, s.begin():
+        await scope(s, tenant_id=tenant_id)
+        row = (await s.execute(FAIL_STALE, {"id": link_id, "stale": stale_s})).one_or_none()
+        if row is None:
+            return 0
+        await audit.record(
+            s,
+            tenant_id=tenant_id,
+            actor=Actor(type="system"),
+            action="jira.issue_failed",
+            target_type="recommendation",
+            target_id=str(row.recommendation_id),
+            after={"code": "unconfirmed"},
+        )
+    return 1
+
+
 async def sweep() -> dict[str, int]:
     """Queue the due links again (a lost queue entry, a wait that ended) and mark the links
     left ``sending`` too long ``unconfirmed``."""
@@ -374,26 +409,19 @@ async def sweep() -> dict[str, int]:
         stale = (await s.execute(STALE_LINKS, {"stale": stale_s})).all()
     unconfirmed = 0
     for tenant_id, link_id in stale:
-        async with get_sessionmaker()() as s, s.begin():
-            await scope(s, tenant_id=tenant_id)
-            row = (await s.execute(FAIL_STALE, {"id": link_id, "stale": stale_s})).one_or_none()
-            if row is None:
-                continue
-            unconfirmed += 1
-            await audit.record(
-                s,
-                tenant_id=tenant_id,
-                actor=Actor(type="system"),
-                action="jira.issue_failed",
-                target_type="recommendation",
-                target_id=str(row.recommendation_id),
-                after={"code": "unconfirmed"},
-            )
+        try:
+            unconfirmed += await _fail_stale(tenant_id, link_id, stale_s)
+        except Exception as exc:
+            log.warning("jira issue %s not swept (%s)", link_id, type(exc).__name__)
     for tenant_id, link_id in due:
-        if get_settings().jobs_mode == "inline":
-            await send(tenant_id, link_id)
-        else:
-            await _queue(tenant_id, link_id)
+        # One link that cannot be sent or queued never stops the others.
+        try:
+            if get_settings().jobs_mode == "inline":
+                await send(tenant_id, link_id)
+            else:
+                await _queue(tenant_id, link_id)
+        except Exception as exc:
+            log.warning("jira issue %s not swept (%s)", link_id, type(exc).__name__)
     return {"queued": len(due), "unconfirmed": unconfirmed}
 
 

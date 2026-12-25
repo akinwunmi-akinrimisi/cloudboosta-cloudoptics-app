@@ -1,11 +1,13 @@
 // 4b-JIRA (ADR-033): the captures written by the API's own tests parse as the declared types,
-// field for field, and the HTTP client sends the routes and bodies the API takes.
+// field for field, and the Jira calls (the lazy chunk's pages/jira/api.ts over HttpApi.jiraCall)
+// send the routes and bodies the API takes, and nothing else.
 //   - src/api/__fixtures__/jira.status.json and jira.issues.json, written by
 //     apps/api/tests/test_jira_issues.py::test_a_member_creates_the_issue_and_the_recommendation_shows_it
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import issues from './__fixtures__/jira.issues.json'
 import status from './__fixtures__/jira.status.json'
+import { jiraApi } from '../pages/jira/api'
 import { mismatch, type Shape } from './captureShape'
 import { HttpApi } from './http'
 import type { JiraIssueLink, JiraStatus } from './types'
@@ -20,6 +22,8 @@ const STATUS: Shape = {
   issueType: { either: [{ id: 'string', name: 'string' }, 'null'] },
   ready: 'boolean',
   connectedAt: 'string|null',
+  connectedBy: 'string|null',
+  lastUsedAt: 'string|null',
 }
 const LINK: Shape = {
   id: 'string',
@@ -60,17 +64,17 @@ describe('HttpApi Jira routes', () => {
         })
       }),
     )
-    const api = new HttpApi('/api')
+    const jira = jiraApi(new HttpApi('/api'))
     const target = { siteId: 'c1', projectId: '10000', issueTypeId: '10002' }
-    await api.jiraStatus('t')
-    await api.startJiraConnect('t')
-    await api.finishJiraConnect('t', 'code', 'state')
-    await api.jiraProjects('t', 'c1')
-    await api.jiraIssueTypes('t', 'c1', '10000')
-    await api.setJiraTarget('t', target)
-    await api.disconnectJira('t')
-    await api.jiraIssues('t', 'r')
-    await api.createJiraIssue('t', 'r', true)
+    await jira.status('t')
+    await jira.startConnect('t')
+    await jira.finishConnect('t', 'code', 'state')
+    await jira.projects('t', 'c1')
+    await jira.issueTypes('t', 'c1', '10000')
+    await jira.setTarget('t', target)
+    await jira.disconnect('t')
+    await jira.issues('t', 'r')
+    await jira.createIssue('t', 'r', true)
     const base = '/api/v1/tenants/t/integrations/jira'
     expect(sent).toEqual([
       ['GET', base, undefined],
@@ -83,5 +87,30 @@ describe('HttpApi Jira routes', () => {
       ['GET', '/api/v1/tenants/t/recommendations/r/jira-issue', undefined],
       ['POST', '/api/v1/tenants/t/recommendations/r/jira-issue', { checkedJira: true }],
     ])
+  })
+
+  it('reaches only the Jira routes', async () => {
+    const fetch = vi.fn(async () => new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } }))
+    vi.stubGlobal('fetch', fetch)
+    const api = new HttpApi('/api')
+    for (const path of [
+      '/v1/tenants/t',
+      '/v1/tenants/t/connections',
+      '/v1/tenants/t/integrations/jira-other',
+      '/v1/tenants/t/integrations/jira/../../members',
+      '/v1/tenants/t/integrations/jira/%2e%2e/%2E%2E/members',
+      '/v1/tenants/../admin/integrations/jira',
+      '/v1/tenants/t/recommendations/r/jira-issue/../../r2',
+      '/v1/admin/integrations/jira',
+      'https://evil.example/v1/tenants/t/integrations/jira',
+      '//evil.example/v1/tenants/t/integrations/jira',
+    ]) {
+      await expect(api.jiraCall('GET', path), path).rejects.toThrow('Not a Jira route.')
+    }
+    expect(fetch).not.toHaveBeenCalled()
+    // Values are encoded into one segment each, so they cannot leave the Jira routes either.
+    await expect(jiraApi(api).issueTypes('t', 'c1', '../../members')).rejects.toThrow('Not a Jira route.')
+    await jiraApi(api).issueTypes('t', 'c1', 'x/../../members')
+    expect(fetch).toHaveBeenCalledWith('/api/v1/tenants/t/integrations/jira/projects/x%2F..%2F..%2Fmembers/issue-types?site=c1', expect.anything())
   })
 })

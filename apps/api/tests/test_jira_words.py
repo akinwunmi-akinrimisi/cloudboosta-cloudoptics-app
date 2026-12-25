@@ -13,6 +13,13 @@ from typing import Any
 import pytest
 
 from cloudoptics.integrations.jira import adf, words
+from cloudoptics.platform.settings import get_settings
+
+
+@pytest.fixture(autouse=True)
+def app_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(get_settings(), "app_url", "https://app.example")
+
 
 WEB = Path(__file__).resolve().parents[3] / "apps" / "web" / "src"
 

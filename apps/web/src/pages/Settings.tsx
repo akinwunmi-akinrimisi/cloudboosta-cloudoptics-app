@@ -883,7 +883,7 @@ const ACTIONS: Record<string, string> = {
   'gcp.service_account_delete_failed': 'Could not delete a connection’s Google Cloud account yet (retried later)',
   'jira.connected': 'Connected Jira',
   'jira.reconnected': 'Connected Jira again',
-  'jira.reconnect_needed': 'Atlassian stopped Cloudoptics’ access to Jira',
+  'jira.reconnect_needed': 'Jira needs connecting again',
   'jira.target_set': 'Chose where Jira issues go',
   'jira.disconnected': 'Disconnected Jira',
   'jira.issue_requested': 'Asked for a Jira issue',

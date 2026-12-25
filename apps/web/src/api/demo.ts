@@ -2327,15 +2327,7 @@ export class DemoApi implements Api {
     return this.addDigitalOceanTeam(tenantId, 'static')
   }
 
-  jiraStatus = noJira
-  startJiraConnect = noJira
-  finishJiraConnect = noJira
-  jiraProjects = noJira
-  jiraIssueTypes = noJira
-  setJiraTarget = noJira
-  disconnectJira = noJira
-  jiraIssues = noJira
-  createJiraIssue = noJira
+  jiraCall = noJira
 
   /** The demo signs in for you: DigitalOcean's consent page is skipped. */
   async digitalOceanOAuth(tenantId: string): Promise<DigitalOceanOAuthConfig> {

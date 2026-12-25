@@ -14,10 +14,18 @@ The loser keeps its own new access token for the call it is making (it is valid)
 refresh token; the stored pair stays the winner's. Within the reuse interval Atlassian answers
 both, so neither fails.
 
-A refused renewal (403 ``invalid_grant``: the grant was revoked, or the refresh token expired
-after 90 days without use) means the person must sign in again. The row then loses its tokens
-and becomes ``reconnect``, unless another renewal already stored newer tokens (then those are
-used). Nothing goes on with tokens Atlassian refused.
+A refused renewal means the person must sign in again, and only ``invalid_grant`` says so
+(RFC 6749 section 5.2; Atlassian answers 403 ``{"error": "invalid_grant", "error_description":
+"Unknown or invalid refresh token."}`` when the grant was revoked or the refresh token expired,
+for example after 90 days without use). The row then loses its tokens and becomes
+``reconnect``, unless another renewal already stored newer tokens (then those are used).
+Nothing goes on with tokens Atlassian refused.
+
+Any other refusal of the token request (``invalid_client``, ``unauthorized_client``, ...) is
+about Cloudoptics' own app: a client secret rotated in Atlassian's console before the deploy, a
+wrong client id. The customer's grant is not in question, so the tokens stay and the connection
+stays usable for a later try; staff are told by a row on the platform audit chain (the staff
+console reads it) and a fixed log line with the kind and status only.
 
 No token is logged, returned, put in an exception or written to the audit log.
 """
@@ -26,6 +34,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import time
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -39,28 +49,42 @@ from cloudoptics.connectors.crypto import Encryptor, get_encryptor, waited
 from cloudoptics.integrations.jira import client
 from cloudoptics.platform.db import get_sessionmaker, scope
 
+log = logging.getLogger(__name__)
+
 SECRET_VERSION = "jira-1"  # noqa: S105 - a format name
-#: An access token this close to its expiry is renewed first (Atlassian's last 1 hour).
+#: An access token this close to its expiry is renewed first (its lifetime is ``expires_in``).
 RENEW_MARGIN = timedelta(minutes=2)
+#: One staff signal per place this often at most, per process (a wrong secret fails every call).
+CONFIG_SIGNAL_EVERY_S = 15 * 60
+_config_signalled: dict[str, float] = {}
 TokenKind = Literal["access", "refresh"]
 
 # Literal statements only; values are always bound parameters.
 READ_CONNECTION = text(
     "SELECT id, tenant_id, status, sites, cloud_id, site_name, site_url, scope, access_enc, "
     "refresh_enc, access_expires_at, token_version, project_id, project_key, project_name, "
-    "issue_type_id, issue_type_name, connected_by, connected_at, last_error "
+    "issue_type_id, issue_type_name, connected_by, connected_at, last_used_at, last_error "
     "FROM jira_connection"
 )
 READ_CONNECTION_BY_ID = text(
     "SELECT id, tenant_id, status, sites, cloud_id, site_name, site_url, scope, access_enc, "
     "refresh_enc, access_expires_at, token_version, project_id, project_key, project_name, "
-    "issue_type_id, issue_type_name, connected_by, connected_at, last_error "
+    "issue_type_id, issue_type_name, connected_by, connected_at, last_used_at, last_error "
     "FROM jira_connection WHERE id = :id"
 )
 STORE_ROTATION = text(
     "UPDATE jira_connection SET access_enc = :a, refresh_enc = :r, access_expires_at = :exp, "
-    "scope = :scope, token_version = token_version + 1, last_error = NULL, updated_at = now() "
+    "scope = :scope, token_version = token_version + 1, last_error = NULL, updated_at = now(), "
+    "last_used_at = now() "
     "WHERE id = :id AND token_version = :v AND status = 'connected' RETURNING token_version"
+)
+# The admin whose Atlassian account the grant is left the workspace or is no longer an admin:
+# the tokens go in the same transaction (identity/invites.py). Values are bound parameters.
+END_ADMIN_GRANT = text(
+    "UPDATE jira_connection SET status = 'reconnect', access_enc = NULL, refresh_enc = NULL, "
+    "access_expires_at = NULL, token_version = token_version + 1, last_error = :reason, "
+    "updated_at = now() "
+    "WHERE tenant_id = :t AND connected_by = :u AND status = 'connected' RETURNING id, site_url"
 )
 MARK_RECONNECT = text(
     "UPDATE jira_connection SET status = 'reconnect', access_enc = NULL, refresh_enc = NULL, "
@@ -101,6 +125,7 @@ class Connection:
     issue_type_name: str | None
     connected_by: uuid.UUID | None
     connected_at: datetime
+    last_used_at: datetime
     last_error: str | None
 
     def __repr__(self) -> str:
@@ -129,6 +154,7 @@ class Connection:
             issue_type_name=row.issue_type_name,
             connected_by=row.connected_by,
             connected_at=row.connected_at,
+            last_used_at=row.last_used_at,
             last_error=row.last_error,
         )
 
@@ -296,7 +322,10 @@ class TokenSource:
         try:
             grant = await client.refresh(token, conn.scope)
         except client.JiraError as exc:
-            if exc.kind != "refused":
+            if exc.kind == "misconfigured":
+                await signal_config_error(exc, "renewal")
+                raise  # our own app was refused: the grant stays; try again later
+            if exc.kind != "grant_gone":
                 raise  # no answer, or busy: the stored tokens stay; try again later
             newer = await _mark_reconnect(conn)
             if newer is None or newer.token_version == conn.token_version:
@@ -313,6 +342,74 @@ class TokenSource:
         return grant.access
 
 
+AdminGone = Literal["admin_removed", "admin_demoted"]
+
+
+async def end_admin_grant(
+    session: Any, tenant_id: uuid.UUID, user_id: uuid.UUID, reason: AdminGone
+) -> Any:
+    """Delete the tokens of the grant ``user_id`` made, if they made the workspace's one, and
+    ask for a new sign-in. In the caller's transaction (the member change); call
+    ``record_admin_grant_ended`` with the result after the caller's own audit row."""
+    return (
+        await session.execute(END_ADMIN_GRANT, {"t": tenant_id, "u": user_id, "reason": reason})
+    ).one_or_none()
+
+
+async def record_admin_grant_ended(
+    session: Any, tenant_id: uuid.UUID, actor: Actor, ended: Any, reason: AdminGone
+) -> None:
+    if ended is None:
+        return
+    await audit.record(
+        session,
+        tenant_id=tenant_id,
+        actor=actor,
+        action="jira.reconnect_needed",
+        target_type="jira_connection",
+        target_id=str(ended.id),
+        before={"status": "connected", "site": ended.site_url},
+        after={"status": "reconnect", "reason": reason},
+    )
+
+
+def forget_config_signals() -> None:
+    """Tests: the next config error signals again."""
+    _config_signalled.clear()
+
+
+async def signal_config_error(exc: client.JiraError, where: Literal["renewal", "sign_in"]) -> None:
+    """Atlassian refused Cloudoptics' own app (not a customer's grant): tell staff.
+
+    A fixed log line with the kind and status, and a row on the platform audit chain (tenant
+    NULL, read by the staff console only). Never a token, the secret or Atlassian's body; the
+    error code is Atlassian's ``error`` value, kept only when it is a plain RFC 6749 code."""
+    log.error(
+        "jira oauth client refused by Atlassian (check the client id and secret): %s %s %s",
+        where,
+        exc.kind,
+        exc.status,
+    )
+    now = time.monotonic()
+    last = _config_signalled.get(where)
+    if last is not None and now - last < CONFIG_SIGNAL_EVERY_S:
+        return
+    _config_signalled[where] = now
+    try:
+        async with get_sessionmaker()() as s, s.begin():
+            await audit.record(
+                s,
+                tenant_id=None,
+                actor=Actor(type="system"),
+                action="jira.client_refused",
+                target_type="jira_app",
+                target_id="atlassian",
+                after={"where": where, "kind": exc.kind, "status": exc.status, "code": exc.code},
+            )
+    except Exception as err:  # the signal must not hide the error it reports
+        log.warning("jira config signal not stored (%s)", type(err).__name__)
+
+
 def _replace_tokens(conn: Connection, access: bytes, refresh: bytes, grant: Any) -> Connection:
     values = dict(conn.__dict__)
     values.update(
@@ -321,5 +418,6 @@ def _replace_tokens(conn: Connection, access: bytes, refresh: bytes, grant: Any)
         access_expires_at=grant.expires_at,
         scope=grant.scope,
         token_version=conn.token_version + 1,
+        last_used_at=datetime.now(UTC),
     )
     return Connection(**values)

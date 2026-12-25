@@ -26,6 +26,7 @@ from fake_jira import (
     parse,
 )
 from httpx import AsyncClient
+from pydantic import SecretStr
 from test_data_deletion import member, workspace
 from test_outside_calls import NOTHING_HELD, Gate, while_outside
 
@@ -173,6 +174,8 @@ async def test_not_configured_says_so_and_calls_nothing(
         "issueType": None,
         "ready": False,
         "connectedAt": None,
+        "connectedBy": None,
+        "lastUsedAt": None,
     }
     r = await client.post(f"{base(tenant)}/oauth/start", headers=headers)
     assert (r.status_code, r.json()["code"]) == (404, "jira_not_configured")
@@ -489,6 +492,90 @@ async def test_renewal_unavailable_keeps_the_tokens(
     assert after["token_version"] == before["token_version"]
 
 
+def platform_signals(owner_sql: Sql) -> list[tuple[Any, ...]]:
+    """The staff-visible rows about Cloudoptics' own Atlassian app (platform audit chain)."""
+    return owner_sql(
+        "SELECT action, after::text FROM audit_log WHERE tenant_id IS NULL "
+        "AND action = 'jira.client_refused' ORDER BY occurred_at, id"
+    )
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        None,  # the fake's own answer to a wrong client secret
+        httpx.Response(401, json={"error": "invalid_client"}),
+        httpx.Response(400, json={"error": "unauthorized_client"}),
+        httpx.Response(403, json={"error": "access_denied"}),
+    ],
+    ids=["wrong-secret", "invalid_client", "unauthorized_client", "403-not-invalid_grant"],
+)
+async def test_our_own_client_refused_keeps_the_customers_grant(
+    client: AsyncClient,
+    login,
+    jira: FakeAtlassian,
+    owner_sql: Sql,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    answer: httpx.Response | None,
+) -> None:
+    """A client secret rotated in Atlassian's console before the deploy (or any refusal of our
+    client) is not the customer revoking the grant: the tokens stay, the connection stays usable
+    for a later try, staff are told, and the person is not asked to sign in again."""
+    tenant, headers = await workspace(client, login)
+    await connect_ready(client, tenant, headers, jira)
+    before = row(owner_sql, tenant)
+    expire_access(owner_sql, tenant)
+    tokens.forget_config_signals()
+    if answer is None:
+        monkeypatch.setattr(get_settings(), "jira_client_secret", SecretStr("rotated-not-deployed"))
+    else:
+        jira.scripted["/oauth/token"] = [answer]
+    with caplog.at_level(logging.WARNING):
+        r = await client.get(f"{base(tenant)}/projects", params={"site": CLOUD_ID}, headers=headers)
+    assert (r.status_code, r.json()["code"]) == (503, "jira_unavailable"), r.text
+    after = row(owner_sql, tenant)
+    assert after["status"] == "connected" and after["last_error"] is None
+    assert after["refresh_enc"] == before["refresh_enc"]
+    assert after["access_enc"] == before["access_enc"]
+    assert "jira.reconnect_needed" not in audit_actions(owner_sql, tenant)
+    [(action, after_json)] = platform_signals(owner_sql)[-1:]
+    assert action == "jira.client_refused"
+    assert '"where": "renewal"' in after_json and '"kind": "misconfigured"' in after_json
+    # The log line is fixed text with the kind and status: no secret, no token, no body.
+    lines = [m.getMessage() for m in caplog.records if "client refused" in m.getMessage()]
+    assert lines and all("rotated-not-deployed" not in line for line in lines)
+    for value in [*jira.all_tokens(), CLIENT_SECRET, "rotated-not-deployed"]:
+        assert value not in caplog.text and value not in after_json
+    # Fixed (the secret deployed, or Atlassian's answer back to normal): it works again, with
+    # the same grant.
+    monkeypatch.setattr(get_settings(), "jira_client_secret", SecretStr(CLIENT_SECRET))
+    r = await client.get(f"{base(tenant)}/projects", params={"site": CLOUD_ID}, headers=headers)
+    assert r.status_code == 200, r.text
+    assert row(owner_sql, tenant)["token_version"] == before["token_version"] + 1
+
+
+async def test_a_sign_in_refused_for_our_client_says_so_and_tells_staff(
+    client: AsyncClient, login, jira: FakeAtlassian, owner_sql: Sql, monkeypatch
+) -> None:
+    tenant, headers = await workspace(client, login)
+    back = await sign_in(client, tenant, headers, jira)
+    tokens.forget_config_signals()
+    monkeypatch.setattr(get_settings(), "jira_client_secret", SecretStr("rotated-not-deployed"))
+    r = await finish(client, tenant, headers, back)
+    assert (r.status_code, r.json()["code"]) == (503, "jira_unavailable"), r.text
+    assert owner_sql("SELECT count(*) FROM jira_connection WHERE tenant_id = %s", tenant)[0][0] == 0
+    [(_, after_json)] = platform_signals(owner_sql)[-1:]
+    assert '"where": "sign_in"' in after_json
+    # A code Atlassian refused (invalid_grant) is the person's sign-in, not our client.
+    jira.scripted["/oauth/token"] = [
+        httpx.Response(403, json={"error": "invalid_grant", "error_description": "Invalid code"})
+    ]
+    monkeypatch.setattr(get_settings(), "jira_client_secret", SecretStr(CLIENT_SECRET))
+    r = await finish(client, tenant, headers, await sign_in(client, tenant, headers, jira))
+    assert (r.status_code, r.json()["code"]) == (422, "oauth_refused"), r.text
+
+
 async def _source(tenant: str) -> tokens.TokenSource:
     async with get_sessionmaker()() as s, s.begin():
         await scope(s, tenant_id=uuid.UUID(tenant))
@@ -674,3 +761,62 @@ def test_the_callback_url_is_the_web_page_and_exact() -> None:
     assert settings.jira_callback_url == f"{settings.app_url.rstrip('/')}/settings/jira/callback"
     _, q = parse(client.authorize_url("x" * 43))
     assert q["redirect_uri"] == settings.jira_callback_url
+
+
+# --- the admin who connected Jira leaves ----------------------------------------------------
+
+
+async def user_id(client_: AsyncClient, headers: dict[str, str]) -> str:
+    return str((await client_.get("/v1/me", headers=headers)).json()["id"])
+
+
+@pytest.mark.parametrize("how", ["removed", "demoted"])
+async def test_when_the_admin_who_connected_jira_leaves_its_access_ends(
+    client: AsyncClient, login, jira: FakeAtlassian, owner_sql: Sql, how: str
+) -> None:
+    """The grant is that admin's Atlassian account: once they leave the workspace or stop
+    being an admin, Cloudoptics stops using it (tokens deleted, a new sign-in asked for), in
+    the same transaction as the change."""
+    tenant, first = await workspace(client, login)
+    await connect_ready(client, tenant, first, jira)
+    shown = (await client.get(base(tenant), headers=first)).json()
+    assert shown["connectedBy"] == "Test User" and shown["lastUsedAt"] is not None
+    second = await member(client, login, owner_sql, tenant, "admin")
+    who = await user_id(client, first)
+    if how == "removed":
+        r = await client.delete(f"/v1/tenants/{tenant}/members/{who}", headers=second)
+    else:
+        r = await client.patch(
+            f"/v1/tenants/{tenant}/members/{who}", json={"role": "member"}, headers=second
+        )
+    assert r.status_code == 204, r.text
+    stored = row(owner_sql, tenant)
+    assert stored["status"] == "reconnect" and stored["last_error"] == f"admin_{how}"
+    assert stored["access_enc"] is None and stored["refresh_enc"] is None
+    assert audit_actions(owner_sql, tenant)[-1] == "jira.reconnect_needed"
+    calls = len(jira.calls)
+    r = await client.get(f"{base(tenant)}/projects", params={"site": CLOUD_ID}, headers=second)
+    assert (r.status_code, r.json()["code"]) == (409, "jira_reconnect")
+    assert len(jira.calls) == calls
+    # Another admin connects again, with their own Atlassian account.
+    again = await connect(client, tenant, second, jira)
+    assert again["status"] == "connected" and again["ready"] is True
+
+
+async def test_other_member_changes_keep_the_connection(
+    client: AsyncClient, login, jira: FakeAtlassian, owner_sql: Sql
+) -> None:
+    tenant, first = await workspace(client, login)
+    await connect_ready(client, tenant, first, jira)
+    before = row(owner_sql, tenant)
+    other = await member(client, login, owner_sql, tenant, "admin")
+    who = await user_id(client, other)
+    r = await client.patch(
+        f"/v1/tenants/{tenant}/members/{who}", json={"role": "member"}, headers=first
+    )
+    assert r.status_code == 204, r.text
+    r = await client.delete(f"/v1/tenants/{tenant}/members/{who}", headers=first)
+    assert r.status_code == 204, r.text
+    after = row(owner_sql, tenant)
+    assert after["status"] == "connected" and after["token_version"] == before["token_version"]
+    assert "jira.reconnect_needed" not in audit_actions(owner_sql, tenant)

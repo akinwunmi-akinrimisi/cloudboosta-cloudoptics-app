@@ -19,6 +19,15 @@ from typing import Any
 import pytest
 
 from cloudoptics.integrations.jira import adf
+from cloudoptics.platform.settings import get_settings
+
+APP = "https://cloudoptics.example.com"
+
+
+@pytest.fixture(autouse=True)
+def app_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Links in an issue go to the configured web app only."""
+    monkeypatch.setattr(get_settings(), "app_url", APP)
 
 
 def _texts(node: Any) -> list[str]:
@@ -184,3 +193,60 @@ def test_the_summary_is_one_short_line() -> None:
 def test_problems_finds_each_broken_rule(broken: dict[str, Any], problem: str) -> None:
     found = adf.problems(broken)
     assert found and any(problem in p for p in found), found
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        "http://evil.example/x",  # reviewer probe S6: any http(s) host was linked
+        "https://evil.example/recommendations/1",
+        "http://cloudoptics.example.com/recommendations/1",  # ours, but not https
+        "https://cloudoptics.example.com:8443/recommendations/1",
+        "https://cloudoptics.example.com.evil.example/x",
+        "https://evil.example/?next=https://cloudoptics.example.com/",
+        "//evil.example/x",  # reviewer probe S5
+        "https://cloudoptics.example.com@evil.example/x",  # reviewer probe S5
+        "data:text/html,<b>x</b>",  # reviewer probe S5
+        "javascript:alert(1)",
+    ],
+)
+def test_links_go_only_to_the_web_app_over_https(link: str) -> None:
+    """The one link in an issue points back to Cloudoptics: the configured ``app_url`` origin
+    (scheme, host and port compared exactly, OWASP SSRF Prevention Cheat Sheet: "compare
+    them for exact equality; do not use substring or suffix matching"), over https."""
+    with pytest.raises(ValueError):
+        adf.description(view(link=link))
+    bad = {
+        "type": "doc",
+        "version": 1,
+        "content": [
+            {
+                "type": "paragraph",
+                "content": [
+                    {
+                        "type": "text",
+                        "text": "x",
+                        "marks": [{"type": "link", "attrs": {"href": link}}],
+                    }
+                ],
+            }
+        ],
+    }
+    assert any("href" in p for p in adf.problems(bad))
+
+
+def test_our_own_link_is_kept() -> None:
+    doc = adf.description(view(link=f"{APP}/recommendations/0193f5c2"))
+    assert adf.problems(doc) == []
+
+
+def test_local_development_links_to_the_local_web_app(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The local web app (``http://localhost:5173``, the default) is the one plain-http origin
+    allowed, and only when it is the configured app."""
+    monkeypatch.setattr(get_settings(), "app_url", "http://localhost:5173")
+    assert adf.problems(adf.description(view(link="http://localhost:5173/recommendations/1"))) == []
+    with pytest.raises(ValueError):
+        adf.description(view(link="http://evil.example/recommendations/1"))
+    monkeypatch.setattr(get_settings(), "app_url", "http://staging.example.com")
+    with pytest.raises(ValueError):
+        adf.description(view(link="http://staging.example.com/recommendations/1"))

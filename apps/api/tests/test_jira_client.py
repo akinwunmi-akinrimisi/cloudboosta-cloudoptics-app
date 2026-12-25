@@ -69,7 +69,7 @@ async def test_exchange_and_renewal_rotate_the_refresh_token(fake) -> None:  # t
     fake.now += client_reuse()
     with pytest.raises(JiraError) as refused:
         await client.refresh(first.refresh)
-    assert refused.value.kind == "refused" and refused.value.code == "invalid_grant"
+    assert refused.value.kind == "grant_gone" and refused.value.code == "invalid_grant"
 
 
 def client_reuse():  # type: ignore[no-untyped-def]
@@ -107,7 +107,7 @@ async def test_token_failures_are_classed(fake) -> None:  # type: ignore[no-unty
             await client.refresh("rt_" + "x" * 40)
         kinds.append((err.value.kind, err.value.code, err.value.retry_after))
     assert kinds == [
-        ("refused", "invalid_grant", None),
+        ("grant_gone", "invalid_grant", None),
         ("unavailable", "http_503", None),
         ("rate_limited", "http_429", 12),
     ]
@@ -246,3 +246,28 @@ async def test_no_token_in_errors_or_reprs(fake) -> None:  # type: ignore[no-unt
         await client.refresh(grant.refresh)
     assert grant.refresh not in str(err.value) and grant.access not in str(err.value)
     assert err.value.code == "client_error"
+
+
+@pytest.mark.parametrize(
+    ("answer", "code"),
+    [
+        (httpx.Response(401, json={"error": "invalid_client"}), "invalid_client"),
+        (httpx.Response(400, json={"error": "unauthorized_client"}), "unauthorized_client"),
+        (httpx.Response(401, json={"error": "access_denied"}), "access_denied"),
+        (httpx.Response(403, json={"error": "access_denied"}), "access_denied"),
+        (httpx.Response(400, json={"error": "invalid_request"}), "invalid_request"),
+        (httpx.Response(400, text="Bad Request"), "client_error"),
+    ],
+    ids=["invalid_client", "unauthorized_client", "401", "403-not-invalid_grant", "400", "text"],
+)
+async def test_only_invalid_grant_says_the_grant_is_gone(fake, answer, code) -> None:  # type: ignore[no-untyped-def]
+    """RFC 6749 section 5.2: ``invalid_grant`` is the grant or refresh token being invalid,
+    expired or revoked. Every other refusal of the token request is about our client (its id,
+    secret or request): the customer's grant is not in question."""
+    fake.scripted["/oauth/token"] = [answer, answer]
+    with pytest.raises(JiraError) as err:
+        await client.refresh("rt_" + "x" * 40)
+    assert (err.value.kind, err.value.code) == ("misconfigured", code)
+    with pytest.raises(JiraError) as err:
+        await client.exchange("a-code")
+    assert (err.value.kind, err.value.code) == ("misconfigured", code)
