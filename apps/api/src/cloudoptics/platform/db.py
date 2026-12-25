@@ -20,8 +20,8 @@ from functools import lru_cache
 from typing import Any, Literal, NoReturn, cast
 
 from fastapi import Request
-from sqlalchemy import text
-from sqlalchemy.exc import OperationalError
+from sqlalchemy import event, text
+from sqlalchemy.exc import DisconnectionError, OperationalError
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -67,10 +67,10 @@ SCOPE_KEY = "cloudoptics.scope"
 READ_ONLY_KEY = "cloudoptics.read_only"
 #: ``session.info`` key: the engine a released session gives back to at ``resume``.
 _BIND_KEY = "cloudoptics.bind"
-#: The context settings still set on a connection (their names), at most all of them.
-_CONTEXT_LEFT = text(
-    "SELECT n FROM unnest(CAST(:names AS text[])) AS n "
-    "WHERE coalesce(current_setting(n, true), '') <> ''"
+#: The context settings still set on a connection (their names), at most all of them. Run on
+#: the pool's adapted DBAPI cursor (psycopg's ``%s`` placeholders), a constant statement.
+_CONTEXT_LEFT = (
+    "SELECT n FROM unnest(%s::text[]) AS n WHERE coalesce(current_setting(n, true), '') <> ''"
 )
 
 log = logging.getLogger(__name__)
@@ -92,10 +92,6 @@ class _Released:
 
 
 _RELEASED = _Released()
-
-
-class ContextLeftOverError(RuntimeError):
-    """A pooled connection still carried a context setting at the start of a transaction."""
 
 
 def pool_settings(pool: Pool, settings: Settings | None = None) -> dict[str, Any]:
@@ -130,13 +126,35 @@ def _connect_args() -> dict[str, Any]:
 
 def _engine(pool: Pool) -> AsyncEngine:
     """Every engine of the app is built here, as the app's runtime role (one place for the
-    connection arguments)."""
-    return create_async_engine(
+    connection arguments), each checking every checkout for a leftover context."""
+    engine = create_async_engine(
         get_settings().app_database_url,
         pool_pre_ping=True,
         connect_args=_connect_args(),
         **pool_settings(pool),
     )
+    event.listen(engine.sync_engine, "checkout", _refuse_leftover_context)
+    return engine
+
+
+def _refuse_leftover_context(dbapi_connection: Any, _record: Any, _proxy: Any) -> None:
+    """Every checkout from every app pool, a request's first transaction and its second alike
+    (ADR-029 §8): a connection still carrying one of the settings the RLS policies read (a
+    session-level ``set_config``, which no code makes) carries someone else's context. It is
+    never handed out: SQLAlchemy disposes of it and takes a fresh one ("If you raise a
+    DisconnectionError, the current connection will be disposed and a fresh connection
+    retrieved", PoolEvents.checkout). Logged at ERROR with the settings' names, never their
+    values, so it can drive an alert. The pool's adapted DBAPI cursor runs the check in
+    sync style (SQLAlchemy asyncio, "Using events with the asyncio extension")."""
+    cursor = dbapi_connection.cursor()
+    try:
+        cursor.execute(_CONTEXT_LEFT, (list(CONTEXT_SETTINGS),))
+        left = [str(row[0]) for row in cursor.fetchall()]
+    finally:
+        cursor.close()
+    if left:
+        log.error("a pooled connection still carried context settings: %s", ", ".join(left))
+        raise DisconnectionError("a pooled connection still carries a context setting")
 
 
 async def dispose_engines() -> None:
@@ -256,18 +274,14 @@ async def release(session: AsyncSession) -> None:
 
 async def resume(session: AsyncSession) -> None:
     """The request's second transaction, after its outside call: a connection from the same
-    request pool (the wait added to ``db-wait``), checked to carry no context setting, then
-    the same context the first transaction had, set through ``scope``, and the support
-    read-only mark if the request had it. A connection still carrying a setting is dropped
-    and the request fails. Without a recorded scope the context stays empty, which RLS reads
-    as no tenant: no rows (fail closed)."""
+    request pool (the wait added to ``db-wait``; checked at checkout to carry no context
+    setting, ``_refuse_leftover_context``), then the same context the first transaction had,
+    set through ``scope``, and the support read-only mark if the request had it. Without a
+    recorded scope the context stays empty, which RLS reads as no tenant: no rows (fail
+    closed)."""
     if _released(session):
         session.sync_session.bind = session.info.pop(_BIND_KEY)
     await _take_connection(session)
-    if (await session.execute(_CONTEXT_LEFT, {"names": list(CONTEXT_SETTINGS)})).first():
-        # Never run under it, and never hand it out again: the pool drops it.
-        await (await session.connection()).invalidate()
-        raise ContextLeftOverError("a pooled connection still carries a context setting")
     user_id, tenant_id = session.info.get(SCOPE_KEY, (None, None))
     await scope(session, user_id=user_id, tenant_id=tenant_id)
     if session.info.get(READ_ONLY_KEY):

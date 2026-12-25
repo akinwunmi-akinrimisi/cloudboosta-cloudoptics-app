@@ -27,6 +27,7 @@ import psycopg
 import pytest
 import yaml
 from pydantic import ValidationError
+from sqlalchemy import event
 
 from cloudoptics.platform import db, jobs
 from cloudoptics.platform.settings import Settings
@@ -300,10 +301,11 @@ def test_3a_3_pool_settings_refuse_sizes_sqlalchemy_or_psycopg_read_differently(
 
 def test_3a_3_every_engine_is_built_with_its_pool_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     built: list[dict[str, Any]] = []
+    real = db.create_async_engine
 
-    def record(url: str, **kwargs: Any) -> object:
+    def record(url: str, **kwargs: Any) -> Any:
         built.append(kwargs)
-        return object()
+        return real(url, **kwargs)  # connects only when used, which this test never does
 
     monkeypatch.setattr(db, "create_async_engine", record)
     for factory, pool in (
@@ -311,7 +313,9 @@ def test_3a_3_every_engine_is_built_with_its_pool_settings(monkeypatch: pytest.M
         (db.get_side_engine, "side"),
         (db.get_probe_engine, "probe"),
     ):
-        factory.__wrapped__()
+        engine = factory.__wrapped__()
+        # Every checkout of every app pool is checked for a leftover context (3a-HOLD-2).
+        assert event.contains(engine.sync_engine, "checkout", db._refuse_leftover_context)
         kwargs = built.pop()
         # Both sets of options: PR #201's JIT off and ADR-029's connect timeout.
         assert kwargs.pop("connect_args") == APP_CONNECT_ARGS

@@ -988,31 +988,54 @@ async def test_3a_3_a_released_session_refuses_every_query_not_only_the_first(ap
     assert engine.pool.checkedout() == 0
 
 
-async def test_3a_3_a_second_transaction_refuses_a_connection_that_carries_a_context(
-    app, one_connection
+async def pollute(engine: Any, tenant: uuid.UUID) -> int:
+    """Leave a session-level tenant on a pooled connection (no code does this); its pid."""
+    async with engine.connect() as conn:
+        await conn.execute(
+            text("SELECT set_config('app.tenant_id', :t, false)"), {"t": str(tenant)}
+        )
+        await conn.commit()
+        return int((await conn.execute(text("SELECT pg_backend_pid()"))).scalar_one())
+
+
+async def test_3a_3_a_connection_that_carries_a_context_is_never_handed_out(
+    app, one_connection, caplog
 ) -> None:  # type: ignore[no-untyped-def]
-    """Fail closed: a pooled connection still carrying a tenant (a session-level setting no
-    code should make) is refused, never used under the request's own context; and the
-    session cannot be used between giving its connection back and the second transaction."""
+    """Every checkout, a request's first transaction as well as its second (3a-HOLD-2): a
+    pooled connection still carrying a tenant (a session-level setting no code should make)
+    is never used; the pool drops it and hands out a fresh one, which carries only the
+    request's own context. Logged at ERROR with the setting's name, never its value."""
+    caplog.set_level(logging.ERROR, logger="cloudoptics.platform.db")
     engine = db.get_engine()
+    stranger = uuid.uuid4()
     request = SimpleNamespace(state=SimpleNamespace(), scope={}, method="POST")
-    async with db.get_sessionmaker()() as session:
-        session.info[db.REQUEST_KEY] = request
-        await db.scope(session, user_id=uuid.uuid4(), tenant_id=uuid.uuid4())
-        await db.release(session)
-        assert engine.pool.checkedout() == 0
-        with pytest.raises(db.ConnectionReleasedError):
-            await session.execute(text("SELECT 1"))
-        await session.rollback()
-        async with engine.connect() as conn:  # leaves a session-level tenant on the connection
-            await conn.execute(
-                text("SELECT set_config('app.tenant_id', :t, false)"), {"t": str(uuid.uuid4())}
-            )
-            await conn.commit()
-        with pytest.raises(db.ContextLeftOverError):
-            await db.resume(session)
-        await session.rollback()
-    # The connection that carried it was dropped: the pool's next one carries nothing.
+    own = uuid.uuid4()
+    for second in (False, True):
+        async with db.get_sessionmaker()() as session:
+            session.info[db.REQUEST_KEY] = request
+            if second:
+                await db.scope(session, user_id=uuid.uuid4(), tenant_id=own)
+                await db.release(session)
+            polluted = await pollute(engine, stranger)
+            if second:
+                await db.resume(session)
+            else:
+                await db._take_connection(session)
+                await db.scope(session, user_id=uuid.uuid4(), tenant_id=own)
+            pid, context = (
+                await session.execute(
+                    text("SELECT pg_backend_pid(), current_setting('app.tenant_id', true)")
+                )
+            ).one()
+            assert pid != polluted
+            assert context == str(own)
+            await session.rollback()
+    said = [r for r in caplog.records if r.name == "cloudoptics.platform.db"]
+    assert [(r.levelno, r.getMessage()) for r in said] == [
+        (logging.ERROR, "a pooled connection still carried context settings: app.tenant_id")
+    ] * 2
+    assert not any(str(stranger) in r.getMessage() for r in said)
+    # The pool's connection now carries nothing.
     async with engine.connect() as conn:
         left = await conn.execute(text("SELECT current_setting('app.tenant_id', true)"))
         assert left.scalar_one() in ("", None)
