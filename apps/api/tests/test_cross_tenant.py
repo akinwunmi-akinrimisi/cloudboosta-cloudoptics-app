@@ -17,6 +17,7 @@ import pytest
 from httpx import AsyncClient
 from psycopg import sql
 from test_data_deletion import account_id, connection, seed_connection, seed_workspace, workspace
+from test_identity import create_tenant
 
 Sql = Callable[..., list[tuple[Any, ...]]]
 
@@ -161,14 +162,11 @@ async def test_every_tenant_table_is_isolated_for_the_app_role(
     assert _refused(as_app, b, b_user, sql.SQL("SELECT 1 FROM budget")) == 1
 
 
-# --- app_user (migration 0041) ----------------------------------------------------------
+# --- app_user (migrations 0041, 0089) ---------------------------------------------------
 
-# Staff who entered exchange rates are shown with the public rate history, to everyone
-# (0041); other tests in the session may have added some, so they are left out here.
-APP_USER_EMAILS = sql.SQL(
-    "SELECT email::text FROM app_user u WHERE NOT EXISTS "
-    "(SELECT 1 FROM fx_rate r WHERE r.entered_by = u.id) ORDER BY 1"
-)
+# Every row the scope shows. Staff who entered exchange rates are no longer among them (0089).
+APP_USER_EMAILS = sql.SQL("SELECT email::text FROM app_user ORDER BY 1")
+APP_USER_BY_ID = "SELECT count(*) FROM app_user WHERE id = %s"
 
 
 def _emails(conn: psycopg.Connection, tenant: str | None, user: str | None) -> set[str]:
@@ -232,6 +230,88 @@ async def test_app_user_rows_are_visible_only_to_self_and_co_members(
     owner_sql("DELETE FROM membership WHERE tenant_id = %s AND user_id = %s", a, c_user)
     assert c_email in _emails(as_app, a, a_user)
     assert c_email not in _emails(as_app, b, b_user)
+
+
+async def test_a_new_account_reads_no_staff_email(
+    app,  # type: ignore[no-untyped-def]
+    client: AsyncClient,
+    login,
+    as_app: psycopg.Connection,
+) -> None:
+    """Who entered an exchange rate stays with Cloudoptics (OWASP ASVS 4.0.3, 4.1.3 and 8.3.4):
+    a new account finds no staff email through any GET route, and its database scope no
+    longer shows rate entrants (0089 drops 0041's clause for them). The rate history says
+    "Cloudoptics staff". The staff console keeps its own scope and still works.
+
+    What the walk reaches: every GET route is called once, with the newcomer's own new
+    workspace as ``{tenant_id}`` and a random UUID for any other id. So it reads the routes
+    that need no id (``/v1/me``, ``/v1/fx/rates`` with a month that has the staff rate, the
+    public routes) and the workspace's own routes that need no other id (members, settings,
+    the rate the workspace paid, and so on); a route that needs another id answers 404 and
+    is not read. The test checks a sample of each kind answered."""
+    from fastapi.routing import iter_route_contexts
+
+    from cloudoptics.platform.settings import get_settings
+
+    staff_email = f"rates-{uuid.uuid4().hex[:8]}@cloudoptics.example"
+    settings = get_settings()
+    before = settings.platform_admin_emails
+    settings.platform_admin_emails = staff_email
+    try:
+        staff = await login(staff_email, mfa=True)
+        rate = {"currency": "QAR", "rate": "3.64", "rateDate": "2026-03-02", "reason": "test"}
+        r = await client.post("/v1/admin/fx/rates", json=rate, headers=staff)
+        assert r.status_code == 201, r.text
+        staff_id = await _user_id(client, staff)
+        # The staff console still answers its staff.
+        r = await client.get("/v1/admin/support-access", headers=staff)
+        assert r.status_code == 200, r.text
+    finally:
+        settings.platform_admin_emails = before
+
+    newcomer = await login()
+    newcomer_id = await _user_id(client, newcomer)
+    own = (await create_tenant(client, newcomer))["id"]
+    history = {"currency": "QAR", "from": "2026-03-01", "to": "2026-03-31"}
+    leaks, answered = [], set()
+    for route in iter_route_contexts(app.routes):
+        path = route.path or ""
+        if "GET" not in (route.methods or ()):
+            continue
+        url = path.replace("{tenant_id}", own)
+        while "{" in url:
+            start = url.index("{")
+            url = url[:start] + str(uuid.uuid4()) + url[url.index("}", start) + 1 :]
+        r = await client.get(
+            url, headers=newcomer, params=history if path == "/v1/fx/rates" else None
+        )
+        if r.is_success:
+            answered.add(path)
+        if staff_email in r.text.lower():
+            leaks.append(f"GET {path}")
+    assert leaks == []
+    reached = {"/v1/me", "/v1/fx/rates", "/v1/tenants/{tenant_id}/members"}
+    assert reached <= answered
+    assert len({p for p in answered if p.startswith("/v1/tenants/{tenant_id}/")}) > 10
+    r = await client.get("/v1/fx/rates", params=history, headers=newcomer)
+    assert [(e["rateDate"], e["enteredBy"]) for e in r.json()] == [
+        ("2026-03-02", "Cloudoptics staff")
+    ]
+
+    # In the database: the newcomer's scope shows only themself, not the rate's entrant ...
+    assert _emails(as_app, None, newcomer_id) == {
+        (await client.get("/v1/me", headers=newcomer)).json()["email"]
+    }
+    with as_app.transaction(force_rollback=True):
+        _in_scope(as_app, "", newcomer_id)
+        assert as_app.execute(APP_USER_BY_ID, (staff_id,)).fetchone() == (0,)
+        # ... while the staff console's scope (set only after its staff and MFA checks) does.
+        as_app.execute("SELECT set_config('app.support_console', 'on', true)")
+        assert as_app.execute(APP_USER_BY_ID, (staff_id,)).fetchone() == (1,)
+    # The staff member sees their own row.
+    with as_app.transaction(force_rollback=True):
+        _in_scope(as_app, "", staff_id)
+        assert as_app.execute(APP_USER_BY_ID, (staff_id,)).fetchone() == (1,)
 
 
 async def test_cur_ac3_app_role_writes_only_its_own_currency(

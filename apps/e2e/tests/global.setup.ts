@@ -1,6 +1,6 @@
 import { expect, test as setup } from '@playwright/test'
 
-import { API_URL, NGN_RATE, STAFF_EMAIL, signInApi } from './support'
+import { API_URL, NGN_RATE, signInStaff } from './support'
 
 setup('the stack is the E2E stack, with an NGN reference rate', async ({ request }) => {
   // Never run this suite against anything but the local test-only API.
@@ -12,7 +12,8 @@ setup('the stack is the E2E stack, with an NGN reference rate', async ({ request
   // closed). The fixture bills cover every day of last month and of this month, to its last day,
   // so every one of those days gets a rate. Tomorrow gets one too, so a run that crosses midnight
   // UTC on a month's last day still finds a rate for its new "today" and shows no "≈".
-  const staff = await signInApi(request, STAFF_EMAIL, { name: 'FX Staff' })
+  // Staff routes need a multi-factor session (every /v1/admin route).
+  const staff = await signInStaff(request)
   const now = new Date()
   const today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())
   const monthEnd = Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 0)

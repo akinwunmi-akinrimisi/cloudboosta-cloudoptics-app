@@ -28,6 +28,9 @@ Source = Literal["manual", "feed"]
 MAX_CARRY_FORWARD = timedelta(days=5)
 WARN_CHANGE = 0.05
 SECOND_ADMIN_CHANGE = 0.10
+#: Who the rate history says entered a manual rate. It names no staff member to anyone; the
+#: platform audit log (``fx_rate.set``) keeps who did, for staff.
+STAFF_ENTRANT = "Cloudoptics staff"
 
 
 @dataclass(frozen=True)
@@ -161,15 +164,17 @@ async def quote(
 
 
 async def history(session: AsyncSession, currency: str, start: date, end: date) -> list[Any]:
+    """Every rate for ``currency`` from ``start`` to ``end``. A manual rate's entrant is
+    ``STAFF_ENTRANT``, never the staff member: ``app_user`` is not read (0089)."""
     return list(
         await session.execute(
             text(
-                "SELECT r.currency, r.rate_date, r.basis, r.rate, r.source, r.source_note, "
-                "r.reason, u.email AS entered_by, r.created_at FROM fx_rate r "
-                "LEFT JOIN app_user u ON u.id = r.entered_by WHERE r.currency = :c "
-                "AND r.rate_date BETWEEN :start AND :end ORDER BY r.rate_date, r.created_at"
+                "SELECT currency, rate_date, basis, rate, source, source_note, reason, "
+                "CASE WHEN source = 'manual' THEN CAST(:staff AS text) END AS entered_by, "
+                "created_at FROM fx_rate WHERE currency = :c "
+                "AND rate_date BETWEEN :start AND :end ORDER BY rate_date, created_at"
             ),
-            {"c": currency, "start": start, "end": end},
+            {"c": currency, "start": start, "end": end, "staff": STAFF_ENTRANT},
         )
     )
 

@@ -163,3 +163,70 @@ def test_staff_costmap_routes_need_staff_with_mfa(app) -> None:  # type: ignore[
         )
     ]
     assert missing == []
+
+
+# --- Staff routes (/v1/admin/...) -----------------------------------------------------------------
+
+#: The staff-console routes the walk below must find (a sanity floor, not the list it checks).
+KNOWN_ADMIN_ROUTES = {
+    ("GET", "/v1/admin/analytics/funnel"),
+    ("GET", "/v1/admin/support-access"),
+    ("GET", "/v1/admin/costmap/acceptance"),
+    ("POST", "/v1/admin/fx/rates"),
+}
+
+
+def admin_routes(app) -> list[tuple[str, str, Dependant]]:  # type: ignore[no-untyped-def]
+    return [
+        (method, route.path, route.dependant)
+        for route in iter_route_contexts(app.routes)
+        if (route.path or "").startswith("/v1/admin/")
+        for method in sorted(route.methods or ())
+        if method != "HEAD"
+    ]
+
+
+def test_every_admin_route_needs_staff_with_mfa(app) -> None:  # type: ignore[no-untyped-def]
+    """Every /v1/admin route depends on ``identity.deps.staff_with_mfa`` (platform admin with a
+    verified email, then a multi-factor session: OWASP ASVS 4.0.3, 4.3.1). No exemptions: the
+    routes come from the app's own table, so a staff route added later is covered."""
+    found = admin_routes(app)
+    assert KNOWN_ADMIN_ROUTES - {(m, p) for m, p, _ in found} == set()
+    missing = [
+        f"{m} {p}"
+        for m, p, dependant in found
+        if not any(
+            getattr(call, "__qualname__", "") == "staff_with_mfa" for call in _calls(dependant)
+        )
+    ]
+    assert missing == []
+
+
+async def test_staff_without_mfa_are_refused_on_every_admin_route(
+    app,  # type: ignore[no-untyped-def]
+    client: AsyncClient,
+    login,
+) -> None:
+    """Staff signed in without MFA get ``401 mfa_required`` on every /v1/admin route, and anyone
+    who is not staff gets 403, before the route reads its body or parameters."""
+    from cloudoptics.platform.settings import get_settings
+
+    staff_email = f"staff-{uuid.uuid4().hex[:8]}@cloudoptics.example"
+    settings = get_settings()
+    before = settings.platform_admin_emails
+    settings.platform_admin_emails = staff_email
+    try:
+        without_mfa = await login(staff_email)
+        customer = await login(mfa=True)
+        wrong = []
+        for method, path, _ in admin_routes(app):
+            url = _fill(path, str(uuid.uuid4()))
+            r = await client.request(method, url, headers=without_mfa, json={})
+            if r.status_code != 401 or r.json().get("code") != "mfa_required":
+                wrong.append(f"{method} {path} (staff without MFA): {r.status_code}")
+            r = await client.request(method, url, headers=customer, json={})
+            if r.status_code != 403:
+                wrong.append(f"{method} {path} (not staff): {r.status_code}")
+    finally:
+        settings.platform_admin_emails = before
+    assert wrong == []

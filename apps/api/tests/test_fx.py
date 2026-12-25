@@ -64,10 +64,10 @@ def test_decomposition_splits_usage_and_fx_effects() -> None:
 
 async def test_only_staff_can_set_rates(client: AsyncClient, login, staff_list) -> None:
     body = {"currency": "GHS", "rate": "15.5", "rateDate": "2026-04-01", "reason": "back-fill"}
-    r = await client.post("/v1/admin/fx/rates", json=body, headers=await login())
+    r = await client.post("/v1/admin/fx/rates", json=body, headers=await login(mfa=True))
     assert r.status_code == 403
 
-    staff = await login(STAFF)
+    staff = await login(STAFF, mfa=True)
     r = await client.post("/v1/admin/fx/rates", json={**body, "currency": "USD"}, headers=staff)
     assert r.status_code == 422
     # A staff address whose owner has not confirmed it is not staff: anyone can sign up with it.
@@ -84,10 +84,43 @@ async def test_only_staff_can_set_rates(client: AsyncClient, login, staff_list) 
     assert r.status_code == 422, "a back-dated rate needs a reason"
 
 
+async def test_staff_need_mfa_on_every_rate_route(
+    app,  # type: ignore[no-untyped-def]
+    client: AsyncClient,
+    login,
+    staff_list,
+) -> None:
+    """The rate desk is an admin interface: like every /v1/admin route it needs Cloudoptics staff
+    signed in with multi-factor authentication (OWASP ASVS 4.0.3, 4.3.1). Without MFA a staff
+    session gets the step-up problem (RFC 9470) and nothing is stored."""
+    from fastapi.routing import iter_route_contexts
+
+    routes = sorted(
+        (method, route.path)
+        for route in iter_route_contexts(app.routes)
+        if (route.path or "").startswith("/v1/admin/fx/")
+        for method in route.methods or ()
+        if method != "HEAD"
+    )
+    assert ("POST", "/v1/admin/fx/rates") in routes
+    today = datetime.now(UTC).date()
+    body = {"currency": "MAD", "rate": "10.1", "confirm": True}
+    without = await login(STAFF)
+    for method, path in routes:
+        r = await client.request(method, path, json=body, headers=without)
+        assert r.status_code == 401, (method, path, r.status_code)
+        assert r.json()["code"] == "mfa_required"
+        assert "insufficient_user_authentication" in r.headers["www-authenticate"]
+    assert await quote_now("MAD", today) is None
+    r = await client.post("/v1/admin/fx/rates", json=body, headers=await login(STAFF, mfa=True))
+    assert r.status_code == 201, r.text
+    assert (await quote_now("MAD", today) or {}).get("rate") == 10.1
+
+
 async def test_manual_rates_carry_forward_five_days(
     client: AsyncClient, login, owner_sql, staff_list
 ) -> None:
-    staff = await login(STAFF)
+    staff = await login(STAFF, mfa=True)
     tenant, headers = await workspace(client, login, "NG")
     assert (await current(client, tenant, headers, "2026-05-01"))["quote"] is None
 
@@ -145,10 +178,13 @@ async def test_manual_rates_carry_forward_five_days(
     )
     assert history.status_code == 200
     entries = history.json()
+    # The history names no staff member: a manual rate was entered by "Cloudoptics staff" (the
+    # platform audit log keeps who, for staff).
     assert [(e["rateDate"], e["rate"], e["enteredBy"]) for e in entries] == [
-        ("2026-05-01", "1530.250000", STAFF),
-        ("2026-05-02", "1650.000000", STAFF),
+        ("2026-05-01", "1530.250000", "Cloudoptics staff"),
+        ("2026-05-02", "1650.000000", "Cloudoptics staff"),
     ]
+    assert STAFF not in history.text.lower()
 
 
 async def test_feed_is_used_only_without_manual_rates(
@@ -175,7 +211,7 @@ async def test_feed_is_used_only_without_manual_rates(
     assert quote["rate"] == 129.4
 
     # Once staff have set any KES rate, the feed is no longer used for KES.
-    staff = await login(STAFF)
+    staff = await login(STAFF, mfa=True)
     past = today - timedelta(days=30)
     r = await client.post(
         "/v1/admin/fx/rates",
@@ -190,6 +226,18 @@ async def test_feed_is_used_only_without_manual_rates(
         "/v1/admin/fx/rates", json={"currency": "KES", "rate": "129"}, headers=staff
     )
     assert r.status_code == 201, r.text
+    # The history shows a feed rate with no entrant and a manual one as "Cloudoptics staff".
+    history = await client.get(
+        "/v1/fx/rates",
+        params={"currency": "KES", "from": past.isoformat(), "to": today.isoformat()},
+        headers=await login(),
+    )
+    assert history.status_code == 200, history.text
+    assert [(e["rateDate"], e["source"], e["enteredBy"]) for e in history.json()] == [
+        (past.isoformat(), "manual", "Cloudoptics staff"),
+        (today.isoformat(), "feed", None),
+        (today.isoformat(), "manual", "Cloudoptics staff"),
+    ]
     # With no manual history, a new rate is checked against the feed.
     r = await client.post(
         "/v1/admin/fx/rates", json={"currency": "TZS", "rate": "2900"}, headers=staff

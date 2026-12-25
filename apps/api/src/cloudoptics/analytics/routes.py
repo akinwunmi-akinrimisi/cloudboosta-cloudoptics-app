@@ -21,14 +21,7 @@ from sqlalchemy import TextClause, text
 
 from cloudoptics.analytics.funnel import STEPS
 from cloudoptics.costmap.gate import GateRow, exit_gate, is_decided
-from cloudoptics.identity.deps import (
-    CurrentUser,
-    Session,
-    User,
-    has_mfa,
-    is_platform_admin,
-    mfa_required_problem,
-)
+from cloudoptics.identity.deps import CurrentUser, Session, StaffUser
 from cloudoptics.platform.api import ApiModel
 from cloudoptics.platform.settings import get_settings
 
@@ -84,12 +77,9 @@ TOP_CTAS = text(
 )
 
 
-async def analytics_staff(user: User, session: Session) -> CurrentUser:
-    """Cloudoptics staff with a multi-factor session; opens the analytics read scope."""
-    if not is_platform_admin(user):
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "Cloudoptics staff only")
-    if not await has_mfa(user):
-        raise mfa_required_problem()
+async def analytics_staff(user: StaffUser, session: Session) -> CurrentUser:
+    """Cloudoptics staff with a multi-factor session (``staff_with_mfa``); opens the analytics
+    read scope."""
     await session.execute(ANALYTICS_SCOPE)
     return user
 

@@ -20,9 +20,9 @@ from cloudoptics.fx import view as fx_view
 from cloudoptics.identity.deps import (
     AdminAccess,
     Session,
+    StaffUser,
     User,
     ViewerAccess,
-    is_platform_admin,
 )
 from cloudoptics.platform.api import ApiModel, ApiProblem, client_ip, user_actor
 from cloudoptics.platform.conditional import VERSIONS
@@ -140,6 +140,8 @@ class RateEntry(ApiModel):
     source: Literal["manual", "feed"]
     source_note: str | None
     reason: str | None
+    #: ``service.STAFF_ENTRANT`` ("Cloudoptics staff") for a manual rate, null for a feed rate:
+    #: the history names no staff member, to anyone (the platform audit log keeps who).
     entered_by: str | None
     created_at: datetime
 
@@ -163,10 +165,8 @@ class RateCreate(ApiModel):
         return self
 
 
-async def staff_user(user: User, request: Request) -> Actor:
-    """Cloudoptics staff only (``identity.deps.is_platform_admin``)."""
-    if not is_platform_admin(user):
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "Cloudoptics staff only")
+async def staff_user(user: StaffUser, request: Request) -> Actor:
+    """Cloudoptics staff with a multi-factor session (``identity.deps.staff_with_mfa``)."""
     return Actor(
         type="staff",
         id=user.id,
