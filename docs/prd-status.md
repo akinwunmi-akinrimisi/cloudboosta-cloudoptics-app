@@ -240,7 +240,7 @@ done 9, gated 0, partial 0, todo 0, owner 0, phase7 0
 - `CUR-AC4` done (10 tests): Every money value on screen, in charts, CSV exports and PDF reports follows the viewer's currency. Each export states its currency and rate basis in the header.
 - `CUR-AC5` done (7 tests): Emails and alerts use each recipient's own choice.
 - `CUR-AC6` done (11 tests): Converted values show the rate, its date and its basis (official, market or rate you paid) on hover or tap.
-- `CUR-AC7` done (34 tests): Past costs use the rate for the cost date; forecasts and budgets use the latest rate (unchanged from PRD v1 FR-FX-03).
+- `CUR-AC7` done (37 tests): Past costs use the rate for the cost date; forecasts and budgets use the latest rate (unchanged from PRD v1 FR-FX-03).
 - `CUR-AC8` done (5 tests): Budgets are stored in the currency they were set in and shown converted for other viewers, with that noted.
 - `CUR-AC9` done (2 tests): The workspace setting "display currency" is replaced by the per-user choice. Existing workspace values migrate as the "currency your bills are paid in" used by FXT.
 

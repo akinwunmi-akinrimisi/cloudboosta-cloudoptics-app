@@ -5,6 +5,7 @@ from __future__ import annotations
 import uuid
 from collections import Counter
 from datetime import date, timedelta
+from decimal import Decimal
 from typing import Any
 
 import pytest
@@ -294,6 +295,24 @@ WHERE usage_date BETWEEN :prev_first AND :prev_last AND usage_date < :cur_first
   AND charge_category IN ('Usage', 'Purchase')
 GROUP BY service_code, region_id, usage_date
 """
+
+
+def test_cur_ac7_b2_breakdown_label_is_the_largest_name_whatever_the_day_order() -> None:
+    """The breakdown reads each item by day (CUR B2) and labels it with the largest of its
+    days' names, as main's ``max(service_name)`` over the month did: a service renamed within
+    the month keeps one name, whichever day the database returns first."""
+    from types import SimpleNamespace
+
+    def row(day: int, label: str) -> SimpleNamespace:
+        return SimpleNamespace(key="AmazonEC2", label=label, usage_date=date(2026, 9, day),
+                               amount=Decimal("1.5"))  # fmt: skip
+
+    old, new = row(1, "Amazon EC2"), row(2, "Amazon Elastic Compute Cloud")
+    for rows in ([old, new], [new, old]):
+        ((key, label, amount, provider, by_day),) = queries._by_item(rows)
+        assert (key, label, amount, provider) == ("AmazonEC2", "Amazon Elastic Compute Cloud",
+                                                  3.0, None)  # fmt: skip
+        assert by_day == {date(2026, 9, 1): Decimal("1.5"), date(2026, 9, 2): Decimal("1.5")}
 
 
 async def test_3a_2_change_rows_and_monthly_charges_read_each_day_once(
