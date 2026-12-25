@@ -28,11 +28,19 @@ CI = ROOT / ".github" / "workflows" / "ci.yml"
 CHECK = "Backend (lint, types, tests)"
 TEST_DIRS = (ROOT / "apps/api/tests", ROOT / "tools/cur-fixture/tests")
 CLOCKS = {"monotonic", "perf_counter"}
+ANY_CLOCK = {
+    ("time", "monotonic"),
+    ("time", "perf_counter"),
+    ("time", "time"),
+    ("datetime", "now"),
+    ("datetime", "utcnow"),
+}
 
-# Tests that read time.monotonic or time.perf_counter but assert no wall-clock bound, so they
-# stay in the duration-balanced shards. Anything else that reads one is marked "timing".
+# Tests that read a clock (see clock_readers) but assert no wall-clock bound a slow runner could
+# break, so they stay in the duration-balanced shards. Every other one is marked "timing".
 _FAR = "a deadline BREAKEVEN_BUDGET_S (60 s) away, which the test never comes near"
 _OLD = "the clock dates a cached answer in the past (_answer_is_old)"
+_DAYS = "compares a date with now, with a margin of hours or days"
 CLOCK_WITHOUT_BOUND = {
     "test_connection_budget.py": {
         "test_3a_3_the_api_stays_inside_its_budget_while_it_serves_and_queues_at_once": (
@@ -44,6 +52,14 @@ CLOCK_WITHOUT_BOUND = {
         "test_plan_says_why_there_is_no_day_rate": _FAR,
         "test_plan_present_is_a_730_hour_month_of_the_bill_period": _FAR,
         "test_planner_past_the_report_timeout_saves_a_timeout": "a stop time already past",
+    },
+    "test_azure.py": {"test_certificate_and_key_must_match": _DAYS},
+    "test_data_deletion.py": {
+        "test_workspace_deletion_waits_for_the_grace_period_and_can_be_cancelled": _DAYS,
+    },
+    "test_digitalocean_oauth.py": {
+        "test_sign_in_connects_and_loads_costs": _DAYS,
+        "test_renewal_before_expiry": _DAYS,
     },
     "test_mfa_policy.py": {
         "test_3a_3_when_workos_fails_an_old_no_factor_answer_still_denies": _OLD,
@@ -433,9 +449,40 @@ def _reads_clock(node: ast.AST) -> bool:
     )
 
 
+def _is_any_clock(node: ast.AST) -> bool:
+    """A call that reads the time of day or an elapsed-time clock."""
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and isinstance(node.func.value, ast.Name)
+        and (node.func.value.id, node.func.attr) in ANY_CLOCK
+    )
+
+
+def _bounds_a_clock(test: ast.AST) -> bool:
+    """An assert that orders (<, <=, >, >=) a clock reading, or a name assigned from one."""
+    from_clock = {
+        t.id
+        for n in ast.walk(test)
+        if isinstance(n, ast.Assign) and any(_is_any_clock(c) for c in ast.walk(n.value))
+        for t in n.targets
+        if isinstance(t, ast.Name)
+    }
+    order = (ast.Lt, ast.LtE, ast.Gt, ast.GtE)
+    return any(
+        _is_any_clock(c) or (isinstance(c, ast.Name) and c.id in from_clock)
+        for a in ast.walk(test)
+        if isinstance(a, ast.Assert)
+        for cmp in ast.walk(a.test)
+        if isinstance(cmp, ast.Compare) and any(isinstance(o, order) for o in cmp.ops)
+        for c in ast.walk(cmp)
+    )
+
+
 def clock_readers() -> dict[str, bool]:
     """Every test that calls time.monotonic() or time.perf_counter(), itself or through a
-    function of its own module, and whether it is marked "timing"."""
+    function of its own module, or asserts an order on a clock reading (``datetime.now()`` too),
+    and whether it is marked "timing"."""
     found: dict[str, bool] = {}
     for folder in TEST_DIRS:
         for path in sorted(folder.glob("test_*.py")):
@@ -458,7 +505,7 @@ def clock_readers() -> dict[str, bool]:
                     for n in ast.walk(f)
                     if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
                 }
-                if _reads_clock(f) or calls & helpers:
+                if _reads_clock(f) or calls & helpers or _bounds_a_clock(f):
                     marked = module or any(_is_timing_mark(d) for d in f.decorator_list)
                     found[f"{path.name}::{f.name}"] = marked
     return found
@@ -470,7 +517,7 @@ def test_every_test_that_times_itself_runs_in_the_timing_shard() -> None:
     exempt = sorted(f"{f}::{t}" for f, tests in CLOCK_WITHOUT_BOUND.items() for t in tests)
     missing = [t for t in unmarked if t not in exempt]
     assert not missing, (
-        "these tests read a wall clock: mark them @pytest.mark.timing (run alone in CI) or, "
+        "these tests time themselves: mark them @pytest.mark.timing (run alone in CI) or, "
         "if they assert no bound, list them in CLOCK_WITHOUT_BOUND with the reason:\n"
         + "\n".join(missing)
     )
