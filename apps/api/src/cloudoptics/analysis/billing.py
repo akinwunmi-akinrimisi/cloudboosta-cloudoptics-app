@@ -1,7 +1,8 @@
-"""Billing-only rules: R6b Extended Support charges and R10 idle NAT gateways.
+"""Billing-only rules: R6b Extended Support charges, R10 idle NAT gateways and R15 idle VPC
+interface endpoints (the S3 and RDS storage rules of ADR-031 are in ``analysis/storage.py``).
 
-Both read the per-resource CUR lines in ``cost_resource_daily`` rather than the inventory
-(PRD FR-ANA-06b, FR-ANA-14):
+They read the per-resource CUR lines in ``cost_resource_daily`` rather than the inventory
+(PRD FR-ANA-06b, FR-ANA-14, PRD v2 4c):
 
 - R6b: an RDS (MySQL, PostgreSQL, Aurora) database or EKS cluster billed for Extended
   Support. Upgrading to a version in standard support removes the charge; the saving is
@@ -13,6 +14,10 @@ Both read the per-resource CUR lines in ``cost_resource_daily`` rather than the 
   and the fix lists them (changing them is the customer's decision); none clears the
   "routes unchecked" factor. Without route data (an older template, or not scanned) the fix
   starts by finding the routes.
+- R15: an interface VPC endpoint billed ``VpcEndpoint-Hours`` and no ``VpcEndpoint-Bytes``
+  over the last 30 days (ADR-031). Deleting it saves the hourly charge (per endpoint and
+  Availability Zone). Fails closed when no ``VpcEndpoint-Bytes`` line on the bill carries an
+  endpoint's resource ID: then traffic cannot be told apart from no traffic.
 
 The window is the 30 days up to the newest day on the bill (CUR arrives a day or two late),
 not up to today. Savings are at the tenant's own rate (``effective_rate``).
@@ -47,8 +52,27 @@ from cloudoptics.analysis.rules import (
 )
 
 WINDOW_DAYS = 30
-# Usage types these rules read (EKS writes "extendedSupport").
-BILLED_USAGE_TYPES = r"NatGateway-(Hours|Bytes)$|ExtendedSupport"
+# The Region code that starts most usage types ("EU-", "USE1-", "AFS1-"; none for some
+# us-east-1 types): AWS Region billing codes, read 25 Dec 2026.
+REGION_PREFIX = r"^(EU|[A-Z]{3}[0-9])-"
+# Usage types these rules read, as a PostgreSQL ``~*`` pattern (EKS writes
+# "extendedSupport"). R15 reads interface endpoints only (not GWLBE or resource endpoints);
+# R3b reads RDS io1/io2 instance storage only (not Multi-AZ DB clusters or SQL Server
+# mirroring, ``RDS:Mirror-*``).
+BILLED_USAGE_TYPES = (
+    r"NatGateway-(Hours|Bytes)$|ExtendedSupport"
+    r"|^((EU|[A-Z]{3}[0-9])-)?(VpcEndpoint-(Hours|Bytes)"
+    r"|RDS:(Multi-AZ-)?(PIOPS|IO2-PIOPS|PIOPS-Storage|PIOPS-Storage-IO2))$"
+)
+# S3 lines the R14 rules read (only lines whose service is AmazonS3: CloudWatch Logs and
+# EFS bill TimedStorage-ByteHrs too). The anchored pattern leaves out S3 Tables, Vectors,
+# Files and Annotation storage ("Tables-TimedStorage-..." and the like).
+S3_USAGE_TYPES = (
+    r"^((EU|[A-Z]{3}[0-9])-)?(TimedStorage-(ByteHrs|(SIA|ZIA|GIR)-(ByteHrs|SmObjects)"
+    r"|INT-(FA|IA|AIA|AA|DAA)-ByteHrs)|Retrieval-(SIA|ZIA|GIR)"
+    r"|EarlyDelete-(SIA|ZIA|GIR)(-SmObjects)?|Monitoring-Automation-INT)$"
+)
+_REGION_PREFIX = re.compile(REGION_PREFIX)
 # A charge that stopped this many days before the bill's last day is gone (upgraded or
 # deleted): no recommendation.
 STILL_BILLED_DAYS = 2
@@ -84,9 +108,10 @@ async def load_billing(session: AsyncSession) -> list[BilledUsage]:
             "LEFT JOIN tag_set t ON t.hash = c.tag_set_hash "
             "WHERE c.provider = 'aws' AND c.usage_date > last.d - :days "
             "AND k.status <> 'disconnected' "
-            "AND c.usage_type ~* :usage_types"
+            "AND (c.usage_type ~* :usage_types OR (c.service_code = 'AmazonS3' "
+            "AND c.usage_type ~* :s3_usage_types))"
         ),
-        {"days": WINDOW_DAYS, "usage_types": BILLED_USAGE_TYPES},
+        {"days": WINDOW_DAYS, "usage_types": BILLED_USAGE_TYPES, "s3_usage_types": S3_USAGE_TYPES},
     )
     return [
         BilledUsage(
@@ -102,6 +127,11 @@ async def load_billing(session: AsyncSession) -> list[BilledUsage]:
         )
         for r in rows
     ]
+
+
+def bare_usage_type(usage_type: str) -> str:
+    """``EU-TimedStorage-SIA-ByteHrs`` -> ``TimedStorage-SIA-ByteHrs``."""
+    return _REGION_PREFIX.sub("", usage_type, count=1)
 
 
 def bill_tags(tags: dict[str, str] | None) -> dict[str, str]:
@@ -647,6 +677,107 @@ def idle_nat_gateways(ctx: Context, resources: list[Resource]) -> Iterator[Candi
         )
 
 
+# --- R15: idle VPC interface endpoints (PRD v2 4c, ADR-031) -------------------------------
+
+ENDPOINT_HOURS = "VpcEndpoint-Hours"
+ENDPOINT_BYTES = "VpcEndpoint-Bytes"
+
+
+def idle_vpc_endpoints(ctx: Context, resources: list[Resource]) -> Iterator[Candidate]:
+    """Interface endpoints billed by the hour that processed no data in 30 days.
+
+    Pricing (AWS PrivateLink pricing; Amazon VPC billing codes, read 25 Dec 2026): an
+    interface endpoint costs an hourly charge per Availability Zone it is in
+    (``VpcEndpoint-Hours``, one unit per endpoint-AZ hour) plus a charge per GB processed
+    (``VpcEndpoint-Bytes``). With no bytes, deleting it saves the hourly charge:
+    monthly saving = (cost billed / hours billed) x hours in a month, where hours billed =
+    days billed x 24, so a partly billed first day lowers the rate (conservative), as R10.
+    """
+    found = _window(ctx)
+    if found is None:
+        return
+    end, lines = found
+    hours: dict[tuple[str, str, str], _Billed] = {}
+    traffic: dict[tuple[str, str, str], float] = defaultdict(float)
+    attributed = False
+    for line in lines:
+        kind = bare_usage_type(line.usage_type)
+        key = (line.account_id, line.region_id, short_id(line.resource_id))
+        if kind == ENDPOINT_HOURS:
+            hours.setdefault(key, _Billed(*key)).add(line)
+        elif kind == ENDPOINT_BYTES:
+            traffic[key] += line.quantity
+            attributed = True
+    if not attributed:
+        return  # the bill never names an endpoint for its traffic: idle cannot be told
+    for key, b in sorted(hours.items()):
+        if traffic.get(key, 0.0) > 0 or b.quantity <= 0 or b.cost <= 0 or not b.days:
+            continue
+        if max(b.days) < end - timedelta(STILL_BILLED_DAYS):
+            continue  # deleted already
+        endpoint = key[2]
+        r = _billed_resource(ctx, b, "vpc_endpoint", endpoint, None)
+        if ctx.settings.ignores(r.tags):
+            continue
+        notes: list[str] = []
+        confidence = _confidence(len(b.days), notes)
+        hours_billed = 24 * len(b.days)
+        zones = max(1, round(b.quantity / hours_billed))
+        monthly = b.cost / hours_billed * HOURS_PER_MONTH
+        region = _region_args(r)
+        export = f"{endpoint}.json"
+        yield Candidate(
+            rule_id="R15_idle_vpc_endpoint",
+            rule_version=1,
+            type="delete_idle_vpc_endpoint",
+            resource=r,
+            title=f"Delete unused VPC endpoint {endpoint} (no data in {WINDOW_DAYS} days)",
+            current_config={"hourlyUsd": round(b.cost / b.quantity, 4),
+                            "availabilityZones": zones, "bytesProcessed": 0},
+            recommended_config={"action": "delete"},
+            cost_now=monthly,
+            cost_after=0.0,
+            basis="effective_rate",
+            effort="S",
+            reversibility="reversible",
+            confidence=confidence,
+            confidence_notes=notes,
+            risk_factors=[*env_factor(r.tags), {"factor": "rare_jobs_may_use_it", "points": 10}],
+            evidence=[
+                {"kind": "endpointBytes", "value": 0, "days": WINDOW_DAYS},
+                {"kind": "availabilityZones", "value": zones},
+                *_evidence(b, end),
+            ],
+            rule_config={"windowDays": WINDOW_DAYS, "stillBilledDays": STILL_BILLED_DAYS},
+            console_steps=[
+                "Open the endpoint in the VPC console and note its VPC, service name, subnets, "
+                "security groups and whether private DNS names are on.",
+                "Check that nothing that runs less than once a month (a yearly report, a "
+                "disaster-recovery test) needs it.",
+                "Choose Actions, then Delete VPC endpoints, and confirm.",
+            ],
+            fix={
+                "steps": [
+                    _cli("aws", "ec2", "describe-vpc-endpoints", "--vpc-endpoint-ids", endpoint,
+                         *region) + f" > {export}",
+                    _cli("aws", "ec2", "delete-vpc-endpoints", "--vpc-endpoint-ids", endpoint,
+                         *region),
+                ],
+                "rollback": [
+                    _cli("aws", "ec2", "create-vpc-endpoint", "--vpc-id", "<vpc-id>",
+                         "--vpc-endpoint-type", "Interface", "--service-name", "<service-name>",
+                         "--subnet-ids", "<subnet-ids>", "--security-group-ids",
+                         "<security-group-ids>", "--private-dns-enabled", *region),
+                ],
+                "notes": f"The first command saves the endpoint's configuration to {export}; "
+                "take the VPC, service name, subnets and security groups from it to create it "
+                "again. With private DNS names on, calls to that AWS service from the VPC go "
+                "back to its public address once the endpoint is gone (through a NAT gateway "
+                "or internet gateway, if the subnet has one).",
+            },
+        )  # fmt: skip
+
+
 # The AWS rules of this module, in evaluation order (analysis/registry.py; ADR-018).
 RULE_SPECS: tuple[RuleSpec, ...] = (
     RuleSpec(
@@ -664,5 +795,13 @@ RULE_SPECS: tuple[RuleSpec, ...] = (
         resource_types=frozenset({"nat_gateway"}),
         version=2,
         evaluate=idle_nat_gateways,
+    ),
+    RuleSpec(
+        id="R15",
+        provider="aws",
+        rule_ids=("R15_idle_vpc_endpoint",),
+        resource_types=frozenset({"vpc_endpoint"}),
+        version=1,
+        evaluate=idle_vpc_endpoints,
     ),
 )

@@ -132,6 +132,11 @@ RULE_IDS = [
     "R7_schedule_rds",
     "R6b_extended_support",
     "R10_idle_nat",
+    # From the bill alone (analysis/storage.py, billing.py; ADR-031).
+    "R3b_rds_piops_gp3",
+    "R14_s3_ia_reads",
+    "R14_s3_int_frequent",
+    "R15_idle_vpc_endpoint",
     "R8_savings_plan",
     # DigitalOcean (providers/digitalocean/rules.py, ADR-021).
     "DO1_unattached_volume",
