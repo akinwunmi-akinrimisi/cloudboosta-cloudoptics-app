@@ -1337,6 +1337,8 @@ items:
       - "apps/api/tests/test_crd_alerts.py::test_crd_ac5_a_new_balance_re_arms_and_stale_alerts_are_dropped"
       - "apps/api/tests/test_crd_alerts.py::test_crd_ac5_a_typo_corrected_within_the_day_never_re_arms"
       - "apps/api/tests/test_crd_alerts.py::test_crd_ac5_a_balance_without_an_expiry_never_re_arms"
+      - "apps/api/tests/test_crd_alerts.py::test_crd_ac5_a_gap_with_no_countdown_restarts_the_day"
+      - "apps/api/tests/test_crd_alerts.py::test_crd_ac5_an_email_on_hold_waits_through_a_gap_with_no_countdown"
       - "apps/api/tests/test_crd_alerts.py::test_crd_ac5_the_email_shows_the_figures_the_app_shows"
       - "apps/api/tests/test_crd_alerts.py::test_crd_ac5_an_admin_can_turn_the_credits_alert_off"
       - "apps/api/tests/test_crd_alerts.py::test_crd_ac5_the_hourly_poll_queues_each_connected_workspace"

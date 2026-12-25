@@ -409,6 +409,30 @@ async def test_crd_ac5_a_gap_with_no_countdown_restarts_the_day(
     assert len(mailbox.sent) == 1
 
 
+async def test_crd_ac5_an_email_on_hold_waits_through_a_gap_with_no_countdown(
+    client: AsyncClient, login, owner_sql, mailbox: Mailbox
+) -> None:
+    """Review round 2: a gap restarts the hold's day but does not release an email still owed
+    while the date reads far: it keeps waiting, and goes out once the date reads near again."""
+    tenant, admin, url = await setup(client, login, owner_sql)
+    tid, t = tenant["id"], uuid.UUID(tenant["id"])
+    me = (await client.get("/v1/me", headers=admin)).json()
+    near = {"amountUsd": 1500, "asOf": "2026-09-20", "expiresOn": "2027-06-30"}
+    far, outdated = {**near, "amountUsd": 15000}, {**near, "amountUsd": 1}
+    mailbox.down = {me["email"].lower()}
+    assert (await alerts.run(t, SEP30)).failed == 1  # 90 days; next try in an hour
+    mailbox.down = set()
+    assert (await client.put(url, json=far, headers=admin)).is_success
+    assert (await alerts.run(t, SEP30 + timedelta(minutes=5))).sent == 0  # on hold
+    assert (await client.put(url, json=outdated, headers=admin)).is_success
+    assert (await alerts.run(t, SEP30 + timedelta(hours=2))).sent == 0  # no countdown
+    assert rows(owner_sql, tid)[0][:3] == (90, 1, "failed")  # still owed, not dropped
+    assert (await client.put(url, json=near, headers=admin)).is_success
+    assert (await alerts.run(t, SEP30 + timedelta(hours=6))).sent == 1
+    assert rows(owner_sql, tid)[0][:3] == (90, 1, "sent")
+    assert len(mailbox.sent) == 1
+
+
 async def test_crd_ac5_a_balance_without_an_expiry_never_re_arms(
     client: AsyncClient, login, owner_sql, mailbox: Mailbox
 ) -> None:

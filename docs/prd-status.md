@@ -275,7 +275,7 @@ done 4, gated 0, partial 1, todo 0, owner 0, phase7 0
 - `CRD-AC2` done (5 tests): Works for AWS credits where the bill shows them. Google Cloud and Azure credits (where the bill shows them) and DigitalOcean credits (where the API exposes them) follow in 7a.
 - `CRD-AC3` done (21 tests): Shows days left, the run-out date and the first full month's bill after credits, in the viewer's currency.
 - `CRD-AC4` partial (4 tests): From 90 days out, the weekly review includes a "cut before the cliff" list: the top savings that bring the first real bill down.
-- `CRD-AC5` done (22 tests): Alerts at 90, 30 and 7 days to workspace admins.
+- `CRD-AC5` done (24 tests): Alerts at 90, 30 and 7 days to workspace admins.
 
 ## Spec REV — Founder weekly review (stage 3b)
 

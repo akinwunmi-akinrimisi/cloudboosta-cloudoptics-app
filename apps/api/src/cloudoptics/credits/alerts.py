@@ -24,11 +24,14 @@ The rules (``decide``):
   times it (over 135, 45 or 10 days), and has stayed there for 24 hours (``HOLD``; the row's
   ``far_since``), so a balance typed wrong and put right within the day changes nothing. A
   run-out that is "not at this rate" is as far as it gets. While a threshold is on hold, an
-  email of it not out yet waits (it is neither sent nor dropped).
+  email of it not out yet waits (it is neither sent nor dropped). The 24 hours run without a
+  gap: a look with no countdown (below) starts every hold's day again, and an email on hold
+  keeps waiting through it.
 - Only a runway that can be read is evaluated: ``ok``, ``ending_soon`` or ``used_up`` (0 days).
   No balance, a balance out of date, or credits without an expiry date that do not end within
-  90 days (``expiry_unknown``) change nothing; an email still owed then is dropped (``skipped``,
-  "no countdown") rather than sent with a countdown that no longer stands. Credits without an
+  90 days (``expiry_unknown``) change nothing; an email still owed then, and not on hold, is
+  dropped (``skipped``, "no countdown") rather than sent with a countdown that no longer
+  stands. Credits without an
   expiry date may end sooner than their date says, so they never re-arm a threshold.
 """
 
@@ -135,9 +138,10 @@ LATEST = text(
 )
 FAR = text("UPDATE credit_alert SET far_since = :since, updated_at = now() WHERE id = :id")
 #: No countdown to judge: a far date has not held without a gap, so every hold starts again.
+#: An email still owed keeps waiting (its day restarts at this look); a fired one's hold ends.
 END_HOLDS = text(
-    "UPDATE credit_alert SET far_since = NULL, updated_at = now() "
-    "WHERE tenant_id = :t AND far_since IS NOT NULL"
+    "UPDATE credit_alert SET far_since = CASE WHEN status IN ('due', 'failed') THEN :now "
+    "ELSE NULL END, updated_at = now() WHERE tenant_id = :t AND far_since IS NOT NULL"
 )
 INSERT = text(
     "INSERT INTO credit_alert (id, tenant_id, threshold, episode, status, days_left, run_out_on, "
@@ -168,7 +172,7 @@ async def evaluate(
 ) -> Decision | None:
     """Apply ``decide`` to the runway. Inside a tenant-scoped transaction."""
     if r.status not in READABLE:
-        await session.execute(END_HOLDS, {"t": tenant_id})
+        await session.execute(END_HOLDS, {"t": tenant_id, "now": now})
         return None
     today = now.date()
     days = 0 if r.status == "used_up" else r.days_left
