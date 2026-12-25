@@ -326,6 +326,7 @@ def test_curve_smooth_with_common_draws() -> None:
         assert lo <= got.crossings[0].k <= hi
 
 
+@pytest.mark.timing
 @pytest.mark.benchmark
 def test_breakeven_benchmark() -> None:
     """Review I9: one full curve (41 points plus bisection) for an ASG option, N = 2,000, within
@@ -686,6 +687,7 @@ DDB = OptionConfig(
 LAMBDA_PC = lam(latency_avg_s=0.05, provisioned_concurrency=2)
 
 
+@pytest.mark.timing
 @pytest.mark.benchmark
 @pytest.mark.parametrize(
     ("config", "pv"),

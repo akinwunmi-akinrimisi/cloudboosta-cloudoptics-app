@@ -18,6 +18,7 @@ dev = [
     "pytest>=9.2.0",
     "pytest-asyncio>=1.4.1.post1",
     "pytest-cov>=6.0",
+    "pytest-split>=0.11.0",
     "pyyaml>=6.0.4",
     "ruff>=0.17.6",
     "types-pyyaml>=6.0.12.20261122",
@@ -69,4 +70,27 @@ asyncio_default_fixture_loop_scope = "session"
 asyncio_default_test_loop_scope = "session"
 markers = [
   "benchmark: a timing check that runs in CI (Task 18 break-even curve, review I9)",
+  "timing: asserts a wall-clock bound; CI runs these alone in the 'timing' shard (docs/11f §1.7)",
+]
+
+# CI runs the backend tests in shards on separate runners and combines their coverage data in
+# one job (docs/11f §1.7). The gate (80%) is given on the command line there, not here: pytest-cov
+# would apply a fail_under from this file to each shard's part of the suite.
+[tool.coverage.run]
+# Paths are stored relative to the repository root, so data recorded on one runner means the
+# same files on another.
+relative_files = true
+
+[tool.coverage.paths]
+# coverage combine: the first path of each list is where the report runs (the repository root);
+# the others match paths recorded on another machine or checkout.
+cloudoptics = [
+  "apps/api/src/cloudoptics",
+  "*/apps/api/src/cloudoptics",
+  "*\\apps\\api\\src\\cloudoptics",
+]
+cur_fixture = [
+  "tools/cur-fixture/src/cur_fixture",
+  "*/tools/cur-fixture/src/cur_fixture",
+  "*\\tools\\cur-fixture\\src\\cur_fixture",
 ]

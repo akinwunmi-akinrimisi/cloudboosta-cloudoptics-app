@@ -525,6 +525,7 @@ async def regroup_timed(tenant: uuid.UUID, snap: uuid.UUID) -> float:
     return time.perf_counter() - started
 
 
+@pytest.mark.timing
 async def test_regroup_5000_nodes_under_budget(client: AsyncClient, login, owner_sql) -> None:
     """S23: a regroup of 5,000 nodes takes under 2 s locally; CI asserts under 5 s."""
     tenant, connection, _ = await mapped(client, login, owner_sql)
@@ -542,6 +543,7 @@ async def test_regroup_5000_nodes_under_budget(client: AsyncClient, login, owner
     )
 
 
+@pytest.mark.timing
 async def test_regroup_5000_nodes_and_400_confirmed_groups_under_budget(
     client: AsyncClient, login, owner_sql
 ) -> None:

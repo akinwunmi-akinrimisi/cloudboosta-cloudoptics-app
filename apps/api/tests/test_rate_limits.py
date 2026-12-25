@@ -94,6 +94,7 @@ async def test_signed_in_user_is_limited(client: AsyncClient, login, limits) -> 
     assert (await client.get("/v1/me", headers=other)).status_code == 200
 
 
+@pytest.mark.timing
 async def test_3a_3_a_429_never_takes_a_request_connection(
     client: AsyncClient, login, limits
 ) -> None:  # type: ignore[no-untyped-def]
@@ -179,6 +180,7 @@ async def test_a_database_failure_lets_requests_through(
         assert (await client.get("/v1/auth/config")).status_code == 200
 
 
+@pytest.mark.timing
 async def test_counting_does_not_need_a_main_pool_connection(limits) -> None:
     """Regression (k6 load test, PR #87): every request holds a main-pool connection, so the
     counter must not wait for another one. With the main pool fully checked out, a hit still

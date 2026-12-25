@@ -895,6 +895,7 @@ async def test_contexts_carry_this_months_read_pause(  # type: ignore[no-untyped
         clear(owner_sql, w)
 
 
+@pytest.mark.timing
 async def test_report_saves_the_plan_with_a_deadline_from_its_start(  # type: ignore[no-untyped-def]
     client: AsyncClient, login, owner_sql, monkeypatch
 ) -> None:

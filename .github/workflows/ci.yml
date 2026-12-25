@@ -14,13 +14,42 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  backend:
-    name: Backend (lint, types, tests)
+  # The backend's checks run as parallel jobs (docs/11f §1.7): lint, types and audits; the tests
+  # in five shards on separate runners; judge (d). The job "Backend (lint, types, tests)" at the
+  # end passes only when every one of them passed and the shards' combined coverage meets the
+  # 80% gate. It keeps the check name branch protection and the docs use. One job took 22 minutes
+  # on main at 98328dd (pytest 17m46s, judge (d) 3m24s) against a 25-minute limit, raised to 40
+  # by #234 as a stopgap; these jobs replace it with a limit per job.
+  backend-lint:
+    name: Backend lint, types and audits
     runs-on: ubuntu-24.04
-    # STOPGAP until the sharding PR (CI-SPEED, #230) lands: pytest now takes 21-22 minutes and
-    # judge (d) about 3 more, so 25 cancelled green runs (run 51766346575). Sharding sets a
-    # tight per-shard limit again. Judge (d) has its own 15-minute limit below.
-    timeout-minutes: 40
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+      - run: uv sync --all-packages --locked
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run mypy
+      - run: uv run cfn-lint infra/cloudformation/*.yaml infra/cloudformation/scheduler/*.yaml infra/roundtrip/*.yaml infra/roundtrip/loadgen/*.yaml
+      - run: uv run pip-audit --skip-editable --progress-spinner off
+
+  backend-tests:
+    # Shards 1 to 4 split the suite by the durations recorded in .test_durations (pytest-split,
+    # least_duration: the same test always lands in the same shard; a test with no recorded
+    # duration counts as the average and still runs). The tests that assert a wall-clock bound
+    # (marker "timing") run alone in the "timing" shard. Every shard has its own runner and its
+    # own PostgreSQL, runs its tests one at a time, and uploads only its coverage data file.
+    name: Backend tests (${{ matrix.shard }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      # Every shard runs to the end, so one run shows every failing test.
+      fail-fast: false
+      matrix:
+        shard: ["1", "2", "3", "4", timing]
     services:
       postgres:
         image: postgres:16
@@ -34,6 +63,8 @@ jobs:
     env:
       CLOUDOPTICS_TEST_ADMIN_URL: postgresql://postgres@localhost:5432/postgres
       CLOUDOPTICS_REQUIRE_DB: "1"
+      # How many duration-balanced shards the matrix lists besides "timing".
+      SPLITS: "4"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
@@ -45,21 +76,118 @@ jobs:
         with:
           node-version: 22
       - run: uv sync --all-packages --locked
-      - run: uv run ruff check .
-      - run: uv run ruff format --check .
-      - run: uv run mypy
-      - run: uv run cfn-lint infra/cloudformation/*.yaml infra/cloudformation/scheduler/*.yaml infra/roundtrip/*.yaml infra/roundtrip/loadgen/*.yaml
-      # test_judge_d.py runs on its own below, with all its examples.
-      - run: uv run pytest --cov=cloudoptics --cov=cur_fixture --cov-report=term --cov-fail-under=80 --ignore=apps/api/tests/test_judge_d.py
-      # Judge (d) (cost map S5b plan Task 24): no recommendation breaks a veto, 10,000
-      # derandomised examples per property (profile judge_d in apps/api/tests/conftest.py);
-      # the determinism check re-plans each case, so it runs the first 1,000. It took
-      # about 4.5 minutes on PR #177.
+      - name: Tests in this shard (coverage data only; the backend job reports and gates)
+        env:
+          SHARD: ${{ matrix.shard }}
+          COVERAGE_FILE: coverage-data/coverage-${{ matrix.shard }}
+        # test_judge_d.py runs in its own job below, with all its examples.
+        run: |
+          if [ "$SHARD" = timing ]; then
+            select=(-m timing)
+          else
+            select=(-m "not timing" --splits "$SPLITS" --group "$SHARD"
+              --splitting-algorithm least_duration --durations-path .test_durations)
+          fi
+          mkdir -p coverage-data
+          uv run pytest --cov=cloudoptics --cov=cur_fixture --cov-report= \
+            --ignore=apps/api/tests/test_judge_d.py "${select[@]}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: backend-coverage-${{ matrix.shard }}
+          path: coverage-data/coverage-${{ matrix.shard }}
+          if-no-files-found: error
+          retention-days: 7
+
+  backend-judge-d:
+    # Judge (d) (cost map S5b plan Task 24): no recommendation breaks a veto, 10,000
+    # derandomised examples per property (profile judge_d in apps/api/tests/conftest.py);
+    # the determinism check re-plans each case, so it runs the first 1,000. It took
+    # about 4.5 minutes on PR #177 and 3m24s on main at 98328dd. It needs no database.
+    name: Backend judge (d) (10,000 examples per property)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      CLOUDOPTICS_REQUIRE_DB: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+      - run: uv sync --all-packages --locked
       - run: uv run pytest apps/api/tests/test_judge_d.py -p no:cacheprovider -o faulthandler_timeout=0
-        timeout-minutes: 15
         env:
           HYPOTHESIS_PROFILE: judge_d
-      - run: uv run pip-audit --skip-editable --progress-spinner off
+
+  backend:
+    # The backend's check, under the name branch protection, the README and the docs use. It runs
+    # after the backend jobs whatever they did (always(): a job skipped by a condition counts as
+    # passed for a required check, so this one must never be skipped), and fails unless each of
+    # them passed. Then it combines every shard's coverage data and holds it to 80%.
+    name: Backend (lint, types, tests)
+    needs: [backend-lint, backend-tests, backend-judge-d]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      # Every shard in backend-tests' matrix: each one's coverage data must be here.
+      SHARDS: 1 2 3 4 timing
+    steps:
+      # First, before anything that could hang: a failed, cancelled or skipped job fails it here.
+      - name: Every backend job passed
+        env:
+          LINT: ${{ needs.backend-lint.result }}
+          TESTS: ${{ needs.backend-tests.result }}
+          JUDGE_D: ${{ needs.backend-judge-d.result }}
+        run: |
+          failed=0
+          for job in LINT TESTS JUDGE_D; do
+            echo "$job: ${!job}"
+            if [ "${!job}" != success ]; then
+              echo "::error::Backend job $job ended '${!job}', not 'success'"
+              failed=1
+            fi
+          done
+          exit "$failed"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+      - run: uv sync --all-packages --locked
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: backend-coverage-*
+          path: coverage-data
+          merge-multiple: true
+      - name: Combine the shards' coverage (a missing or unreadable shard fails)
+        run: |
+          files=()
+          for shard in $SHARDS; do
+            file="coverage-data/coverage-$shard"
+            if [ ! -s "$file" ]; then
+              echo "::error::No coverage data from test shard $shard"
+              exit 1
+            fi
+            files+=("$file")
+          done
+          # coverage combine only warns about a file it cannot read: read each one first.
+          uv run python - "${files[@]}" <<'EOF'
+          import sys
+
+          from coverage import CoverageData
+
+          for name in sys.argv[1:]:
+              data = CoverageData(basename=name)
+              data.read()
+              if not data.measured_files():
+                  sys.exit(f"::error::{name} holds no coverage data")
+          EOF
+          uv run coverage combine --keep "${files[@]}"
+      - name: Coverage report (gate 80%)
+        run: |
+          uv run coverage report --fail-under=80
+          total=$(uv run coverage report --format=total --precision=2)
+          echo "Total coverage: $total%"
+          echo "Backend coverage, all shards combined: $total% (gate 80%)" >> "$GITHUB_STEP_SUMMARY"
 
   perf-gate:
     # PRD v2 §8 and 3a-2 (ADR-028 §4): the Overview's own SQL at 13 months, on a seeded

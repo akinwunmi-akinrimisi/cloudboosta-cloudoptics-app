@@ -41,6 +41,10 @@ from cloudoptics.notifications.email import Email, EmailError, set_mailer
 from cloudoptics.platform import db
 from cloudoptics.platform.settings import get_settings
 
+# Short wall-clock waits on a held pool (asyncio.timeout(2), took < 5; 3a-HOLD).
+# CI runs this module's tests alone in the timing shard (docs/11f §1.7).
+pytestmark = pytest.mark.timing
+
 Sql = Callable[..., list[tuple[Any, ...]]]
 APP_IN_TRANSACTION = (
     "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "

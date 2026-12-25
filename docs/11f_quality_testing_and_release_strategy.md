@@ -88,6 +88,31 @@ Run on Chromium + WebKit (desktop) and a mobile viewport (Pixel/Android emulatio
 | Penetration test | External firm (web app, API, tenancy, AWS access path) | Before v1 paid launch (S11) |
 | Threat model review | Update Phase 10 threat model | Each increment + new integrations |
 
+### 1.7 Backend tests in CI: shards and combined coverage
+
+**As built 25 Dec 2026 (CI-SPEED).** One job used to run lint, types, the whole suite with coverage and judge (d), one after another: 22 minutes on main at 98328dd against a 25-minute limit, and PR #222 was cancelled at the limit with all 3,990 tests passed. The backend's checks now run side by side in `.github/workflows/ci.yml`:
+
+| Job | What it runs |
+|---|---|
+| Backend lint, types and audits | `ruff check`, `ruff format --check`, `mypy`, `cfn-lint`, `pip-audit`, once |
+| Backend tests (1) to (4) | The suite without judge (d) and without the timing tests, split four ways by the durations recorded in `.test_durations` (pytest-split, `least_duration`) |
+| Backend tests (timing) | Only the tests marked `timing`, on a runner of their own |
+| Backend judge (d) | `test_judge_d.py` with 10,000 examples per property (no database) |
+| **Backend (lint, types, tests)** | Runs after all of the above whatever they did, and fails unless each one passed. Then it combines the five shards' coverage data (`coverage combine`, paths mapped by `[tool.coverage.paths]` in `pyproject.toml`), fails if any shard's data is missing or unreadable, and prints the same report as before with the same 80% gate (`coverage report --fail-under=80`) |
+
+The last job keeps the name branch protection and the README use. Each shard has its own runner and its own PostgreSQL, runs its tests one at a time (no in-process parallelism), and uploads only its coverage data file (artifact `backend-coverage-<shard>`, kept 7 days). `apps/api/tests/test_ci_backend_shards.py` holds the workflow to all of this; change the matrix, `SPLITS` and `SHARDS` together (the test checks that they agree).
+
+**Same shard every time.** For a given `.test_durations` the split is the same on every run. A test with no recorded duration counts as the average and still runs, in exactly one shard, so new tests need no refresh first.
+
+**Timing tests.** A test that asserts a wall-clock bound (an elapsed time under a limit, or a short wait that must not run out) carries `@pytest.mark.timing` (or a module-level `pytestmark = pytest.mark.timing`) and runs in the timing shard, away from the heavy tests. The guard test fails when a test calls `time.monotonic()` or `time.perf_counter()` without the mark, unless it is listed in `CLOCK_WITHOUT_BOUND` with the reason it asserts no bound.
+
+**Refreshing `.test_durations`.** Refresh when the four numbered shards' test steps differ by more than about two minutes, or after a large change to the suite. Two ways:
+1. On Linux with PostgreSQL 16 (the devcontainer), from the repository root, run the suite the way the shards do and record every test's time:
+   `CLOUDOPTICS_REQUIRE_DB=1 uv run pytest -m "not timing" --ignore=apps/api/tests/test_judge_d.py --store-durations --clean-durations --durations-path .test_durations`
+2. On CI's own runners (the timings the split is for), in a draft PR: add `--store-durations --clean-durations` to the shard's pytest command, and an `upload-artifact` step for `.test_durations` (`include-hidden-files: true`). Download the shards' files, merge them into one JSON object (keys sorted, indent 4, as pytest-split writes it), commit that, and drop the temporary commit. PR CI-SPEED made the first file this way.
+
+Commit the refreshed file in a PR of its own.
+
 ---
 
 ## 2. Environments & Release Flow

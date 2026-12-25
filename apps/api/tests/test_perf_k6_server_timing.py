@@ -24,6 +24,10 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from cloudoptics.perf import workload as w
 from cloudoptics.platform import db
 
+# The performance tests (3a-2d).
+# CI runs this module's tests alone in the timing shard (docs/11f §1.7).
+pytestmark = pytest.mark.timing
+
 ROOT = Path(__file__).resolve().parents[3]
 LOAD = ROOT / "apps/e2e/load"
 PARSER = LOAD / "server-timing.js"

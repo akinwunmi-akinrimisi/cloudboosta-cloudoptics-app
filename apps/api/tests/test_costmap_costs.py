@@ -617,6 +617,7 @@ def test_rate_note_average_weighted_by_spend_before_credits() -> None:
 # Scale (S30) ----------------------------------------------------------------------------------
 
 
+@pytest.mark.timing
 async def test_compute_costs_5000_nodes_200k_lines_under_budget(
     client: AsyncClient, login, owner_sql
 ) -> None:  # type: ignore[no-untyped-def]

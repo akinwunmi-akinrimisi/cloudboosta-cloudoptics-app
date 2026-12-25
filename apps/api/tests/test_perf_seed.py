@@ -23,6 +23,10 @@ from cloudoptics.ingestion.aggregate import ACCOUNT_ID, tag_hash
 from cloudoptics.perf import seed as s
 from cloudoptics.perf import workload
 
+# The performance seed: writer threads and timed waits (3a-2c).
+# CI runs this module's tests alone in the timing shard (docs/11f §1.7).
+pytestmark = pytest.mark.timing
+
 TODAY = date(2026, 12, 24)
 
 

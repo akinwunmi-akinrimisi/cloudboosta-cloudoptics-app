@@ -74,6 +74,7 @@ async def _hold(engine_count: int) -> list[AsyncConnection]:
     return held
 
 
+@pytest.mark.timing
 async def test_3a_3_readyz_stays_ready_while_every_request_connection_is_busy(
     app, every_readyz_checks
 ) -> None:  # type: ignore[no-untyped-def]
@@ -112,6 +113,7 @@ async def black_hole() -> AsyncIterator[str]:
     await server.wait_closed()
 
 
+@pytest.mark.timing
 async def test_3a_3_readyz_answers_503_within_its_timeout_when_the_database_hangs(
     monkeypatch, black_hole, every_readyz_checks
 ) -> None:  # type: ignore[no-untyped-def]

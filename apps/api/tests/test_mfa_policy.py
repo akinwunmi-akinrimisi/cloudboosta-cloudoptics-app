@@ -276,6 +276,7 @@ async def test_3a_3_one_factor_lookup_per_user_at_a_time() -> None:
     assert v._lookups == {}  # nothing left in flight
 
 
+@pytest.mark.timing
 async def test_3a_3_a_slow_factor_lookup_gives_up_and_fails_closed(monkeypatch) -> None:  # type: ignore[no-untyped-def]
     monkeypatch.setattr(auth_module, "FACTOR_LOOKUP_TIMEOUT_S", 0.2)
 
@@ -378,6 +379,7 @@ async def test_3a_3_workos_refusing_our_key_fails_closed_and_logs_an_error(
     assert not [r for r in caplog.records if r.levelname == "WARNING"]  # no stand-in used
 
 
+@pytest.mark.timing
 async def test_3a_3_a_workspace_requiring_mfa_answers_503_quickly_when_workos_hangs(
     client: AsyncClient, login, owner_sql, monkeypatch
 ) -> None:  # type: ignore[no-untyped-def]
