@@ -532,6 +532,9 @@ async def start_removal_check(
 #: no connection (ADR-029 §8). With every pool's full wait the request's worst case is 29 s,
 #: under App Platform's 30 s request time (ADR-029 §8 has the sum).
 CHECK_DEADLINE_S = 8.0
+#: The scan check's accounts are checked this many at a time, each in its own thread with its
+#: own session (``SessionFactory.assume``), all within ``CHECK_DEADLINE_S``.
+CHECK_PARALLEL = 8
 #: The error of an account AWS did not answer in time (the deadline, or botocore's own).
 TIMED_OUT = "Timeout"
 
@@ -549,12 +552,20 @@ class _Checked:
     upgraded: bytes | None = None
 
 
-async def _until(deadline: float, fn: Callable[..., Any], *args: Any) -> Any:
+async def _until(
+    deadline: float,
+    fn: Callable[..., Any],
+    *args: Any,
+    limiter: anyio.CapacityLimiter | None = None,
+) -> Any:
     """``fn`` in the threadpool, given up at ``deadline`` (the event loop's clock): the thread
     is left to finish on its own (botocore's own limits, ``CHECK_CONFIG``) and its result
-    dropped, so the request never waits past the deadline."""
+    dropped, so the request never waits past the deadline. ``limiter`` bounds how many run
+    at once (a call still waiting for its turn at the deadline is never started)."""
     async with asyncio.timeout_at(deadline):
-        return await anyio.to_thread.run_sync(partial(fn, *args), abandon_on_cancel=True)
+        return await anyio.to_thread.run_sync(
+            partial(fn, *args), abandon_on_cancel=True, limiter=limiter
+        )
 
 
 def _failure(exc: Exception, what: str, tenant_id: uuid.UUID) -> str:
@@ -590,20 +601,31 @@ async def _check_outside(row: Any, account_ids: list[str], tenant_id: uuid.UUID)
             unchecked=set(account_ids),
         )
     checked = _Checked(accounts=[], upgraded=upgraded)
-    for account_id in account_ids:
+    # The accounts are checked in parallel (one thread and one boto3 session each), so in a
+    # large organisation the deadline covers more than the first few.
+    limiter = anyio.CapacityLimiter(CHECK_PARALLEL)
+
+    async def check(account_id: str) -> AccountAccess:
         error: str | None
         try:
             if loop.time() >= deadline:
                 raise TimeoutError
             error = await _until(
-                deadline, check_access, factory, account_id, external_id, tenant_id, row.stack_name
+                deadline,
+                check_access,
+                factory,
+                account_id,
+                external_id,
+                tenant_id,
+                row.stack_name,
+                limiter=limiter,
             )
         except Exception as exc:
             error = _failure(exc, f"of account {account_id}", tenant_id)
             checked.unchecked.add(account_id)
-        checked.accounts.append(
-            AccountAccess(aws_account_id=account_id, access=error is None, error=error)
-        )
+        return AccountAccess(aws_account_id=account_id, access=error is None, error=error)
+
+    checked.accounts = list(await asyncio.gather(*(check(a) for a in account_ids)))
     if (
         row.stack_name == aws.ACCESS_STACK_NAME
         and row.account_type == "management"

@@ -260,3 +260,58 @@ def test_3a_3_with_no_usable_broker_credentials_a_caller_waits_a_bounded_time(
     stalling.go.set()
     renewer.join(5)
     assert factory.assume(CUSTOMER, "ext-3", "c").session.key == "key-CloudopticsBillingReadOnly"
+
+
+class OneAtATime(FakeSession):
+    """Counts the clients made from a session and any two made at the same moment."""
+
+    guard = threading.Lock()
+    inside = 0
+    made: ClassVar[list[str]] = []
+    overlaps = 0
+
+    def client(self, service: str, region_name: str | None = None, config: Any = None) -> FakeSts:
+        cls = OneAtATime
+        with cls.guard:
+            cls.inside += 1
+            cls.made.append(self.key)
+            cls.overlaps += cls.inside > 1
+        time.sleep(0.05)
+        with cls.guard:
+            cls.inside -= 1
+        return super().client(service, region_name, config)
+
+
+@pytest.mark.parametrize("broker", [None, BROKER])
+def test_3a_3_threads_assuming_at_once_share_one_sts_client_never_the_session(
+    broker: str | None,
+) -> None:
+    """The scan check assumes its accounts' roles in parallel threads (3a-HOLD-2). boto3's
+    sessions are not thread-safe and its clients are ("Session objects are not thread safe
+    and should not be shared across threads", "Low-level clients are thread safe", boto3
+    guides): the shared session makes one STS client per Config, under the factory's lock,
+    and every thread uses that client; each customer role gets its own session."""
+    FakeSession.log = []
+    OneAtATime.made, OneAtATime.overlaps = [], 0
+    factory = SessionFactory(
+        broker_role_arn=broker or "", make_session=OneAtATime, clock=lambda: NOW
+    )
+    start = threading.Barrier(8, timeout=5)
+    got: list[Any] = []
+
+    def one(n: int) -> None:
+        start.wait()
+        got.append(factory.assume(CUSTOMER, f"ext-{n}", "n", config=CHECK_CONFIG).session)
+
+    threads = [threading.Thread(target=one, args=(n,)) for n in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(10)
+    assert sorted(e for _, role, e in FakeSession.log if role == CUSTOMER) == [
+        f"ext-{n}" for n in range(8)
+    ]
+    source = "key-CloudopticsBroker" if broker else "process"
+    assert OneAtATime.made.count(source) == 1
+    assert OneAtATime.overlaps == 0
+    assert len({id(s) for s in got}) == 8

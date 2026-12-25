@@ -582,6 +582,35 @@ async def test_3a_3_aws_that_never_answers_ends_the_check_with_timeout_not_500(
     assert not any(r.exc_info for r in said)
 
 
+async def test_3a_3_a_scans_accounts_are_checked_at_once_within_the_deadline(
+    client: AsyncClient, login, owner_sql: Sql, aws_world, queued, monkeypatch
+) -> None:  # type: ignore[no-untyped-def]
+    """The accounts are checked in parallel (3a-HOLD-2): each AssumeRole waits here until the
+    other has started too, which one-after-another checks never do. ``CHECK_PARALLEL`` bounds
+    how many run at once: at 1 they cannot meet, and each ends as an unanswered account."""
+    tenant, connection, account, headers = await setup(client, login, owner_sql)
+    url = f"/v1/tenants/{tenant}/connections/{connection}/scan"
+    meet = threading.Barrier(2, timeout=3)
+
+    class Together(FakeFactory):
+        def assume(self, role_arn: str, external_id: str, name: str, **_: Any) -> Any:
+            meet.wait()
+            return super().assume(role_arn, external_id, name)
+
+    service.set_session_factory(Together(aws_world))
+    r = await client.post(url, headers=headers)
+    assert r.status_code == 202, r.text
+    answered = sorted([(account, True, None), ("555555555555", False, "AccessDenied")])
+    assert [(a["awsAccountId"], a["access"], a["error"]) for a in r.json()["accounts"]] == answered
+    monkeypatch.setattr(connection_routes, "CHECK_PARALLEL", 1)
+    meet = threading.Barrier(2, timeout=0.5)
+    r = await client.post(url, headers=headers)
+    assert r.status_code == 200, r.text  # skipped: no account answered
+    assert {(a["access"], a["error"]) for a in r.json()["accounts"]} == {
+        (False, "BrokenBarrierError")
+    }
+
+
 STS_URL = "https://sts.eu-west-2.amazonaws.com"
 
 

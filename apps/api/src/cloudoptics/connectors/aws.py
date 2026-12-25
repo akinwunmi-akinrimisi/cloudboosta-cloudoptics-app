@@ -355,7 +355,7 @@ class SessionFactory:
         self._clock = clock
         self._process = _Renewable()
         self._broker = _Renewable()
-        self._clients: dict[tuple[str, str, Config], tuple[Any, Any]] = {}
+        self._clients: dict[tuple[str, str, Config | None], tuple[Any, Any]] = {}
         self._lock = threading.RLock()
 
     def _from_credentials(self, creds: dict[str, Any]) -> Any:
@@ -429,9 +429,14 @@ class SessionFactory:
         """The broker's own session (KMS in Cloudoptics' account uses it)."""
         return self._source()
 
-    def broker_client(self, service: str, region: str, config: Config = CLIENT_CONFIG) -> Any:
+    def broker_client(
+        self, service: str, region: str, config: Config | None = CLIENT_CONFIG
+    ) -> Any:
         """A client on the broker session, rebuilt only when the session was renewed; one per
-        ``config`` (a request's KMS calls use ``CHECK_CONFIG``, ADR-029 §8)."""
+        ``config`` (a request's KMS calls use ``CHECK_CONFIG``, ADR-029 §8). Every thread
+        shares it: boto3's clients are thread-safe, its sessions are not ("Session objects
+        are not thread safe and should not be shared across threads and processes", boto3
+        Session guide), so the shared session makes clients only here, under the lock."""
         session = self._source()
         key = (service, region, config)  # a Config hashes by identity
         with self._lock:
@@ -445,8 +450,11 @@ class SessionFactory:
         self, role_arn: str, external_id: str, name: str, *, config: Config | None = None
     ) -> AssumedSession:
         """AssumeRole with the customer's External ID; ``config`` bounds the STS call (a
-        request passes ``CHECK_CONFIG``; jobs keep botocore's defaults)."""
-        sts = self._source().client("sts", region_name=STACK_REGION, config=config)
+        request passes ``CHECK_CONFIG``; jobs keep botocore's defaults). The STS client is the
+        broker's shared one (``broker_client``), so threads calling this at once (the scan
+        check's accounts, in parallel) never use the broker's session together; each gets
+        its own session for the customer's role."""
+        sts = self.broker_client("sts", STACK_REGION, config)
         creds = sts.assume_role(
             RoleArn=role_arn,
             RoleSessionName=name,
