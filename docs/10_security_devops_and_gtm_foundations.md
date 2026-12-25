@@ -157,6 +157,8 @@ Method: STRIDE per trust boundary. The domains follow the attack classes of the 
 
 ## B1. Target infrastructure
 
+> **Superseded for production, 25 Dec 2026 ([ADR-036](adr/036-production-environment.md)).** The founder decided production is a second DigitalOcean App Platform app with its own managed PostgreSQL (2 GiB node), in its own DigitalOcean team and AWS account, set up and run by docs/11g RB-25. The DOKS, Helm, Argo CD and Terraform design below (ADR-008) is kept as the original plan; staging already runs on App Platform (ADR-013). Image signing (cosign) is built and applies to both.
+
 | Component | Choice | Notes |
 |---|---|---|
 | Cloud provider | **DigitalOcean** | Fixed by stakeholders |
@@ -176,12 +178,12 @@ Method: STRIDE per trust boundary. The domains follow the attack classes of the 
 |---|---|---|---|---|
 | **Local dev** | Development | Docker Compose (Postgres, Valkey, MinIO for S3, mock AWS via LocalStack/moto); DuckDB native | Synthetic CUR fixtures (incl. FOCUS samples, multi-currency cases) | Engineers |
 | **Preview (ephemeral)** | Per-PR review of frontend/API | Namespace per PR in the staging cluster; auto-deleted | Synthetic data | Team + designers |
-| **Staging** | Integration, QA, demo, pre-release | Smaller DOKS cluster + managed DB (single node) in LON1 | Synthetic data + **our own test AWS accounts** (real CUR) | Team; no customer data |
-| **Production** | Customers | As B1 (HA) | Customer data | Restricted; JIT access |
+| **Staging** | Integration, QA, demo, pre-release | App Platform app + managed PostgreSQL (1 GiB, single node) in LON1 (ADR-013; the DOKS cluster was the original plan) | Synthetic data + **our own test AWS accounts** (real CUR) | Team; no customer data |
+| **Production** | Customers | A second App Platform app with the same layout + its own managed PostgreSQL (2 GiB; standby optional), in its own DigitalOcean team and AWS account (ADR-036, docs/11g RB-25) | Customer data | Restricted: the GitHub environment `production` with required reviewers; JIT access |
 
 Rules:
 - No customer data outside production.
-- Production-like configuration in staging (same Helm charts, different values).
+- Production-like configuration in staging: the same App Platform spec, different values (`app.yaml` and `app.production.yaml`; a test fails when they drift, ADR-036).
 - Feature flags (Phase 11f) to decouple deploy from release.
 
 ## B3. CI/CD pipeline design
@@ -207,6 +209,7 @@ Merge to main ─► CD
  14. Post-deploy smoke tests; release notes; Sentry/OTel release markers
 ```
 
+- **As built (25 Dec 2026, ADR-036):** steps 9 to 11 run on every merge (Container, Deploy staging). Steps 12 to 14 are **Deploy production**, by hand only: the approver sees the commit staging runs and its cosign-verified digest, the `production` environment's reviewers approve, App Platform deploys that digest (migrations first, as a pre-deploy job) and the workflow smoke-tests it. There is no canary; rollback is App Platform's own, refused when the newer release changed migrations (docs/11g RB-25).
 - **Database migrations:** expand → migrate → contract pattern; backward-compatible for at least one release; migrations run as a pre-deploy job with a timeout and a tested rollback.
 - **Infrastructure:** Terraform (DO + AWS + CDN providers) in `infra/`, with plan on PR, apply on merge with approval, remote state with locking and encryption, and environments as workspaces/directories.
 - **Supply chain:** Actions pinned to SHAs; OIDC from GitHub Actions to cloud providers where supported (no long-lived deploy keys; DO tokens scoped and rotated if OIDC is unavailable); signed images verified at admission.
@@ -232,14 +235,16 @@ Merge to main ─► CD
 | PostgreSQL | Managed PITR (7 days) + daily snapshots retained 30 days + weekly logical dump to Spaces in the secondary region (encrypted) | **RPO ≤ 24h** (PITR typically much lower); **RTO ≤ 8h** for MVP |
 | Spaces | Cross-region replication of `raw/`, `norm/`, `reports/` to AMS3/FRA1; versioning on critical buckets | Rebuild analytics from raw files |
 | Valkey | Treated as disposable (cache/locks); jobs are durable elsewhere | — |
-| Kubernetes state | GitOps (cluster is rebuildable from Git + Terraform) | Rebuild cluster < 2h |
+| Kubernetes state | GitOps (cluster is rebuildable from Git + Terraform). Superseded (ADR-036): production's app is rebuilt from `app.production.yaml` by Production setup | Rebuild cluster < 2h |
 | Secrets/keys | Secrets manager with its own backup/HA; KMS key backups per provider guidance | — |
 | DR runbook | Region-loss scenario: restore DB from backup to the secondary region, point Spaces to replica, rebuild cluster with Terraform, switch DNS | Tested **twice a year** (game day) |
 | Backup restore tests | Monthly automated restore of a DB snapshot to an isolated environment + data integrity checks | — |
 
 ## B6. Cost controls for our own infrastructure ("we practise FinOps on ourselves")
 
-**Estimated monthly run-rate (MVP; list prices to be confirmed against current DigitalOcean pricing):**
+**Estimated monthly run-rate.** Superseded 25 Dec 2026: production on App Platform costs **about $53 a month, about $84 with a standby database node**, and staging about $36 to $39 (list prices read 25 Dec 2026, dated sources in [ADR-036 §9](adr/036-production-environment.md) and docs/11g §4.5). The original DOKS estimate below (22 Oct 2026, about $470 to $1,210 for production) is kept for the record only.
+
+*Original estimate (MVP on DOKS; superseded):*
 
 | Item | Production | Staging |
 |---|---|---|

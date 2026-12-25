@@ -1,11 +1,18 @@
-"""Set up Cloudoptics' own AWS account for staging (ADR-007, ADR-013). Idempotent.
+"""Set up Cloudoptics' own AWS account for one environment (ADR-007, ADR-013, ADR-036).
+
+``DEPLOY_ENVIRONMENT`` (``staging``, the default, or ``production``) picks the names below;
+staging's are the ones shown. Production lives in its own AWS account with its own names
+(``NAMES``), and each environment refuses to set up in an account that holds the other's
+broker role: customers' roles trust exactly one broker ARN, and an admin of one environment
+must not be able to change the other's broker. Idempotent.
 
 Creates:
   * S3 bucket ``cloudoptics-public-<account>`` (eu-west-2): public read of ``cfn/v1/*`` only,
     TLS-only, versioned; uploads the customer CloudFormation templates there.
-  * IAM role ``CloudopticsBroker``: the principal in customers' trust policies. It may only
-    assume the Cloudoptics read-only roles in customer accounts (``CUSTOMER_ROLES``).
-  * IAM user ``cloudoptics-staging-broker``: may only assume ``CloudopticsBroker``. Its access
+  * IAM role ``CloudopticsBroker`` (production: ``CloudopticsProductionBroker``): the principal
+    in customers' trust policies. It may only assume the Cloudoptics read-only roles in
+    customer accounts (``CUSTOMER_ROLES``).
+  * IAM user ``cloudoptics-staging-broker``: may only assume the broker role. Its access
     key is rotated on every run (new key created, older keys deleted) and handed to the
     caller; IAM Roles Anywhere replaces the user on Kubernetes (spike CC-1).
 
@@ -26,8 +33,10 @@ With inputs (environment variables the Staging setup workflow sets from its inpu
   * ``DELETE_BROKER_USER=true`` (with ``roles-anywhere``): deletes the IAM user and its keys
     and drops it from the broker role's trust policy. Only once Roles Anywhere works.
 
-Runs in GitHub Actions with an admin key (``staging-setup.yml``). Outputs go to
-``$GITHUB_ENV`` (secrets masked) for the next step, or are printed without secrets locally.
+Runs in GitHub Actions: staging with an admin key (``staging-setup.yml``), production as the
+deployer role through GitHub's OIDC token (``production-setup.yml``,
+``infra/aws/production-deployer.yaml``). Outputs go to ``$GITHUB_ENV`` (secrets masked) for the
+next step, or are printed without secrets locally.
 """
 
 from __future__ import annotations
@@ -39,14 +48,74 @@ import sys
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import boto3
 from botocore.exceptions import ClientError
 
 REGION = "eu-west-2"
-ROLE = "CloudopticsBroker"
-USER = "cloudoptics-staging-broker"
+
+
+class Names(NamedTuple):
+    """What one environment's broker is called in its own AWS account."""
+
+    environment: str
+    #: The principal customers trust (apps/api settings.BROKER_ROLE_NAMES says the same).
+    role: str
+    user: str
+    kms_alias: str
+    trust_anchors: tuple[str, str]
+    profile: str
+    leaf_cn: str
+
+
+NAMES = {
+    "staging": Names(
+        environment="staging",
+        role="CloudopticsBroker",
+        user="cloudoptics-staging-broker",
+        kms_alias="alias/cloudoptics-staging-secrets",
+        trust_anchors=("cloudoptics-staging-a", "cloudoptics-staging-b"),
+        profile="cloudoptics-staging-broker",
+        leaf_cn="cloudoptics-staging-broker",
+    ),
+    "production": Names(
+        environment="production",
+        role="CloudopticsProductionBroker",
+        user="cloudoptics-production-broker",
+        kms_alias="alias/cloudoptics-production-secrets",
+        trust_anchors=("cloudoptics-production-a", "cloudoptics-production-b"),
+        profile="cloudoptics-production-broker",
+        leaf_cn="cloudoptics-production-broker",
+    ),
+}
+# The selected environment's names; use_environment() sets them.
+ENVIRONMENT: str
+ROLE: str
+USER: str
+TAGS: list[dict[str, str]]
+KMS_ALIAS: str
+TRUST_ANCHORS: tuple[str, str]
+PROFILE: str
+LEAF_CN: str
+RA_TAGS: list[dict[str, str]]
+
+
+def use_environment(name: str) -> Names:
+    global ENVIRONMENT, ROLE, USER, TAGS, KMS_ALIAS, TRUST_ANCHORS, PROFILE, LEAF_CN, RA_TAGS
+    if name not in NAMES:
+        sys.exit(f"DEPLOY_ENVIRONMENT must be one of {sorted(NAMES)}, not {name!r}")
+    names = NAMES[name]
+    ENVIRONMENT, ROLE, USER = names.environment, names.role, names.user
+    KMS_ALIAS, TRUST_ANCHORS = names.kms_alias, names.trust_anchors
+    PROFILE, LEAF_CN = names.profile, names.leaf_cn
+    TAGS = [{"Key": "app", "Value": "cloudoptics"}, {"Key": "env", "Value": names.environment}]
+    RA_TAGS = [{"key": t["Key"], "value": t["Value"]} for t in TAGS]
+    return names
+
+
+use_environment(os.environ.get("DEPLOY_ENVIRONMENT") or "staging")
+
 TEMPLATES = Path(__file__).resolve().parents[1] / "cloudformation"
 # What customers can get today (infra/cloudformation/published/README.md): a template merged but
 # not yet published (owner action O1) is never uploaded, whatever this run is for.
@@ -64,7 +133,6 @@ CUSTOMER_ROLES = (
     # The optional application map role (template 2.1.0, ADR-023).
     "CloudopticsMapReader",
 )
-TAGS = [{"Key": "app", "Value": "cloudoptics"}, {"Key": "env", "Value": "staging"}]
 
 
 def bucket_policy(bucket: str) -> dict[str, Any]:
@@ -88,13 +156,6 @@ def bucket_policy(bucket: str) -> dict[str, Any]:
             },
         ],
     }
-
-
-KMS_ALIAS = "alias/cloudoptics-staging-secrets"
-TRUST_ANCHORS = ("cloudoptics-staging-a", "cloudoptics-staging-b")
-PROFILE = "cloudoptics-staging-broker"
-LEAF_CN = "cloudoptics-staging-broker"
-RA_TAGS = [{"key": t["Key"], "value": t["Value"]} for t in TAGS]
 
 
 def broker_trust_policy(
@@ -346,7 +407,7 @@ def ensure_kms_key(kms: Any, account: str, broker_role_arn: str) -> str:
         created = retry_while_propagating(
             lambda: kms.create_key(
                 Policy=policy,
-                Description="Cloudoptics staging: envelope encryption of connection secrets",
+                Description=f"Cloudoptics {ENVIRONMENT}: envelope encryption of connection secrets",
                 KeySpec="SYMMETRIC_DEFAULT",
                 KeyUsage="ENCRYPT_DECRYPT",
                 Tags=[{"TagKey": t["Key"], "TagValue": t["Value"]} for t in TAGS],
@@ -396,7 +457,7 @@ def new_ca(now: datetime, days: int) -> tuple[Any, Any]:
         [
             x509.NameAttribute(NameOID.ORGANIZATION_NAME, "Cloudoptics"),
             x509.NameAttribute(
-                NameOID.COMMON_NAME, f"Cloudoptics staging broker CA {now:%Y%m%dT%H%M%SZ}"
+                NameOID.COMMON_NAME, f"Cloudoptics {ENVIRONMENT} broker CA {now:%Y%m%dT%H%M%SZ}"
             ),
         ]
     )
@@ -583,12 +644,33 @@ def setup_broker(
     return outputs, {"CLOUDOPTICS_ROLES_ANYWHERE_PRIVATE_KEY"}
 
 
+def refuse_shared_account(iam: Any) -> None:
+    """Staging and production never share an AWS account (ADR-036): an admin of one could
+    change the other's broker, and customers' roles must trust one environment only."""
+    for other in NAMES.values():
+        if other.environment == ENVIRONMENT:
+            continue
+        try:
+            iam.get_role(RoleName=other.role)
+        except iam.exceptions.NoSuchEntityException:
+            continue
+        sys.exit(
+            f"refusing: this AWS account holds {other.environment}'s broker role {other.role}. "
+            f"{ENVIRONMENT.capitalize()} needs its own AWS account (ADR-036, docs/11g RB-25)."
+        )
+
+
 def main() -> int:
     inputs = read_inputs()
     session = boto3.Session(region_name=REGION)
     account = session.client("sts").get_caller_identity()["Account"]
-    print(f"AWS account {account}")
+    # The Actions log is public: mask the account ID (it is in the bucket name and every ARN
+    # printed below) and name the account by its last digits only.
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        print(f"::add-mask::{account}")
+    print(f"AWS account ending {account[-4:]}, setting up {ENVIRONMENT}")
     s3, iam = session.client("s3"), session.client("iam")
+    refuse_shared_account(iam)
     bucket = f"cloudoptics-public-{account}"
     ensure_bucket(s3, bucket)
     urls = upload_templates(s3, bucket)

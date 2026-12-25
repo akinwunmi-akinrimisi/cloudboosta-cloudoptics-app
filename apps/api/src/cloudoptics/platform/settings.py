@@ -20,6 +20,10 @@ PLACEHOLDER_TEMPLATE_BASE = "https://cloudoptics-templates.invalid/cfn/v1"
 # cloudoptics-public-<12-digit account ID>, virtual-hosted-style S3 URL over HTTPS.
 _TEMPLATE_HOST = re.compile(r"cloudoptics-public-\d{12}\.s3(?:[.-][a-z0-9-]+)?\.amazonaws\.com")
 _PRINCIPAL_ARN = re.compile(r"arn:aws:iam::(\d{12}):role/[\w+=,.@/-]+")
+# The broker role each deployed environment's customers trust (infra/aws/bootstrap.py NAMES; a
+# test keeps the two equal). A stack made from production's link must trust production's
+# broker only, and staging's only staging's (ADR-036): each also lives in its own AWS account.
+BROKER_ROLE_NAMES = {"staging": "CloudopticsBroker", "production": "CloudopticsProductionBroker"}
 
 
 def _workspace_ids(value: str) -> tuple[uuid.UUID, ...]:
@@ -31,6 +35,9 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="CLOUDOPTICS_", extra="ignore")
 
     environment: Literal["local", "test", "demo", "staging", "production"] = "local"
+    # The commit the image was built from (container.yml passes it to apps/api/Dockerfile).
+    # /healthz shows it, so Deploy production can check which release staging runs (ADR-036).
+    build_sha: str = ""
     log_level: str = "INFO"
     service_name: str = "cloudoptics-api"
     cors_origins: list[str] = ["http://localhost:5173"]
@@ -466,6 +473,11 @@ class Settings(BaseSettings):
             problems.append("CLOUDOPTICS_CLOUDOPTICS_PRINCIPAL_ARN is not set")
         elif arn == PLACEHOLDER_PRINCIPAL_ARN or not match or match.group(1) == "0" * 12:
             problems.append("CLOUDOPTICS_CLOUDOPTICS_PRINCIPAL_ARN is not an IAM role ARN")
+        elif arn.rsplit("/", 1)[-1] != BROKER_ROLE_NAMES[self.environment]:
+            problems.append(
+                f"CLOUDOPTICS_CLOUDOPTICS_PRINCIPAL_ARN must be {self.environment}'s broker role "
+                f"{BROKER_ROLE_NAMES[self.environment]} (ADR-036)"
+            )
         for field, name in (
             ("cfn_billing_template_url", "billing-role.yaml"),
             ("cfn_resource_template_url", "resource-role.yaml"),

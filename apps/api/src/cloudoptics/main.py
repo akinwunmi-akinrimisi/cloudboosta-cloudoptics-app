@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import re
 import time
 import weakref
 from collections.abc import AsyncIterator
@@ -208,9 +209,15 @@ def create_app() -> FastAPI:
         return _problem(request, 422, "Request validation failed", errors=errors)
 
     @app.get("/healthz", tags=["platform"])
-    async def healthz() -> dict[str, str]:
-        """Liveness: the process is up."""
-        return {"status": "ok", "version": __version__}
+    async def healthz() -> dict[str, str | None]:
+        """Liveness: the process is up. ``build`` is the commit the image was built from (null
+        for a local build): Deploy production promotes only the commit staging reports here."""
+        build = settings.build_sha.strip().lower()
+        return {
+            "status": "ok",
+            "version": __version__,
+            "build": build if re.fullmatch(r"[0-9a-f]{40}", build) else None,
+        }
 
     readiness = _Readiness()
     app.state.readiness = readiness
