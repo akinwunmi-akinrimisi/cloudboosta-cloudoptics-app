@@ -374,17 +374,21 @@ async def test_discovery_marks_map_lost_when_role_disappears(
 
 
 @pytest.mark.parametrize(
-    "error", ["Throttling", "InternalFailure", "timeout", "InvalidClientTokenId"]
+    "error", ["Throttling", "InternalFailure", "timeout", "InvalidClientTokenId", "renewal"]
 )
 async def test_transient_assume_error_keeps_map_on(
     client: AsyncClient, login, owner_sql, world, error: str
 ) -> None:
+    """``renewal``: the broker's renewal refused, AWS's AccessDenied about us, never the map
+    role gone (#221 review)."""
     from botocore.exceptions import ConnectTimeoutError
 
     tenant, connection, acct = await mapped(client, login, owner_sql)
     world.assume_errors[acct] = (
         ConnectTimeoutError(endpoint_url="https://sts.amazonaws.com")
         if error == "timeout"
+        else aws.BrokerRenewalError(client_error("AccessDenied").response, "AssumeRole")
+        if error == "renewal"
         else client_error(error, "AssumeRole")
     )
     assert await discovery().discover_connection(tenant, connection) == "failed"

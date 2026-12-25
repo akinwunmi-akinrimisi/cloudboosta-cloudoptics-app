@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from cloudoptics.audit import log as audit
 from cloudoptics.audit.log import Actor
+from cloudoptics.connectors.aws import about_us
 from cloudoptics.connectors.validation import Check
 
 CHECK_ID = "map_role"
@@ -28,7 +29,9 @@ FIX = "Update the Cloudoptics stack and set EnableApplicationMap to true."
 # A definite answer that the role (or its permission) is not there. Same meaning as billing's
 # ``service.ROLE_GONE`` and ``validation._denied``. InvalidClientTokenId is left out on
 # purpose: it says our own broker credentials are bad, not that the customer's role is gone,
-# so one fault on our side must never mark every map lost.
+# so one fault on our side must never mark every map lost. For the same reason a code here
+# about our own credentials (``aws.about_us``: the broker's renewal refused keeps AWS's
+# AccessDenied) is "couldn't check" (#221 review).
 DENIED_CODES = {
     "AccessDenied",
     "AccessDeniedException",
@@ -55,7 +58,7 @@ def check_map_access(open_session: Callable[[], Any]) -> Check:
         session.client("ec2", CHECK_REGION).describe_vpcs(MaxResults=5)
     except ClientError as exc:
         code = str(exc.response.get("Error", {}).get("Code", "ClientError"))
-        if code in DENIED_CODES:
+        if code in DENIED_CODES and not about_us(exc):
             return Check(
                 CHECK_ID,
                 CHECK_LABEL,

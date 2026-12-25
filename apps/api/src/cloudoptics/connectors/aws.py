@@ -318,8 +318,8 @@ RENEW_WAIT_S = 15.0
 
 class BrokerRenewalError(ClientError):
     """AWS refused to renew Cloudoptics' own credentials (the broker role, or the process
-    identity's): an answer about us, never about a customer's role, so the scan check counts
-    the account as unchecked rather than "no access" (ADR-029 §8). AWS's code is kept."""
+    identity's): an answer about us, never about a customer's role (``about_us``), so no check
+    counts it as "no access" or "role gone" (ADR-029 §8). AWS's code is kept."""
 
 
 def _answer(exc: Exception) -> str:
@@ -328,6 +328,35 @@ def _answer(exc: Exception) -> str:
     if isinstance(exc, ClientError):
         return str(exc.response.get("Error", {}).get("Code", "ClientError"))
     return type(exc).__name__
+
+
+#: AWS answering about the caller's own credentials, not the customer's role: STS's common
+#: error types (ExpiredTokenException, IncompleteSignature, MissingAuthenticationToken,
+#: OptInRequired, RequestExpired, UnrecognizedClientException), AssumeRole's ExpiredToken,
+#: and InvalidClientTokenId, the code STS answers for an unknown or revoked key (ADR-029 §8,
+#: "Where the documents disagree"). botocore treats ExpiredToken and ExpiredTokenException
+#: as invalid credentials too (``botocore.utils.INVALID_CREDENTIAL_ERROR_CODES``).
+OUR_CREDENTIALS = frozenset(
+    {
+        "ExpiredToken",
+        "ExpiredTokenException",
+        "IncompleteSignature",
+        "InvalidClientTokenId",
+        "MissingAuthenticationToken",
+        "OptInRequired",
+        "RequestExpired",
+        "UnrecognizedClientException",
+    }
+)
+
+
+def about_us(exc: BaseException) -> bool:
+    """Whether AWS answered about Cloudoptics' own credentials (a refused renewal of the
+    broker's, or one of ``OUR_CREDENTIALS``) rather than about the customer's role. Such an
+    answer is never "no access", "map lost" or "role gone": the caller keeps what it knew."""
+    return isinstance(exc, BrokerRenewalError) or (
+        isinstance(exc, ClientError) and _answer(exc) in OUR_CREDENTIALS
+    )
 
 
 @dataclass

@@ -19,7 +19,7 @@ from cloudoptics.analytics import funnel
 from cloudoptics.audit import log as audit
 from cloudoptics.audit.log import Actor
 from cloudoptics.connectors import crypto
-from cloudoptics.connectors.aws import SessionFactory, map_role_arn, session_name
+from cloudoptics.connectors.aws import SessionFactory, about_us, map_role_arn, session_name
 from cloudoptics.connectors.crypto import get_encryptor
 from cloudoptics.connectors.validation import Check, ValidationResult, validate_billing_access
 from cloudoptics.costmap.access import apply_map_check, check_map_access
@@ -358,7 +358,8 @@ async def mark_disconnected(
 
 
 # STS answers AccessDenied when the role is gone or no longer trusts Cloudoptics with this
-# External ID; IAM says NoSuchEntity.
+# External ID; IAM says NoSuchEntity. Not when the AccessDenied is about our own credentials
+# (``aws.about_us``: the broker's renewal refused): that is "unknown" (#221 review).
 ROLE_GONE = {"AccessDenied", "AccessDeniedException", "NoSuchEntity", "NoSuchEntityException"}
 RemovalCheck = Literal["disconnected", "kept", "unknown", "skipped"]
 
@@ -446,7 +447,9 @@ async def check_stack_removed(
     External ID in the customer's account can send it (security audit run 1, leads 1 and 2).
 
     ``kept`` (the role still works) goes to the audit log when ``final``; ``unknown`` (AWS
-    gave another error) is left to the caller to retry or record.
+    gave another error, or answered about our own credentials, ``aws.about_us``, whatever
+    its code) is left to the caller to retry or record. Only a disconnect destroys, so only
+    an answer about the customer's role may lead to one.
     """
     conn = await get_connection(session, connection_id)
     if conn.status == "disconnected" or conn.stack_name != stack_name:
@@ -457,17 +460,19 @@ async def check_stack_removed(
         return "skipped", None
     factory = get_session_factory()
 
-    def _assume() -> str | None:
+    def _assume() -> tuple[str | None, bool]:
+        """AWS's code (None when the role works), and whether it was about our own
+        credentials."""
         try:
             factory.assume(conn.role_arn, external_id, session_name(tenant_id, "verify"))
         except ClientError as exc:
-            return str(exc.response.get("Error", {}).get("Code", "ClientError"))
+            return str(exc.response.get("Error", {}).get("Code", "ClientError")), about_us(exc)
         except BotoCoreError as exc:
-            return type(exc).__name__
-        return None
+            return type(exc).__name__, False
+        return None, False
 
-    code = await run_in_threadpool(_assume)
-    if code in ROLE_GONE:
+    code, ours = await run_in_threadpool(_assume)
+    if code in ROLE_GONE and not ours:
         await mark_disconnected(
             session, tenant_id, connection_id, conn.status, Actor(type="system")
         )

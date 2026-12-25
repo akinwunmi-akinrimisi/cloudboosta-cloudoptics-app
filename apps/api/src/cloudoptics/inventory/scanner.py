@@ -35,7 +35,7 @@ from cloudoptics.connectors.accounts import scan_account_ids
 from cloudoptics.connectors.aws import (
     CHECK_CONFIG,
     STACK_REGION,
-    BrokerRenewalError,
+    about_us,
     resource_role_arn,
     session_name,
 )
@@ -141,36 +141,10 @@ THROTTLED = frozenset(
 )
 
 
-#: AWS answering about the caller's own credentials, not the customer's role: STS's common
-#: error types (ExpiredTokenException, IncompleteSignature, MissingAuthenticationToken,
-#: OptInRequired, RequestExpired, UnrecognizedClientException), AssumeRole's ExpiredToken,
-#: and InvalidClientTokenId, the code STS answers for an unknown or revoked key (ADR-029 §8,
-#: "Where the documents disagree"). botocore treats ExpiredToken and ExpiredTokenException
-#: as invalid credentials too (``botocore.utils.INVALID_CREDENTIAL_ERROR_CODES``).
-OUR_CREDENTIALS = frozenset(
-    {
-        "ExpiredToken",
-        "ExpiredTokenException",
-        "IncompleteSignature",
-        "InvalidClientTokenId",
-        "MissingAuthenticationToken",
-        "OptInRequired",
-        "RequestExpired",
-        "UnrecognizedClientException",
-    }
-)
-
-
 def not_now(exc: ClientError) -> bool:
     """Whether AWS answered "not now" (throttled, or a server error) rather than yes or no."""
     status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode") or 0
     return _code(exc) in THROTTLED or int(status) >= 500
-
-
-def about_us(exc: ClientError) -> bool:
-    """Whether AWS answered about Cloudoptics' own credentials (a refused renewal of the
-    broker's, or one of ``OUR_CREDENTIALS``) rather than about the customer's role."""
-    return isinstance(exc, BrokerRenewalError) or _code(exc) in OUR_CREDENTIALS
 
 
 def check_access(
@@ -558,6 +532,11 @@ async def scan_connection(tenant_id: uuid.UUID, connection_id: uuid.UUID) -> Sca
                 session_name(tenant_id, "inventory"),
             )
         except ClientError as exc:
+            if about_us(exc):
+                # Our own credentials failed (a refused broker renewal, ``aws.about_us``): no
+                # answer about any account. The run is recorded as failed and retried, and
+                # every account keeps its stored access, never "no access" (#221 review).
+                raise
             progress.account_regions(0)
             scan = AccountScan(account_id, access=False)
             if _code(exc) not in NO_ACCESS:

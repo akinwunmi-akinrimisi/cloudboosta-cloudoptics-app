@@ -27,7 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
 from cloudoptics.connectors.accounts import scan_account_ids
-from cloudoptics.connectors.aws import map_role_arn, session_name
+from cloudoptics.connectors.aws import about_us, map_role_arn, session_name
 from cloudoptics.connectors.crypto import get_encryptor
 from cloudoptics.connectors.service import get_connection, get_session_factory
 from cloudoptics.connectors.validation import Check
@@ -337,8 +337,9 @@ async def _discover_account(
             if isinstance(exc, ClientError)
             else type(exc).__name__
         )
-        # Only a definite denial means the role is gone; anything else is "couldn't check".
-        denied = isinstance(exc, ClientError) and code in DENIED_CODES
+        # Only a definite denial means the role is gone; anything else is "couldn't check",
+        # as is a denial about our own credentials (``aws.about_us``, #221 review).
+        denied = isinstance(exc, ClientError) and code in DENIED_CODES and not about_us(exc)
         run.accounts[account_id] = "no_map_role" if denied else "error"
         run.map_lost = run.map_lost or (denied and own)
         log.warning(

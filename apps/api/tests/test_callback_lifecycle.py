@@ -309,6 +309,35 @@ async def test_an_unknown_aws_error_leaves_the_connection_and_is_retried(
     assert conn["status"] == "healthy"
 
 
+@pytest.mark.parametrize("ours", ["renewal", "ExpiredToken", "InvalidClientTokenId"])
+async def test_3a_3_our_own_credentials_failing_never_disconnect(
+    client: AsyncClient, login, quick_create, owner_sql, picky, ours: str
+) -> None:
+    """The broker's renewal refused (``BrokerRenewalError`` keeps AWS's AccessDenied) or AWS
+    answering about our own credentials says nothing about the customer's role: the removal
+    check answers "unknown" and is retried, and the working connection stays (#221 review)."""
+    from cloudoptics.connectors.jobs import RemovalCheckError, verify_removed
+
+    acct = account()
+    factory = picky(acct)
+    tenant, headers, params, cid = await connected(client, login, acct)
+    with QueueMode():
+        await client.post(
+            "/v1/cfn/callback", json=callback_body(params, acct, requestType="Delete")
+        )
+    [(_, args, _)] = jobs_for(owner_sql, cid)
+    factory.assume_error = (
+        aws.BrokerRenewalError(DENIED.response, "AssumeRole")
+        if ours == "renewal"
+        else client_error(ours, "AssumeRole")
+    )
+    with pytest.raises(RemovalCheckError):
+        await verify_removed(**args)
+    conn = (await client.get(f"/v1/tenants/{tenant}/connections/{cid}", headers=headers)).json()
+    assert conn["status"] == "healthy"
+    assert "connection.disconnected" not in await actions(client, tenant, headers)
+
+
 # Lead 2: new values replace known-good ones only once their role works --------------------
 
 

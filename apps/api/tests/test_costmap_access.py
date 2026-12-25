@@ -431,6 +431,9 @@ def test_definite_denials_are_errors(code: str) -> None:
     "error",
     [
         client_error("InvalidClientTokenId"),  # our own credentials, not the customer's role
+        # The broker's renewal refused: AWS's AccessDenied, about us (#221 review).
+        aws.BrokerRenewalError(client_error("AccessDenied").response, "AssumeRole"),
+        client_error("ExpiredToken"),
         client_error("Throttling"),
         client_error("InternalError"),
         client_error("ServiceUnavailable"),
