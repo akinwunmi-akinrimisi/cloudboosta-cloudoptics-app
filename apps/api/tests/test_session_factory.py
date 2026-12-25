@@ -222,6 +222,7 @@ def stalling() -> Any:
     StallingSession.go.set()
 
 
+@pytest.mark.timing
 def test_3a_3_a_stalled_broker_renewal_holds_no_other_caller_up(stalling: Any) -> None:
     """The broker's renewal is a network call made without the factory's lock: while one
     caller renews (here stalled), the others keep using the current broker credentials, which
@@ -246,6 +247,7 @@ def test_3a_3_a_stalled_broker_renewal_holds_no_other_caller_up(stalling: Any) -
     assert broker_sts == [CHECK_CONFIG, CHECK_CONFIG]
 
 
+@pytest.mark.timing
 def test_3a_3_with_no_usable_broker_credentials_a_caller_waits_a_bounded_time(
     stalling: Any, monkeypatch: Any
 ) -> None:
