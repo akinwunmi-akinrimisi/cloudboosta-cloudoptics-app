@@ -63,6 +63,8 @@ UNVERSIONED = {
     "map_drift_state",  # S5b.9 (0073): the daily drift check's state; its route is not ETagged
     "guardrail_check",  # PRD v2 GRD (0078): the latest guardrail check, read uncached
     "credit_alert",  # PRD v2 CRD (0083): the credits alerts' state, read only by their job
+    "jira_connection",  # 4b-JIRA (0086): the Jira site and tokens; its routes are not ETagged
+    "jira_issue_link",  # a recommendation's Jira issue, read by its own uncached route
     "notification",
     "notification_preference",
     "resource_metric",

@@ -100,6 +100,8 @@ import type {
   DailyCosts,
   DataDeletion,
   DigitalOceanOAuthConfig,
+  JiraIssueLink,
+  JiraStatus,
   Me,
   OfficialAverage,
   RatesPaid,
@@ -127,6 +129,7 @@ import type {
 } from './types'
 import { ApiError, MFA_REQUIRED_MESSAGE, rateLimitedMessage, untitled } from './types'
 
+const jira = (t: string) => `/v1/tenants/${t}/integrations/jira`
 const TOKEN_KEY = 'co.token'
 // lib/attribution's session key: forgotten once a workspace has been created with it.
 const ATTRIBUTION_STORE = 'co.attribution'
@@ -800,6 +803,42 @@ export class HttpApi implements Api {
 
   disconnectConnection(tenantId: string, connectionId: string): Promise<void> {
     return this.request('DELETE', `/v1/tenants/${tenantId}/connections/${connectionId}`)
+  }
+
+  jiraStatus(t: string): Promise<JiraStatus> {
+    return this.request('GET', jira(t))
+  }
+
+  startJiraConnect(t: string): Promise<{ authorizeUrl: string }> {
+    return this.request('POST', `${jira(t)}/oauth/start`)
+  }
+
+  finishJiraConnect(t: string, code: string, state: string): Promise<JiraStatus> {
+    return this.request('POST', `${jira(t)}/oauth/callback`, { code, state })
+  }
+
+  jiraProjects(t: string, site: string): Promise<{ id: string; key: string; name: string }[]> {
+    return this.request('GET', `${jira(t)}/projects?site=${encodeURIComponent(site)}`)
+  }
+
+  jiraIssueTypes(t: string, site: string, projectId: string): Promise<{ id: string; name: string }[]> {
+    return this.request('GET', `${jira(t)}/projects/${encodeURIComponent(projectId)}/issue-types?site=${encodeURIComponent(site)}`)
+  }
+
+  setJiraTarget(t: string, target: { siteId: string; projectId: string; issueTypeId: string }): Promise<JiraStatus> {
+    return this.request('PUT', `${jira(t)}/target`, target)
+  }
+
+  disconnectJira(t: string): Promise<void> {
+    return this.request('DELETE', jira(t))
+  }
+
+  jiraIssues(t: string, rec: string): Promise<{ items: JiraIssueLink[] }> {
+    return this.request('GET', `/v1/tenants/${t}/recommendations/${rec}/jira-issue`)
+  }
+
+  createJiraIssue(t: string, rec: string, checkedJira = false): Promise<JiraIssueLink> {
+    return this.request('POST', `/v1/tenants/${t}/recommendations/${rec}/jira-issue`, { checkedJira })
   }
 
   deleteConnectionData(tenantId: string, connectionId: string, confirm: string): Promise<DataDeletion> {

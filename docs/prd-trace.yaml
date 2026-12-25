@@ -730,8 +730,25 @@ items:
     note: "Email delivery only (test_notifications); Slack, Teams and WhatsApp are not built."
   - id: 4b-3
     text: "Jira ticket from a recommendation"
-    status: todo
-    tests: []
+    status: gated
+    tests:
+      - "apps/api/tests/test_jira_issues.py::test_a_member_creates_the_issue_and_the_recommendation_shows_it"
+      - "apps/api/tests/test_jira_issues.py::test_asking_twice_or_at_once_makes_one_issue"
+      - "apps/api/tests/test_jira_issues.py::test_a_job_delivered_twice_sends_once"
+      - "apps/api/tests/test_jira_issues.py::test_who_may_ask"
+      - "apps/api/tests/test_jira_issues.py::test_a_429_on_create_is_not_sent_again_on_its_own"
+      - "apps/api/tests/test_jira_issues.py::test_an_unconfirmed_issue_is_never_sent_again_on_its_own"
+      - "apps/api/tests/test_jira_issues.py::test_creating_the_issue_holds_no_database_connection"
+      - "apps/api/tests/test_jira_oauth.py::test_flag_off_every_route_is_404_and_nothing_calls_atlassian"
+      - "apps/api/tests/test_jira_oauth.py::test_connect_choose_a_project_and_issue_type"
+      - "apps/api/tests/test_jira_oauth.py::test_a_state_works_once"
+      - "apps/api/tests/test_jira_oauth.py::test_a_callback_for_another_workspace_is_refused"
+      - "apps/api/tests/test_jira_oauth.py::test_a_refused_renewal_asks_for_a_new_sign_in"
+      - "apps/api/tests/test_jira_oauth.py::test_no_token_or_secret_leaves"
+      - "apps/api/tests/test_jira_adf.py::test_the_description_is_a_valid_adf_document_with_every_part"
+      - "apps/web/src/pages/jira/Jira.test.tsx::a member creates the issue; the recommendation then shows its key and link"
+      - "apps/web/src/api/jira.test.ts::parse as JiraStatus and the issue links"
+    note: "Built against Atlassian's documented OAuth 2.0 (3LO) and Jira Cloud REST v3 in test mode (ADR-033), off by default: CLOUDOPTICS_JIRA_ISSUES turns it on after the owner registers the Atlassian app and sets its client ID and secret. Jira is a Growth-and-above feature (PRD v2 section 7); plan limits are not on main yet, so the plan check is a marked hook (TODO(4a-BILL)) that allows every workspace until 4a-BILL lands."
   - id: 4b-gate
     text: "A test spike reaches Slack within 30 minutes of the usage metric."
     status: todo

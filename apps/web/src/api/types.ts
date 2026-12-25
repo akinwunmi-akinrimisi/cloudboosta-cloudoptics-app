@@ -141,6 +141,8 @@ export interface Tenant {
   guardrailCheck?: boolean
   /** The data-location map and region planner are on for this deployment (PRD v2 LOC, ADR-035). */
   dataLocation?: boolean
+  /** Jira issues from recommendations are on for this deployment (PRD v2 4b-JIRA, ADR-033). */
+  jiraIssues?: boolean
 }
 
 export type CheckStatus = 'ok' | 'warning' | 'error' | 'skipped'
@@ -187,6 +189,54 @@ export interface Connection {
 /** Whether "Connect DigitalOcean" (sign in) is set up; without it only the token paste is offered. */
 export interface DigitalOceanOAuthConfig {
   enabled: boolean
+}
+
+/** A Jira Cloud site (PRD v2 4b-JIRA, ADR-033). `id` is Atlassian's cloud ID. */
+export interface JiraSite {
+  id: string
+  name: string
+  url: string
+}
+
+/** GET /v1/tenants/{t}/integrations/jira: whether issues can be created, and where they go. */
+export interface JiraStatus {
+  /** False until the Atlassian app's client ID and secret are set on this Cloudoptics. */
+  configured: boolean
+  status: 'not_connected' | 'connected' | 'reconnect'
+  site: JiraSite | null
+  sites: JiraSite[]
+  project: { id: string; key: string; name: string } | null
+  issueType: { id: string; name: string } | null
+  ready: boolean
+  connectedAt: string | null
+}
+
+/** A recommendation's Jira issue: one per recommendation and site. */
+export interface JiraIssueLink {
+  id: string
+  recommendationId: string
+  siteUrl: string
+  status: 'queued' | 'sending' | 'created' | 'failed'
+  issueKey: string | null
+  issueUrl: string | null
+  /** jira_refused, unconfirmed, reconnect, rate_limited, unavailable, site_changed, not_connected… */
+  errorCode: string | null
+  requestedAt: string
+  createdAt: string | null
+}
+
+/** Jira (behind the workspace's `jiraIssues` flag). Admins connect; members create issues. */
+export interface JiraApi {
+  jiraStatus(tenantId: string): Promise<JiraStatus>
+  startJiraConnect(tenantId: string): Promise<{ authorizeUrl: string }>
+  finishJiraConnect(tenantId: string, code: string, state: string): Promise<JiraStatus>
+  jiraProjects(tenantId: string, site: string): Promise<{ id: string; key: string; name: string }[]>
+  jiraIssueTypes(tenantId: string, site: string, projectId: string): Promise<{ id: string; name: string }[]>
+  setJiraTarget(tenantId: string, target: { siteId: string; projectId: string; issueTypeId: string }): Promise<JiraStatus>
+  disconnectJira(tenantId: string): Promise<void>
+  jiraIssues(tenantId: string, recommendationId: string): Promise<{ items: JiraIssueLink[] }>
+  /** 202 queued (or 200: the existing issue). `checkedJira` after an unconfirmed try. */
+  createJiraIssue(tenantId: string, recommendationId: string, checkedJira?: boolean): Promise<JiraIssueLink>
 }
 
 export const ACCESS_STACK_NAME = 'cloudoptics-access'
@@ -1823,7 +1873,7 @@ export interface ExportJob {
   downloadUrl: string | null
 }
 
-export interface Api extends DeployApi, PartnerApi {
+export interface Api extends DeployApi, PartnerApi, JiraApi {
   readonly mode: 'http' | 'demo'
   authConfig(): Promise<AuthConfig>
   isSignedIn(): boolean

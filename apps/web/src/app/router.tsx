@@ -40,6 +40,7 @@ const Anomalies = lazyRouteComponent(() => import('../pages/Anomalies'), 'Anomal
 const Budgets = lazyRouteComponent(() => import('../pages/Budgets'), 'Budgets')
 const Commitments = lazyRouteComponent(() => import('../pages/Commitments'), 'Commitments')
 const Applications = lazyRouteComponent(() => import('../pages/Applications'), 'Applications')
+const JiraCallback = lazyRouteComponent(() => import('../pages/jira/Jira'), 'JiraCallback')
 const GroupReview = lazyRouteComponent(() => import('../pages/applications/GroupReview'), 'GroupReview')
 const SplitData = lazyRouteComponent(() => import('../pages/applications/SplitData'), 'SplitData')
 // The diagram page is its own chunk; the ELK worker it starts is fetched only from there.
@@ -305,6 +306,23 @@ const costs = createRoute({
   path: '/costs',
   component: Costs,
 })
+// Where Atlassian sends the browser back after "Connect Jira" (4b-JIRA, ADR-033). Must match the
+// Atlassian app's callback URL: <app URL>/settings/jira/callback.
+const jiraCallback = createRoute({
+  getParentRoute: () => app,
+  path: '/settings/jira/callback',
+  validateSearch: (search: Record<string, unknown>): { code?: string; state?: string; error?: string } => {
+    const raw = new URLSearchParams(window.location.search)
+    const pick = (name: string) => {
+      const v = raw.get(name) ?? search[name]
+      return typeof v === 'string' && v ? v : undefined
+    }
+    return { code: pick('code'), state: pick('state'), error: pick('error') }
+  },
+  component: function JiraCallbackRoute() {
+    return <JiraCallback {...jiraCallback.useSearch()} />
+  },
+})
 const recommendations = createRoute({
   getParentRoute: () => app,
   path: '/recommendations',
@@ -421,6 +439,7 @@ const routeTree = root.addChildren([
     costs,
     recommendations,
     recommendation,
+    jiraCallback,
     anomalies,
     budgets,
     commitments,

@@ -164,6 +164,18 @@ class Settings(BaseSettings):
     # Tokens last 30 days; renew this many days before expiry (the hourly job).
     do_oauth_refresh_days: int = Field(default=7, ge=1, le=29)
 
+    # Jira issues from a recommendation (PRD v2 4b, ADR-033). Off by default, like every
+    # feature that needs an owner account (24 Dec 2026): every Jira route answers 404 and no
+    # job calls Atlassian until it is on. Env CLOUDOPTICS_JIRA_ISSUES. The OAuth 2.0 (3LO) app
+    # is registered in Atlassian's developer console by the owner; without its client ID and
+    # secret, "Connect Jira" says it is not set up.
+    jira_issues: bool = False
+    jira_client_id: str = ""
+    jira_client_secret: SecretStr = SecretStr("")
+    # Where Atlassian sends the browser back; empty: ``app_url`` + the callback page. It must
+    # be the app's callback URL in the developer console, exactly.
+    jira_redirect_url: str = ""
+
     # AWS connection (PRD FR-CON-01/13). Templates must be served from S3 for quick-create.
     # The defaults are local placeholders; the API and worker refuse them in staging and
     # production (require_aws_connection_settings).
@@ -345,6 +357,14 @@ class Settings(BaseSettings):
             self.do_oauth_redirect_url
             or f"{self.app_url.rstrip('/')}/connect/digitalocean/callback"
         )
+
+    @property
+    def jira_configured(self) -> bool:
+        return bool(self.jira_client_id and self.jira_client_secret.get_secret_value())
+
+    @property
+    def jira_callback_url(self) -> str:
+        return self.jira_redirect_url or f"{self.app_url.rstrip('/')}/settings/jira/callback"
 
     @property
     def azure_signin_callback_url(self) -> str:

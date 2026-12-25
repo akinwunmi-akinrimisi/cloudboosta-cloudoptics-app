@@ -207,6 +207,11 @@ import { GRANTS, WHO_CAN } from '../lib/handoff'
 // In-browser stand-in for the API, used by the public GitHub Pages build. Nothing leaves
 // the browser and no AWS call is made; state lives in this viewer's localStorage only.
 
+// Jira (PRD v2 4b-JIRA) is not in the demo: no demo workspace has `jiraIssues`, so no screen asks.
+const noJira = async (): Promise<never> => {
+  throw new ApiError(404, 'Jira is not part of the demo.')
+}
+
 const KEY = 'co.demo.v1'
 // Illustrative rates for the demo only; real rates are set by Cloudoptics staff (FR-FX-06).
 const DEMO_RATES: Record<string, number> = {
@@ -2321,6 +2326,16 @@ export class DemoApi implements Api {
     }
     return this.addDigitalOceanTeam(tenantId, 'static')
   }
+
+  jiraStatus = noJira
+  startJiraConnect = noJira
+  finishJiraConnect = noJira
+  jiraProjects = noJira
+  jiraIssueTypes = noJira
+  setJiraTarget = noJira
+  disconnectJira = noJira
+  jiraIssues = noJira
+  createJiraIssue = noJira
 
   /** The demo signs in for you: DigitalOcean's consent page is skipped. */
   async digitalOceanOAuth(tenantId: string): Promise<DigitalOceanOAuthConfig> {

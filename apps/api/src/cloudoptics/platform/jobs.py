@@ -100,6 +100,11 @@ TASK_TIMEOUTS: dict[str, int] = {
     "costmap:costmap.drift": 10 * 60,
     # 5b-MOVES: at most 40 refs from our account, paced at 5 a second (arch_jobs.MAX_REFS).
     "costmap:costmap.arch_prices": 5 * 60,
+    # 4b-JIRA (ADR-033): at most one token renewal and one or two Atlassian calls, each with a
+    # 10 s deadline, between two short transactions.
+    "integrations:jira.create_issue": 2 * 60,
+    # Lists due and stale issue links (ids only) and queues them: no Atlassian calls.
+    "integrations:jira.sweep": 5 * 60,
 }
 #: A worker with no heartbeat for this long is gone (it beats every 10 s).
 STALLED_AFTER_SECONDS = 120
@@ -220,6 +225,7 @@ def get_job_app() -> procrastinate.App:
     from cloudoptics.fx.feed import blueprint as fx_jobs
     from cloudoptics.guardrails.jobs import blueprint as guardrail_jobs
     from cloudoptics.ingestion.jobs import blueprint as ingestion_jobs
+    from cloudoptics.integrations.jira.jobs import blueprint as jira_jobs
     from cloudoptics.inventory.jobs import blueprint as inventory_jobs
     from cloudoptics.location.jobs import blueprint as location_jobs
     from cloudoptics.metrics.jobs import blueprint as metrics_jobs
@@ -254,6 +260,7 @@ def get_job_app() -> procrastinate.App:
     app.add_tasks_from(costmap_deploy_jobs, namespace="costmap")
     app.add_tasks_from(costmap_arch_jobs, namespace="costmap")
     app.add_tasks_from(location_jobs, namespace="location")
+    app.add_tasks_from(jira_jobs, namespace="integrations")
     app.add_tasks_from(blueprint, namespace="platform")
     return app
 

@@ -1,0 +1,15 @@
+{
+  "items": [
+    {
+      "createdAt": "2026-12-25T09:01:02Z",
+      "errorCode": null,
+      "id": "00000000-0000-4000-8000-000000000021",
+      "issueKey": "EX-21",
+      "issueUrl": "https://your-domain.atlassian.net/browse/EX-21",
+      "recommendationId": "00000000-0000-4000-8000-000000000001",
+      "requestedAt": "2026-12-25T09:01:00Z",
+      "siteUrl": "https://your-domain.atlassian.net",
+      "status": "created"
+    }
+  ]
+}

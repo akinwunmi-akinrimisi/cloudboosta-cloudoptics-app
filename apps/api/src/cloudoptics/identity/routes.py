@@ -196,6 +196,9 @@ class Tenant(ApiModel):
     # The data-location map and region planner are on for this deployment (PRD v2 LOC AC1,
     # ADR-035): the web shows their page and link only when this is true.
     data_location: bool = Field(default_factory=lambda: get_settings().data_location)
+    # Jira issues from recommendations are on for this deployment (PRD v2 4b-JIRA, ADR-033):
+    # the web app shows the Jira settings and the "Create Jira issue" action only then.
+    jira_issues: bool = Field(default_factory=lambda: get_settings().jira_issues)
 
 
 class Member(ApiModel):

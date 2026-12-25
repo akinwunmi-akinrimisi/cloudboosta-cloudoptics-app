@@ -1,0 +1,27 @@
+{
+  "configured": true,
+  "connectedAt": "2026-12-25T09:00:00Z",
+  "issueType": {
+    "id": "10002",
+    "name": "Task"
+  },
+  "project": {
+    "id": "10000",
+    "key": "EX",
+    "name": "Example"
+  },
+  "ready": true,
+  "site": {
+    "id": "1324a887-45db-1bf4-1e99-ef0ff456d421",
+    "name": "Site name",
+    "url": "https://your-domain.atlassian.net"
+  },
+  "sites": [
+    {
+      "id": "1324a887-45db-1bf4-1e99-ef0ff456d421",
+      "name": "Site name",
+      "url": "https://your-domain.atlassian.net"
+    }
+  ],
+  "status": "connected"
+}

@@ -1,6 +1,6 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { useEffect, useId, useState } from 'react'
+import { lazy, Suspense, useEffect, useId, useState } from 'react'
 
 import { useApi } from '../app/context'
 import type {
@@ -25,6 +25,9 @@ import { RULES } from '../lib/rules'
 import { DangerZone, DeletionHistory } from './DataDeletion'
 import { SECTIONS, SettingsLayout, type SettingsSection } from './SettingsNav'
 import { useWorkspace } from './Workspace'
+
+// Only for workspaces with Jira on (4b-JIRA): its own chunk.
+const JiraCard = lazy(() => import('./jira/Jira').then((m) => ({ default: m.JiraCard })))
 
 // The currencies the API accepts for a workspace (identity SUPPORTED_CURRENCIES).
 const CURRENCIES: Record<string, string> = {
@@ -878,6 +881,14 @@ const ACTIONS: Record<string, string> = {
   'gcp.service_account_created': 'Made a Google Cloud account for a connection',
   'gcp.service_account_deleted': 'Deleted a connection’s Google Cloud account',
   'gcp.service_account_delete_failed': 'Could not delete a connection’s Google Cloud account yet (retried later)',
+  'jira.connected': 'Connected Jira',
+  'jira.reconnected': 'Connected Jira again',
+  'jira.reconnect_needed': 'Atlassian stopped Cloudoptics’ access to Jira',
+  'jira.target_set': 'Chose where Jira issues go',
+  'jira.disconnected': 'Disconnected Jira',
+  'jira.issue_requested': 'Asked for a Jira issue',
+  'jira.issue_created': 'Created a Jira issue',
+  'jira.issue_failed': 'A Jira issue was not created',
 }
 
 /** Connection entries name the provider's account when the entry says which provider. */
@@ -1054,6 +1065,11 @@ export function Settings({ section }: { section?: SettingsSection } = {}) {
           <>
             <SectionHeading id="workspace">{LABEL.workspace}</SectionHeading>
             <WorkspaceIdentity tenant={tenant.data} />
+            {tenant.data.jiraIssues === true && (
+              <Suspense fallback={null}>
+                <JiraCard tenantId={tenantId} />
+              </Suspense>
+            )}
             <NewWorkspaceCard />
             <DeletionHistory tenantId={tenantId} />
             <DangerZone tenant={tenant.data} />
