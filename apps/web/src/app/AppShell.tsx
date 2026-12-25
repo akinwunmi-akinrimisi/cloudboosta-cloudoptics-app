@@ -9,7 +9,6 @@ import {
   LayoutDashboard,
   Lightbulb,
   LogOut,
-  MapPin,
   Menu,
   Moon,
   PiggyBank,
@@ -46,7 +45,8 @@ const NAV = [
 ] as const
 
 // PRD v2 LOC (ADR-035): listed only when the deployment has it on (the API answers 404 otherwise).
-const LOCATION = { to: '/location', label: 'Data location', icon: MapPin } as const
+// An icon the shell already loads (review #227: no new icon in the first-load bundle).
+const LOCATION = { to: '/location', label: 'Data location', icon: Boxes } as const
 
 function MainNav({ onNavigate, location = false }: { onNavigate?: () => void; location?: boolean }) {
   const items = location ? [...NAV.slice(0, -2), LOCATION, ...NAV.slice(-2)] : NAV

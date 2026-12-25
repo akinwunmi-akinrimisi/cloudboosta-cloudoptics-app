@@ -9,6 +9,7 @@ way). Both are reads: no AWS call, no write, no audit row. The planner may queue
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
@@ -22,9 +23,11 @@ from cloudoptics.location import catalog, datamap, jobs, places, planner
 from cloudoptics.platform.api import ApiModel
 from cloudoptics.platform.settings import get_settings
 
+#: On both cards (review #227 item 9).
 NOTICE = (
-    "Information only, not legal advice: where your AWS bill says your data is stored, and the "
-    "rule texts we have read. Ask a lawyer how the rules apply to you."
+    "Information only, not legal advice. This shows where your AWS bills say your storage, "
+    "databases, logs and backups are, and extracts from rule texts we have read. It does not "
+    "say whether a rule applies to you or whether you comply. Ask a lawyer."
 )
 PLANNER_BASIS = (
     "List prices before discounts, credits and commitments, for your last 30 days of usage. "
@@ -70,10 +73,11 @@ class RuleOut(ApiModel):
 
 
 class DataRowOut(ApiModel):
-    """One stored-data service in one Region of one account. ``where``: inside Nigeria or Kenya,
-    outside, or ``couldnt_tell`` (no Region on the bill, or one AWS's lists don't name).
-    ``firstDay``, ``lastDay``, ``billRows`` and ``usageTypes`` say which bill lines it came from.
-    ``resources`` is null when the bill names no resource for these lines."""
+    """One stored-data service in one Region of one account. ``where``: in Nigeria or Kenya,
+    outside both, or ``couldnt_tell`` (no Region on the bill, or one AWS's lists don't name);
+    ``flag`` says it in the words shown ("In Nigeria", "Outside Nigeria and Kenya", "Couldn't
+    tell"). ``firstDay``, ``lastDay``, ``billRows`` and ``usageTypes`` say which bill lines it
+    came from. ``resources`` is null when the bill names no resource for these lines."""
 
     account_id: str
     service: str
@@ -81,6 +85,7 @@ class DataRowOut(ApiModel):
     region_id: str | None
     place: PlaceOut | None
     where: datamap.Where
+    flag: str
     first_day: date
     last_day: date
     bill_rows: int
@@ -89,14 +94,24 @@ class DataRowOut(ApiModel):
     resource_ids: list[str]
 
 
+class DataGroupOut(ApiModel):
+    """The rows of one group (``catalog.GROUPS``): storage and databases, then logs, streams and
+    recovery. A group with no rows is left out."""
+
+    key: catalog.Group
+    label: str
+    rows: list[DataRowOut]
+
+
 class DataMapOut(ApiModel):
     notice: str
     first_day: date | None
     last_day: date | None
+    #: Rows in Nigeria or Kenya, outside both, and couldn't tell (every group).
     inside: int
     outside: int
     couldnt_tell: int
-    rows: list[DataRowOut]
+    groups: list[DataGroupOut]
     rules: list[RuleOut]
 
 
@@ -130,6 +145,7 @@ async def data_map(access: ViewerAccess, session: Session) -> DataMapOut:
             region_id=r.region_id,
             place=None if r.place is None else PlaceOut.of(r.place),
             where=r.where,
+            flag=r.flag,
             first_day=r.first_day,
             last_day=r.last_day,
             bill_rows=r.bill_rows,
@@ -146,7 +162,11 @@ async def data_map(access: ViewerAccess, session: Session) -> DataMapOut:
         inside=sum(r.where == "inside" for r in rows),
         outside=sum(r.where == "outside" for r in rows),
         couldnt_tell=sum(r.where == "couldnt_tell" for r in rows),
-        rows=rows,
+        groups=[
+            DataGroupOut(key=key, label=label, rows=group)
+            for key, label in catalog.GROUPS.items()
+            if (group := [row for row, r in zip(rows, found.rows, strict=True) if r.group == key])
+        ],
         rules=rules_out(),
     )
 
@@ -167,20 +187,40 @@ class ServiceOut(ApiModel):
     cells: list[CellOut]
 
 
+class LinesCostOut(ApiModel):
+    """Lines counted together and the bill's list cost of them. ``amount`` is null when there
+    are none, and when any of them has no list cost on the bill (``unlistedLines``): a sum
+    missing a line would pass for the whole, so there is no figure, never 0 (review #227
+    item 1)."""
+
+    amount: ShownMoney | None
+    lines: int
+    unlisted_lines: int
+
+
+class ElsewhereOut(ApiModel):
+    """Priced lines priced at another location: the Lagos zone's services it doesn't offer,
+    in Africa (Cape Town)."""
+
+    place: PlaceOut
+    lines: int
+
+
 class LocationOut(ApiModel):
     """One location's month (the last 30 days of usage) at list price, over the lines it could
     price: ``now`` (from the bill), ``estimated`` (there) and ``difference`` (estimated - now;
-    negative is cheaper). All null when it priced none. ``couldntPrice`` is the bill's list
-    cost of the lines it couldn't price (never counted as 0)."""
+    negative is cheaper), each shown once rounded and the difference taken from the two shown
+    figures, so they add up. All null when it priced none. ``elsewhere``: how many of the priced
+    lines were priced at another location. ``couldntPrice``: the lines it couldn't price."""
 
     place: PlaceOut
     why: str
     now: ShownMoney | None
     estimated: ShownMoney | None
     difference: ShownMoney | None
-    couldnt_price: ShownMoney | None
     priced_lines: int
-    couldnt_price_lines: int
+    elsewhere: list[ElsewhereOut]
+    couldnt_price: LinesCostOut
 
 
 class EstimateOut(ApiModel):
@@ -203,16 +243,17 @@ class LineOut(ApiModel):
 
 
 class PlannerOut(ApiModel):
+    notice: str
     basis: str
     first_day: date | None
     last_day: date | None
     locations: list[LocationOut]
     services: list[ServiceOut]
     lines: list[LineOut]
-    not_compared: ShownMoney | None
-    not_compared_lines: int
-    global_cost: ShownMoney | None
-    global_lines: int
+    #: Lines past the costliest ``planner.MAX_LINES``, and lines with no Region (global
+    #: services): not compared.
+    not_compared: LinesCostOut
+    no_region: LinesCostOut
     #: Prices the cache didn't hold were asked for; the page says to look again later.
     prices_asked: bool
 
@@ -220,6 +261,39 @@ class PlannerOut(ApiModel):
 def _money(shower: Shower, usd: Decimal | None) -> ShownMoney | None:
     # A month's figure at today's rate (CUR AC7), rounded once here.
     return None if usd is None else ShownMoney.of(shower.latest(usd))
+
+
+def _lines_cost(shower: Shower, tally: planner.Tally) -> LinesCostOut:
+    return LinesCostOut(
+        amount=_money(shower, tally.usd), lines=tally.lines, unlisted_lines=tally.unlisted
+    )
+
+
+def _location(shower: Shower, plan: planner.Plan) -> LocationOut:
+    now = est = difference = None
+    if plan.priced:
+        shown_now = shower.latest(plan.current_usd)
+        shown_est = shower.latest(plan.estimated_usd)
+        # From the two shown figures, each rounded once: Now - There adds up on the card.
+        shown_diff = replace(shown_est, amount=shown_est.amount - shown_now.amount)
+        now, est, difference = (
+            ShownMoney.of(shown_now),
+            ShownMoney.of(shown_est),
+            ShownMoney.of(shown_diff),
+        )
+    return LocationOut(
+        place=PlaceOut.of(places.PLACES[plan.location]),
+        why=catalog.WHY[plan.location],
+        now=now,
+        estimated=est,
+        difference=difference,
+        priced_lines=plan.priced,
+        elsewhere=[
+            ElsewhereOut(place=PlaceOut.of(places.PLACES[code]), lines=n)
+            for code, n in sorted(plan.elsewhere.items())
+        ],
+        couldnt_price=_lines_cost(shower, plan.couldnt),
+    )
 
 
 def _quantity(q: Decimal | None) -> str | None:
@@ -260,32 +334,20 @@ async def region_planner(
         | {catalog.CAPE_TOWN}
         | {ln.region_id for ln in lines if ln.region_id is not None}
     )
-    card = await price_source.load_rate_card(session, regions, day)
-    misses = await price_source.load_misses(session, regions)
+    cache = planner.Cache(
+        await price_source.load_rate_card(session, regions, day),
+        await price_source.load_misses(session, regions),
+        await price_source.load_listed(session, regions),
+    )
     got = planner.compare(
         lines,
-        card,
-        misses,
+        cache,
         first,
         last,
         retry_before=now - timedelta(days=price_source.MISS_RETRY_DAYS),
     )
     shower = await fx_view.reader_shower(session, access.tenant_id, access.user.id, [], day)
-    locations = []
-    for plan in got.plans:
-        priced = plan.priced > 0
-        locations.append(
-            LocationOut(
-                place=PlaceOut.of(places.PLACES[plan.location]),
-                why=catalog.WHY[plan.location],
-                now=_money(shower, plan.current_usd if priced else None),
-                estimated=_money(shower, plan.estimated_usd if priced else None),
-                difference=_money(shower, plan.difference_usd),
-                couldnt_price=_money(shower, plan.couldnt_usd if plan.couldnt else None),
-                priced_lines=plan.priced,
-                couldnt_price_lines=plan.couldnt,
-            )
-        )
+    locations = [_location(shower, plan) for plan in got.plans]
     out_lines = [
         LineOut(
             account_id=ln.account_id,
@@ -300,15 +362,14 @@ async def region_planner(
     ]
     asked = await jobs.defer_prices(got.wanted)
     return PlannerOut(
+        notice=NOTICE,
         basis=PLANNER_BASIS,
         first_day=first,
         last_day=last,
         locations=locations,
         services=_services(got.lines),
         lines=out_lines,
-        not_compared=_money(shower, got.not_compared_usd if got.not_compared else None),
-        not_compared_lines=got.not_compared,
-        global_cost=_money(shower, got.global_usd if got.global_lines else None),
-        global_lines=got.global_lines,
+        not_compared=_lines_cost(shower, got.not_compared),
+        no_region=_lines_cost(shower, got.no_region),
         prices_asked=asked,
     )

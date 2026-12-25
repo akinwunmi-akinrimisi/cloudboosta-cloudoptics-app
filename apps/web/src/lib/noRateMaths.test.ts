@@ -12,7 +12,6 @@ const ALLOWED: Record<string, string> = {
   'api/demo.ts': 'the demo plays the API server, which converts',
   'api/demoMoney.ts': "the demo's copy of the API's money rules (fx/shown.py)",
   'api/demoCommitments.ts': "the demo's commitments routes, converted as the API does",
-  'api/demoLocation.ts': "the demo's region planner route, converted as the API does",
   'lib/decimal.ts': 'defines decimal multiplication for the demo',
   'diagram/testing.ts': 'test helper that plays the API in diagram tests',
 }

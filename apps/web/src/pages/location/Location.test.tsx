@@ -8,8 +8,8 @@ import { DemoApi } from '../../api/demo'
 import type { RegionPlanner } from '../../api/types'
 import { ApiProvider } from '../../app/context'
 import { createAppRouter } from '../../app/router'
-import { formatAmount } from '../../lib/money'
-import { ASKED, NOT_REVIEWED } from './Location'
+import { formatAmount, type Shown } from '../../lib/money'
+import { ASKED, FLAG_STYLE, linesCost, NOT_REVIEWED } from './Location'
 
 // PRD v2 LOC and stage 6a (ADR-035): the data-location page, off unless the deployment turns it on.
 
@@ -56,28 +56,45 @@ describe('Data location (LOC)', () => {
     expect(maps).toBe(0)
   })
 
-  it('LOC-AC2: storage and databases by location and country, flagged outside Nigeria or Kenya', async () => {
+  it('LOC-AC2: storage and databases by location and country, in neutral words', async () => {
     mount('/location')
     const table = await screen.findByRole('table', { name: 'Storage and databases by location' })
     const nav = screen.getAllByRole('navigation', { name: 'Main' })[0]!
     expect(within(nav).getByRole('link', { name: 'Data location' })).toBeTruthy()
     const heads = within(table).getAllByRole('columnheader').map((h) => h.textContent)
-    expect(heads).toEqual(['Service', 'Location', 'Nigeria or Kenya'])
-    const rows = within(table).getAllByRole('row').slice(1) as HTMLTableRowElement[]
-    const flags = rows.map((r) => [within(r).getByRole('rowheader').textContent?.split(' (')[0], r.cells[1]?.textContent, r.cells[2]?.textContent])
-    expect(flags).toEqual([
-      ['Amazon RDS', 'Europe (Ireland), Ireland', 'Outside'],
-      ['Amazon S3', 'Africa (Cape Town), South Africa', 'Outside'],
+    expect(heads).toEqual(['Service', 'Location', 'Where'])
+    const flagsOf = (t: HTMLElement) =>
+      (within(t).getAllByRole('row').slice(1) as HTMLTableRowElement[]).map((r) => [
+        within(r).getByRole('rowheader').textContent?.split(' (')[0],
+        r.cells[1]?.textContent,
+        r.cells[2]?.textContent,
+      ])
+    expect(flagsOf(table)).toEqual([
+      ['Amazon RDS', 'Europe (Ireland), Ireland', 'Outside Nigeria and Kenya'],
+      ['Amazon S3', 'Africa (Cape Town), South Africa', 'Outside Nigeria and Kenya'],
       ['Amazon S3', 'No Region on the bill, or one AWS does not list', "Couldn't tell"],
-      ['Amazon EBS', 'Nigeria (Lagos), Nigeria', 'Inside'],
+      ['Amazon EBS', 'Nigeria (Lagos), Nigeria', 'In Nigeria'],
     ])
+    // Review #227 item 6: one neutral style, never green for "in Nigeria" (read as compliant).
+    const badges = within(table).getAllByText(/^(In |Outside |Couldn't tell)/, { selector: 'span' })
+    expect(badges.length).toBe(4)
+    for (const b of badges) expect(b.className).toContain(FLAG_STYLE)
+    expect(document.querySelector('.bg-good-soft, .bg-warning-soft')).toBeNull()
     // Traceable to the bill: account, rows, days and usage types.
+    const rows = within(table).getAllByRole('row').slice(1)
     expect(rows[3]!.textContent).toMatch(/Account \d{12}: 30 bill rows, .* LOS1-EBS:VolumeUsage\.gp2/)
+    // Review #227 item 7: logs, streams and recovery copies are their own group.
+    const logs = screen.getByRole('table', { name: 'Logs, streams and recovery by location' })
+    expect(flagsOf(logs)).toEqual([['Amazon CloudWatch Logs', 'Africa (Cape Town), South Africa', 'Outside Nigeria and Kenya']])
+    expect(screen.getByRole('heading', { name: 'Logs, streams and recovery' })).toBeTruthy()
   })
 
   it('LOC-AC3: labelled information, not legal advice; links only the rule texts read', async () => {
     mount('/location')
-    expect(await screen.findByText(/Information only, not legal advice/)).toBeTruthy()
+    await screen.findByRole('heading', { name: 'Region planner' })
+    // Review #227 item 9: the notice on both cards.
+    const notices = await screen.findAllByText(/^Information only, not legal advice\. .* Ask a lawyer\.$/)
+    expect(notices.length).toBe(2)
     const link = screen.getByRole('link', { name: /Circular PSS\/DIR\/PUB\/CIR\/001\/004/ })
     expect(link.getAttribute('href')).toMatch(/^https:\/\/www\.cbn\.gov\.ng\//)
     expect(screen.getByText(/Read 25 Dec 2026: Paragraph 2/)).toBeTruthy()
@@ -98,7 +115,10 @@ describe('Data location (LOC)', () => {
     expect(within(cape).getByText('Difference').nextSibling?.textContent).toBe(ngn(cpt!.difference!.amount))
     expect(cpt!.difference!.amount).toMatch(/^-/)
     const europe = screen.getByRole('region', { name: 'Europe (Ireland)' })
-    expect(within(europe).getByText("Couldn't price").nextSibling?.textContent).toBe(`2 lines, ${ngn(eu!.couldntPrice!.amount)} now`)
+    expect(within(europe).getByText("Couldn't price").nextSibling?.textContent).toBe(`2 lines, ${ngn(eu!.couldntPrice.amount!.amount)} now`)
+    // Review #227 item 4: Lagos says which of its lines it priced in Cape Town.
+    const lagos = screen.getByRole('region', { name: 'Nigeria (Lagos)' })
+    expect(within(lagos).getByText(/^Priced:/).textContent).toBe('Priced: 3 lines, of which 1 line runs in Africa (Cape Town), South Africa.')
     expect(screen.getByText(ASKED)).toBeTruthy()
     const services = screen.getByRole('table', { name: 'Which services each location offers' })
     expect(within(services).getAllByRole('columnheader').map((h) => h.textContent)).toEqual([
@@ -110,5 +130,12 @@ describe('Data location (LOC)', () => {
     const lines = screen.getByRole('table', { name: 'Each usage line at each location', hidden: true })
     expect(within(lines).getAllByText(/Couldn't price: Price not fetched yet/, { selector: 'span' }).length).toBe(2)
     expect(within(lines).queryByText(/^₦0\.00$/)).toBeNull()
+  })
+
+  it('6a-2: a sum missing a list cost is no figure, and says why', () => {
+    const show = (x: Shown | null) => (x ? x.amount : '—')
+    expect(linesCost({ amount: null, lines: 2, unlistedLines: 1 }, show)).toBe('2 lines, no total: 1 has no list cost on your bill')
+    expect(linesCost({ amount: null, lines: 3, unlistedLines: 3 }, show)).toBe('3 lines, no total: 3 have no list cost on your bill')
+    expect(linesCost({ amount: null, lines: 0, unlistedLines: 0 }, show)).toBe('0 lines')
   })
 })

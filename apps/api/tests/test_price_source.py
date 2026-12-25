@@ -365,6 +365,7 @@ def test_app_role_may_update_fetched_at_only(app, owner_sql) -> None:  # type: i
         "aws_spot_fetch",
         "catalogue_price_check",
         "aws_price_miss",
+        "aws_price_listed",
     )
     columns = owner_sql(
         "SELECT table_name, column_name FROM information_schema.column_privileges"
@@ -373,6 +374,8 @@ def test_app_role_may_update_fetched_at_only(app, owner_sql) -> None:  # type: i
         list(tables),
     )
     assert columns == [
+        ("aws_price_listed", "fetched_at"),
+        ("aws_price_listed", "version"),
         ("aws_price_miss", "looked_at"),
         ("aws_price_miss", "reason"),
         ("aws_price_rate", "fetched_at"),
@@ -739,7 +742,7 @@ def test_pricing_jobs_registered(app) -> None:  # type: ignore[no-untyped-def]
 # --- only the worker writes the price tables ----------------------------------------------------
 
 WRITE = re.compile(
-    r"\b(INSERT\s+INTO|UPDATE|DELETE\s+FROM|TRUNCATE)\s+(aws_price_rate|aws_spot_price|aws_spot_fetch|catalogue_price_check|aws_price_miss)\b",
+    r"\b(INSERT\s+INTO|UPDATE|DELETE\s+FROM|TRUNCATE)\s+(aws_price_rate|aws_spot_price|aws_spot_fetch|catalogue_price_check|aws_price_miss|aws_price_listed)\b",
     re.IGNORECASE,
 )
 

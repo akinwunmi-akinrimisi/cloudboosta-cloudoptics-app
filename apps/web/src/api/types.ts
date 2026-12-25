@@ -1274,17 +1274,19 @@ export interface LocationPlace {
   parent: string | null
 }
 
-/** Inside Nigeria or Kenya, outside, or no country (no Region on the bill, or one AWS doesn't list). */
+/** In Nigeria or Kenya, outside both, or no country (no Region on the bill, or one AWS doesn't list). */
 export type DataWhere = 'inside' | 'outside' | 'couldnt_tell'
 
 /** One stored-data service in one Region of one account, with the bill lines it came from. */
 export interface DataLocationRow {
   accountId: string
   service: string
-  kind: 'storage' | 'database'
+  kind: 'storage' | 'database' | 'logs' | 'stream' | 'recovery'
   regionId: string | null
   place: LocationPlace | null
   where: DataWhere
+  /** The words shown: "In Nigeria", "In Kenya", "Outside Nigeria and Kenya" or "Couldn't tell". */
+  flag: string
   firstDay: string
   lastDay: string
   billRows: number
@@ -1307,34 +1309,52 @@ export interface RuleText {
   says: string | null
 }
 
+/** Storage and databases, then logs, streams and recovery. A group with no rows is left out. */
+export interface DataGroup {
+  key: 'stores' | 'logs_streams_recovery'
+  label: string
+  rows: DataLocationRow[]
+}
+
 /** PRD v2 LOC AC2, AC3: where the bill says the workspace's data is stored. */
 export interface DataMap {
   notice: string
   firstDay: string | null
   lastDay: string | null
+  /** Rows in Nigeria or Kenya, outside both, and couldn't tell (every group). */
   inside: number
   outside: number
   couldntTell: number
-  rows: DataLocationRow[]
+  groups: DataGroup[]
   rules: RuleText[]
 }
 
 export type ServiceStatus = 'here' | 'parent' | 'no' | 'couldnt_check'
 
 /**
+ * Lines counted together and the bill's list cost of them. `amount` is null when there are none, and
+ * when any has no list cost on the bill (`unlistedLines`): no figure, never 0.
+ */
+export interface LinesCost {
+  amount: Shown | null
+  lines: number
+  unlistedLines: number
+}
+
+/**
  * One location's month at list price over the lines it could price. All amounts null when it priced
- * none; `couldntPrice` is the bill's list cost of the lines it couldn't (never counted as 0).
+ * none. `elsewhere`: priced lines priced at another location (Lagos: Africa (Cape Town)).
  */
 export interface PlannerLocation {
   place: LocationPlace
   why: string
   now: Shown | null
   estimated: Shown | null
-  /** Estimated minus now: negative is cheaper. */
+  /** Estimated minus now, from the two shown figures: negative is cheaper. */
   difference: Shown | null
-  couldntPrice: Shown | null
   pricedLines: number
-  couldntPriceLines: number
+  elsewhere: { place: LocationPlace; lines: number }[]
+  couldntPrice: LinesCost
 }
 
 export interface PlannerService {
@@ -1364,16 +1384,17 @@ export interface PlannerLine {
 
 /** PRD v2 6a: the workspace's usage at list price in Cape Town, the Lagos Local Zone and Europe. */
 export interface RegionPlanner {
+  notice: string
   basis: string
   firstDay: string | null
   lastDay: string | null
   locations: PlannerLocation[]
   services: PlannerService[]
   lines: PlannerLine[]
-  notCompared: Shown | null
-  notComparedLines: number
-  globalCost: Shown | null
-  globalLines: number
+  /** Lines past the costliest 50. */
+  notCompared: LinesCost
+  /** Lines with no Region (global services). */
+  noRegion: LinesCost
   /** Prices not cached yet were asked for: look again later. */
   pricesAsked: boolean
 }

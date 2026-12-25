@@ -27,6 +27,13 @@ of some refs never switches the version the card reads and drops the others. A f
 a fetch that mixes Price List versions, writes nothing: the last good version stays and keeps its
 own dates, so the rate card never mixes versions (§3.2). A row seen again only moves ``fetched_at``.
 
+**Fetched in full** (``aws_price_listed``, migration 0088; review #227 item 2). Each written ref
+that returned products is recorded with the version it was written under: the rows of a ref are
+all its products only under that version (``load_listed``). Callers fetch different refs into
+one cache (S5b's EC2 hours for Linux only, the region planner's by usage type alone), so a
+caller that needs every product of a ref reads its rows only when that record names the version
+the card reads.
+
 **Spot.** ``DescribeSpotPriceHistory`` ("Describes the Spot price history. ... you can view the
 price history for up to the past 90 days",
 https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DescribeSpotPriceHistory.html, read
@@ -39,7 +46,7 @@ https://docs.aws.amazon.com/AWSEC2/latest/APIReference/errors-overview.html, rea
 stores nothing and is reported in ``SpotRefresh.failed``.
 
 SQL here is literal (no string building); this module and ``costmap/deploy_jobs.py`` are the only
-writers of the four price tables (``test_only_worker_modules_write_price_tables``).
+writers of the price tables (``test_only_worker_modules_write_price_tables``).
 """
 
 from __future__ import annotations
@@ -226,6 +233,18 @@ INSERT_RATE = text(
 ).bindparams(bindparam("attrs", type_=JSONB))
 
 
+RECORD_LISTED = text(
+    "INSERT INTO aws_price_listed (service, region, filters_key, version, fetched_at)"
+    " VALUES (:service, :region, :filters_key, :version, :fetched_at)"
+    " ON CONFLICT (service, region, filters_key)"
+    " DO UPDATE SET version = EXCLUDED.version, fetched_at = EXCLUDED.fetched_at"
+)
+LISTED = text(
+    "SELECT service, region, filters_key, version FROM aws_price_listed"
+    " WHERE region = ANY(:regions)"
+)
+
+
 CURRENT_SKUS = text(
     "WITH cur AS ("
     " SELECT version FROM aws_price_rate WHERE service = :service AND region = :region"
@@ -261,11 +280,14 @@ async def refresh_prices(
     for (service, region), members in sorted(groups.items()):
         rows: dict[tuple[str, str, str], RateRow] = {}
         empty: set[tuple[str, str, str]] = set()
+        listed: set[tuple[str, str, str]] = set()
         try:
             for key, ref in sorted(members.items()):
                 docs = await fetch(ref, region)
                 if not docs:
                     empty.add(key)
+                else:
+                    listed.add(key)
                 for row in rows_from_price_list(service, region, docs, fetched_at):
                     rows[(row.sku, row.term, row.version)] = row
         except (
@@ -312,6 +334,18 @@ async def refresh_prices(
                         "publication_date": row.publication_date,
                         "effective_date": row.effective_date,
                         "fetched_at": row.fetched_at,
+                    },
+                )
+            # Same transaction: a ref counts as fetched in full only if its rows are stored.
+            for _, _, filters_key in sorted(listed if new_version is not None else ()):
+                await db.execute(
+                    RECORD_LISTED,
+                    {
+                        "service": service,
+                        "region": region,
+                        "filters_key": filters_key,
+                        "version": new_version,
+                        "fetched_at": fetched_at,
                     },
                 )
         result.ok.append((service, region))
@@ -454,6 +488,13 @@ async def load_misses(db: AsyncSession, regions: Sequence[str]) -> dict[tuple[st
     transaction."""
     rows = (await db.execute(PRICE_MISSES, {"regions": list(regions)})).all()
     return {(r.service, r.region, r.filters_key): Miss(r.reason, r.looked_at) for r in rows}
+
+
+async def load_listed(db: AsyncSession, regions: Sequence[str]) -> dict[tuple[str, str, str], str]:
+    """``ref_key`` -> the Price List version each ref in ``regions`` was last fetched in full
+    under (``aws_price_listed``). In the caller's transaction."""
+    rows = (await db.execute(LISTED, {"regions": list(regions)})).all()
+    return {(r.service, r.region, r.filters_key): str(r.version) for r in rows}
 
 
 def misses_of(

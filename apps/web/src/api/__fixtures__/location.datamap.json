@@ -1,91 +1,129 @@
 {
   "couldntTell": 1,
   "firstDay": "2026-11-21",
-  "inside": 1,
-  "lastDay": "2026-12-20",
-  "notice": "Information only, not legal advice: where your AWS bill says your data is stored, and the rule texts we have read. Ask a lawyer how the rules apply to you.",
-  "outside": 1,
-  "rows": [
+  "groups": [
     {
-      "accountId": "111122223333",
-      "billRows": 1,
-      "firstDay": "2026-12-20",
-      "kind": "database",
-      "lastDay": "2026-12-20",
-      "place": {
-        "code": "eu-west-1",
-        "country": "Ireland",
-        "kind": "region",
-        "name": "Europe (Ireland)",
-        "parent": null
-      },
-      "regionId": "eu-west-1",
-      "resourceIds": [
-        "arn:aws:rds:eu-west-1:111122223333:db:pay"
-      ],
-      "resources": 1,
-      "service": "Amazon RDS",
-      "usageTypes": [
-        "EU-RDS:GP2-Storage"
-      ],
-      "where": "outside"
+      "key": "stores",
+      "label": "Storage and databases",
+      "rows": [
+        {
+          "accountId": "111122223333",
+          "billRows": 1,
+          "firstDay": "2026-12-20",
+          "flag": "Outside Nigeria and Kenya",
+          "kind": "database",
+          "lastDay": "2026-12-20",
+          "place": {
+            "code": "eu-west-1",
+            "country": "Ireland",
+            "kind": "region",
+            "name": "Europe (Ireland)",
+            "parent": null
+          },
+          "regionId": "eu-west-1",
+          "resourceIds": [
+            "arn:aws:rds:eu-west-1:111122223333:db:pay"
+          ],
+          "resources": 1,
+          "service": "Amazon RDS",
+          "usageTypes": [
+            "EU-RDS:GP2-Storage"
+          ],
+          "where": "outside"
+        },
+        {
+          "accountId": "111122223333",
+          "billRows": 1,
+          "firstDay": "2026-12-20",
+          "flag": "Couldn't tell",
+          "kind": "storage",
+          "lastDay": "2026-12-20",
+          "place": null,
+          "regionId": null,
+          "resourceIds": [],
+          "resources": null,
+          "service": "Amazon S3",
+          "usageTypes": [
+            "Requests-Tier1"
+          ],
+          "where": "couldnt_tell"
+        },
+        {
+          "accountId": "111122223333",
+          "billRows": 1,
+          "firstDay": "2026-12-20",
+          "flag": "In Nigeria",
+          "kind": "storage",
+          "lastDay": "2026-12-20",
+          "place": {
+            "code": "af-south-1-los-1",
+            "country": "Nigeria",
+            "kind": "local_zone",
+            "name": "Nigeria (Lagos)",
+            "parent": "af-south-1"
+          },
+          "regionId": "af-south-1-los-1",
+          "resourceIds": [],
+          "resources": null,
+          "service": "Amazon EBS",
+          "usageTypes": [
+            "LOS1-EBS:VolumeUsage.gp2"
+          ],
+          "where": "inside"
+        }
+      ]
     },
     {
-      "accountId": "111122223333",
-      "billRows": 1,
-      "firstDay": "2026-12-20",
-      "kind": "storage",
-      "lastDay": "2026-12-20",
-      "place": null,
-      "regionId": null,
-      "resourceIds": [],
-      "resources": null,
-      "service": "Amazon S3",
-      "usageTypes": [
-        "Requests-Tier1"
-      ],
-      "where": "couldnt_tell"
-    },
-    {
-      "accountId": "111122223333",
-      "billRows": 1,
-      "firstDay": "2026-12-20",
-      "kind": "storage",
-      "lastDay": "2026-12-20",
-      "place": {
-        "code": "af-south-1-los-1",
-        "country": "Nigeria",
-        "kind": "local_zone",
-        "name": "Nigeria (Lagos)",
-        "parent": "af-south-1"
-      },
-      "regionId": "af-south-1-los-1",
-      "resourceIds": [],
-      "resources": null,
-      "service": "Amazon EBS",
-      "usageTypes": [
-        "LOS1-EBS:VolumeUsage.gp2"
-      ],
-      "where": "inside"
+      "key": "logs_streams_recovery",
+      "label": "Logs, streams and recovery",
+      "rows": [
+        {
+          "accountId": "111122223333",
+          "billRows": 1,
+          "firstDay": "2026-12-20",
+          "flag": "Outside Nigeria and Kenya",
+          "kind": "logs",
+          "lastDay": "2026-12-20",
+          "place": {
+            "code": "af-south-1",
+            "country": "South Africa",
+            "kind": "region",
+            "name": "Africa (Cape Town)",
+            "parent": null
+          },
+          "regionId": "af-south-1",
+          "resourceIds": [],
+          "resources": null,
+          "service": "Amazon CloudWatch Logs",
+          "usageTypes": [
+            "AFS1-TimedStorage-ByteHrs"
+          ],
+          "where": "outside"
+        }
+      ]
     }
   ],
+  "inside": 1,
+  "lastDay": "2026-12-20",
+  "notice": "Information only, not legal advice. This shows where your AWS bills say your storage, databases, logs and backups are, and extracts from rule texts we have read. It does not say whether a rule applies to you or whether you comply. Ask a lawyer.",
+  "outside": 2,
   "rules": [
     {
       "key": "cbn-2026-06-15",
       "publisher": "Central Bank of Nigeria",
       "readOn": "2026-12-25",
       "reviewed": true,
-      "says": "Paragraph 2: payments transaction data generated within Nigeria are stored and managed in Nigeria; full compliance effective January 1, 2027.",
+      "says": "Paragraph 2: 'All Financial Institutions and participants facilitating payments within Nigeria shall ensure that payments transaction data generated within Nigeria are stored and managed in Nigeria'; affected financial institutions must fully comply from 1 January 2027. Addressed to banks, payment service providers and other licensed operators in the Nigerian payments system.",
       "title": "Circular PSS/DIR/PUB/CIR/001/004 (15 June 2026): market structure, data localisation, beneficial ownership and oversight in the Nigeria payments system",
       "url": "https://www.cbn.gov.ng/Out/2026/CCD/CIRCULAR%20ON%20INTRODUCTION%20OF%20MARKET%20STRUCTURE%20REQUIREMENTS,%20DATA%20LOCALISATION,%20ULTIMATE%20BENEFICIAL%20OWNERSHIP%20DISCLOSURE,%20AND%20SYSTEMIC%20OVERSIGHT%20MEASURES%20IN%20THE%20NIGERIA%20PAYMENTS%20SYSTEM.pdf"
     },
     {
-      "key": "cbn-faq-2026-11-04",
+      "key": "cbn-faq",
       "publisher": "Central Bank of Nigeria",
       "readOn": "2026-12-25",
       "reviewed": true,
-      "says": "Question 7: backup environments, disaster recovery sites, archives and replicated databases should all be located within Nigeria. The FAQ says the circular prevails.",
-      "title": "Frequently asked questions on the data localisation circular (updated 4 November 2026)",
+      "says": "Question 7: 'Backup environments, disaster recovery sites, archives, business continuity repositories, and replicated databases should all be located within Nigeria.' The FAQ says it does not override the circular or any applicable law.",
+      "title": "Frequently asked questions and answers on the data localisation circular issued on June 15, 2026",
       "url": "https://www.cbn.gov.ng/Out/2026/CCD/FAQ%20Data%20Localisation%20Updated%2004-11-2026.pdf"
     },
     {
@@ -93,7 +131,7 @@
       "publisher": "Nigeria Data Protection Commission",
       "readOn": "2026-12-25",
       "reviewed": true,
-      "says": "Section 41: personal data is transferred from Nigeria to another country only with an adequate level of protection or under section 43, and the basis is recorded.",
+      "says": "Section 41: a data controller or processor shall not transfer personal data from Nigeria to another country unless the recipient is subject to a law, binding corporate rules, contractual clauses, code of conduct or certification giving an adequate level of protection, or a section 43 condition applies; the basis and the adequacy must be recorded.",
       "title": "Nigeria Data Protection Act, 2023 (Act No. 37), Part VIII, sections 41 to 43",
       "url": "https://ndpc.gov.ng/wp-content/uploads/2024/03/Nigeria_Data_Protection_Act_2023.pdf"
     },
@@ -102,7 +140,7 @@
       "publisher": "Office of the Data Protection Commissioner, Kenya",
       "readOn": "2026-12-25",
       "reviewed": true,
-      "says": "Section 50: the Cabinet Secretary may prescribe processing that shall only be effected through a server or a data centre located in Kenya.",
+      "says": "Sections 48-49: personal data may leave Kenya only with proof to the Data Commissioner of appropriate safeguards or where necessary for a listed purpose; sensitive personal data only with the data subject's consent and confirmed safeguards. Section 50: the Cabinet Secretary may prescribe, for strategic interests of the state or protection of revenue, processing done only through a server or data centre in Kenya.",
       "title": "Data Protection Act, 2019 (No. 24 of 2019), Part VI, sections 48 to 50, as published in 2019 (later amendments not checked)",
       "url": "https://www.odpc.go.ke/wp-content/uploads/2024/02/TheDataProtectionAct__No24of2019.pdf"
     },
@@ -111,7 +149,7 @@
       "publisher": "Office of the Data Protection Commissioner, Kenya",
       "readOn": "2026-12-25",
       "reviewed": true,
-      "says": "Regulation 26: processing for the listed strategic interests of the state is done through a server and data centre in Kenya, or keeps at least one serving copy there.",
+      "says": "Regulation 26: personal data processed for strategic interests of the state, which include civil registration, elections, public finance systems, protected computer systems, basic education and primary or secondary health care, shall be processed through a server and data centre in Kenya, or at least one serving copy stored in a data centre in Kenya.",
       "title": "Data Protection (General) Regulations, 2021 (Legal Notice 263), regulation 26",
       "url": "https://www.odpc.go.ke/wp-content/uploads/2024/03/THE-DATA-PROTECTION-GENERAL-REGULATIONS-2021-1.pdf"
     },

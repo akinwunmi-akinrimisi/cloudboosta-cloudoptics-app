@@ -3,9 +3,9 @@ import { Navigate } from '@tanstack/react-router'
 import type { ReactNode } from 'react'
 
 import { useApi } from '../../app/context'
-import type { DataLocationRow, DataWhere, PlannerEstimate, PlannerLocation, RegionPlanner, RuleText } from '../../api/types'
+import type { DataGroup, DataLocationRow, LinesCost, PlannerEstimate, PlannerLocation, RegionPlanner, RuleText } from '../../api/types'
 import { Alert, Card, cx } from '../../components/ui'
-import { showMoney, type Shown } from '../../lib/money'
+import { dayWords, showMoney, type Shown } from '../../lib/money'
 import { useWorkspace } from '../Workspace'
 
 // PRD v2 LOC and stage 6a (ADR-035): where the AWS bill says the data is stored, and what the same
@@ -13,18 +13,24 @@ import { useWorkspace } from '../Workspace'
 // status and sentence of fact comes from the API; this page lays them out and never converts,
 // rounds or adds up money.
 
-export const WHERE: Record<DataWhere, [string, string]> = {
-  outside: ['bg-warning-soft text-warning-ink', 'Outside'],
-  inside: ['bg-good-soft text-good-ink', 'Inside'],
-  couldnt_tell: ['bg-surface-2 text-secondary', "Couldn't tell"],
-}
+/**
+ * One neutral style for every place (review #227 item 6): the words are the API's ("In Nigeria",
+ * "Outside Nigeria and Kenya", "Couldn't tell"), and no colour says good or bad, since where data
+ * may be depends on rules this page does not judge.
+ */
+export const FLAG_STYLE = 'border border-border bg-surface-2 text-primary'
 export const NOT_REVIEWED = 'Rule text not yet reviewed'
 export const ASKED = "Some prices weren't fetched yet. We've asked for them: look again in a few minutes."
 
-const day = (iso: string) =>
-  new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })
 const lines = (n: number) => (n === 1 ? '1 line' : `${n} lines`)
-const period = (first: string | null, last: string | null) => (first && last ? `${day(first)} to ${day(last)}` : '')
+const period = (first: string | null, last: string | null) => (first && last ? `${dayWords(first)} to ${dayWords(last)}` : '')
+
+/** "2 lines, ₦9.00 now", or no total when a line has no list cost on the bill (never 0). */
+export function linesCost(c: LinesCost, show: (s: Shown | null) => string): string {
+  if (c.amount) return `${lines(c.lines)}, ${show(c.amount)} now`
+  if (c.unlistedLines > 0) return `${lines(c.lines)}, no total: ${c.unlistedLines} ${c.unlistedLines === 1 ? 'has' : 'have'} no list cost on your bill`
+  return lines(c.lines)
+}
 
 function Table({ label, head, children }: { label: string; head: string[]; children: ReactNode }) {
   return (
@@ -47,7 +53,6 @@ function Table({ label, head, children }: { label: string; head: string[]; child
 }
 
 function DataRow({ row }: { row: DataLocationRow }) {
-  const [style, label] = WHERE[row.where]
   return (
     <tr className="border-t border-border">
       <th scope="row" className="py-2 pr-3 font-medium">
@@ -70,7 +75,7 @@ function DataRow({ row }: { row: DataLocationRow }) {
       </th>
       <td className="py-2 pr-3">{row.place ? `${row.place.name}, ${row.place.country}` : 'No Region on the bill, or one AWS does not list'}</td>
       <td className="py-2">
-        <span className={cx('inline-flex rounded-full px-2.5 py-0.5 text-xs font-medium', style)}>{label}</span>
+        <span className={cx('inline-flex rounded-full px-2.5 py-0.5 text-xs font-medium', FLAG_STYLE)}>{row.flag}</span>
       </td>
     </tr>
   )
@@ -87,9 +92,24 @@ function Rule({ rule }: { rule: RuleText }) {
         <span className="font-medium">{rule.title}</span>
       )}
       <span className="text-secondary">
-        {rule.publisher}. {rule.reviewed && rule.readOn ? `Read ${day(rule.readOn)}: ${rule.says}` : NOT_REVIEWED}
+        {rule.publisher}. {rule.reviewed && rule.readOn ? `Read ${dayWords(rule.readOn)}: ${rule.says}` : NOT_REVIEWED}
       </span>
     </li>
+  )
+}
+
+function Group({ group }: { group: DataGroup }) {
+  return (
+    <section className="flex flex-col gap-2" aria-labelledby={`group-${group.key}`}>
+      <h3 id={`group-${group.key}`} className="font-semibold">
+        {group.label}
+      </h3>
+      <Table label={`${group.label} by location`} head={['Service', 'Location', 'Where']}>
+        {group.rows.map((r) => (
+          <DataRow key={`${r.accountId}|${r.service}|${r.regionId ?? ''}`} row={r} />
+        ))}
+      </Table>
+    </section>
   )
 }
 
@@ -103,19 +123,17 @@ function DataMapSection({ tenantId }: { tenantId: string }) {
     <Card className="flex flex-col gap-4">
       <h2 className="text-lg font-semibold">Where your data is</h2>
       <Alert tone="info">{m.notice}</Alert>
-      {m.rows.length === 0 ? (
-        <p className="text-sm text-secondary">No storage or databases on your AWS bills in the last 30 days with data.</p>
+      {m.groups.length === 0 ? (
+        <p className="text-sm text-secondary">No storage, databases, logs or backups on your AWS bills in the last 30 days with data.</p>
       ) : (
         <>
           <p className="text-sm">
-            From your AWS bills, {period(m.firstDay, m.lastDay)}: {m.outside} outside Nigeria and Kenya, {m.inside} inside,{' '}
-            {m.couldntTell} we couldn&apos;t tell.
+            From your AWS bills, {period(m.firstDay, m.lastDay)}: {m.inside} in Nigeria or Kenya, {m.outside} outside Nigeria and
+            Kenya, {m.couldntTell} we couldn&apos;t tell.
           </p>
-          <Table label="Storage and databases by location" head={['Service', 'Location', 'Nigeria or Kenya']}>
-            {m.rows.map((r) => (
-              <DataRow key={`${r.accountId}|${r.service}|${r.regionId ?? ''}`} row={r} />
-            ))}
-          </Table>
+          {m.groups.map((g) => (
+            <Group key={g.key} group={g} />
+          ))}
         </>
       )}
       <h3 className="font-semibold">Rule texts</h3>
@@ -134,8 +152,9 @@ function Place({ loc, show }: { loc: PlannerLocation; show: (s: Shown | null) =>
     ['Now', show(loc.now)],
     ['There', show(loc.estimated)],
     ['Difference', show(loc.difference)],
-    ["Couldn't price", `${lines(loc.couldntPriceLines)}${loc.couldntPrice ? `, ${show(loc.couldntPrice)} now` : ''}`],
+    ["Couldn't price", linesCost(loc.couldntPrice, show)],
   ]
+  const elsewhere = loc.elsewhere.map((e) => `, of which ${lines(e.lines)} ${e.lines === 1 ? 'runs' : 'run'} in ${e.place.name}, ${e.place.country}`)
   return (
     <section className="flex flex-col gap-2 rounded-md border border-border p-4" aria-labelledby={`place-${p.code}`}>
       <h3 id={`place-${p.code}`} className="font-semibold">
@@ -152,7 +171,10 @@ function Place({ loc, show }: { loc: PlannerLocation; show: (s: Shown | null) =>
           </div>
         ))}
       </dl>
-      <p className="text-xs text-secondary">Priced: {lines(loc.pricedLines)}.</p>
+      <p className="text-xs text-secondary">
+        Priced: {lines(loc.pricedLines)}
+        {elsewhere.join('')}.
+      </p>
     </section>
   )
 }
@@ -180,6 +202,7 @@ function PlannerSection({ tenantId, currency }: { tenantId: string; currency: st
   return (
     <Card className="flex flex-col gap-4">
       <h2 className="text-lg font-semibold">Region planner</h2>
+      <Alert tone="info">{p.notice}</Alert>
       <p className="text-sm text-secondary">
         {p.basis} {p.firstDay ? `Usage from ${period(p.firstDay, p.lastDay)}.` : 'No AWS usage on your bills yet.'}
       </p>
@@ -189,10 +212,9 @@ function PlannerSection({ tenantId, currency }: { tenantId: string; currency: st
           <Place key={l.place.code} loc={l} show={show} />
         ))}
       </div>
-      {(p.notComparedLines > 0 || p.globalLines > 0) && (
+      {(p.notCompared.lines > 0 || p.noRegion.lines > 0) && (
         <p className="text-xs text-secondary">
-          Not compared: {lines(p.notComparedLines)} with the smallest list cost ({show(p.notCompared)}) and{' '}
-          {lines(p.globalLines)} with no Region ({show(p.globalCost)}).
+          Not compared: {linesCost(p.notCompared, show)} with the smallest list cost; {linesCost(p.noRegion, show)} with no Region.
         </p>
       )}
       {p.services.length > 0 && (

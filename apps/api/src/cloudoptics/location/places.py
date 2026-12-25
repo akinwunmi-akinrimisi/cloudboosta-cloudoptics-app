@@ -150,3 +150,16 @@ def place(region_id: str | None) -> Place | None:
 def in_scope(found: Place | None) -> bool | None:
     """Inside Nigeria or Kenya (LOC AC2); ``None`` when the place is unknown."""
     return None if found is None else found.country in IN_SCOPE
+
+
+#: The words a row's place is flagged with (review #227 item 6): neutral, never "inside" (read as
+#: "compliant") and never the reader's own country (a founder question, ADR-035).
+OUTSIDE = "Outside Nigeria and Kenya"
+COULDNT_TELL = "Couldn't tell"
+
+
+def flag(found: Place | None) -> str:
+    """ "In Nigeria", "In Kenya", "Outside Nigeria and Kenya", or "Couldn't tell"."""
+    if found is None:
+        return COULDNT_TELL
+    return f"In {found.country}" if found.country in IN_SCOPE else OUTSIDE

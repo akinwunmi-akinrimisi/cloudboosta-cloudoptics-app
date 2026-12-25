@@ -43,6 +43,9 @@ SHARED_TABLES: dict[str, str] = {
     "aws_spot_fetch": "public AWS Price List data, no workspace data (0064, last Spot fetch)",
     "catalogue_price_check": "public AWS Price List data, no workspace data (0064, weekly check)",
     "aws_price_miss": "public AWS Price List data, no workspace data (0066, refs AWS didn't list)",
+    "aws_price_listed": (
+        "public AWS Price List data, no workspace data (0088, refs fetched in full by version)"
+    ),
     "procrastinate_jobs": "job queue: arguments carry IDs only; each job sets its tenant scope",
     "procrastinate_events": "job queue bookkeeping",
     "procrastinate_periodic_defers": "job queue bookkeeping",
