@@ -362,8 +362,8 @@ on a recorded export from the pilot tenant is still owed (founder decision 4).
 
 | Rule id | Plain title | Why not built |
 |---|---|---|
-| `R16_lambda_provisioned_idle` | Lambda provisioned concurrency paid for but mostly unused | Overlaps M21 (built), which uses metrics and answers; and R8 counts Lambda provisioned concurrency as Savings Plan eligible, so it would need R8 netting |
-| `R18_rds_multi_az_nonprod` | Multi-AZ on a database tagged non-production | Sits next to M12 (the opposite direction) and M8 (schedules); needs the answers |
+| `R16_lambda_provisioned_idle` | Lambda provisioned concurrency paid for but mostly unused | Overlaps M21 (built), which uses metrics and answers; and R8 counts Lambda provisioned concurrency as Savings Plan eligible, so it would need R8 netting. Default (coordinator, 25 Dec 2026): stays with M21; only the never-used case is a candidate (C7 below) |
+| `R18_rds_multi_az_nonprod` | Multi-AZ on a database tagged non-production | Sits next to M12 (the opposite direction) and M8 (schedules); needs the answers. Default: stays with the moves, because a tag does not prove the down-time answer |
 
 ## Left out, with the reason
 
@@ -386,6 +386,230 @@ on a recorded export from the pilot tenant is still owed (founder decision 4).
 - Lambda memory right-sizing and request or duration anomalies: memory used is not on the
   bill; anomalies are FR-ANA-08.
 
+## Candidates for the next rules (research only, 25 Dec 2026; not built)
+
+These are bill-only rules that repeat neither a rule (R1 to R15) nor a move (ADR-023 §6
+M1 to M12, ADR-024 M13 to M36). Each one is proved by CUR 2.0 lines plus the Price List,
+with no application answers. Building C1 to C6 would bring 4c-1 to 10 rules.
+
+Every candidate shares the R10, R15 and R3b conditions:
+
+- the 30-day window;
+- billed within the last 2 days;
+- a USD 1.00 minimum;
+- the tenant's own rates;
+- the ignore tag;
+- confidence from the days billed.
+
+When "no use" is read from an activity usage type, the rule fails closed unless the bill
+attributes that usage type to a resource ID somewhere. The CUR line item page says the
+resource ID can be blank for usage "not associated with an instantiated host". The pages
+read don't say whether each service fills it, so it must be checked on a recorded bill
+before building.
+
+### C1 `R3c_ebs_io1_gp3`: EBS io1 volume to gp3
+
+- **Reads** (AmazonEC2, per volume ID): `EBS:VolumeUsage.piops` (GB-Mo) and
+  `EBS:VolumeP-IOPS.piops` (IOPS-Mo).
+- **io1 limits** (EBS Provisioned IOPS SSD page):
+  - up to 64,000 IOPS and 50 IOPS per GiB;
+  - up to 500 MiB/s at up to 32,000 IOPS, reached from 2,000 IOPS;
+  - above 32,000 IOPS, 16 KiB per IOPS, up to 1,000 MiB/s;
+  - provisioned performance delivered 99.9% of the time.
+- **gp3 limits** (General Purpose SSD page):
+  - 3,000 IOPS and 125 MiB/s included;
+  - up to 80,000 IOPS (500 per GiB) and 2,000 MiB/s (0.25 MiB/s per IOPS);
+  - provisioned performance delivered 99% of the time;
+  - the same 99.8% to 99.9% durability as io1.
+- **Prices** (AmazonEC2 us-east-1, version 20261224172308):
+  - io1: 0.125 a GB-Mo plus 0.065 an IOPS-Mo;
+  - gp3: 0.08 a GB-Mo, plus 0.005 an IOPS-Mo above 3,000 and 0.04 a MiB/s-Mo above 125.
+- **Formula:**
+  - now = GB × the volume's own GB rate + peak IOPS × its own IOPS rate (as R3b).
+  - after = GB × gp3 GB + max(0, IOPS − 3,000) × gp3 IOPS + max(0, T − 125) × gp3 MiB/s,
+    at the Region's list prices.
+  - T is the most throughput io1 gives at that IOPS: min(500, IOPS × 0.25) up to 32,000 IOPS,
+    and IOPS × 16 KiB above that.
+  - gp3 keeps every IOPS and every MiB/s, so only the share of time the volume delivers its
+    provisioned performance changes (99.9% to 99%; risk factor).
+- **Fail closed** (say nothing when):
+  - the volume is io2 or io2a: sub-millisecond latency and 99.999% durability are why they are
+    bought, and the bill can't say whether they're needed;
+  - a scanned volume has Multi-Attach on (an io1/io2 feature; confirm on the Multi-Attach page
+    before building);
+  - the volume is no longer billed.
+- **Not a move:** M2 and R3 cover gp2 only, and R3b covers RDS.
+
+### C2 `R17_dynamodb_standard_ia`: DynamoDB table whose storage costs more than its reads and writes
+
+- **Reads** (AmazonDynamoDB, per table ARN): `TimedStorage-ByteHrs`, `ReadRequestUnits`,
+  `WriteRequestUnits`, `ReadCapacityUnit-Hrs`, `WriteCapacityUnit-Hrs`,
+  `ReplWriteRequestUnits` and `ReplWriteCapacityUnit-Hrs`. Any `IA-*` usage type means the
+  table is already Standard-IA.
+- **Sources:**
+  - "Considerations when choosing a table class": "When storage exceeds 50% of the throughput
+    (reads and writes) cost of a table using the DynamoDB Standard table class, the DynamoDB
+    Standard-IA table class can help". It also says the table gets "the same performance,
+    durability, and availability", needs no code change, stays usable during the background
+    update, and allows "No more than two table class updates … in a 30-day trailing period".
+  - Provisioned pricing page: reserved capacity is "Available only for … Standard table
+    class", and the free tier's 25 WCUs and RCUs are for the Standard class.
+- **Prices** (AmazonDynamoDB us-east-1, version 20261210175451), Standard → Standard-IA:
+  - storage: 0.25 → 0.10 a GB-Mo;
+  - on-demand writes: 0.625 → 0.78 per million;
+  - on-demand reads: 0.125 → 0.155 per million;
+  - WCU-hour: 0.00065 → 0.00081;
+  - RCU-hour: 0.00013 → 0.00016.
+- **Formula:**
+  - now = the table's billed storage + reads and writes over 30 days.
+  - after = each quantity × the Region's Standard-IA list price, with no free tier and no
+    discount.
+  - In us-east-1 the saving is about 0.6 × storage − 0.25 × throughput.
+- **Fail closed** (say nothing when):
+  - the table already has `IA-*` usage types;
+  - the account and Region has any DynamoDB reserved capacity (it would stop applying);
+  - storage was billed on fewer than 28 days.
+- **Not a move:** M35 and M36 change the capacity mode. The table class is a separate setting
+  with no performance change, so no answers are needed.
+
+### C3 `R19_idle_kinesis_stream`: Kinesis data stream with nothing written for 30 days
+
+- **Reads** (AmazonKinesis, per stream ARN):
+  - provisioned mode: `Storage-ShardHour`, `Extended-ShardHour` and `PutRequestPayloadUnits`;
+  - on-demand Standard mode: `OnDemand-StreamHour` and `OnDemand-BilledIncomingBytes`.
+- **Source** (Kinesis Data Streams pricing): each shard is charged by the hour; a PUT payload
+  unit is a 25 KB chunk; on-demand Standard streams pay a stream-hour plus a charge per GB in.
+- **Prices** (AmazonKinesis us-east-1, version 20261210175517): 0.015 a shard-hour, 0.020 an
+  extended shard-hour, 0.04 a stream-hour.
+- **Formula:** monthly = hourly charges billed ÷ hours billed × 730.
+- **Fail closed** (say nothing when):
+  - anything was written in 30 days;
+  - no write usage type is attributed to any stream on the bill;
+  - long-term retention is billed (`LongTermRetention-ByteHrs`,
+    `OnDemand-LongTermRetention-ByteHrs`), because old data is kept and may still be read;
+  - any On-demand Advantage usage type appears (no stream-hour, an account minimum).
+- **Risk:** a producer that runs less than once a month. With no writes for 30 days and no
+  long-term retention, the stream holds no data.
+- **Not a move:** no move covers Kinesis.
+
+### C4 `R20_idle_client_vpn`: Client VPN endpoint nobody connected to for 30 days
+
+- **Reads** (AmazonVPC, per endpoint): `ClientVPN-EndpointHours` (per subnet association) and
+  `ClientVPN-ConnectionHours`.
+- **Source** (Client VPN Administrator Guide, "Pricing for Client VPN"): "You are charged for
+  each endpoint association and each VPN connection on an hourly basis."
+- **Prices** (AmazonVPC us-east-1, version 20261214171413): 0.10 an association-hour, 0.05 a
+  connection-hour.
+- **Formula:** monthly = association-hour cost ÷ (days billed × 24) × 730.
+- **Fail closed** (say nothing when):
+  - any connection hour appears in 30 days;
+  - no `ClientVPN-ConnectionHours` line is attributed to an endpoint anywhere on the bill.
+- **How to do it:** remove the subnet associations. The endpoint and its settings stay, and
+  associating again restores access.
+- **Risk:** emergency access that is rarely used.
+- **Not a move:** no move covers Client VPN.
+
+### C5 `R21_idle_resolver_endpoint`: Route 53 Resolver endpoint with no queries
+
+- **Reads** (AmazonRoute53, per Resolver endpoint): `ResolverNetworkInterface` (and
+  `-SecurityEnabled`) and `DNS-Queries`.
+- **Source** (Route 53 pricing): 0.125 per ENI per hour and 0.40 per million queries. An
+  endpoint "requires two or more IP addresses", so it costs at least USD 182.50 a month in
+  us-east-1 (Price List AmazonRoute53, version 20261210175529).
+- **Formula:** monthly = ENI-hour cost ÷ (days × 24) × 730.
+- **Fail closed** (say nothing when):
+  - any query appears in 30 days;
+  - no `DNS-Queries` line is attributed to an endpoint on the bill. Of the six, this
+    attribution is the least certain: check it on a recorded bill first.
+- **Risk:** forwarding that is only used during a failover.
+- **Not a move:** no move covers Route 53.
+
+### C6 `R22_unused_capacity_reservation`: On-Demand Capacity Reservation never used in 30 days
+
+- **Reads** (AmazonEC2, per reservation): `UnusedBox:<type>` and `Reservation:<type>`, with the
+  CUR 2.0 column `capacity_reservation_capacity_reservation_status` (Reserved, Used, Unused).
+- **Source** (EC2 "Capacity Reservation pricing and billing"):
+  - charged at the On-Demand rate "whether you run instances in reserved capacity or not";
+  - idle capacity is billed as `UnusedBox` with status Unused;
+  - billed per second;
+  - Savings Plans and Regional RIs discount it.
+- **Price List:** AmazonEC2 version 20261224172308 has `UnusedBox:<type>` rows.
+- **Formula:**
+  - monthly = UnusedBox cost ÷ hours billed × 730, only when the reservation was unused for
+    every reserved hour of every day.
+  - A partly used reservation is not resized, because the daily bill hides hourly peaks.
+- **Fail closed** (say nothing when):
+  - any hour was used;
+  - the status is Cancelling;
+  - the lines are future-dated or Capacity Blocks;
+  - the status column is missing.
+- **Needs:**
+  - the loader must keep the status column, which is an ingestion change and possibly a
+    migration;
+  - R8 must net it (unused reservations count as Savings Plan eligible).
+- **Risk:** capacity held on purpose for a failover or a launch spike (20).
+- **Not a move:** no move covers Capacity Reservations.
+
+### C7 (conditional) `R16_lambda_provisioned_idle`, never-used case only
+
+- **Reads** (AWSLambda, per function): `Lambda-Provisioned-Concurrency[-ARM]` (configured) and
+  `Lambda-Provisioned-GB-Second[-ARM]` (work run on it).
+- **Prices** (us-east-1, version 20261210235912): 0.0000041667 and 0.0000097222 a GB-second.
+- **Proof from the bill:** configured GB-seconds were billed, and zero GB-seconds ran on them
+  in 30 days. Saving = the configured charge.
+- **Conditions:** M21 must skip these functions (a move never repeats a rule), and R8 must net
+  them. Any use at all stays with M21.
+
+### Rejected so far (beyond "Left out" above)
+
+| Idea | Reason |
+|---|---|
+| EBS io2/io2a → gp3 | Gives up sub-ms latency and 99.999% durability; the bill can't say whether they're needed |
+| EBS io2 → io2a, gp3 → gp3a | Billed on used storage, which is not on the bill: the saving can't be bounded |
+| EBS gp3 IOPS/throughput above baseline | The bill shows what is provisioned, not what is used (a metric) |
+| EBS snapshot archive tier, Fast Snapshot Restore | Restores and launches that rely on them are not on the bill |
+| CloudTrail paid copies (`PaidEventsRecorded`) | The bill proves a second copy is paid but not which trail, or whether a team reads it |
+| CloudWatch Logs retention / Infrequent Access class | The data's age and the features in use are not on the bill; retention is a compliance choice |
+| EFS lifecycle to IA; EFS provisioned throughput | The access pattern and throughput used are metrics |
+| Transit Gateway attachment with no bytes | Data processing is billed to the sending attachment, so no bytes on one doesn't mean no traffic |
+| Network Firewall endpoint with no traffic | No traffic can mean routes bypass it; removing a security control is not a cost call |
+| Site-to-Site VPN with no traffic | Its traffic isn't on the bill per connection |
+| Idle ElastiCache, OpenSearch, Redshift, SageMaker endpoints | The bill shows hours, not use |
+| RDS previous-generation classes | The class change restarts the database: needs the down-time answer (as M4) |
+| Zonal RI unused → Regional scope | Needs RI fee columns the loader drops; losing the capacity reservation needs an answer |
+| Classic Load Balancer → ALB | ALB capacity units can't be priced from a Classic bill |
+| CloudFront price class | Changes latency for users: needs answers |
+| Public IPv4 in use | Needs a design change; idle addresses are R2 |
+| KMS keys with no requests | Deleting a key can make data unreadable |
+| Secrets Manager secrets, Route 53 hosted zones unused | Under USD 1 a month each, and rarely used |
+| EKS cluster with no nodes | Needs tags or split cost data; EKS is "basic visibility" only (M22) |
+| DynamoDB on-demand ↔ provisioned | M35, M36 |
+| RDS Multi-AZ on non-production | Stays with M12/M8: a tag doesn't prove the down-time answer |
+
+### Sources for the candidates (all read 25 Dec 2026)
+
+- **EBS:**
+  - Provisioned IOPS SSD volumes: https://docs.aws.amazon.com/ebs/latest/userguide/provisioned-iops.html
+  - General Purpose SSD volumes: https://docs.aws.amazon.com/ebs/latest/userguide/general-purpose.html
+- **DynamoDB:**
+  - Considerations when choosing a table class: https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/WorkingWithTables.tableclasses.html
+  - Provisioned capacity pricing: https://aws.amazon.com/dynamodb/pricing/provisioned/
+- **Kinesis:** Kinesis Data Streams pricing: https://aws.amazon.com/kinesis/data-streams/pricing/
+- **Client VPN:**
+  - What is AWS Client VPN (Pricing): https://docs.aws.amazon.com/vpn/latest/clientvpn-admin/what-is.html
+  - AWS VPN pricing: https://aws.amazon.com/vpn/pricing/
+- **Route 53:** Route 53 pricing: https://aws.amazon.com/route53/pricing/
+- **EC2:** Capacity Reservation pricing and billing: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-reservations-pricing-billing.html
+- **CloudTrail:** CloudTrail pricing: https://aws.amazon.com/cloudtrail/pricing/
+- **Price List bulk API, us-east-1:**
+  - AmazonEC2 20261224172308;
+  - AmazonDynamoDB 20261210175451;
+  - AmazonKinesis 20261210175517;
+  - AmazonVPC 20261214171413;
+  - AmazonRoute53 20261210175529;
+  - AWSCloudTrail 20261210175351;
+  - AWSLambda 20261210235912.
+
 ## Consequences
 
 - Four new rule ids, switchable in Settings (`RULE_IDS`), with plain labels and evidence copy
@@ -403,11 +627,16 @@ on a recorded export from the pilot tenant is still owed (founder decision 4).
 
 ## Founder decisions
 
-1. Accept four rules for 4c-1 (partial), or ask for the "check with moves" ones too.
-2. Lambda idle provisioned concurrency: as a rule (bill-only, overlapping M21 and needing R8
-   netting) or only as M21. Decided 25 Dec 2026: a rule, `R16_lambda_provisioned_idle`,
-   built in the stacked 4c-2 change with R8 netting; M21 defers to it.
-3. RDS Multi-AZ on non-production databases: as a rule, or only through the moves.
+Answered with the coordinator's default (25 Dec 2026): a rule that overlaps a move stays with
+the move (ADR-023 §6). It becomes a candidate only if the bill alone proves it, without the
+four application questions.
+
+1. Four rules ship for 4c-1 (partial). Building C1 to C6 next would reach 10.
+2. Lambda idle provisioned concurrency stays with M21, except the never-used case (C7).
+   Decided 25 Dec 2026: C7 is a rule, `R16_lambda_provisioned_idle`, built in the stacked
+   4c-2 change with R8 netting; M21 defers to it.
+3. RDS Multi-AZ on non-production databases stays with M12 and M8: a tag does not prove the
+   down-time answer.
 4. A recorded CUR export from the pilot tenant to run the rules on (the PRD's "real or
    recorded bills"); the current bills are generated by `tools/cur-fixture`.
 
