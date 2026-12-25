@@ -396,6 +396,14 @@ export interface StaffBuildRequest {
   requestedByEmail: string | null
   changed: boolean
   changedAt: string | null
+  /** When staff marked it contacted (migration 0096): null until then, on a request closed
+   *  straight from open, and on one contacted before 0096 (not recorded). */
+  contactedAt: string | null
+  /** When staff closed it (0096): null while it isn't closed, and on one closed before 0096. */
+  closedAt: string | null
+  /** Who closed it, their sign-in email (0096; null as `closedAt`). Staff only: the customer's
+   *  `BuildRequest` has none of these three. */
+  closedByEmail: string | null
 }
 
 export type JudgeStatus = 'passed' | 'not_yet_passed' | 'failed'

@@ -183,6 +183,9 @@ export const STAFF_BUILD_REQUEST = {
   requestedByEmail: 'string|null',
   changed: 'boolean',
   changedAt: 'string|null',
+  contactedAt: 'string|null',
+  closedAt: 'string|null',
+  closedByEmail: 'string|null',
 } satisfies Record<keyof StaffBuildRequest, Shape>
 
 // --- The API's own error bodies, read 24 Dec 2026 ----------------------------------------------

@@ -142,6 +142,11 @@ describe("3d-10c: the email link's request, read by id", () => {
   it('a closed request parses as StaffBuildRequest, the same shape as the list rows', () => {
     expect(mismatch(staffClosed.closed, STAFF_BUILD_REQUEST)).toBeNull()
     expect(staffClosed.closed.status).toBe('closed')
+    // 0096: it went open, contacted, closed, so when it was contacted and closed and who closed it
+    // are all set (the staff list capture's open row has them null).
+    const { contactedAt, closedAt, closedByEmail } = staffClosed.closed
+    expect([contactedAt, closedAt, closedByEmail].map((v) => typeof v)).toEqual(['string', 'string', 'string'])
+    expect([staffBuilds[0]!.contactedAt, staffBuilds[0]!.closedAt, staffBuilds[0]!.closedByEmail]).toEqual([null, null, null])
   })
 
   it('HttpApi reads it from the staff route by id', async () => {

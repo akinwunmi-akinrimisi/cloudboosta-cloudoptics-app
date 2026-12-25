@@ -237,14 +237,19 @@ describe('demo: PR 10b screens', () => {
     // The working list, as #199 sends it without a status: open and contacted, never closed.
     expect(list.map((b) => b.status).sort()).toEqual(['contacted', 'open'])
     const open = list.find((b) => b.status === 'open')!
+    expect([open.contactedAt, open.closedAt, open.closedByEmail]).toEqual([null, null, null])
     await api.setBuildRequestStatus(open.id, 'contacted')
-    expect((await api.listStaffBuildRequests()).find((b) => b.id === open.id)!.status).toBe('contacted')
+    const contacted = (await api.listStaffBuildRequests()).find((b) => b.id === open.id)!
+    expect(contacted.status).toBe('contacted')
+    // As the API (0096): the change records when; closing also records who.
+    expect([typeof contacted.contactedAt, contacted.closedAt, contacted.closedByEmail]).toEqual(['string', null, null])
     await api.setBuildRequestStatus(open.id, 'closed')
     expect((await api.listStaffBuildRequests()).map((b) => b.id)).not.toContain(open.id)
     // The email's link still reads it by id, closed (3d-10c), in the API's shape; an unknown id is
     // the API's 404.
     const closed = await api.getStaffBuildRequest(open.id)
     expect(closed.status).toBe('closed')
+    expect([closed.contactedAt, typeof closed.closedAt, closed.closedByEmail]).toEqual([contacted.contactedAt, 'string', 'you@example.com'])
     expect(mismatch(closed, STAFF_BUILD_REQUEST)).toBeNull()
     expect(buildRequestGone(await api.getStaffBuildRequest('br-9999').catch((e: unknown) => e))).toBe(true)
     const acceptance = await api.getAcceptance()
