@@ -3,8 +3,10 @@
 // API's own tests write the captures that partners.test.ts checks them against.
 
 /** "Connected AWS within 15 minutes" for one partner (analytics/activation.py). */
-export type ConnectStatus = 'within' | 'later' | 'not_connected' | 'too_soon' | 'couldnt_check'
-export type CouldntCheckReason = 'no_start_record' | 'no_connect_record' | 'end_before_start'
+export type ConnectStatus = 'within' | 'later' | 'not_connected' | 'other_cloud' | 'too_soon' | 'couldnt_check'
+export type CouldntCheckReason = 'no_start_record' | 'no_connect_record' | 'connected_earlier' | 'end_before_start'
+/** Met or not met only when the partners that couldn't be checked cannot change it. */
+export type GateVerdict = 'met' | 'not_met' | 'cant_tell'
 
 /** A first-time funnel step and its row. */
 export interface PartnerStep {
@@ -25,9 +27,10 @@ export interface PartnerConnect {
   status: ConnectStatus
   reason: CouldntCheckReason | null
   seconds: number | null
+  /** When the workspace's first member who is not Cloudoptics staff signed up. */
   startedAt: string | null
-  /** The workspace_created funnel row. */
-  startEventId: number | null
+  /** That member's user id. */
+  startUserId: string | null
   connectedAt: string | null
   /** The first succeeded AWS connection.validate run. */
   endRunId: string | null
@@ -55,11 +58,12 @@ export interface PartnerRow {
   workspaceId: string
   workspaceName: string
   addedAt: string
+  /** Read from the staff member's account; null once it is gone (former staff). */
   addedByEmail: string | null
   steps: PartnerSteps
   connect: PartnerConnect
   actions: PartnerActions
-  /** The newest audit row a person in the workspace wrote: not a visit. */
+  /** The newest audit row a person in the workspace wrote (never staff): not a visit. */
   lastAction: { auditId: number; at: string } | null
   answered: number
 }
@@ -68,6 +72,7 @@ export interface PartnerAnswer {
   question: number
   wording: string
   answer: string | null
+  /** With an answer, null is former staff (the account is gone). */
   recordedByEmail: string | null
   recordedAt: string | null
 }
@@ -76,18 +81,23 @@ export interface PartnerDetail extends PartnerRow {
   answers: PartnerAnswer[]
 }
 
-/** The exit gate's "60% connected within 15 minutes". Decimals are strings, as the API sends. */
+/** The exit gate's "60% connected within 15 minutes", and its other number (at least 8 active
+ * partners), never folded into the verdict. Decimals are strings, as the API sends. */
 export interface PartnerGate {
   within: number
   later: number
   notConnected: number
+  otherCloud: number
   tooSoon: number
   couldntCheck: number
+  /** The share's denominator: within, later, not connected and another cloud. */
+  counted: number
   share: string | null
   threshold: string
-  met: boolean | null
+  verdict: GateVerdict
   medianSeconds: number | null
   windowSeconds: number
+  partnerTarget: number
 }
 
 export interface PartnerList {

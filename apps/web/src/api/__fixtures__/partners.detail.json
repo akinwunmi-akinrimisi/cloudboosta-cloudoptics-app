@@ -79,7 +79,7 @@
     "endRunId": "00000000-0000-4000-8000-000000000001",
     "reason": null,
     "seconds": 720,
-    "startEventId": 1,
+    "startUserId": "00000000-0000-4000-8000-000000000002",
     "startedAt": "2026-12-16T09:00:00Z",
     "status": "within"
   },
@@ -100,6 +100,6 @@
       "eventId": 1
     }
   },
-  "workspaceId": "00000000-0000-4000-8000-000000000002",
+  "workspaceId": "00000000-0000-4000-8000-000000000003",
   "workspaceName": "Capture Ltd"
 }

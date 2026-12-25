@@ -8,7 +8,7 @@ import { ApiError } from '../../api/types'
 import { STAFF_NAV } from './navWords'
 
 /** Counts use the same locale as the money formatter (lib/currency.ts). */
-const num = (n: number) => n.toLocaleString('en')
+export const num = (n: number) => n.toLocaleString('en')
 
 export const STAFF = {
   ...STAFF_NAV,

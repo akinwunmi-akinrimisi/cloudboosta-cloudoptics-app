@@ -1,9 +1,11 @@
 """/v1/admin/partners: the design-partner programme for Cloudoptics staff (PRD v2 stage 3c;
 ADR-034; migration 0087).
 
-Staff only: every route depends on ``analytics_staff`` (platform-admin allowlist, verified email,
-an MFA session), which also opens the analytics read scope; a workspace's own members get 403.
-Workspaces are named ``{workspace_id}``, not ``{tenant_id}``: staff are not their members.
+Staff only: every route depends on ``STAFF_DEPENDENCY`` (platform-admin allowlist, verified
+email, an MFA session; the one place that names it, so a shared staff check is a one-line
+change); ``partner_staff`` then opens the analytics read scope itself. A workspace's own members
+get 403. Workspaces are named ``{workspace_id}``, not ``{tenant_id}``: staff are not their
+members.
 
 - ``GET    /``: every partner with its activation, the "connected AWS within 15 minutes" verdict,
   its actions, how many of the six questions are answered, and the totals and exit-gate share
@@ -16,16 +18,20 @@ Workspaces are named ``{workspace_id}``, not ``{tenant_id}``: staff are not thei
 - ``DELETE /{workspace_id}/answers/{question}``: clear one answer.
 
 Everything is read from records the app already keeps (``analytics.activation`` has the
-definitions): the funnel's first-time steps, the AWS connections' validation runs and the
-workspace's audit log, each figure with the ids of its rows. Nothing new is collected about the
-customer; the answers are what staff write down.
+definitions): the funnel's first-time steps, when the workspace's first member who is not staff
+signed up, the connections' validation runs and the workspace's audit log (rows its people
+wrote; never a staff member's, even when staff are members), each figure with the ids of its
+rows. Nothing new is collected about the customer; the answers are what staff write down.
+Staff are the platform-admin list (``platform_admin_emails``), compared in SQL as a bound list.
 
 Reads happen in each workspace's own scope (the tables have no staff policy, as in the
 deployment review routes); the audit rows are written after every read, in workspace id order,
 so the chains' locks are held only from there to the commit. Writes go in the workspace's chain,
 then the platform's (support access's order). An answer's text is never logged and never in an
 audit row: the rows say which question, and who, and when (the audit log outlives the
-workspace). Responses are ``Cache-Control: no-store``.
+workspace). Who added a partner or recorded an answer is stored as the staff member's user id
+(``ON DELETE SET NULL``) and shown as their email at read time, or as former staff once the
+account is gone. Responses are ``Cache-Control: no-store``.
 """
 
 from __future__ import annotations
@@ -55,32 +61,49 @@ from cloudoptics.analytics.activation import (
     ConnectStatus,
     CouldntCheck,
     Event,
+    GateVerdict,
     classify_connect,
     connect_gate,
     count_actions,
 )
 from cloudoptics.analytics.partner_questions import ANSWER_MAX_CHARS, QUESTIONS
-from cloudoptics.analytics.routes import Staff
+from cloudoptics.analytics.routes import analytics_staff
 from cloudoptics.audit import log as audit
 from cloudoptics.audit.log import Actor
 from cloudoptics.identity.deps import CurrentUser, Session
 from cloudoptics.platform.api import ApiModel, client_ip
 from cloudoptics.platform.db import scope
+from cloudoptics.platform.settings import get_settings
 
 log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/v1/admin/partners", tags=["partners"])
 
+#: The staff check every route depends on (platform admin, verified email, MFA session). The one
+#: place it is named: pointing the routes at a shared staff check is this line
+#: (``test_route_membership`` checks this object).
+STAFF_DEPENDENCY = analytics_staff
+
 # Literal statements only; every value is a bound parameter.
 NOW = text("SELECT now()")
+# Staff read the answers only with this on as well as the workspace's scope (0087's
+# staff_notes), and list the partners with it (analytics_read): set here, not left to the staff
+# check, so a shared staff check that does not set it changes nothing.
+STAFF_SCOPE = text("SELECT set_config('app.analytics_read', 'on', true)")
 PARTNERS = text(
-    "SELECT tenant_id, added_at, added_by_email FROM design_partner ORDER BY added_at, tenant_id"
+    "SELECT tenant_id, added_at, added_by FROM design_partner ORDER BY added_at, tenant_id"
 )
-PARTNER = text(
-    "SELECT tenant_id, added_at, added_by_email FROM design_partner WHERE tenant_id = :t"
-)
+PARTNER = text("SELECT tenant_id, added_at, added_by FROM design_partner WHERE tenant_id = :t")
+# In the workspace's scope, staff who wrote in its audit log can be read (0041).
+USER_EMAIL = text("SELECT email::text FROM app_user WHERE id = :u")
 TENANT_NAME = text("SELECT name FROM tenant WHERE id = :t")
 FUNNEL_ROWS = text("SELECT id, event, occurred_at FROM funnel_event WHERE tenant_id = :t")
+# The clock's start: when the workspace's first member who is not staff signed up.
+START = text(
+    "SELECT u.id::text AS id, u.created_at FROM membership m JOIN app_user u ON u.id = m.user_id "
+    "WHERE m.tenant_id = :t AND NOT (lower(u.email::text) = ANY(:staff)) "
+    "ORDER BY m.created_at, m.user_id LIMIT 1"
+)
 # The first validation of an AWS connection that came back healthy or degraded (activation.py).
 FIRST_AWS_SUCCESS = text(
     "SELECT s.id::text AS id, s.finished_at FROM sync_run s "
@@ -89,34 +112,51 @@ FIRST_AWS_SUCCESS = text(
     "AND s.status = 'succeeded' AND s.finished_at IS NOT NULL "
     "ORDER BY s.finished_at, s.id LIMIT 1"
 )
+# The first successful validation still on record, of any cloud (a lost first connection).
+FIRST_ANY_SUCCESS = text(
+    "SELECT min(finished_at) FROM sync_run WHERE tenant_id = :t "
+    "AND job_type = 'connection.validate' AND status = 'succeeded'"
+)
 AWS_LIVE = text(
     "SELECT EXISTS (SELECT 1 FROM cloud_connection WHERE tenant_id = :t AND provider = 'aws' "
     "AND (status IN ('healthy', 'degraded') OR health IN ('healthy', 'degraded')))"
 )
-# Only ``after ->> 'status'`` of a row is read: a dismissal's reason is free text.
+OTHER_CLOUD = text(
+    "SELECT EXISTS (SELECT 1 FROM cloud_connection c WHERE c.tenant_id = :t "
+    "AND c.provider <> 'aws' AND (c.status IN ('healthy', 'degraded') "
+    "OR c.health IN ('healthy', 'degraded') OR EXISTS (SELECT 1 FROM sync_run s "
+    "WHERE s.connection_id = c.id AND s.job_type = 'connection.validate' "
+    "AND s.status = 'succeeded')))"
+)
+# The customer's people only: a row a staff member's account wrote is not theirs, even when staff
+# are members. Only ``after ->> 'status'`` of a row is read: a dismissal's reason is free text.
 ACTION_ROWS = text(
-    "SELECT id, action, target_id, after ->> 'status' AS status FROM audit_log "
-    "WHERE tenant_id = :t AND actor_type = 'user' AND action = ANY(:actions) ORDER BY id"
+    "SELECT a.id, a.action, a.target_id, a.after ->> 'status' AS status FROM audit_log a "
+    "WHERE a.tenant_id = :t AND a.actor_type = 'user' AND a.action = ANY(:actions) "
+    "AND NOT EXISTS (SELECT 1 FROM app_user u WHERE u.id = a.actor_id "
+    "AND lower(u.email::text) = ANY(:staff)) ORDER BY a.id"
 )
 LAST_ACTION = text(
-    "SELECT id, occurred_at FROM audit_log WHERE tenant_id = :t AND actor_type = 'user' "
-    "ORDER BY id DESC LIMIT 1"
+    "SELECT a.id, a.occurred_at FROM audit_log a WHERE a.tenant_id = :t "
+    "AND a.actor_type = 'user' AND NOT EXISTS (SELECT 1 FROM app_user u "
+    "WHERE u.id = a.actor_id AND lower(u.email::text) = ANY(:staff)) ORDER BY a.id DESC LIMIT 1"
 )
 ANSWERED = text("SELECT count(*) FROM design_partner_answer WHERE tenant_id = :t")
 ANSWERS = text(
-    "SELECT question, answer, recorded_by_email, recorded_at FROM design_partner_answer "
-    "WHERE tenant_id = :t ORDER BY question"
+    "SELECT a.question, a.answer, u.email::text AS recorded_by_email, a.recorded_at "
+    "FROM design_partner_answer a LEFT JOIN app_user u ON u.id = a.recorded_by "
+    "WHERE a.tenant_id = :t ORDER BY a.question"
 )
 ADD = text(
-    "INSERT INTO design_partner (tenant_id, added_by_email) VALUES (:t, :e) "
+    "INSERT INTO design_partner (tenant_id, added_by) VALUES (:t, :u) "
     "ON CONFLICT (tenant_id) DO NOTHING RETURNING tenant_id"
 )
 REMOVE = text("DELETE FROM design_partner WHERE tenant_id = :t")
 SAVE_ANSWER = text(
-    "INSERT INTO design_partner_answer (tenant_id, question, answer, recorded_by_email) "
-    "VALUES (:t, :q, :a, :e) ON CONFLICT (tenant_id, question) DO UPDATE SET "
-    "answer = EXCLUDED.answer, recorded_by_email = EXCLUDED.recorded_by_email, "
-    "recorded_at = now() RETURNING question, answer, recorded_by_email, recorded_at"
+    "INSERT INTO design_partner_answer (tenant_id, question, answer, recorded_by) "
+    "VALUES (:t, :q, :a, :u) ON CONFLICT (tenant_id, question) DO UPDATE SET "
+    "answer = EXCLUDED.answer, recorded_by = EXCLUDED.recorded_by, "
+    "recorded_at = now() RETURNING question, answer, recorded_at"
 )
 CLEAR_ANSWER = text("DELETE FROM design_partner_answer WHERE tenant_id = :t AND question = :q")
 
@@ -127,7 +167,8 @@ ANSWER_NOT_SAVED = "Could not save the answer. Try again."
 ANSWER_EMPTY = "Write the answer, or clear it."
 TARGET_TYPE = "design_partner"
 
-# C0 controls and DEL, except tab and new line (kept: answers may have lines).
+# C0 controls and DEL, except tab and new line (kept: answers may have lines). Lone surrogates
+# never get here: the string type refuses them (422).
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 
 
@@ -137,10 +178,16 @@ class PartnerStaff:
     actor: Actor
 
 
-async def partner_staff(user: Staff, request: Request, response: Response) -> PartnerStaff:
-    """Cloudoptics staff with an MFA session (``analytics_staff``). Nothing staff read here is
-    kept by a browser or proxy (OWASP ASVS 4.0.3 8.2.1)."""
+Staff = Annotated[CurrentUser, Depends(STAFF_DEPENDENCY)]
+
+
+async def partner_staff(
+    user: Staff, request: Request, response: Response, session: Session
+) -> PartnerStaff:
+    """Cloudoptics staff with an MFA session (``STAFF_DEPENDENCY``), in the staff scope. Nothing
+    staff read here is kept by a browser or proxy (OWASP ASVS 4.0.3 8.2.1)."""
     response.headers["Cache-Control"] = "no-store"
+    await session.execute(STAFF_SCOPE)
     actor = Actor(
         type="staff",
         id=user.id,
@@ -181,8 +228,8 @@ class ConnectView(ApiModel):
     status: ConnectStatus
     reason: CouldntCheck | None
     seconds: int | None
-    started_at: datetime | None
-    start_event_id: int | None  # the workspace_created funnel row
+    started_at: datetime | None  # when the first member who is not staff signed up
+    start_user_id: uuid.UUID | None  # that member's app_user row
     connected_at: datetime | None
     end_run_id: str | None  # the first succeeded AWS connection.validate sync_run
 
@@ -202,8 +249,8 @@ class Actions(ApiModel):
 
 
 class LastAction(ApiModel):
-    """The newest audit row a person in the workspace wrote (not a visit: reads are not
-    recorded)."""
+    """The newest audit row a person in the workspace wrote, never staff (not a visit: reads
+    are not recorded)."""
 
     audit_id: int
     at: datetime
@@ -213,7 +260,7 @@ class PartnerRow(ApiModel):
     workspace_id: uuid.UUID
     workspace_name: str
     added_at: datetime
-    added_by_email: str | None
+    added_by_email: str | None  # None: former staff (the account is gone)
     steps: Steps
     connect: ConnectView
     actions: Actions
@@ -225,7 +272,7 @@ class Answer(ApiModel):
     question: int
     wording: str
     answer: str | None
-    recorded_by_email: str | None
+    recorded_by_email: str | None  # with an answer, None is former staff
     recorded_at: datetime | None
 
 
@@ -234,18 +281,22 @@ class PartnerDetail(PartnerRow):
 
 
 class Gate(ApiModel):
-    """The stage 3c exit gate's "60% connected within 15 minutes", over the partners."""
+    """The stage 3c exit gate's "60% connected within 15 minutes", over the partners, and its
+    other number (at least 8 active partners), never folded into the verdict."""
 
     within: int
     later: int
     not_connected: int
+    other_cloud: int
     too_soon: int
     couldnt_check: int
+    counted: int  # the share's denominator
     share: Decimal | None  # 4 dp, half even; None when no partner can be counted
     threshold: Decimal
-    met: bool | None
+    verdict: GateVerdict  # met / not met only when the partners that couldn't be checked agree
     median_seconds: int | None
     window_seconds: int
+    partner_target: int
 
 
 class StepCounts(ApiModel):
@@ -319,10 +370,21 @@ def _connect_view(o: ConnectOutcome) -> ConnectView:
         reason=o.reason,
         seconds=o.seconds,
         started_at=o.start.at if o.start else None,
-        start_event_id=int(o.start.id) if o.start else None,
+        start_user_id=uuid.UUID(str(o.start.id)) if o.start else None,
         connected_at=o.end.at if o.end else None,
         end_run_id=str(o.end.id) if o.end else None,
     )
+
+
+def _staff() -> list[str]:
+    """The staff list, lower case, as a bound parameter."""
+    return sorted(get_settings().platform_admins)
+
+
+async def _email(session: AsyncSession, user: uuid.UUID | None) -> str | None:
+    if user is None:
+        return None
+    return (await session.execute(USER_EMAIL, {"u": user})).scalar()
 
 
 async def _read(
@@ -332,15 +394,23 @@ async def _read(
     tenant_id = partner.tenant_id
     await scope(session, user_id=staff.user.id, tenant_id=tenant_id)
     t = {"t": tenant_id}
+    who = {**t, "staff": _staff()}
     name = (await session.execute(TENANT_NAME, t)).scalar_one()
     events = {r.event: Event(r.id, r.occurred_at) for r in await session.execute(FUNNEL_ROWS, t)}
+    member = (await session.execute(START, who)).first()
     first = (await session.execute(FIRST_AWS_SUCCESS, t)).first()
-    end = Event(first.id, first.finished_at) if first else None
-    elsewhere = "connected" in events or bool((await session.execute(AWS_LIVE, t)).scalar_one())
-    outcome = classify_connect(events.get("workspace_created"), end, elsewhere, as_of)
-    found = await session.execute(ACTION_ROWS, {**t, "actions": list(COUNTED_ACTIONS)})
+    outcome = classify_connect(
+        Event(member.id, member.created_at) if member else None,
+        Event(first.id, first.finished_at) if first else None,
+        as_of,
+        connected=events.get("connected"),
+        first_run_at=(await session.execute(FIRST_ANY_SUCCESS, t)).scalar(),
+        aws_unrecorded=bool((await session.execute(AWS_LIVE, t)).scalar_one()),
+        other_cloud=bool((await session.execute(OTHER_CLOUD, t)).scalar_one()),
+    )
+    found = await session.execute(ACTION_ROWS, {**who, "actions": list(COUNTED_ACTIONS)})
     counted = count_actions(AuditRow(r.id, r.action, r.target_id, r.status) for r in found)
-    last = (await session.execute(LAST_ACTION, t)).first()
+    last = (await session.execute(LAST_ACTION, who)).first()
     answered = int((await session.execute(ANSWERED, t)).scalar_one())
 
     def step(event: str) -> StepRow | None:
@@ -351,7 +421,7 @@ async def _read(
         workspace_id=tenant_id,
         workspace_name=name,
         added_at=partner.added_at,
-        added_by_email=partner.added_by_email,
+        added_by_email=await _email(session, partner.added_by),
         steps=Steps(**{s: step(s) for s in WORKSPACE_STEPS}),
         connect=_connect_view(outcome),
         actions=Actions(
@@ -452,11 +522,14 @@ async def list_partners(staff: PartnerAccess, session: Session) -> PartnerList:
             not_connected=gate.not_connected,
             too_soon=gate.too_soon,
             couldnt_check=gate.couldnt_check,
+            other_cloud=gate.other_cloud,
+            counted=gate.counted,
             share=gate.share,
             threshold=gate.threshold,
-            met=gate.met,
+            verdict=gate.verdict,
             median_seconds=gate.median_seconds,
             window_seconds=CONNECT_WINDOW_SECONDS,
+            partner_target=gate.target,
         ),
         totals=totals,
         partners=rows,
@@ -470,7 +543,7 @@ async def add_partner(body: PartnerAdd, staff: PartnerAccess, session: Session) 
     await scope(session, user_id=staff.user.id, tenant_id=workspace_id)
     if (await session.execute(TENANT_NAME, {"t": workspace_id})).first() is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, WORKSPACE_NOT_FOUND)
-    added = await session.execute(ADD, {"t": workspace_id, "e": staff.user.email})
+    added = await session.execute(ADD, {"t": workspace_id, "u": staff.user.id})
     if added.first() is None:
         raise HTTPException(status.HTTP_409_CONFLICT, ALREADY_A_PARTNER)
     partner = await _partner(session, staff, workspace_id)
@@ -512,7 +585,7 @@ async def save_answer(
 ) -> Answer:
     """Record or edit the partner's answer to one question, as the signed-in staff member."""
     await _partner(session, staff, workspace_id)
-    params = {"t": workspace_id, "q": question, "a": body.answer, "e": staff.user.email}
+    params = {"t": workspace_id, "q": question, "a": body.answer, "u": staff.user.id}
     try:
         async with session.begin_nested():
             saved = (await session.execute(SAVE_ANSWER, params)).one()
@@ -528,7 +601,13 @@ async def save_answer(
     await _audit_both(
         session, staff, workspace_id, "partner.answer_recorded", {"question": question}
     )
-    return _answer(question, saved)
+    return Answer(
+        question=question,
+        wording=QUESTIONS[question],
+        answer=saved.answer,
+        recorded_by_email=staff.user.email,
+        recorded_at=saved.recorded_at,
+    )
 
 
 @router.delete("/{workspace_id}/answers/{question}", status_code=status.HTTP_204_NO_CONTENT)

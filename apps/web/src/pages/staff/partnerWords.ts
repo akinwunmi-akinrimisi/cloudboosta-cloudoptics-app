@@ -1,17 +1,13 @@
 // Plain words for the staff design-partner pages (PRD v2 stage 3c; ADR-034). They load with those
 // lazy pages only.
 
-import type { CouldntCheckReason, PartnerActionKey, PartnerConnect, PartnerStepKey } from '../../api/partners'
+import type { CouldntCheckReason, GateVerdict, PartnerActionKey, PartnerConnect, PartnerStepKey } from '../../api/partners'
+import { num } from './words'
 
-const num = (n: number) => n.toLocaleString('en')
+const PERCENT = new Intl.NumberFormat('en', { style: 'percent', maximumFractionDigits: 2 })
 
-/** "0.5000" -> "50%", "0.6667" -> "66.67%": read from the API's decimal string, never rounded again. */
-export function percent(share: string): string {
-  const [whole = '0', frac = ''] = share.split('.')
-  const digits = frac.padEnd(4, '0')
-  const rest = digits.slice(2).replace(/0+$/, '')
-  return `${Number(whole) * 100 + Number(digits.slice(0, 2))}${rest ? `.${rest}` : ''}%`
-}
+/** "0.5000" -> "50%", "0.6667" -> "66.67%": the API's 4-place share, as a percentage. */
+export const percent = (share: string) => PERCENT.format(Number(share))
 
 /** 540 -> "9 min", 905 -> "15 min 5 s". */
 export function duration(seconds: number): string {
@@ -23,10 +19,20 @@ export function duration(seconds: number): string {
 export const when = (iso: string) =>
   `${new Date(iso).toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'UTC' })} UTC`
 
+const ROW = { funnel: 'funnel row', audit: 'audit row', user: 'sign-up of user', run: 'access check' } as const
+
+/** The rows behind a figure, the one way they are written: "audit rows 2201, 2207". */
+export function source(kind: keyof typeof ROW, ids: readonly (number | string)[]): string {
+  if (!ids.length) return ''
+  const name = ids.length > 1 && kind !== 'user' && kind !== 'run' ? `${ROW[kind]}s` : ROW[kind]
+  return `${name} ${ids.join(', ')}`
+}
+
 const REASON: Record<CouldntCheckReason, string> = {
-  no_start_record: 'no record of when the workspace was made',
-  no_connect_record: 'a cloud connected, but there is no record of when AWS did',
-  end_before_start: 'the records are out of order',
+  no_start_record: 'nobody outside Cloudoptics staff has signed up to it yet',
+  no_connect_record: 'AWS is connected, but there is no record of when',
+  connected_earlier: 'a cloud connected earlier, and the record of which one is gone',
+  end_before_start: 'AWS was connected before the customer signed up',
 }
 
 export function verdict(c: PartnerConnect): string {
@@ -37,6 +43,8 @@ export function verdict(c: PartnerConnect): string {
       return `Later (${duration(c.seconds ?? 0)})`
     case 'not_connected':
       return 'Not connected'
+    case 'other_cloud':
+      return 'Connected another cloud, not AWS'
     case 'too_soon':
       return 'Too soon to tell'
     default:
@@ -61,24 +69,34 @@ export const ACTION_LABEL: Record<PartnerActionKey, string> = {
   reportsSent: 'Reports sent',
 }
 
+const VERDICT: Record<GateVerdict, string> = {
+  met: 'met',
+  not_met: 'not met',
+  cant_tell: "can't tell yet: the partners we couldn't check could decide it",
+}
+
 export const PARTNERS = {
   title: 'Design partners',
   intro: 'Every figure comes from records the app already keeps, and names the rows behind it.',
   gateTitle: 'Connected AWS within 15 minutes',
-  gateShare: (share: string, within: number, counted: number) => `${percent(share)}: ${num(within)} of ${num(counted)} partners`,
-  gateNone: "Can't say yet: no partner can be counted.",
-  gateTarget: (threshold: string, met: boolean | null) =>
-    `Target ${percent(threshold)}: ${met === null ? 'not known yet' : met ? 'met' : 'not met'}`,
+  gateShare: (share: string, within: number, counted: number, unknown: number) =>
+    `${percent(share)}: ${num(within)} of ${num(counted)} partners we could check connected AWS within 15 minutes; ${num(unknown)} couldn't be checked`,
+  gateNone: (unknown: number) => `No partner can be counted yet; ${num(unknown)} couldn't be checked.`,
+  gateVerdict: (threshold: string, v: GateVerdict) => `Target ${percent(threshold)}: ${VERDICT[v]}`,
+  gatePartners: (partners: number, target: number) =>
+    `Partners in the programme: ${num(partners)}, against a target of ${num(target)} active partners (a separate part of the exit gate).`,
   within: 'Within 15 minutes',
   later: 'Later',
   notConnected: 'Not connected',
+  otherCloud: 'Another cloud, not AWS (counted as not within)',
   tooSoon: 'Too soon to tell (left out)',
-  couldntCheck: "Couldn't check (left out)",
+  couldntCheck: "Couldn't check",
   median: 'Median time',
-  measured: 'From the workspace being made to the first AWS access check that passed.',
-  active: 'Active partners are not measured: the app keeps no sign-in times. Each partner shows its last recorded action instead.',
+  measured: 'From when the first person outside Cloudoptics staff signed up, to the first AWS access check that passed.',
+  active: 'Active partners are not measured yet: what counts as active is still to be decided. Each partner shows its last recorded action instead.',
   allSix: (n: number, of: number) => `All six questions answered: ${num(n)} of ${num(of)}`,
   none: 'No design partners yet.',
+  tableRegion: 'Design partners table (scrolls sideways)',
   colWorkspace: 'Workspace',
   colConnect: 'Connected AWS',
   colActions: 'Actions',
@@ -93,18 +111,20 @@ export const PARTNERS = {
   back: 'Back to design partners',
   stepsTitle: 'Activation',
   noRecord: 'No record',
-  funnelRow: (id: number) => `funnel row ${id}`,
-  auditRows: (ids: number[]) => (ids.length ? `audit rows ${ids.join(', ')}` : ''),
-  start: (at: string, id: number) => `Start: ${when(at)}, funnel row ${id}`,
-  end: (at: string, id: string) => `End: ${when(at)}, access check ${id}`,
+  start: (at: string, userId: string) => `Start: ${when(at)}, ${source('user', [userId])}`,
+  end: (at: string, runId: string) => `End: ${when(at)}, ${source('run', [runId])}`,
   actionsTitle: 'Actions',
-  lastAction: (at: string, id: number) => `Last recorded action: ${when(at)}, audit row ${id}. Not a visit: reads are not recorded.`,
+  lastAction: (at: string, id: number) => `Last recorded action: ${when(at)}, ${source('audit', [id])}. Not a visit: reads are not recorded.`,
   questionsTitle: 'The six questions',
   questionsNote: "Write what the partner said. Leave out other people's personal details.",
+  chars: (n: number, max: number) =>
+    n > max ? `${num(n)} of ${num(max)} characters: ${num(n - max)} too many` : `${num(n)} of ${num(max)} characters`,
   save: 'Save',
   clear: 'Clear',
+  clearNote: 'Clear this answer? It is deleted; the audit log keeps only that it was cleared.',
+  clearConfirm: 'Clear the answer',
   saved: 'Saved.',
-  recorded: (email: string | null, at: string) => `Recorded by ${email ?? 'someone no longer known'}, ${when(at)}`,
+  recorded: (email: string | null, at: string) => `Recorded by ${email ?? 'former staff'}, ${when(at)}`,
   remove: 'Remove from the programme',
   removeConfirm: 'Remove and delete the answers',
   cancel: 'Cancel',

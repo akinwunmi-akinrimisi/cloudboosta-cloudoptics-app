@@ -14,36 +14,50 @@ The rules this work keeps (from the stage 3c brief): no third-party tracker, no 
 
 ### Tables (migration 0087)
 
-- `design_partner (tenant_id PK → tenant, added_by_email, added_at)`: which workspaces are in the programme.
-- `design_partner_answer (tenant_id, question 1..6, answer, recorded_by_email, recorded_at)`, primary key `(tenant_id, question)`, foreign key to `design_partner` with `ON DELETE CASCADE`. **Answers are keyed by question number, never by wording**, so a later wording change keeps old answers attached. `answer` is 1 to 2,000 characters (`CHECK`, and the API's limit).
-- Both: RLS ENABLE and FORCE with the tenant policy; in `privacy/deletion.py` `TABLES` (deleted with the workspace, not data-versioned, so in `test_conditional.UNVERSIONED`); seeded in `test_data_deletion`; `ON DELETE CASCADE` from `tenant`. Only `design_partner` has a cross-workspace policy, `analytics_read` (`FOR SELECT USING (app_analytics_reader())`, listed in `test_rls_lint.CROSS_TENANT_POLICIES`), so staff can list the programme. **Answers have no cross-workspace policy:** they are read one workspace at a time, in that workspace's scope, as the deployment review routes read names (ADR-024).
-- Who recorded an answer is a snapshot of the staff member's email (`recorded_by_email`, `added_by_email`), as `map_review.decided_by_email` is: staff are not workspace members, so their `app_user` rows are not readable in the workspace's scope, and a snapshot avoids opening the support-console scope (least privilege).
+- `design_partner (tenant_id PK → tenant, added_by → app_user, added_at)`: which workspaces are in the programme.
+- `design_partner_answer (tenant_id, question 1..6, answer, recorded_by → app_user, recorded_at)`, primary key `(tenant_id, question)`, foreign key to `design_partner` with `ON DELETE CASCADE`. **Answers are keyed by question number, never by wording**, so a later wording change keeps old answers attached. `answer` is 1 to 2,000 characters (`CHECK`, and the API's limit).
+- Both: RLS ENABLE and FORCE; in `privacy/deletion.py` `TABLES` (deleted with the workspace, not data-versioned, so in `test_conditional.UNVERSIONED`); seeded in `test_data_deletion`; `ON DELETE CASCADE` from `tenant`.
+- `design_partner` has `tenant_isolation` and one cross-workspace policy, `analytics_read` (`FOR SELECT USING (app_analytics_reader())`, listed in `test_rls_lint.CROSS_TENANT_POLICIES`), so staff can list the programme.
+- `design_partner_answer` has one policy, `staff_notes`, **narrower than tenant isolation**: `tenant_id = app_current_tenant() AND app_analytics_reader()` for reads and writes (listed in `CROSS_TENANT_POLICIES` because it is not the plain form). The answers are read one workspace at a time, in that workspace's scope, and only with the staff analytics scope on, which only the partner routes turn on, after the platform-admin and MFA checks. A customer's own requests never turn it on, so a bug in a customer route cannot read staff's notes; there is no cross-workspace read. **The deletion job** counts every table before and after deleting a workspace, in the workspace's scope; it turns the analytics scope on for those counts only (`delete_tenant_data`), or the answers would count as 0 before and the verification would not see them. Every count is by `tenant_id`, so the wider scope adds no other workspace's rows (`test_data_deletion`'s full-deletion test checks the answer is counted).
+- **Who added a partner or recorded an answer is the staff member's user id** (`added_by`, `recorded_by`, `ON DELETE SET NULL`, indexed), never a copy of the email. The email is read from `app_user` each time: in the workspace's scope, 0041's `app_user_visible` lets it read the account of anyone who wrote in its audit log, and adding a partner or recording an answer writes there. When a staff member's account is erased the row stays, `NULL`, shown as "former staff". (The first version kept an email snapshot, as `map_review.decided_by_email`; review of #226 replaced it, so erasing a staff account leaves no copy here.)
 
 ### Routes (`/v1/admin/partners`, `analytics/partners.py`)
 
-Every route depends on `analytics_staff` (platform-admin allowlist, verified email, MFA session; members get 403, staff without MFA 401 `mfa_required`). Responses are `Cache-Control: no-store`. `GET /` lists every partner with activation, the 15-minute verdict, actions, answered count, totals and the gate; `POST /` adds a workspace (404 unknown, 409 already in); `GET /{workspace_id}` shows one partner with the six questions and answers; `DELETE /{workspace_id}` removes it with its answers; `PUT` and `DELETE /{workspace_id}/answers/{question}` record, edit or clear one answer (question 1 to 6, else 422).
+Every route depends on `partners.STAFF_DEPENDENCY`, today `analytics_staff` (platform-admin allowlist, verified email, MFA session; members and viewers get 403, staff without MFA 401 `mfa_required`). It is named in that one assignment, and `test_route_membership` checks that every partner route depends on that object (not on a function's name), so when the security work (SEC-A) brings in a shared staff-with-MFA check, re-pointing the routes is one line. The routes turn the analytics read scope on themselves (`partner_staff`), so the shared check need not. Responses are `Cache-Control: no-store`. `GET /` lists every partner with activation, the 15-minute verdict, actions, answered count, totals and the gate; `POST /` adds a workspace (404 unknown, 409 already in); `GET /{workspace_id}` shows one partner with the six questions and answers; `DELETE /{workspace_id}` removes it with its answers; `PUT` and `DELETE /{workspace_id}/answers/{question}` record, edit or clear one answer (question 1 to 6, else 422).
 
-**Audit.** As the deployment review routes: a list writes `partner.listed` in each listed workspace's chain, after every read, in workspace id order; a view and every change write the workspace's chain, then the platform's (`partner.viewed`, `partner.added`, `partner.removed` with `answersDeleted`, `partner.answer_recorded` and `partner.answer_cleared` with `question`). **An answer's text is never in an audit row or a log line:** the audit log is kept when a workspace is deleted (ADR-015), and the answers must go with it. A failed answer write logs the exception's type, the workspace id and the question number only (the engine does not set `hide_parameters`, so the exception's text would carry the bound answer).
+**Audit.** As the deployment review routes: a list writes `partner.listed` in each listed workspace's chain, after every read, in workspace id order; a view and every change write the workspace's chain, then the platform's (`partner.viewed`, `partner.added`, `partner.removed` with `answersDeleted`, `partner.answer_recorded` and `partner.answer_cleared` with `question`). **An answer's text is never in an audit row or a log line:** the audit log is kept when a workspace is deleted (ADR-015), and the answers must go with it. A failed answer write logs the exception's type, the workspace id and the question number only (`test_r226_failed_save_never_logs_answer` forces a failure and checks), for two reasons:
 
-**Answer cleaning.** Control characters are dropped (tab and new line kept, `\r\n` becomes `\n`), then the text is trimmed; an empty result is 422 (clear it with DELETE).
+- SQLAlchemy's exception text repeats the bound parameters, answer included: the engine does not set `hide_parameters`.
+- **PostgreSQL's own error for a broken `CHECK` or `NOT NULL` carries the failing row** (`DETAIL: Failing row contains (...)`), answer included, unless row-level security applies to the role writing: `ExecBuildSlotValueDescription` then leaves it out, as it does when the role cannot read the columns. Checked on PostgreSQL 16, 25 Dec 2026: the app role under FORCE RLS got no `DETAIL`; a table owner with RLS not forced got `Failing row contains (9, ...)`. The app role is under FORCE RLS here, but an owner, a maintenance session or a later policy change would get the row, so the error's text is never logged. The server log does not get the bound values: `log_parameter_max_length_on_error` is 0 by default, and the statement `log_min_error_statement` logs has placeholders.
+
+Program-wide settings (`hide_parameters`, one handler for database errors, `log_error_verbosity`) belong to the security work (SEC-B), not here.
+
+**Answer cleaning.** Control characters are dropped (tab and new line kept, `\r\n` becomes `\n`), then the text is trimmed; an empty result is 422 (clear it with DELETE). A lone surrogate (JSON can carry one) is refused with 422 by the string type before cleaning.
 
 ### Activation (`analytics/activation.py`)
 
 The steps are the funnel's first-time rows (`funnel_event`, migration 0038): `workspace_created`, `connect_started`, `connected`, `first_costs`, `first_recommendation`, each shown with its row id and time.
 
-**"Connected AWS within 15 minutes"** (exit gate):
+**"Connected AWS within 15 minutes"** (exit gate). The PRD's goals table names the measure "Sign-up to first cloud connected" (target: median 15 minutes or less; 60% connect); until Phase 7 the cloud is AWS.
 
-- **Start:** the workspace's `workspace_created` funnel row (written in the same transaction as the workspace).
+- **Start (decided in review of #226):** when the workspace's **first member who is not Cloudoptics staff** signed up: that person's `app_user.created_at`, the first such member by `membership.created_at`. Staff are the platform-admin list (`platform_admin_emails`, compared lower-case in SQL as a bound list). So a workspace staff make for a customer starts when the customer signs up, not when staff made it; with no such member yet it is "couldn't check". Each verdict names the member's user id. Two edges, accepted: a person who signed up long before this workspace (for another one) starts early, because the measure is a person's time from sign-up; and if the first member leaves, the next one starts it. The first version started at the `workspace_created` funnel row; that is the workspace, not the sign-up the PRD names, and staff making a workspace would start it.
 - **End:** the earliest `sync_run` of job type `connection.validate` with status `succeeded` for a connection whose provider is `aws`, at its `finished_at`. AWS's `run_validation` writes this row, with `finished_at = now()`, in the same transaction as the funnel's `connected` row when the result is healthy or degraded.
 - **Why not the funnel's `connected` row:** the AWS, Azure, DigitalOcean and Google Cloud validations all write it (`connectors/service.py`, `providers/azure/validate.py`, `providers/digitalocean/connect.py`, `providers/gcp/connect.py`), so it means "a cloud connected", not AWS.
 - **Seconds:** `end − start`, rounded up to a whole second. **Within** when 900 or less; **later** when more.
-- **Couldn't check:** no start row (`no_start_record`); no successful AWS validation run but evidence that a cloud connected (a funnel `connected` row, or an AWS connection whose status or health is healthy or degraded; `no_connect_record`); an end before the start (`end_before_start`).
-- **Too soon:** not connected, and 15 minutes have not passed since the start. **Not connected:** otherwise.
-- **Share** = within ÷ (within + later + not connected), 4 decimal places, half even; `null` when nobody can be counted. Too soon and couldn't check are left out and shown. **Met** compares the exact ratio with 60% (`within ≥ 0.60 × counted`), never the rounded share. The median of the within and later seconds is shown too (`statistics.median` semantics, half even to a whole second).
+- **Couldn't check**, never a time:
+  - no member outside staff (`no_start_record`);
+  - an AWS connection whose status or health is healthy or degraded, but no successful AWS validation on record (`no_connect_record`; its runs went with deleted data);
+  - **a lost first connection** (`connected_earlier`): the funnel's `connected` row is earlier than every successful validation still on record, of any cloud, so the first connection's runs are gone and it may have been AWS. An AWS time on record that is within 15 minutes still stands (the lost one was earlier still); one that is later becomes couldn't check, unless the lost connection was itself after the 15 minutes. All four clouds write the funnel row and their run in the same transaction (`now()`), so the two times are equal when nothing is lost;
+  - an end before the start (`end_before_start`), for example staff connected AWS before the customer signed up.
+- **Connected another cloud** (`other_cloud`): no AWS connection, but another cloud connected (a successful validation on record, or a connection that is healthy or degraded). Its own status, never within, never a time. For the AWS gate it counts as **not within**, in the share and the verdict: `activation.OTHER_CLOUD_IN_SHARE = True`, one constant. **Founder's call:** set it to `False` and those partners leave the share (still counted and shown on their own).
+- **Too soon:** no AWS yet, and 15 minutes have not passed since the start. **Not connected:** otherwise.
+- **Share** = within ÷ counted, counted = within + later + not connected + another cloud; 4 decimal places, half even; `null` when nobody can be counted. Too soon is left out. The median of the within and later seconds is shown too (`statistics.median` semantics, half even to a whole second).
+- **Verdict, with the partners that couldn't be checked** (review of #226: 2 within and 8 couldn't check had read "100%: met"). With total = counted + couldn't check: **met** only if within ≥ 60% of the total (true however the unknowns turn out); **not met** only if within + couldn't check < 60% of the total (false however they turn out); otherwise **can't tell**. Exact ratios, never the rounded share. The headline gives the couldn't-check count beside the share.
+- **The gate's other number,** "at least 8 active partners", is shown beside it (`partnerTarget`, the programme's size against 8), never folded into the verdict. What "active" means is the founder's decision (below).
 
 ### Actions (from the audit log)
 
-Person-made rows only (`actor_type = 'user'`), each figure with the audit ids behind it:
+Rows the workspace's people wrote (`actor_type = 'user'`), **never a Cloudoptics staff member's account**, even when staff are members of the workspace (setting it up for a customer): a row whose actor is on the platform-admin list is left out of every count and of "last recorded action". (A staff account erased later can no longer be recognised; its old rows would then count. Rare, and accepted.) Each figure has the audit ids behind it:
 
 | Measure | Audit rows |
 |---|---|
@@ -60,7 +74,7 @@ Only `after ->> 'status'` is read from a row (a dismissal's reason is free text)
 
 ### Web
 
-A staff page, `/staff/partners` and `/staff/partners/$workspaceId`, in the lazy staff chunk; demo mode answers both routes with data shaped as the API's captures.
+A staff page, `/staff/partners` and `/staff/partners/$workspaceId`, in the lazy staff chunk; demo mode answers both routes with data shaped as the API's captures. WCAG 2.2: the "added" live region is in the page while empty (screen-reader only until it has news); the scrolling region and the table have different names; an answer shows a character count (as the API counts, code points) and is never cut off while typing, with Save off while it is too long; Clear asks first. **One audit row per opening:** a partner's page reads the partner once (no refetch on focus); saving or clearing an answer updates the page from the reply instead of reading the partner again, so it writes no extra `partner.viewed` row. The textbox follows the stored answer whenever the page's copy changes, unless there is unsaved writing in it; another staff member's edit shows on the next opening.
 
 ### The partner kit
 
@@ -68,11 +82,12 @@ A staff page, `/staff/partners` and `/staff/partners/$workspaceId`, in the lazy 
 
 ## What the privacy work (PR #200, ADR-027) needs to cover for these tables
 
-1. A retention period for answers and for the staff email snapshots kept with them (today: until the partner is removed or the workspace deleted).
-2. Account erasure of a staff member: their email in `design_partner.added_by_email` and `design_partner_answer.recorded_by_email`.
+1. A retention period for answers (today: until the partner is removed or the workspace deleted, then until the backups expire, 7 days).
+2. Account erasure of a staff member: `added_by` and `recorded_by` are user ids that become `NULL` (`ON DELETE SET NULL`); no email is kept here.
 3. Whether the "return before deletion" export includes the answers (they are about the customer's business, written by staff).
 4. The two tables in its retention and erasure lists.
 5. A privacy-notice row: design-partner answers (controller data; legitimate interests, product research; how long kept).
+6. **A new purpose for existing records (founder action):** the privacy notice must name product analytics on the beta as a purpose of the audit log, the sign-up time and the connection records (GDPR Art. 5(1)(b), 13(1)(c); NDPA s.24(1)(b), s.27). Nothing new is collected, but the audit log was kept for accountability; using it to measure activation is a further purpose the notice has to say.
 
 ## Consequences
 
@@ -85,17 +100,22 @@ A staff page, `/staff/partners` and `/staff/partners/$workspaceId`, in the lazy 
 - **A product-analytics tool (PostHog, ADR-009) or new client-side events.** Rejected: new collection and a third party, which stage 3c rules out.
 - **End at the funnel's `connected` row.** Rejected: written by four clouds.
 - **A staff read policy on answers.** Rejected: per-workspace reads are enough and keep answers out of any cross-workspace query.
+- **Plain tenant isolation on answers.** Replaced in review of #226 by `staff_notes` (tenant scope and the staff analytics scope): defence in depth, so the workspace's own scope cannot read staff's notes.
+- **Start at the `workspace_created` funnel row.** Replaced in review of #226: the PRD measures from sign-up, and a workspace staff make would start it.
 - **Keying answers by wording.** Rejected by the coordinator: a wording change would orphan answers.
 
 ## Sources
 
 All read on 25 December 2026.
 
-- GDPR, Regulation (EU) 2016/679, Art. 4(1), 5(1)(c), 5(1)(e), 25(1) and (2), 30(1), 32(1)(b): https://eur-lex.europa.eu/eli/reg/2016/679/oj/eng
-- Nigeria Data Protection Act 2023, s.24(1)(a) to (f), 24(2), s.39(1) and (2): https://ndpc.gov.ng/wp-content/uploads/2024/03/Nigeria_Data_Protection_Act_2023.pdf
+- GDPR, Regulation (EU) 2016/679, Art. 4(1), 5(1)(b), 5(1)(c), 5(1)(e), 13(1)(c), 25(1) and (2), 30(1), 32(1)(b): https://eur-lex.europa.eu/eli/reg/2016/679/oj/eng
+- Nigeria Data Protection Act 2023, s.24(1)(a) to (f), 24(2), s.27, s.39(1) and (2): https://ndpc.gov.ng/wp-content/uploads/2024/03/Nigeria_Data_Protection_Act_2023.pdf
 - OWASP ASVS 4.0.3, V8 Data Protection (8.1.1, 8.2.1, 8.2.2, 8.3.1, 8.3.2, 8.3.4, 8.3.5, 8.3.8): https://raw.githubusercontent.com/OWASP/ASVS/v4.0.3/4.0/en/0x16-V8-Data-Protection.md ; V4 Access Control (4.1.1, 4.1.2, 4.1.3, 4.1.5, 4.2.1, 4.2.2, 4.3.1): https://raw.githubusercontent.com/OWASP/ASVS/v4.0.3/4.0/en/0x12-V4-Access-Control.md ; V7 Error Handling and Logging (7.1.1, 7.1.2, 7.1.3, 7.2.2): https://raw.githubusercontent.com/OWASP/ASVS/v4.0.3/4.0/en/0x15-V7-Error-Logging.md
+- PostgreSQL 16, error reporting settings (`log_parameter_max_length_on_error`, `log_min_error_statement`): https://www.postgresql.org/docs/16/runtime-config-logging.html ; `ExecBuildSlotValueDescription` and "Failing row contains" (REL_16_STABLE source): https://github.com/postgres/postgres/blob/REL_16_STABLE/src/backend/executor/execMain.c
 - PostgreSQL 16, Row Security Policies: https://www.postgresql.org/docs/16/ddl-rowsecurity.html ; CREATE POLICY (policies applied to `INSERT ... ON CONFLICT DO UPDATE`): https://www.postgresql.org/docs/16/sql-createpolicy.html ; string functions (`char_length`): https://www.postgresql.org/docs/16/functions-string.html ; aggregate functions: https://www.postgresql.org/docs/16/functions-aggregate.html
 - SQLAlchemy 2.0, `text()` and bound parameters: https://docs.sqlalchemy.org/en/20/core/sqlelement.html ; `create_engine(hide_parameters=...)`: https://docs.sqlalchemy.org/en/20/core/engines.html
 - FastAPI, Dependencies: https://fastapi.tiangolo.com/tutorial/dependencies/ ; Response headers: https://fastapi.tiangolo.com/advanced/response-headers/
-- TanStack Query v5, invalidations from mutations: https://tanstack.com/query/v5/docs/framework/react/guides/invalidations-from-mutations ; TanStack Router, `lazyRouteComponent`: https://tanstack.com/router/latest/docs/framework/react/api/router/lazyRouteComponentFunction
+- TanStack Query v5, invalidations from mutations: https://tanstack.com/query/v5/docs/framework/react/guides/invalidations-from-mutations ; updates from mutation responses: https://tanstack.com/query/v5/docs/framework/react/guides/updates-from-mutation-responses ; window focus refetching: https://tanstack.com/query/v5/docs/framework/react/guides/window-focus-refetching ; TanStack Router, `lazyRouteComponent`: https://tanstack.com/router/latest/docs/framework/react/api/router/lazyRouteComponentFunction
 - Python 3.12, `statistics.median`: https://docs.python.org/3.12/library/statistics.html#statistics.median
+- WCAG 2.2, 4.1.3 Status Messages, 3.3.1 Error Identification, 3.3.4 Error Prevention, 2.1.1 Keyboard: https://www.w3.org/TR/WCAG22/ ; technique ARIA22, Using role=status (the container "destined to hold the status message" has the role): https://www.w3.org/WAI/WCAG22/Techniques/aria/ARIA22
+- MDN, `Intl.NumberFormat` (`style: 'percent'`): https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Intl/NumberFormat/NumberFormat

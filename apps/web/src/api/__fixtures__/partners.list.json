@@ -2,13 +2,16 @@
   "asOf": "2026-12-16T09:00:00Z",
   "gate": {
     "couldntCheck": 0,
+    "counted": 1,
     "later": 0,
     "medianSeconds": 720,
-    "met": true,
     "notConnected": 0,
+    "otherCloud": 0,
+    "partnerTarget": 8,
     "share": "1.0000",
     "threshold": "0.60",
     "tooSoon": 0,
+    "verdict": "met",
     "windowSeconds": 900,
     "within": 1
   },
@@ -50,7 +53,7 @@
         "endRunId": "00000000-0000-4000-8000-000000000001",
         "reason": null,
         "seconds": 720,
-        "startEventId": 1,
+        "startUserId": "00000000-0000-4000-8000-000000000002",
         "startedAt": "2026-12-16T09:00:00Z",
         "status": "within"
       },
@@ -71,7 +74,7 @@
           "eventId": 1
         }
       },
-      "workspaceId": "00000000-0000-4000-8000-000000000002",
+      "workspaceId": "00000000-0000-4000-8000-000000000003",
       "workspaceName": "Capture Ltd"
     }
   ],

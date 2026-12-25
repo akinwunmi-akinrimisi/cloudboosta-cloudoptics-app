@@ -103,9 +103,9 @@ done 2, gated 1, partial 2, todo 1, owner 0, phase7 0
 done 0, gated 0, partial 1, todo 0, owner 3, phase7 0
 
 - `3c-1` owner (0 tests): Recruit 8 to 12 startups, starting in Nigeria
-- `3c-2` owner (5 tests): Ask the six design-partner questions
+- `3c-2` owner (6 tests): Ask the six design-partner questions
 - `3c-3` partial (6 tests): Weekly feedback review; product analytics on activation and actions
-- `3c-gate` owner (5 tests): At least 8 active partners; 60% connected within 15 minutes; answers to the six questions recorded.
+- `3c-gate` owner (11 tests): At least 8 active partners; 60% connected within 15 minutes; answers to the six questions recorded.
 
 ## Stage 3d · Deployment-model and architecture-change recommendations
 

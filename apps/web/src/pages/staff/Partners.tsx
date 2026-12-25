@@ -5,13 +5,15 @@ import { useId, useState, type FormEvent } from 'react'
 import { ANSWER_MAX_CHARS, type PartnerActionKey, type PartnerAnswer, type PartnerDetail, type PartnerList, type PartnerRow, type PartnerStepKey } from '../../api/partners'
 import { useApi } from '../../app/context'
 import { Alert, Button, Card, Field } from '../../components/ui'
-import { ACTION_LABEL, PARTNERS, STEP_LABEL, duration, verdict, when } from './partnerWords'
+import { ACTION_LABEL, PARTNERS, STEP_LABEL, duration, source, verdict, when } from './partnerWords'
 import { StaffLayout, staffProblem } from './StaffLayout'
 import { STAFF } from './words'
 
 // PRD v2 stage 3c (ADR-034): the design-partner programme, for Cloudoptics staff. Activation, the
 // exit gate's "connected AWS within 15 minutes" and actions come from rows the app already keeps;
-// each figure shows its row ids. The six answers are recorded here, with who and when.
+// each figure shows its row ids. The six answers are recorded here, with who and when. Each
+// opening of a partner's page is one read (one audit row): saving an answer updates the page from
+// the save's reply, not by reading the partner again.
 
 const KEY = ['staff-partners'] as const
 const STEPS = Object.keys(STEP_LABEL) as PartnerStepKey[]
@@ -36,11 +38,11 @@ export function Partners() {
 function Gate({ data }: { data: PartnerList }) {
   const id = useId()
   const g = data.gate
-  const counted = g.within + g.later + g.notConnected
   const rows: [string, string | number][] = [
     [PARTNERS.within, g.within],
     [PARTNERS.later, g.later],
     [PARTNERS.notConnected, g.notConnected],
+    [PARTNERS.otherCloud, g.otherCloud],
     [PARTNERS.tooSoon, g.tooSoon],
     [PARTNERS.couldntCheck, g.couldntCheck],
     [PARTNERS.median, g.medianSeconds === null ? PARTNERS.nothing : duration(g.medianSeconds)],
@@ -51,8 +53,11 @@ function Gate({ data }: { data: PartnerList }) {
         <h2 id={id} className="font-medium">
           {PARTNERS.gateTitle}
         </h2>
-        <p className="text-lg font-semibold">{g.share === null ? PARTNERS.gateNone : PARTNERS.gateShare(g.share, g.within, counted)}</p>
-        <p>{PARTNERS.gateTarget(g.threshold, g.met)}</p>
+        <p className="text-lg font-semibold">
+          {g.share === null ? PARTNERS.gateNone(g.couldntCheck) : PARTNERS.gateShare(g.share, g.within, g.counted, g.couldntCheck)}
+        </p>
+        <p>{PARTNERS.gateVerdict(g.threshold, g.verdict)}</p>
+        <p>{PARTNERS.gatePartners(data.totals.partners, g.partnerTarget)}</p>
         <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
           {rows.map(([term, value]) => (
             <div key={term} className="contents">
@@ -74,7 +79,7 @@ function Table({ partners }: { partners: PartnerRow[] }) {
   const cols = [PARTNERS.colWorkspace, PARTNERS.colConnect, PARTNERS.colActions, PARTNERS.colLast, PARTNERS.colAnswers]
   return (
     <Card>
-      <div className="overflow-x-auto" role="region" aria-label={PARTNERS.title} tabIndex={0}>
+      <div className="overflow-x-auto" role="region" aria-label={PARTNERS.tableRegion} tabIndex={0}>
         <table aria-label={PARTNERS.title} className="w-full min-w-[40rem] text-left text-sm">
           <thead className="text-secondary">
             <tr>
@@ -129,7 +134,8 @@ function AddForm() {
         <Button type="submit" className="w-fit" disabled={add.isPending}>
           {PARTNERS.add}
         </Button>
-        <p role="status" className="empty:hidden">
+        {/* In the page from the start, empty, so the news is announced when it comes. */}
+        <p role="status" className={add.data ? undefined : 'sr-only'}>
           {add.data ? PARTNERS.added(add.data.workspaceName) : ''}
         </p>
         {add.error && <Alert tone="error">{staffProblem(add.error)}</Alert>}
@@ -140,7 +146,15 @@ function AddForm() {
 
 export function PartnerPage({ workspaceId }: { workspaceId: string }) {
   const api = useApi()
-  const one = useQuery({ queryKey: [...KEY, workspaceId], queryFn: () => api.getPartner(workspaceId), retry: false })
+  // Read once per opening: every read is a row in the workspace's audit log.
+  const one = useQuery({
+    queryKey: [...KEY, workspaceId],
+    queryFn: () => api.getPartner(workspaceId),
+    retry: false,
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  })
   const p = one.data
   return (
     <StaffLayout title={p?.workspaceName ?? PARTNERS.title}>
@@ -178,14 +192,14 @@ function Activation({ p }: { p: PartnerDetail }) {
             return (
               <div key={k} className="contents">
                 <dt className="text-secondary">{STEP_LABEL[k]}</dt>
-                <dd>{s ? `${when(s.at)} · ${PARTNERS.funnelRow(s.eventId)}` : PARTNERS.noRecord}</dd>
+                <dd>{s ? `${when(s.at)} · ${source('funnel', [s.eventId])}` : PARTNERS.noRecord}</dd>
               </div>
             )
           })}
         </dl>
         <h3 className="font-medium">{PARTNERS.gateTitle}</h3>
         <p>{verdict(c)}</p>
-        {c.startedAt && c.startEventId !== null && <p className="text-xs text-secondary">{PARTNERS.start(c.startedAt, c.startEventId)}</p>}
+        {c.startedAt && c.startUserId && <p className="text-xs text-secondary break-all">{PARTNERS.start(c.startedAt, c.startUserId)}</p>}
         {c.connectedAt && c.endRunId && <p className="text-xs text-secondary break-all">{PARTNERS.end(c.connectedAt, c.endRunId)}</p>}
         <h3 className="font-medium">{PARTNERS.actionsTitle}</h3>
         <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
@@ -193,7 +207,7 @@ function Activation({ p }: { p: PartnerDetail }) {
             <div key={k} className="contents">
               <dt className="text-secondary">{ACTION_LABEL[k]}</dt>
               <dd>
-                {p.actions[k].count} <span className="text-xs text-secondary">{PARTNERS.auditRows(p.actions[k].auditIds)}</span>
+                {p.actions[k].count} <span className="text-xs text-secondary">{source('audit', p.actions[k].auditIds)}</span>
               </dd>
             </div>
           ))}
@@ -208,14 +222,40 @@ function AnswerForm({ workspaceId, a }: { workspaceId: string; a: PartnerAnswer 
   const api = useApi()
   const qc = useQueryClient()
   const id = useId()
+  const countId = useId()
   const [text, setText] = useState(a.answer ?? '')
-  const done = () => void qc.invalidateQueries({ queryKey: KEY })
-  const save = useMutation({ mutationFn: () => api.saveAnswer(workspaceId, a.question, text), onSuccess: done })
+  const [seen, setSeen] = useState(a.answer)
+  const [clearing, setClearing] = useState(false)
+  if (a.answer !== seen) {
+    // The server's copy changed (another staff member's edit, read on this opening): follow it,
+    // unless there is unsaved writing here.
+    setSeen(a.answer)
+    if (text === (seen ?? '')) setText(a.answer ?? '')
+  }
+  // Characters as the API counts them (code points); nothing is cut off while typing.
+  const length = [...text].length
+  const over = length > ANSWER_MAX_CHARS
+  const put = (next: PartnerAnswer) => {
+    qc.setQueryData<PartnerDetail>([...KEY, workspaceId], (d) => {
+      if (!d) return d
+      const answers = d.answers.map((x) => (x.question === next.question ? next : x))
+      return { ...d, answers, answered: answers.filter((x) => x.answer !== null).length }
+    })
+    void qc.invalidateQueries({ queryKey: KEY, exact: true })
+  }
+  const save = useMutation({
+    mutationFn: () => api.saveAnswer(workspaceId, a.question, text),
+    onSuccess: (saved) => {
+      setText(saved.answer ?? '')
+      put(saved)
+    },
+  })
   const clear = useMutation({
     mutationFn: () => api.clearAnswer(workspaceId, a.question),
     onSuccess: () => {
       setText('')
-      done()
+      setClearing(false)
+      put({ ...a, answer: null, recordedByEmail: null, recordedAt: null })
     },
   })
   const error = save.error ?? clear.error
@@ -227,17 +267,21 @@ function AnswerForm({ workspaceId, a }: { workspaceId: string; a: PartnerAnswer 
       <textarea
         id={id}
         rows={3}
-        maxLength={ANSWER_MAX_CHARS}
         value={text}
+        aria-describedby={countId}
+        aria-invalid={over || undefined}
         onChange={(e) => setText(e.target.value)}
-        className="rounded-sm border border-border-strong bg-surface-1 px-3 py-2"
+        className={`rounded-sm border ${over ? 'border-critical-ink' : 'border-border-strong'} bg-surface-1 px-3 py-2`}
       />
+      <p id={countId} className={`text-xs ${over ? 'text-critical-ink' : 'text-secondary'}`}>
+        {PARTNERS.chars(length, ANSWER_MAX_CHARS)}
+      </p>
       <div className="flex flex-wrap items-center gap-2">
-        <Button variant="secondary" disabled={save.isPending || !text.trim()} onClick={() => save.mutate()}>
+        <Button variant="secondary" disabled={save.isPending || over || !text.trim()} onClick={() => save.mutate()}>
           {PARTNERS.save}
         </Button>
-        {a.answer !== null && (
-          <Button variant="ghost" disabled={clear.isPending} onClick={() => clear.mutate()}>
+        {a.answer !== null && !clearing && (
+          <Button variant="ghost" onClick={() => setClearing(true)}>
             {PARTNERS.clear}
           </Button>
         )}
@@ -245,6 +289,19 @@ function AnswerForm({ workspaceId, a }: { workspaceId: string; a: PartnerAnswer 
           {save.isSuccess && !save.isPending ? PARTNERS.saved : ''}
         </span>
       </div>
+      {clearing && (
+        <div className="flex flex-col gap-2">
+          <p>{PARTNERS.clearNote}</p>
+          <div className="flex gap-2">
+            <Button disabled={clear.isPending} onClick={() => clear.mutate()}>
+              {PARTNERS.clearConfirm}
+            </Button>
+            <Button variant="secondary" onClick={() => setClearing(false)}>
+              {PARTNERS.cancel}
+            </Button>
+          </div>
+        </div>
+      )}
       {a.recordedAt && <p className="text-xs text-secondary">{PARTNERS.recorded(a.recordedByEmail, a.recordedAt)}</p>}
       {error && <Alert tone="error">{staffProblem(error)}</Alert>}
     </div>

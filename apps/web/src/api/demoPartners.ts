@@ -5,6 +5,7 @@
 import type {
   ConnectStatus,
   CouldntCheckReason,
+  GateVerdict,
   PartnerActionKey,
   PartnerActions,
   PartnerAnswer,
@@ -62,14 +63,14 @@ const noSteps = (): PartnerSteps => ({ workspaceCreated: null, connectStarted: n
 
 function connect(
   status: ConnectStatus,
-  o: { reason?: CouldntCheckReason; seconds?: number; start?: [number, string]; end?: [string, string] } = {},
+  o: { reason?: CouldntCheckReason; seconds?: number; start?: [string, string]; end?: [string, string] } = {},
 ): PartnerConnect {
   return {
     status,
     reason: o.reason ?? null,
     seconds: o.seconds ?? null,
     startedAt: o.start?.[1] ?? null,
-    startEventId: o.start?.[0] ?? null,
+    startUserId: o.start?.[0] ?? null,
     connectedAt: o.end?.[1] ?? null,
     endRunId: o.end?.[0] ?? null,
   }
@@ -92,7 +93,7 @@ const SAMPLES: Sample[] = [
     },
     connect: connect('within', {
       seconds: 540,
-      start: [101, '2026-12-01T09:00:00Z'],
+      start: ['0193f0a2-6c1e-7b42-9a1d-2f5c8e4b7b01', '2026-12-01T09:00:00Z'],
       end: ['0193f0a2-7000-7c11-8d2e-000000000001', '2026-12-01T09:09:00Z'],
     }),
     actions: { ...noActions(), recommendationsActedOn: measure(2201, 2207), budgetsCreated: measure(2203), exportsMade: measure(2210) },
@@ -111,7 +112,7 @@ const SAMPLES: Sample[] = [
     },
     connect: connect('later', {
       seconds: 2400,
-      start: [201, '2026-12-02T08:00:00Z'],
+      start: ['0193f0a2-6c1e-7b42-9a1d-2f5c8e4b7b02', '2026-12-02T08:00:00Z'],
       end: ['0193f0a2-7000-7c11-8d2e-000000000002', '2026-12-02T08:40:00Z'],
     }),
     actions: { ...noActions(), alertSettingsChanged: measure(3105) },
@@ -123,7 +124,7 @@ const SAMPLES: Sample[] = [
     addedAt: '2026-12-04T10:00:00Z',
     addedByEmail: 'reviewer@example.com',
     steps: { ...noSteps(), workspaceCreated: step(301, '2026-12-04T07:00:00Z') },
-    connect: connect('not_connected', { start: [301, '2026-12-04T07:00:00Z'] }),
+    connect: connect('not_connected', { start: ['0193f0a2-6c1e-7b42-9a1d-2f5c8e4b7b03', '2026-12-04T07:00:00Z'] }),
     actions: noActions(),
     lastAction: null,
   },
@@ -136,6 +137,16 @@ const SAMPLES: Sample[] = [
     connect: connect('couldnt_check', { reason: 'no_start_record' }),
     actions: noActions(),
     lastAction: null,
+  },
+  {
+    workspaceId: '0193f0a2-6c1e-7b42-9a1d-2f5c8e4b7a05',
+    workspaceName: 'Yaba Studio',
+    addedAt: '2026-12-06T10:00:00Z',
+    addedByEmail: null,
+    steps: { ...noSteps(), workspaceCreated: step(501, '2026-12-06T08:00:00Z'), connected: step(503, '2026-12-06T08:12:00Z') },
+    connect: connect('other_cloud', { start: ['0193f0a2-6c1e-7b42-9a1d-2f5c8e4b7b05', '2026-12-06T08:00:00Z'] }),
+    actions: { ...noActions(), budgetsCreated: measure(5102) },
+    lastAction: { auditId: 5102, at: '2026-12-07T10:00:00Z' },
   },
 ]
 
@@ -199,21 +210,34 @@ function median(values: number[]): number | null {
   return sum % 2 === 0 ? sum / 2 : Math.floor(sum / 2) % 2 === 0 ? Math.floor(sum / 2) : Math.floor(sum / 2) + 1
 }
 
+/** As the API: met or not met only when the partners that couldn't be checked cannot change it. */
+export function gateVerdict(within: number, counted: number, unknown: number): GateVerdict {
+  const total = counted + unknown
+  if (!total) return 'cant_tell'
+  if (within * 100 >= 60 * total) return 'met'
+  if ((within + unknown) * 100 < 60 * total) return 'not_met'
+  return 'cant_tell'
+}
+
 function gate(list: PartnerRow[]): PartnerGate {
   const n = (s: ConnectStatus) => list.filter((r) => r.connect.status === s).length
-  const [within, later, notConnected] = [n('within'), n('later'), n('not_connected')]
-  const counted = within + later + notConnected
+  const [within, later, notConnected, otherCloud] = [n('within'), n('later'), n('not_connected'), n('other_cloud')]
+  const counted = within + later + notConnected + otherCloud
+  const couldntCheck = n('couldnt_check')
   return {
     within,
     later,
     notConnected,
+    otherCloud,
     tooSoon: n('too_soon'),
-    couldntCheck: n('couldnt_check'),
+    couldntCheck,
+    counted,
     share: counted ? shareText(within, counted) : null,
     threshold: '0.60',
-    met: counted ? within * 100 >= 60 * counted : null,
+    verdict: gateVerdict(within, counted, couldntCheck),
     medianSeconds: median(list.flatMap((r) => (r.connect.seconds === null ? [] : [r.connect.seconds]))),
     windowSeconds: WINDOW_SECONDS,
+    partnerTarget: 8,
   }
 }
 

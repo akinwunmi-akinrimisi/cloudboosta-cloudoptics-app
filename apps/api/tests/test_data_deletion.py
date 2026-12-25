@@ -538,14 +538,12 @@ def seed_workspace(owner_sql: Sql, tenant: str) -> None:
             tenant,
         ),
         # PRD v2 stage 3c (0087): a design partner and one answer, deleted with the workspace.
+        # The answers are read only in the staff scope (0087's staff_notes): the deletion
+        # job's counts must still see this one.
+        ("INSERT INTO design_partner (tenant_id) VALUES (%s)", tenant),
         (
-            "INSERT INTO design_partner (tenant_id, added_by_email) VALUES (%s, %s)",
-            tenant,
-            "staff@cloudoptics.example",
-        ),
-        (
-            "INSERT INTO design_partner_answer (tenant_id, question, answer, recorded_by_email) "
-            "VALUES (%s, 6, 'Seeded answer', 'staff@cloudoptics.example')",
+            "INSERT INTO design_partner_answer (tenant_id, question, answer) "
+            "VALUES (%s, 6, 'Seeded answer')",
             tenant,
         ),
     ]

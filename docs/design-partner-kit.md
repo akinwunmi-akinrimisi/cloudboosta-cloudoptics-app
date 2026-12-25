@@ -8,20 +8,21 @@
 
 ## Who this is for
 
-Startups that pay an AWS bill and want to see what it really costs them, in US dollars and in their
-own currency. We are looking for 8 to 12 of them for the beta, starting in Nigeria.
+Startups that pay an AWS bill and want to see what it really costs them, in US dollars and in naira
+or pounds. We are looking for 8 to 12 of them for the beta, starting in Nigeria.
 
 ## What you get
 
-- **Cloudoptics free during the beta.** We never ask for a card during the beta, so there is nothing
-  on file to charge. If we introduce paid plans, we will tell you what they cost and give you notice
-  before anything is charged.
+- **Cloudoptics free during the beta.** _Founder: say here what partners are asked for during the
+  beta (for example whether a card is ever asked for), and what notice they get before paid plans
+  start. Nothing about cards is promised until you write it._
 - **A discount when paid plans start.** _Founder: set the amount and how long it lasts before this
   kit is used (PRD v2 pricing rules, "design partners free during beta plus a launch discount";
   prices are set in stage 4a)._
 - **What the product does today, on your own account.** Within minutes of connecting: your AWS
   accounts and the first recommendations, once the first resource scan has run. Within a day: your
-  costs in US dollars and your currency, when AWS delivers the first bill export. In the following
+  costs in US dollars, and in naira (NGN) or pounds (GBP) if you choose, when AWS delivers the first
+  bill export. In the following
   weeks: verified savings, as your changes show up in the bills. The full list is on
   [How it works](/how-it-works#afterwards).
 - **A say in what we build next.** We read the beta's feedback every week.
@@ -52,8 +53,10 @@ The roles Cloudoptics uses read only; the actions they can and cannot take are l
 [security page](/security#permissions). What it costs you in AWS is under
 [AWS charges](/how-it-works#aws-costs).
 
-**How we time the 15 minutes.** From when your workspace was created to the first time the AWS
-access check passed. Both times are records the app already keeps; nothing extra is tracked.
+**How we time the 15 minutes.** From when the first person on your team signed up to Cloudoptics to
+the first time the AWS access check passed. If our staff set up your workspace for you, the clock
+starts when you sign up, not when we made it. Both times are records the app already keeps (your
+sign-up and the access check's result); nothing extra is tracked.
 
 ## The six questions
 
@@ -64,9 +67,12 @@ access check passed. Both times are records the app already keeps; nothing extra
 5. Does the CBN rule on payment data, or Kenya's transfer guidance, affect where you host?
 6. What would you pay a month, in naira, and how would you prefer to pay?
 
-A member of the Cloudoptics team writes your answers down against your workspace, with their name and
-the date. Only Cloudoptics staff can see them. Please leave out other people's personal details.
-Your answers are deleted if you leave the programme or delete your workspace.
+A member of the Cloudoptics team writes your answers down against your workspace, with which of our
+staff recorded each one (their Cloudoptics account, shown as their email) and the date. Only
+Cloudoptics staff can see them. Please leave out other people's personal details. Your answers are
+deleted when you leave the programme. If you delete your workspace, they go with it at the end of
+the workspace-deletion grace period (7 days today), and our database backups keep them until those
+backups expire (7 days later).
 
 ## What Cloudoptics reads and keeps
 
@@ -79,12 +85,13 @@ Your answers are deleted if you leave the programme or delete your workspace.
   [What we use, why, and on what basis](/privacy#what), kept for as long as
   [How long we keep it](/privacy#retention) says.
 - **For the beta:** to see how the beta is going, we use records the app already keeps for your
-  workspace: when it was created, when AWS first connected, when your first costs and
-  recommendations arrived, and actions your team took, such as acting on a recommendation, creating a
-  budget, changing alert settings, making an export or sending a report. These come from your
-  workspace's audit log, which your admins can read in Settings. There are no third-party trackers
-  and no extra tracking in the app. When a member of our staff opens your partner record, your audit
-  log records it.
+  workspace. The times come from your sign-up, the AWS access check's result and the app's
+  first-time records (when your first costs and recommendations arrived). The actions your team
+  took, such as acting on a recommendation, creating a budget, changing alert settings, making an
+  export or sending a report, come from your workspace's audit log, which your admins can read in
+  Settings; anything our staff did in your workspace is left out. There are no third-party
+  trackers and no extra tracking in the app. When a member of our staff opens your partner record,
+  your audit log records it.
 
 **Leaving.** Tell us and we take you out of the programme and delete your answers. To remove
 Cloudoptics' access to AWS, delete the stack: see
@@ -94,10 +101,15 @@ Cloudoptics' access to AWS, delete the stack: see
 ## Open points for the founder (remove this section before use)
 
 - **The launch discount:** amount and length (above).
+- **During the beta:** what partners are asked for (cards included) and the notice before paid
+  plans (the placeholder above).
+- **What counts as an active partner** for the exit gate's "at least 8 active partners": the app
+  shows each partner's last recorded action; the definition is yours.
 - **The privacy notice** is still a draft (legal pages go live at the stage 3a exit gate) and has no
-  row yet for design-partner answers or for the staff name and date kept with them. Add one (what,
-  why, the legal basis, how long) before the kit is used; ADR-034 lists what the privacy work
-  (PR #200, ADR-027) needs to cover.
+  row yet for design-partner answers or for which staff member recorded them and when. Add one (what,
+  why, the legal basis, how long) before the kit is used. It must also name the new purpose of the
+  audit log and the sign-up and connection records: product analytics on the beta (above). ADR-034
+  lists what the privacy work (PR #200, ADR-027) needs to cover.
 - **How partners reach us:** the support channel is still open (docs/14 §11 Q10). Add it here.
 - **Links** are to the public site (`/how-it-works`, `/security`, `/privacy`); use full addresses if
   the kit is sent as a file.

@@ -93,6 +93,10 @@ CROSS_TENANT_POLICIES: dict[tuple[str, str], str] = {
         "staff list of design-partner workspaces (3c), after admin+MFA checks (0087); "
         "their answers have no cross-workspace policy"
     ),
+    ("design_partner_answer", "staff_notes"): (
+        "narrower than isolation: the workspace's scope AND the staff analytics scope, after "
+        "admin+MFA checks (0087); the workspace's own members never read staff's notes"
+    ),
     ("map_judge_run", "analytics_read"): (
         "staff judge counts (ADR-024 §8), after admin+MFA checks (0066)"
     ),

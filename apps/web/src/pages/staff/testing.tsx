@@ -26,5 +26,5 @@ export async function staffAt(path: string, staff = true, before?: (api: DemoApi
       </QueryClientProvider>
     </ApiProvider>,
   )
-  return { api, router, user: userEvent.setup() }
+  return { api, router, queryClient, user: userEvent.setup() }
 }

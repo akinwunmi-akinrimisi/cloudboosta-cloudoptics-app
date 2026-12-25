@@ -9,7 +9,18 @@ import { describe, expect, it } from 'vitest'
 import detail from './__fixtures__/partners.detail.json'
 import list from './__fixtures__/partners.list.json'
 import { mismatch, type Shape } from './captureShape'
-import { DEMO_QUESTIONS, demoAddPartner, demoClearAnswer, demoPartner, demoPartners, demoRemovePartner, demoSaveAnswer, emptyPartnerState, shareText } from './demoPartners'
+import {
+  DEMO_QUESTIONS,
+  demoAddPartner,
+  demoClearAnswer,
+  demoPartner,
+  demoPartners,
+  demoRemovePartner,
+  demoSaveAnswer,
+  emptyPartnerState,
+  gateVerdict,
+  shareText,
+} from './demoPartners'
 import { partnerPath } from './partners'
 
 const STEP: Shape = { either: ['null', { eventId: 'number', at: 'string' }] }
@@ -21,11 +32,11 @@ const ROW: Shape = {
   addedByEmail: 'string|null',
   steps: { workspaceCreated: STEP, connectStarted: STEP, connected: STEP, firstCosts: STEP, firstRecommendation: STEP },
   connect: {
-    status: { oneOf: ['within', 'later', 'not_connected', 'too_soon', 'couldnt_check'] },
-    reason: { oneOf: [null, 'no_start_record', 'no_connect_record', 'end_before_start'] },
+    status: { oneOf: ['within', 'later', 'not_connected', 'other_cloud', 'too_soon', 'couldnt_check'] },
+    reason: { oneOf: [null, 'no_start_record', 'no_connect_record', 'connected_earlier', 'end_before_start'] },
     seconds: 'number|null',
     startedAt: 'string|null',
-    startEventId: 'number|null',
+    startUserId: 'string|null',
     connectedAt: 'string|null',
     endRunId: 'string|null',
   },
@@ -47,13 +58,16 @@ export const PARTNER_LIST: Shape = {
     within: 'number',
     later: 'number',
     notConnected: 'number',
+    otherCloud: 'number',
     tooSoon: 'number',
     couldntCheck: 'number',
+    counted: 'number',
     share: 'string|null',
     threshold: 'string',
-    met: 'boolean|null',
+    verdict: { oneOf: ['met', 'not_met', 'cant_tell'] },
     medianSeconds: 'number|null',
     windowSeconds: 'number',
+    partnerTarget: 'number',
   },
   totals: {
     partners: 'number',
@@ -74,12 +88,32 @@ describe('3c design-partner captures', () => {
     expect(mismatch({ ...list, gate: { ...list.gate, share: 1 } }, PARTNER_LIST)).toMatch(/gate\.share/)
   })
 
-  it("3c-gate: the demo answers with the API's shapes, a couldn't-check partner left out of the share", () => {
+  it("3c-gate: the demo answers with the API's shapes; another cloud counts as not within", () => {
     const state = emptyPartnerState()
     const demo = demoPartners(state)
     expect(mismatch(demo, PARTNER_LIST)).toBeNull()
     expect(mismatch(demoPartner(demo.partners[0]!.workspaceId, state), PARTNER_DETAIL)).toBeNull()
-    expect(demo.gate).toMatchObject({ within: 1, later: 1, notConnected: 1, couldntCheck: 1, share: '0.3333', met: false, medianSeconds: 1470 })
+    expect(demo.gate).toMatchObject({
+      within: 1,
+      later: 1,
+      notConnected: 1,
+      otherCloud: 1,
+      couldntCheck: 1,
+      counted: 4,
+      share: '0.2500',
+      verdict: 'not_met',
+      medianSeconds: 1470,
+      partnerTarget: 8,
+    })
+  })
+
+  it("3c-gate: the demo's verdict is the API's: couldn't-check partners can stop a met", () => {
+    expect(gateVerdict(2, 2, 8)).toBe('cant_tell')
+    expect(gateVerdict(6, 10, 0)).toBe('met')
+    expect(gateVerdict(6, 9, 1)).toBe('met')
+    expect(gateVerdict(5, 9, 1)).toBe('cant_tell')
+    expect(gateVerdict(4, 9, 1)).toBe('not_met')
+    expect(gateVerdict(0, 0, 0)).toBe('cant_tell')
   })
 
   it("3c-2: the demo's six questions are the API's, word for word and by number", () => {

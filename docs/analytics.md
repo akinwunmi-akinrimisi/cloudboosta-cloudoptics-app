@@ -138,25 +138,38 @@ review before use).
 
 - **Who is a partner:** a row in `design_partner` (migration 0087), added by staff by workspace
   id. Its `analytics_read` policy lets staff list the programme; everything else is read one
-  workspace at a time in that workspace's scope.
+  workspace at a time in that workspace's scope. The answers need that scope **and** the staff
+  analytics scope (`staff_notes`), so a customer's own requests never read them.
 - **Steps:** the funnel rows above, each with its row id.
-- **Connected AWS within 15 minutes** (`analytics/activation.py`). Start: the workspace's
-  `workspace_created` row. End: the first `sync_run` of job type `connection.validate` with status
-  `succeeded` for an AWS connection, at its `finished_at` (not the funnel's `connected`, which any
-  cloud writes). Within when the whole seconds, rounded up, are 900 or less. A missing start, a
-  connection with no such run, or an end before the start is **couldn't check**, never a time;
-  a workspace less than 15 minutes old and not connected is **too soon**. Both are shown and
-  left out of the share. `share` = within / (within + later + not connected), 4 places half
-  even, `null` with nobody to count; `met` compares the exact ratio with 0.60.
-- **Actions:** person-made audit rows only (`actor_type = 'user'`): recommendations moved to in
-  progress or done, and dismissed (one per recommendation), `budget.created`,
-  `alert_settings.updated`, `export.created`, `report.sent`, each with its audit ids. The newest
-  person-made audit row is the "last recorded action".
+- **Connected AWS within 15 minutes** (`analytics/activation.py`; the PRD goals table's "Sign-up
+  to first cloud connected", AWS until Phase 7). Start: when the workspace's first member who is
+  not staff (the platform-admin list) signed up, `app_user.created_at`, so a workspace staff made
+  for a customer starts at the customer's sign-up. End: the first `sync_run` of job type
+  `connection.validate` with status `succeeded` for an AWS connection, at its `finished_at` (not
+  the funnel's `connected`, which any cloud writes). Within when the whole seconds, rounded up,
+  are 900 or less. **Couldn't check**, never a time: no member outside staff yet; AWS healthy with
+  no such run; the funnel's `connected` row earlier than every successful validation still on
+  record (a first connection whose records are gone; a time within 15 minutes still stands); an
+  end before the start. **Connected another cloud:** no AWS, another cloud connected; counted as
+  not within (`OTHER_CLOUD_IN_SHARE`, the founder's call). **Too soon:** under 15 minutes and no
+  AWS yet, left out. `share` = within / (within + later + not connected + another cloud), 4
+  places half even, `null` with nobody to count.
+- **Verdict:** met only if within is at least 60% of the counted partners plus the ones that
+  couldn't be checked; not met only if within plus couldn't check is under 60% of them;
+  otherwise can't tell. The headline gives the couldn't-check count. The gate's other number,
+  at least 8 active partners, is shown beside it and never folded in.
+- **Actions:** audit rows the workspace's people wrote (`actor_type = 'user'`, and never a
+  staff member's account, even when staff are members): recommendations moved to in progress
+  or done, and dismissed (one per recommendation), `budget.created`, `alert_settings.updated`,
+  `export.created`, `report.sent`, each with its audit ids. The newest such row is the "last
+  recorded action".
 - **Not measured:** active partners. The app keeps no sign-in or visit times, and adding them
   would be new collection; the founder decides what "active" means for the gate.
-- **Audit:** each list writes `partner.listed` in every listed workspace's log; viewing, adding,
-  removing and each answer write the workspace's log and the platform's. Answer text is never in
-  an audit row or a log line.
+- **Audit:** each list writes `partner.listed` in every listed workspace's log; opening a
+  partner (once per opening: saving an answer does not read it again), adding, removing and each
+  answer write the workspace's log and the platform's. Answer text is never in an audit row or a
+  log line. Who added a partner or recorded an answer is a user id, shown as the email at read
+  time ("former staff" once the account is gone).
 
 ## Owner actions
 

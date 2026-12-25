@@ -2,10 +2,12 @@
 
 ``/v1/admin/partners``: staff with MFA only. Staff put a workspace in the design-partner
 programme, see its activation (the funnel's first-time steps), the "connected AWS within 15
-minutes" exit-gate measure and its actions (person-made audit rows), each with the ids of the rows
-behind it, and record, edit and see its answers to the six questions with who recorded each and
-when. Answers are capped, never logged, never copied into the audit log, and go with the
-workspace. Every read and write is in the workspace's audit log and the platform's.
+minutes" exit-gate measure (from the sign-up of the workspace's first member who is not staff to
+its first successful AWS validation) and its actions (audit rows its people wrote, never staff's),
+each with the ids of the rows behind it, and record, edit and see its answers to the six questions
+with who recorded each (a user id, shown as the email at read time) and when. Answers are
+capped, never logged, never copied into the audit log, readable only in the staff scope, and go
+with the workspace. Every read and write is in the workspace's audit log and the platform's.
 
 The test database is shared by the session: the list tests start from an empty programme
 (other files seed ``design_partner`` rows through ``test_data_deletion.seed_workspace``).
@@ -43,6 +45,34 @@ async def workspace(client: AsyncClient, login, name: str = "Partner") -> tuple[
     r = await client.post("/v1/tenants", json={"name": name, "countryCode": "NG"}, headers=headers)
     assert r.status_code == 201, r.text
     return r.json()["id"], headers
+
+
+async def user_id(client: AsyncClient, headers: dict[str, str]) -> str:
+    r = await client.get("/v1/me", headers=headers)
+    assert r.status_code == 200, r.text
+    return str(r.json()["id"])
+
+
+def first_member(owner_sql, tenant: str) -> str:  # type: ignore[no-untyped-def]
+    """The workspace's first member (who made it)."""
+    rows = owner_sql(
+        "SELECT user_id::text FROM membership WHERE tenant_id = %s ORDER BY created_at, user_id "
+        "LIMIT 1",
+        tenant,
+    )
+    return str(rows[0][0])  # type: ignore[index]
+
+
+def signed_up(owner_sql, user: str, when: datetime) -> str:  # type: ignore[no-untyped-def]
+    """Set when the user signed up (``app_user.created_at``); the user's id."""
+    owner_sql("UPDATE app_user SET created_at = %s WHERE id = %s", when, user)
+    return user
+
+
+def join(owner_sql, tenant: str, user: str, role: str = "admin") -> None:  # type: ignore[no-untyped-def]
+    owner_sql(
+        "INSERT INTO membership (tenant_id, user_id, role) VALUES (%s, %s, %s)", tenant, user, role
+    )
 
 
 def at_step(owner_sql, tenant: str, event: str, when: datetime | None) -> int | None:  # type: ignore[no-untyped-def]
@@ -99,6 +129,7 @@ def audit_row(  # type: ignore[no-untyped-def]
     actor: str = "user",
     target: str | None = None,
     after: dict[str, Any] | None = None,
+    actor_id: str | None = None,
 ) -> int:
     """An audit row as the app writes it (the chain's hashes are not what is tested here)."""
     rows = owner_sql(
@@ -106,7 +137,7 @@ def audit_row(  # type: ignore[no-untyped-def]
         "after, row_hash) VALUES (%s, %s, %s, %s, 't', %s, CAST(%s AS jsonb), %s) RETURNING id",
         tenant,
         actor,
-        uuid.uuid4(),
+        actor_id or uuid.uuid4(),
         action,
         target,
         json.dumps(after) if after is not None else None,
@@ -235,6 +266,34 @@ async def test_3c_2_staff_record_edit_and_see_the_six_answers(  # type: ignore[n
         "SELECT question FROM design_partner_answer WHERE tenant_id = %s ORDER BY 1", tenant
     ) == [(1,), (6,)]
 
+    # Who recorded each is stored as the staff member's user id, never a copy of the email: the
+    # email shown is read from their account each time.
+    staff_id, other_id = await user_id(client, staff), await user_id(client, second_staff)
+    assert owner_sql("SELECT added_by::text FROM design_partner WHERE tenant_id = %s", tenant) == [
+        (staff_id,)
+    ]
+    assert owner_sql(
+        "SELECT question, recorded_by::text FROM design_partner_answer WHERE tenant_id = %s "
+        "ORDER BY 1",
+        tenant,
+    ) == [(1, other_id), (6, staff_id)]
+    assert (
+        owner_sql(
+            "SELECT column_name FROM information_schema.columns WHERE table_name IN "
+            "('design_partner', 'design_partner_answer') AND column_name LIKE '%%email%%'"
+        )
+        == []
+    )
+    # A staff member whose account is gone: the answer stays, recorded by "former staff" (no
+    # email: the web says so).
+    owner_sql("DELETE FROM app_user WHERE id = %s", other_id)
+    detail = (await client.get(f"{BASE}/{tenant}", headers=staff)).json()
+    by_number = {a["question"]: a for a in detail["answers"]}
+    assert by_number[1]["answer"] == "Line one\nline two"
+    assert by_number[1]["recordedByEmail"] is None and by_number[1]["recordedAt"]
+    assert by_number[6]["recordedByEmail"] == staff_email
+    assert detail["addedByEmail"] == staff_email
+
     r = await client.delete(f"{BASE}/{tenant}/answers/1", headers=staff)
     assert r.status_code == 204
     detail = (await client.get(f"{BASE}/{tenant}", headers=staff)).json()
@@ -298,6 +357,15 @@ async def test_3c_2_answers_are_capped_and_never_logged_or_audited(  # type: ign
     assert not [a for a in audits if marker in str(a)]
     recorded = staff_audit(owner_sql, tenant, "partner.answer_recorded")
     assert recorded == [{"question": 3}, {"question": 3}]
+
+    # Lone surrogates (JSON can carry them) are not text and cannot be stored: refused.
+    raw = {**staff, "content-type": "application/json"}
+    for body in (b'{"answer": "\\ud800"}', b'{"answer": "ok\\udfff"}'):
+        r = await client.put(path, content=body, headers=raw)
+        assert r.status_code == 422 and "udfff" not in r.text.lower()
+    assert owner_sql(
+        "SELECT answer FROM design_partner_answer WHERE tenant_id = %s AND question = 3", tenant
+    ) == [(f"{marker}\tok",)]
 
 
 async def test_3c_2_answers_go_with_the_partner_and_the_workspace(  # type: ignore[no-untyped-def]
@@ -382,6 +450,66 @@ async def test_answers_and_lists_are_not_cached(  # type: ignore[no-untyped-def]
     assert {r.headers.get("cache-control") for r in responses} == {"no-store"}
 
 
+async def test_r226_member_and_viewer_get_403(  # type: ignore[no-untyped-def]
+    client: AsyncClient,
+    login,
+    owner_sql,
+    staff_email: str,  # noqa: F811
+) -> None:
+    """Review of #226: the workspace's own members and viewers, with MFA, read nothing."""
+    tenant, _ = await workspace(client, login)
+    staff = await staff_headers(login, staff_email)
+    await add(client, staff, tenant)
+    await client.put(f"{BASE}/{tenant}/answers/1", json={"answer": "hidden"}, headers=staff)
+    for role in ("member", "viewer"):
+        headers = await login(f"{role}-{secrets.token_hex(3)}@example.com", mfa=True)
+        join(owner_sql, tenant, await user_id(client, headers), role)
+        for method, path, body in (
+            ("GET", BASE, None),
+            ("GET", f"{BASE}/{tenant}", None),
+            ("PUT", f"{BASE}/{tenant}/answers/1", {"answer": "x"}),
+            ("DELETE", f"{BASE}/{tenant}", None),
+        ):
+            r = await client.request(method, path, json=body, headers=headers)
+            assert r.status_code == 403, (role, method, path)
+            assert "hidden" not in r.text
+
+
+async def test_r226_failed_save_never_logs_answer(  # type: ignore[no-untyped-def]
+    client: AsyncClient,
+    login,
+    owner_sql,
+    staff_email: str,  # noqa: F811
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review of #226: force the INSERT to fail (question 9 breaks the CHECK). PostgreSQL's
+    error then carries the failing row, answer included ("DETAIL: Failing row contains"): the
+    route logs the error's type and the ids only, and answers 500 without it."""
+    from sqlalchemy import text
+
+    from cloudoptics.analytics import partners
+
+    caplog.set_level(logging.DEBUG)
+    tenant, _ = await workspace(client, login)
+    staff = await staff_headers(login, staff_email)
+    await add(client, staff, tenant)
+    monkeypatch.setattr(
+        partners,
+        "SAVE_ANSWER",
+        text(
+            "INSERT INTO design_partner_answer (tenant_id, question, answer, recorded_by) "
+            "VALUES (:t, 9 + 0 * :q, :a, :u) RETURNING question, answer, recorded_at"
+        ),
+    )
+    marker = f"failsecret-{secrets.token_hex(4)}"
+    r = await client.put(f"{BASE}/{tenant}/answers/2", json={"answer": marker}, headers=staff)
+    assert r.status_code == 500 and marker not in r.text
+    assert "partner answer not saved: IntegrityError" in caplog.text
+    assert marker not in caplog.text
+    assert staff_audit(owner_sql, tenant, "partner.answer_recorded") == []
+
+
 # --- Activation and the exit gate -----------------------------------------------------------
 
 
@@ -393,29 +521,39 @@ async def test_3c_gate_connected_within_15_minutes_per_partner_and_in_aggregate(
 ) -> None:
     empty_programme(owner_sql)
     staff = await staff_headers(login, staff_email)
-    keys = ("fast", "edge", "slow", "never", "no_start", "no_record", "other_cloud", "new")
+    staff_id = await user_id(client, staff)
+    # Staff signed up long ago: a workspace staff made is not timed from that.
+    signed_up(owner_sql, staff_id, T0 - timedelta(days=30))
+    keys = ("fast", "edge", "slow", "never", "no_record", "other_cloud", "lost", "new")
     partners: dict[str, str] = {}
     admins: dict[str, dict[str, str]] = {}
     for key in keys:
         partners[key], admins[key] = await workspace(client, login, key)
-    starts = {
-        key: at_step(owner_sql, partners[key], "workspace_created", when)
+    # Made by staff, for a customer: "staff_made" has a customer member since, "no_start" none.
+    for key in ("staff_made", "no_start"):
+        r = await client.post("/v1/tenants", json={"name": key, "countryCode": "NG"}, headers=staff)
+        assert r.status_code == 201, r.text
+        partners[key], admins[key] = r.json()["id"], staff
+    customer_headers = await login()
+    customer = await user_id(client, customer_headers)
+    join(owner_sql, partners["staff_made"], customer)
+    # The clock starts when the workspace's first member who is not staff signed up.
+    starts: dict[str, str | None] = {
+        key: signed_up(owner_sql, first_member(owner_sql, partners[key]), when)
         for key, when in (
             ("fast", T0),
             ("edge", T0),
             ("slow", T0),
             ("never", T0 - timedelta(days=1)),
-            ("no_start", None),
             ("no_record", T0),
             ("other_cloud", T0),
+            ("lost", T0),
         )
     }
-    # "new" keeps the row the app wrote when it made the workspace, a moment ago.
-    created = owner_sql(
-        "SELECT id FROM funnel_event WHERE tenant_id = %s AND event = 'workspace_created'",
-        partners["new"],
-    )
-    starts["new"] = int(created[0][0])  # type: ignore[call-overload]
+    starts["staff_made"] = signed_up(owner_sql, customer, T0)
+    starts["no_start"] = None
+    # "new" signed up a moment ago.
+    starts["new"] = first_member(owner_sql, partners["new"])
 
     async def aws(key: str, status: str = "healthy") -> str:
         return await aws_connection(client, owner_sql, partners[key], admins[key], status)
@@ -429,6 +567,10 @@ async def test_3c_gate_connected_within_15_minutes_per_partner_and_in_aggregate(
     ends["edge"] = validated(owner_sql, partners["edge"], edge, T0 + timedelta(seconds=900))
     slow = await aws("slow")
     ends["slow"] = validated(owner_sql, partners["slow"], slow, T0 + timedelta(minutes=40))
+    made = await aws("staff_made")
+    ends["staff_made"] = validated(
+        owner_sql, partners["staff_made"], made, T0 + timedelta(minutes=10)
+    )
     no_start = await aws("no_start")
     ends["no_start"] = validated(
         owner_sql, partners["no_start"], no_start, T0 + timedelta(minutes=5)
@@ -438,12 +580,17 @@ async def test_3c_gate_connected_within_15_minutes_per_partner_and_in_aggregate(
     validated(owner_sql, partners["never"], never, T0 - timedelta(hours=20), "failed")
     # Healthy, but no AWS validation on record (its runs went with deleted data): couldn't check.
     await aws("no_record")
-    # Another cloud connected (its validation worked and the funnel says so), but nothing says
-    # AWS did, or when: couldn't check. Its run is not the end.
+    # Another cloud connected (its validation worked and the funnel says so), not AWS: its own
+    # status, never within. Its run is not the end.
     other = await aws("other_cloud")
     owner_sql("UPDATE cloud_connection SET provider = 'gcp' WHERE id = %s", other)
     validated(owner_sql, partners["other_cloud"], other, T0 + timedelta(minutes=5))
     at_step(owner_sql, partners["other_cloud"], "connected", T0 + timedelta(minutes=5))
+    # A cloud connected at 5 minutes, but that connection's runs are gone; the AWS run on record
+    # is at 40 minutes: the first connection may have been AWS, so couldn't check, not later.
+    lost = await aws("lost")
+    ends["lost"] = validated(owner_sql, partners["lost"], lost, T0 + timedelta(minutes=40))
+    at_step(owner_sql, partners["lost"], "connected", T0 + timedelta(minutes=5))
     for tenant in partners.values():
         await add(client, staff, tenant)
 
@@ -456,44 +603,53 @@ async def test_3c_gate_connected_within_15_minutes_per_partner_and_in_aggregate(
     assert {k: c["status"] for k, c in connect.items()} == {
         "fast": "within",
         "edge": "within",
+        "staff_made": "within",
         "slow": "later",
         "never": "not_connected",
+        "other_cloud": "other_cloud",
         "no_start": "couldnt_check",
         "no_record": "couldnt_check",
-        "other_cloud": "couldnt_check",
+        "lost": "couldnt_check",
         "new": "too_soon",
     }
     assert connect["no_start"]["reason"] == "no_start_record"
     assert connect["no_record"]["reason"] == "no_connect_record"
-    assert connect["other_cloud"]["reason"] == "no_connect_record"
+    assert connect["lost"]["reason"] == "connected_earlier"
     assert connect["fast"]["seconds"] == 600 and connect["edge"]["seconds"] == 900
-    assert connect["slow"]["seconds"] == 2400
-    # A couldn't-check partner has no time at all: never zero.
-    for key in ("no_start", "no_record", "other_cloud", "never", "new"):
+    assert connect["slow"]["seconds"] == 2400 and connect["staff_made"]["seconds"] == 600
+    # A partner without an AWS time has no time at all: never zero.
+    for key in ("no_start", "no_record", "other_cloud", "lost", "never", "new"):
         assert connect[key]["seconds"] is None, key
-    # Each verdict names the rows it came from: the funnel row and the validation run.
+    # Each verdict names the rows it came from: the member's account and the validation run.
     for key in partners:
-        assert connect[key]["startEventId"] == starts.get(key), key
+        assert connect[key]["startUserId"] == starts[key], key
         assert connect[key]["endRunId"] == ends.get(key), key
     assert datetime.fromisoformat(connect["fast"]["connectedAt"]) == T0 + timedelta(minutes=10)
     assert datetime.fromisoformat(connect["fast"]["startedAt"]) == T0
+    assert datetime.fromisoformat(connect["staff_made"]["startedAt"]) == T0
+    # What staff did in a workspace they made is not the customer acting.
+    assert rows["staff_made"]["lastAction"] is None and rows["no_start"]["lastAction"] is None
 
     gate = body["gate"]
     assert gate == {
-        "within": 2,
+        "within": 3,
         "later": 1,
         "notConnected": 1,
+        "otherCloud": 1,
         "tooSoon": 1,
         "couldntCheck": 3,
+        "counted": 6,
         "share": "0.5000",
         "threshold": "0.60",
-        "met": False,
-        "medianSeconds": 900,
+        # 3 of 9 is under 60%, but with the 3 that couldn't be checked it could be 6 of 9.
+        "verdict": "cant_tell",
+        "medianSeconds": 750,
         "windowSeconds": 900,
+        "partnerTarget": 8,
     }
-    assert body["totals"]["partners"] == 8
-    # The funnel step is "a cloud connected" (any cloud): only other_cloud's row was seeded.
-    assert body["totals"]["steps"]["connected"] == 1
+    assert body["totals"]["partners"] == 10
+    # The funnel step is "a cloud connected" (any cloud): only two rows were seeded.
+    assert body["totals"]["steps"]["connected"] == 2
     # Every partner listed gets a row in its own audit log (and only one per list).
     for tenant in partners.values():
         assert len(staff_audit(owner_sql, tenant, "partner.listed")) == 1
@@ -510,8 +666,7 @@ async def test_3c_gate_end_is_the_first_successful_aws_validation(  # type: igno
     same transaction as the funnel's ``connected`` row."""
     empty_programme(owner_sql)
     tenant, headers = await workspace(client, login)
-    created = datetime.now(UTC) - timedelta(minutes=5)
-    at_step(owner_sql, tenant, "workspace_created", created)
+    signed_up(owner_sql, first_member(owner_sql, tenant), datetime.now(UTC) - timedelta(minutes=5))
     account = "".join(secrets.choice("0123456789") for _ in range(12))
     r = await client.post(
         f"/v1/tenants/{tenant}/connections", json={"awsAccountId": account}, headers=headers
@@ -547,13 +702,16 @@ async def test_3c_gate_share_is_null_without_a_partner_to_count(  # type: ignore
     staff = await staff_headers(login, staff_email)
     body = (await client.get(BASE, headers=staff)).json()
     assert body["partners"] == [] and body["totals"]["partners"] == 0
-    assert body["gate"]["share"] is None and body["gate"]["met"] is None
-    assert body["gate"]["medianSeconds"] is None
-    tenant, _ = await workspace(client, login)
-    at_step(owner_sql, tenant, "workspace_created", None)
-    await add(client, staff, tenant)
+    assert body["gate"]["share"] is None and body["gate"]["verdict"] == "cant_tell"
+    assert body["gate"]["medianSeconds"] is None and body["gate"]["counted"] == 0
+    # A workspace staff made, that no customer has joined yet: no start, couldn't check.
+    r = await client.post(
+        "/v1/tenants", json={"name": "Not yet", "countryCode": "NG"}, headers=staff
+    )
+    assert r.status_code == 201, r.text
+    await add(client, staff, r.json()["id"])
     gate = (await client.get(BASE, headers=staff)).json()["gate"]
-    assert gate["couldntCheck"] == 1 and gate["share"] is None and gate["met"] is None
+    assert gate["couldntCheck"] == 1 and gate["share"] is None and gate["verdict"] == "cant_tell"
 
 
 async def test_3c_3_actions_are_counted_from_the_audit_log_with_their_rows(  # type: ignore[no-untyped-def]
@@ -585,6 +743,16 @@ async def test_3c_3_actions_are_counted_from_the_audit_log_with_their_rows(  # t
     report = audit_row(owner_sql, tenant, "report.sent")
     last = audit_row(owner_sql, tenant, "tenant.updated")
     audit_row(owner_sql, tenant, "connection.status_changed", actor="system")
+    # Staff who are members of the workspace (helping it set up) act as users, but are not the
+    # customer: none of their rows count, nor is any the last action.
+    staff_id = await user_id(client, staff)
+    join(owner_sql, tenant, staff_id)
+    audit_row(owner_sql, tenant, "budget.created", actor_id=staff_id)
+    staff_rec = str(uuid.uuid4())
+    audit_row(
+        owner_sql, tenant, status, target=staff_rec, after={"status": "done"}, actor_id=staff_id
+    )
+    audit_row(owner_sql, tenant, "tenant.updated", actor_id=staff_id)
     await add(client, staff, tenant)  # staff's own rows (partner.added) don't count either
 
     body = (await client.get(BASE, headers=staff)).json()
@@ -630,6 +798,7 @@ async def test_activation_steps_name_their_funnel_rows(  # type: ignore[no-untyp
         "first_costs": T0 + timedelta(hours=20),
     }
     found = {event: at_step(owner_sql, tenant, event, when) for event, when in steps.items()}
+    signed_up(owner_sql, first_member(owner_sql, tenant), T0)
     conn = await aws_connection(client, owner_sql, tenant, headers, "healthy")
     run = validated(owner_sql, tenant, conn, steps["connected"])
     await add(client, staff, tenant)
@@ -661,7 +830,9 @@ async def test_answers_have_no_cross_workspace_read(  # type: ignore[no-untyped-
     as_app: psycopg.Connection,  # noqa: F811
 ) -> None:
     """The staff list scope (analytics read) finds which workspaces are partners, never their
-    answers; a workspace's own scope sees only its own rows."""
+    answers. The answers need both the workspace's scope and the staff analytics scope (opened
+    only after the platform-admin and MFA checks): a workspace's own scope, as its members'
+    requests run, neither reads nor writes them."""
     staff = await staff_headers(login, staff_email)
     a, _ = await workspace(client, login)
     b, _ = await workspace(client, login)
@@ -677,10 +848,20 @@ async def test_answers_have_no_cross_workspace_read(  # type: ignore[no-untyped-
         assert listed == (2,) and answers == (0,)
     with as_app.transaction(force_rollback=True):
         as_app.execute("SELECT set_config('app.tenant_id', %s, true)", (b,))
+        assert as_app.execute("SELECT count(*) FROM design_partner_answer").fetchone() == (0,)
+        as_app.execute("SELECT set_config('app.analytics_read', 'on', true)")
         seen = as_app.execute(
             "SELECT DISTINCT tenant_id::text FROM design_partner_answer"
         ).fetchall()
         assert seen == [(b,)]
+    with as_app.transaction(force_rollback=True):
+        as_app.execute("SELECT set_config('app.tenant_id', %s, true)", (b,))
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            as_app.execute(
+                "INSERT INTO design_partner_answer (tenant_id, question, answer) "
+                "VALUES (%s, 2, 'written by a member')",
+                (b,),
+            )
 
 
 # --- Migration 0087 -------------------------------------------------------------------------
@@ -714,12 +895,27 @@ def test_0087_round_trip_as_a_plain_owner() -> None:
             up = partner_tables(conn)
             assert up == [
                 ("design_partner", True, "analytics_read,tenant_isolation", "DELETE,INSERT,SELECT"),
-                (
-                    "design_partner_answer",
-                    True,
-                    "tenant_isolation",
-                    "DELETE,INSERT,SELECT,UPDATE",
-                ),
+                ("design_partner_answer", True, "staff_notes", "DELETE,INSERT,SELECT,UPDATE"),
+            ]
+            # The answers need the workspace's scope and the staff analytics scope, both ways.
+            [(qual, check)] = conn.execute(
+                "SELECT qual, with_check FROM pg_policies WHERE tablename = 'design_partner_answer'"
+            ).fetchall()
+            for clause in (qual, check):
+                assert "app_current_tenant()" in clause and "app_analytics_reader()" in clause
+            # Who added or recorded is a staff member's user id, set to NULL when that account
+            # goes; everything else goes with the workspace.
+            assert conn.execute(
+                "SELECT conrelid::regclass::text, confrelid::regclass::text, confdeltype "
+                "FROM pg_constraint WHERE contype = 'f' "
+                "AND conrelid IN ('design_partner'::regclass, 'design_partner_answer'::regclass) "
+                "ORDER BY 1, 2"
+            ).fetchall() == [
+                ("design_partner", "app_user", "n"),
+                ("design_partner", "tenant", "c"),
+                ("design_partner_answer", "app_user", "n"),
+                ("design_partner_answer", "design_partner", "c"),
+                ("design_partner_answer", "tenant", "c"),
             ]
             command.downgrade(cfg, before)
             assert partner_tables(conn) == []
@@ -729,7 +925,7 @@ def test_0087_round_trip_as_a_plain_owner() -> None:
 
 # --- The web's captures ---------------------------------------------------------------------
 
-ROW_ID_KEYS = {"eventId", "startEventId", "auditId"}
+ROW_ID_KEYS = {"eventId", "auditId"}
 
 
 def row_ids(value: Any, seen: dict[int, int]) -> Any:
@@ -764,6 +960,7 @@ async def test_partner_captures_written(  # type: ignore[no-untyped-def]
     staff = await staff_headers(login, staff_email)
     tenant, headers = await workspace(client, login, "Capture Ltd")
     at_step(owner_sql, tenant, "workspace_created", T0)
+    signed_up(owner_sql, first_member(owner_sql, tenant), T0)
     at_step(owner_sql, tenant, "connected", T0 + timedelta(minutes=12))
     conn = await aws_connection(client, owner_sql, tenant, headers, "healthy")
     validated(owner_sql, tenant, conn, T0 + timedelta(minutes=12))

@@ -168,7 +168,10 @@ def test_staff_costmap_routes_need_staff_with_mfa(app) -> None:  # type: ignore[
 def test_staff_partner_routes_need_staff_with_mfa(app) -> None:  # type: ignore[no-untyped-def]
     """The design-partner routes (/v1/admin/partners, PRD v2 stage 3c) name a workspace as
     {workspace_id}, not {tenant_id}: staff are not its members. Each depends on the staff check
-    (platform admin with MFA) that opens the analytics read scope."""
+    (platform admin with MFA) that ``partners.STAFF_DEPENDENCY`` names: the object the routes
+    use, so re-pointing it (one line) keeps this test true."""
+    from cloudoptics.analytics import partners
+
     found = [
         (method, route.path, route.dependant)
         for route in iter_route_contexts(app.routes)
@@ -187,9 +190,7 @@ def test_staff_partner_routes_need_staff_with_mfa(app) -> None:  # type: ignore[
     missing = [
         f"{m} {p}"
         for m, p, dependant in found
-        if not any(
-            getattr(call, "__qualname__", "") == "analytics_staff" for call in _calls(dependant)
-        )
+        if not any(call is partners.STAFF_DEPENDENCY for call in _calls(dependant))
     ]
     assert missing == []
 
