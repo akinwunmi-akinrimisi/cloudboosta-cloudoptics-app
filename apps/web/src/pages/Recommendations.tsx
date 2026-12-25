@@ -90,9 +90,8 @@ const NOTES: Record<string, string> = {
     'Sized from daily bills (each day as its average hour), at the cautious end of the range, so quiet hours stay covered.',
   advisory_only: 'Advisory only: Cloudoptics never buys anything for you.',
   other_savings_netted: 'Savings from other open recommendations on servers are taken off first, so nothing is counted twice.',
-  copy_reads_each_object_once: 'Moving existing objects pays one retrieval fee on each.',
+  one_off_copy_cost: 'Moving the objects already there costs a one-off amount, shown below with how long the saving takes to pay it back.',
   access_pattern_may_change: 'Based on the last 30 days: if reads stop, Intelligent-Tiering would save.',
-  copy_costs_two_months_of_fees: 'Moving existing objects costs about two months of the monitoring fee.',
   throughput_not_on_bill: 'The bill does not show disk throughput: check it in CloudWatch first.',
 }
 
@@ -784,12 +783,16 @@ const EVIDENCE: Record<string, string> = {
   hoursOffPerMonth: 'Off on the schedule',
   hourlyRateUsd: 'Costs per hour (USD)',
   storageClass: 'Storage class',
-  storedGbMonth: 'Data stored (GB-months)',
+  storedGb: 'Average data stored (GB)',
   retrievalUsd: 'Charged for reading it',
   earlyDeleteUsd: 'Charged for deleting early',
+  feeDays: 'Days with read or early-delete charges',
   standardUsdGbMonth: 'Your S3 Standard price (a GB a month)',
   monitoringUsd: 'Intelligent-Tiering monitoring fee',
-  lowerTierGbMonth: 'Data in cheaper tiers (GB-months)',
+  monitoredObjects: 'Objects charged the monitoring fee',
+  lowerTierGb: 'Data in cheaper tiers (GB)',
+  oneOffUsd: 'One-off cost to move the objects, at most',
+  paybackMonths: 'Paid back by the saving in',
   provisionedIops: 'Provisioned IOPS (highest)',
   gp3IncludedIops: 'IOPS gp3 includes',
   iopsUsdMonth: 'IOPS charge',
@@ -820,7 +823,8 @@ const PERCENT = new Set([
   'usageDeclineTolerancePercent',
 ])
 const MONEY = new Set(['stopSavesUsdMonth', 'volumesUsdMonth', 'nettedSavingsUsdMonth', 'iopsUsdMonth'])
-const MONEY_WINDOW = new Set(['extendedSupportUsd', 'retrievalUsd', 'earlyDeleteUsd', 'monitoringUsd'])
+// Amounts over the window shown (or once, without days).
+const MONEY_WINDOW = new Set(['extendedSupportUsd', 'retrievalUsd', 'earlyDeleteUsd', 'monitoringUsd', 'oneOffUsd'])
 const MONEY_HOUR = new Set(['eligibleOnDemandUsdHour', 'baselineP10UsdHour', 'awsHourlyCommitmentUsd'])
 const DATES = new Set(['created', 'lastSnapshot', 'started', 'billedThrough'])
 
@@ -831,14 +835,18 @@ function evidenceValue(e: Recommendation['evidence'][number], money: (usd: numbe
   if (PERCENT.has(e.kind) && typeof v === 'number') return `${v}%${days}`
   if (MONEY.has(e.kind) && typeof v === 'number') return `${money(v)}/mo`
   if (MONEY_WINDOW.has(e.kind) && typeof v === 'number') return `${money(v)}${days}`
-  if (e.kind === 'billedDays' && typeof e.days === 'number') return `${String(v)} of the last ${e.days}`
+  if ((e.kind === 'billedDays' || e.kind === 'feeDays') && typeof e.days === 'number')
+    return `${String(v)} of the last ${e.days}`
+  if (e.kind === 'paybackMonths' && typeof v === 'number') return `${v} months`
+  if (e.kind === 'monitoredObjects' && typeof v === 'number') return v.toLocaleString('en-GB')
   // Hourly prices AWS sets in USD stay in USD, labelled (CUR AC4 exception), as the API sent them.
   if (MONEY_HOUR.has(e.kind) && typeof v === 'number') return `${formatAmount(String(v), 'USD', { code: true })}/h${days}`
   if (e.kind === 'busiestDayNetworkMb' && typeof v === 'number') return `${v} MB${days}`
   if (e.kind === 'scheduledHoursPerWeek' && typeof v === 'number') return `${v} hours a week`
   if (e.kind === 'hoursOffPerMonth' && typeof v === 'number') return `${Math.round(v)} hours a month`
+  // A unit price the API sends unrounded: rounded here, once, to 6 decimal places.
   if ((e.kind === 'hourlyRateUsd' || e.kind === 'standardUsdGbMonth') && typeof v === 'number')
-    return formatAmount(String(v), 'USD', { code: true })
+    return formatAmount(String(Number(v.toFixed(6))), 'USD', { code: true })
   if (e.kind === 'nonProduction' && typeof v === 'string')
     return v.replace(/^tag /, 'tagged ').replace(/^name /, 'named ')
   if (DATES.has(e.kind) && typeof v === 'string') return new Date(v).toLocaleDateString('en-GB')

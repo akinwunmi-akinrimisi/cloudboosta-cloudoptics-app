@@ -5,20 +5,23 @@ loads them) and nothing else, so they work before any inventory scan:
 
 - R14 ``R14_s3_ia_reads``: a bucket in S3 Standard-IA, One Zone-IA or Glacier Instant
   Retrieval whose retrieval and early-delete fees make it cost more than S3 Standard would.
-- R14 ``R14_s3_int_frequent``: a bucket in S3 Intelligent-Tiering where nothing left the
-  Frequent Access tier for 30 days, so the monitoring fee bought nothing.
+- R14 ``R14_s3_int_frequent``: a bucket in S3 Intelligent-Tiering whose data, old enough
+  to have moved, never left the Frequent Access tier, so the monitoring fee bought nothing.
 - R3b ``R3b_rds_piops_gp3``: an RDS DB instance on io1 or io2 whose provisioned IOPS fit
   inside what gp3 includes at no charge.
 
 Savings are at the tenant's own rate (``effective_rate``) over the 30 days up to the newest
 bill day, and each rule fails closed: when the bill cannot support the conclusion, nothing
-is recommended. Formulas, assumptions and sources: docs/adr/031-more-savings-rules-from-
-the-bill.md.
+is recommended. The S3 rules also count the one-off cost of moving the objects already in
+the class and recommend only when the saving pays it back within MAX_PAYBACK_MONTHS. Money
+is not rounded here: the store rounds it once, and the page formats it. Formulas,
+assumptions and sources: docs/adr/031-more-savings-rules-from-the-bill.md.
 """
 
 from __future__ import annotations
 
 import calendar
+import json
 from collections import defaultdict
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -27,6 +30,7 @@ from typing import Any
 
 from cloudoptics.analysis.billing import (
     HIGH_CONFIDENCE_DAYS,
+    HISTORY_DAYS,
     STILL_BILLED_DAYS,
     WINDOW_DAYS,
     _Billed,
@@ -54,22 +58,48 @@ MIN_SAVING_USD = 1.0
 # --- R14: S3 storage classes --------------------------------------------------------------
 
 S3 = "AmazonS3"
-# Infrequent-access classes with instant reads (S3 usage-type table, read 25 Dec 2026).
+# Infrequent-access classes with instant reads (S3 usage-type table, read 25 Dec 2026), and
+# their names in the S3 API (Batch Operations ``MatchAnyStorageClass``).
 _IA_CLASSES = {
     "SIA": "S3 Standard-IA",
     "ZIA": "S3 One Zone-IA",
     "GIR": "S3 Glacier Instant Retrieval",
 }
+_API_CLASS = {"SIA": "STANDARD_IA", "ZIA": "ONEZONE_IA", "GIR": "GLACIER_IR"}
 _IA_STORAGE = {f"TimedStorage-{c}-{s}": c for c in _IA_CLASSES for s in ("ByteHrs", "SmObjects")}
-_IA_RETRIEVAL = {f"Retrieval-{c}" for c in _IA_CLASSES}
-_IA_EARLY_DELETE = {f"EarlyDelete-{c}{s}" for c in _IA_CLASSES for s in ("", "-SmObjects")}
+_IA_RETRIEVAL = {f"Retrieval-{c}": c for c in _IA_CLASSES}
+_IA_EARLY_DELETE = {f"EarlyDelete-{c}{s}": c for c in _IA_CLASSES for s in ("", "-SmObjects")}
+_IA_FEES = {**_IA_RETRIEVAL, **_IA_EARLY_DELETE}
 _STANDARD = "TimedStorage-ByteHrs"
 _INT_FREQUENT = "TimedStorage-INT-FA-ByteHrs"
 _INT_LOWER = {f"TimedStorage-INT-{t}-ByteHrs" for t in ("IA", "AIA", "AA", "DAA")}
 _INT_MONITORING = "Monitoring-Automation-INT"
 # R14_s3_int_frequent: data billed on the newest day may be at most this many times the data
-# billed 30 days before. More means much of it is new and may still move to a cheaper tier.
+# billed 32 days before. More means much of it is new and may still move to a cheaper tier.
 INT_GROWTH_LIMIT = 2.0
+# R14_s3_ia_reads: reads must be a habit, not one export. Retrieval or early-delete fees on
+# at least this many distinct days, and the saving must hold without the costliest day.
+MIN_FEE_DAYS = 4
+# Moving the objects already in a class is a one-off cost; recommend only when the monthly
+# saving pays it back within this many months.
+MAX_PAYBACK_MONTHS = 6.0
+# One-off prices, the highest in any Region (AmazonS3 Price List 20261214230727, all 37
+# Regions: tests/fixtures/pricing/rules_4c_prices.json): a COPY request (Requests-Tier1,
+# sa-east-1), Batch Operations per object and per job (the same in every Region), and
+# retrieval per GB read.
+COPY_REQUEST_USD = 0.000007
+BATCH_OBJECT_USD = 0.000001
+BATCH_JOB_USD = 0.25
+RETRIEVAL_USD_GB = {"SIA": 0.01, "ZIA": 0.01, "GIR": 0.03}
+# Minimum storage duration in months (30, 30 and 90 days): an object copied over itself
+# sooner pays the rest. Upper bound: all of it, for every GB.
+MIN_DURATION_MONTHS = {"SIA": 1.0, "ZIA": 1.0, "GIR": 3.0}
+# These classes bill an object under 128 KiB as 128 KiB, so billed GB x 8,192 (1 GiB /
+# 128 KiB) bounds the number of objects to copy.
+OBJECTS_PER_GB_BOUND = 8192
+# Intelligent-Tiering does not monitor objects under 128 KiB (no fee, nothing to save): the
+# copy leaves them where they are.
+INT_MONITORED_FROM_BYTES = 128 * 1024
 
 
 @dataclass
@@ -88,17 +118,21 @@ def _billed(lines: list[BilledUsage], key: tuple[str, str, str]) -> _Billed:
     return b
 
 
-def _s3(ctx: Context) -> tuple[date, dict[tuple[str, str, str], _Bucket]] | None:
-    found = _window(ctx)
-    if found is None:
-        return None
-    end, lines = found
+def _buckets(lines: list[BilledUsage]) -> dict[tuple[str, str, str], _Bucket]:
     buckets: dict[tuple[str, str, str], _Bucket] = defaultdict(_Bucket)
     for line in lines:
         if line.service_code == S3:
             key = (line.account_id, line.region_id, line.resource_id)
             buckets[key].lines.append((bare_usage_type(line.usage_type), line))
-    return end, buckets
+    return buckets
+
+
+def _s3(ctx: Context) -> tuple[date, dict[tuple[str, str, str], _Bucket]] | None:
+    found = _window(ctx)
+    if found is None:
+        return None
+    end, lines = found
+    return end, _buckets(lines)
 
 
 def _standard_rates(buckets: dict[tuple[str, str, str], _Bucket]) -> dict[tuple[str, str], float]:
@@ -121,7 +155,50 @@ def _still_billed(b: _Billed, end: date) -> bool:
     return bool(b.days) and max(b.days) >= end - timedelta(STILL_BILLED_DAYS)
 
 
-def _s3_fix(name: str, from_class: str) -> dict[str, Any]:
+def _gb(line: BilledUsage) -> float:
+    """A day's GB-month quantity as GB: the day's share is 1 / days in its month."""
+    return line.quantity * calendar.monthrange(line.day.year, line.day.month)[1]
+
+
+def _average_gb(lines: list[BilledUsage]) -> float:
+    """The average GB stored over the days billed."""
+    by_day: dict[date, float] = defaultdict(float)
+    for line in lines:
+        by_day[line.day] += _gb(line)
+    return sum(by_day.values()) / len(by_day) if by_day else 0.0
+
+
+def _batch_copy(name: str, account: str, region: list[str], classes: list[str],
+                larger_than: int | None = None) -> str:  # fmt: skip
+    """An S3 Batch Operations job that copies, in place and to S3 Standard, only the
+    bucket's objects in ``classes`` (a generated object list filtered on storage class)."""
+    bucket = f"arn:aws:s3:::{name}"
+    criteria: dict[str, Any] = {"MatchAnyStorageClass": classes}
+    if larger_than is not None:
+        criteria["ObjectSizeGreaterThanBytes"] = larger_than
+    operation = {"S3PutObjectCopy": {"TargetResource": bucket, "StorageClass": "STANDARD"}}
+    generator = {
+        "S3JobManifestGenerator": {
+            "SourceBucket": bucket,
+            "ExpectedBucketOwner": account,
+            "EnableManifestOutput": False,
+            "Filter": criteria,
+        }
+    }
+    report = {"Bucket": bucket, "Prefix": "cloudoptics-batch-report", "Enabled": True,
+              "Format": "Report_CSV_20180820", "ReportScope": "FailedTasksOnly"}  # fmt: skip
+    return _cli(
+        "aws", "s3control", "create-job", "--account-id", account,
+        "--operation", json.dumps(operation, separators=(",", ":")),
+        "--manifest-generator", json.dumps(generator, separators=(",", ":")),
+        "--report", json.dumps(report, separators=(",", ":")),
+        "--priority", "10", "--role-arn", "<batch-operations-role-arn>",
+        "--no-confirmation-required", *region,
+    )  # fmt: skip
+
+
+def _s3_fix(r: Resource, from_class: str, copy: str) -> dict[str, Any]:
+    name = r.resource_id
     saved = f"{name}-lifecycle.json"
     return {
         "steps": [
@@ -129,8 +206,7 @@ def _s3_fix(name: str, from_class: str) -> dict[str, Any]:
             + f" > {saved}",
             _cli("aws", "s3api", "put-bucket-lifecycle-configuration", "--bucket", name,
                  "--lifecycle-configuration", f"file://{name}-lifecycle-new.json"),
-            _cli("aws", "s3", "cp", f"s3://{name}/", f"s3://{name}/", "--recursive",
-                 "--storage-class", "STANDARD"),
+            copy,
         ],
         "rollback": [
             _cli("aws", "s3api", "put-bucket-lifecycle-configuration", "--bucket", name,
@@ -139,17 +215,57 @@ def _s3_fix(name: str, from_class: str) -> dict[str, Any]:
         "notes": f"The first command saves the bucket's lifecycle rules to {saved}. Copy it "
         f"to {name}-lifecycle-new.json without the transition to {from_class}, then put it "
         "back with the second command. If your application uploads straight into "
-        f"{from_class}, change its upload setting to S3 Standard too. The last command moves "
-        "the objects already there back to S3 Standard; in a versioned bucket it leaves the "
-        "old copies as noncurrent versions, which are billed until a lifecycle rule expires "
-        "them. If the bucket has a no-lifecycle-configuration error at the first step, the "
-        "objects were uploaded straight into that class: skip to the upload setting.",
+        f"{from_class}, change its upload setting to S3 Standard too. If the bucket has a "
+        "no-lifecycle-configuration error at the first step, the objects were uploaded "
+        "straight into that class: skip to the upload setting. The last command is an S3 "
+        f"Batch Operations job that copies only the objects in {from_class} back to S3 "
+        "Standard, in place; objects in other classes are not touched. It needs an IAM "
+        "role that S3 Batch Operations can assume, with s3:GetObject, s3:PutObject and "
+        "s3:PutInventoryConfiguration on the bucket. Batch Operations copies objects up to "
+        "5 GB: the report it writes under cloudoptics-batch-report/ lists any larger ones, "
+        "to copy one by one with aws s3 cp. In a versioned bucket the old copies stay as "
+        "noncurrent versions and are billed until a lifecycle rule expires them.",
     }  # fmt: skip
+
+
+@dataclass
+class _IaClass:
+    """One infrequent-access class of a bucket that costs more than S3 Standard would."""
+
+    stored: list[BilledUsage]
+    fees: list[BilledUsage]
+    cost_now: float
+    cost_after: float
+    fee_days: int
+
+
+def _ia_class(stored: list[BilledUsage], fees: list[BilledUsage], rate: float) -> _IaClass | None:
+    """The class, when its reads are a habit and it costs more than S3 Standard would."""
+    fees_by_day: dict[date, float] = defaultdict(float)
+    for line in fees:
+        if line.cost > 0:
+            fees_by_day[line.day] += line.cost
+    if len(fees_by_day) < MIN_FEE_DAYS:
+        return None  # reads on a few days only: a one-off, not a monthly cost
+    cost_now = sum(line.cost for line in stored) + sum(line.cost for line in fees)
+    cost_after = sum(line.quantity for line in stored) * rate
+    if cost_now - cost_after - max(fees_by_day.values()) < MIN_SAVING_USD:
+        return None  # no saving, or one that rests on one day's reads
+    return _IaClass(stored, fees, cost_now, cost_after, len(fees_by_day))
+
+
+def _ia_one_off(c: str, stored: list[BilledUsage]) -> float:
+    """Upper bound on moving the class's objects (the newest day's GB) to S3 Standard."""
+    newest = max(line.day for line in stored)
+    gb = sum(_gb(line) for line in stored if line.day == newest)
+    per_object = OBJECTS_PER_GB_BOUND * (COPY_REQUEST_USD + BATCH_OBJECT_USD)
+    return gb * (RETRIEVAL_USD_GB[c] + _rate(stored) * MIN_DURATION_MONTHS[c] + per_object)
 
 
 def s3_infrequent_reads(ctx: Context, resources: list[Resource]) -> Iterator[Candidate]:
     """R14_s3_ia_reads.
 
+    Per class of the bucket (Standard-IA, One Zone-IA, Glacier Instant Retrieval):
     now   = storage in the class (``TimedStorage-<class>-ByteHrs`` and ``-SmObjects``)
             + retrieval (``Retrieval-<class>``) + early-delete fees (``EarlyDelete-<class>``)
     after = the same GB-months x the account and Region's own S3 Standard rate
@@ -158,8 +274,15 @@ def s3_infrequent_reads(ctx: Context, resources: list[Resource]) -> Iterator[Can
     priced in Standard although Standard bills their real size; the higher request prices
     of the class are not counted; the Standard rate is the average, not the marginal tier.
     A bucket billed on fewer days than the window is not scaled up to a month.
-    One-off cost not in the monthly figure: copying existing objects back reads each one
-    once (one retrieval fee).
+    A class is flagged only on its own: reads must be a habit (fees on at least
+    MIN_FEE_DAYS distinct days) and its saving at least MIN_SAVING_USD without its costliest
+    day. Only the flagged classes are priced, saved and copied; confidence comes from the
+    fewest fee days of a flagged class.
+    One-off cost of moving the objects already there, an upper bound per flagged class: each
+    GB read once (RETRIEVAL_USD_GB), the whole minimum duration (MIN_DURATION_MONTHS x the
+    class's own rate), and per object (at most GB x OBJECTS_PER_GB_BOUND) a COPY request and
+    a Batch Operations object, plus one job. Recommended only when the saving pays it back
+    within MAX_PAYBACK_MONTHS.
     """
     found = _s3(ctx)
     if found is None:
@@ -167,28 +290,40 @@ def s3_infrequent_reads(ctx: Context, resources: list[Resource]) -> Iterator[Can
     end, buckets = found
     rates = _standard_rates(buckets)
     for key, bucket in sorted(buckets.items()):
-        stored = bucket.of(set(_IA_STORAGE))
-        if not stored:
-            continue
         rate = rates.get(key[:2])
         if rate is None:
             continue  # no S3 Standard in this account and Region: the move cannot be priced
-        retrieval = sum(line.cost for line in bucket.of(_IA_RETRIEVAL))
-        early = sum(line.cost for line in bucket.of(_IA_EARLY_DELETE))
-        b = _billed(stored + bucket.of(_IA_RETRIEVAL, _IA_EARLY_DELETE), key)
-        storage_cost = sum(line.cost for line in stored)
-        gb_months = sum(line.quantity for line in stored)
-        cost_now = storage_cost + retrieval + early
-        cost_after = gb_months * rate
-        if cost_now - cost_after < MIN_SAVING_USD or not _still_billed(_billed(stored, key), end):
+        flagged: dict[str, _IaClass] = {}
+        for c in sorted(_IA_CLASSES):
+            stored = [line for k, line in bucket.lines if _IA_STORAGE.get(k) == c]
+            fees = [line for k, line in bucket.lines if _IA_FEES.get(k) == c]
+            found_class = _ia_class(stored, fees, rate) if stored else None
+            if found_class is not None and _still_billed(_billed(stored, key), end):
+                flagged[c] = found_class
+        if not flagged:
             continue
+        cost_now = sum(x.cost_now for x in flagged.values())
+        cost_after = sum(x.cost_after for x in flagged.values())
+        saving = cost_now - cost_after
+        one_off = BATCH_JOB_USD + sum(_ia_one_off(c, x.stored) for c, x in flagged.items())
+        payback = one_off / saving
+        if payback > MAX_PAYBACK_MONTHS:
+            continue
+        stored = [line for x in flagged.values() for line in x.stored]
+        fees = [line for x in flagged.values() for line in x.fees]
+        retrieval = sum(line.cost for line in fees if bare_usage_type(line.usage_type)
+                        in _IA_RETRIEVAL)  # fmt: skip
+        early = sum(line.cost for line in fees if bare_usage_type(line.usage_type)
+                    in _IA_EARLY_DELETE)  # fmt: skip
+        b = _billed(stored + fees, key)
         r = _billed_resource(ctx, b, "s3_bucket", key[2], None)
         if ctx.settings.ignores(r.tags):
             continue
-        classes = sorted({_IA_STORAGE[k] for k, _ in bucket.lines if k in _IA_STORAGE})
+        classes = sorted(flagged)
         names = ", ".join(_IA_CLASSES[c] for c in classes)
-        notes = ["copy_reads_each_object_once"]
-        confidence = _confidence(len(b.days), notes)
+        notes = ["one_off_copy_cost"]
+        fee_days = min(x.fee_days for x in flagged.values())
+        confidence = _confidence(fee_days, notes)
         yield Candidate(
             rule_id="R14_s3_ia_reads",
             rule_version=1,
@@ -196,8 +331,8 @@ def s3_infrequent_reads(ctx: Context, resources: list[Resource]) -> Iterator[Can
             resource=r,
             title=f"Move bucket {key[2]} back to S3 Standard: reading it in {names} costs more "
             "than the storage saves",
-            current_config={"storageClass": names, "storedGbMonth": round(gb_months, 1),
-                            "retrievalUsd": round(retrieval, 2), "earlyDeleteUsd": round(early, 2)},
+            current_config={"storageClass": names, "averageGb": _average_gb(stored),
+                            "retrievalUsd": retrieval, "earlyDeleteUsd": early},
             recommended_config={"storageClass": "STANDARD"},
             cost_now=cost_now,
             cost_after=cost_after,
@@ -209,30 +344,31 @@ def s3_infrequent_reads(ctx: Context, resources: list[Resource]) -> Iterator[Can
             risk_factors=env_factor(r.tags),
             evidence=[
                 {"kind": "storageClass", "value": names},
-                {"kind": "storedGbMonth", "value": round(gb_months, 1), "days": WINDOW_DAYS},
-                {"kind": "retrievalUsd", "value": round(retrieval, 2), "days": WINDOW_DAYS},
-                {"kind": "earlyDeleteUsd", "value": round(early, 2), "days": WINDOW_DAYS},
-                {"kind": "standardUsdGbMonth", "value": round(rate, 5)},
+                {"kind": "storedGb", "value": round(_average_gb(stored), 1)},
+                {"kind": "retrievalUsd", "value": retrieval, "days": WINDOW_DAYS},
+                {"kind": "earlyDeleteUsd", "value": early, "days": WINDOW_DAYS},
+                {"kind": "feeDays", "value": fee_days, "days": WINDOW_DAYS},
+                {"kind": "standardUsdGbMonth", "value": rate},
+                {"kind": "oneOffUsd", "value": one_off},
+                {"kind": "paybackMonths", "value": round(payback, 1)},
                 *_evidence(b, end),
             ],
-            rule_config={"windowDays": WINDOW_DAYS, "minSavingUsd": MIN_SAVING_USD},
+            rule_config={"windowDays": WINDOW_DAYS, "minSavingUsd": MIN_SAVING_USD,
+                         "minFeeDays": MIN_FEE_DAYS, "maxPaybackMonths": MAX_PAYBACK_MONTHS},
             console_steps=[
                 "Open the bucket in the S3 console and choose the Management tab.",
                 f"Under Lifecycle rules, edit the rule that moves objects to {names} and remove "
                 "that transition (or limit it to data that is rarely read).",
                 f"If your application uploads straight into {names}, change it to upload "
                 "into S3 Standard.",
-                "To bring back the objects already there, select them on the Objects tab, "
-                "choose Actions, then Edit storage class, and choose Standard. Each object is "
-                "read once to do this, which costs one retrieval fee.",
+                "To bring back the objects already there, choose Batch Operations, then Create "
+                "job. Generate the object list from this bucket, filtered to the storage class "
+                f"{names} only; choose the Copy operation with storage class Standard and the "
+                "same bucket as the destination. Each object is read once to do this.",
             ],
-            fix=_s3_fix(key[2], names),
+            fix=_s3_fix(r, names, _batch_copy(key[2], r.account_id, _region_args(r),
+                                               [_API_CLASS[c] for c in classes])),
         )  # fmt: skip
-
-
-def _gb(line: BilledUsage) -> float:
-    """A day's GB-month quantity as GB: the day's share is 1 / days in its month."""
-    return line.quantity * calendar.monthrange(line.day.year, line.day.month)[1]
 
 
 def s3_intelligent_tiering_frequent(ctx: Context, resources: list[Resource]) -> Iterator[Candidate]:
@@ -242,22 +378,27 @@ def s3_intelligent_tiering_frequent(ctx: Context, resources: list[Resource]) -> 
     every Region (Price List, 25 Dec 2026), so for data that never leaves Frequent Access
     the monitoring fee (``Monitoring-Automation-INT``, per object a month) is the whole
     difference: saving = that fee over the last 30 days.
-    Conditions (fail closed): Frequent Access billed from the first day of the window to
-    within STILL_BILLED_DAYS of its end on at least HIGH_CONFIDENCE_DAYS days (data older
-    than 30 days that is not read moves to Infrequent Access, so none moving means the old
-    data is read); no bytes in any lower tier; the newest day's data at most
-    INT_GROWTH_LIMIT times the first day's (new data may still cool).
-    One-off cost not in the monthly figure: copying objects back to Standard is one COPY
-    request per object (Requests-Tier1, about two months of the fee).
+    AWS moves an object to Infrequent Access after 30 days without access, so the rule
+    reads HISTORY_DAYS of Intelligent-Tiering lines. Conditions (fail closed): Frequent
+    Access billed on at least HIGH_CONFIDENCE_DAYS days of the window and within
+    STILL_BILLED_DAYS of its end; no bytes in any lower tier over the whole history; and
+    one test for age and growth: the newest day's Frequent Access data at most
+    INT_GROWTH_LIMIT times the anchor day's, WINDOW_DAYS + STILL_BILLED_DAYS before the
+    newest bill day. Data with nothing billed on the anchor day counts as 0 GB there, so it
+    fails: data younger than 30 days, or mostly added since, may still move to a cheaper
+    tier.
+    One-off cost: a COPY request and a Batch Operations object for each monitored object
+    (objects of 128 KiB or more; the monitoring quantity counts them), plus one job; the
+    fee must pay it back within MAX_PAYBACK_MONTHS.
     """
-    found = _s3(ctx)
-    if found is None:
+    if not ctx.billing:
         return
-    end, buckets = found
+    end = max(line.day for line in ctx.billing)
     start = end - timedelta(days=WINDOW_DAYS - 1)
-    for key, bucket in sorted(buckets.items()):
+    anchor = end - timedelta(days=WINDOW_DAYS + STILL_BILLED_DAYS)
+    for key, bucket in sorted(_buckets(ctx.billing).items()):
         frequent = [line for line in bucket.of(_INT_FREQUENT) if line.quantity > 0]
-        fees = bucket.of(_INT_MONITORING)
+        fees = [line for line in bucket.of(_INT_MONITORING) if line.day >= start]
         if not frequent or not fees:
             continue
         lower = sum(line.quantity for line in bucket.of(_INT_LOWER))
@@ -266,21 +407,30 @@ def s3_intelligent_tiering_frequent(ctx: Context, resources: list[Resource]) -> 
         by_day: dict[date, float] = defaultdict(float)
         for line in frequent:
             by_day[line.day] += _gb(line)
-        days = sorted(by_day)
-        if len(days) < HIGH_CONFIDENCE_DAYS or days[0] > start:
-            continue  # newer than the window: its data has not had 30 days to cool
-        if days[-1] < end - timedelta(STILL_BILLED_DAYS):
+        in_window = [line for line in frequent if line.day >= start]
+        if len({line.day for line in in_window}) < HIGH_CONFIDENCE_DAYS:
+            continue  # gaps: the data now may be newer than it looks
+        newest = max(by_day)
+        if newest < end - timedelta(STILL_BILLED_DAYS):
             continue
-        if by_day[days[-1]] > INT_GROWTH_LIMIT * by_day[days[0]]:
+        # Age and growth in one test. Nothing on the anchor day is 0 GB, so data younger
+        # than 30 days fails it as surely as data that grew more than INT_GROWTH_LIMIT.
+        if by_day[newest] > INT_GROWTH_LIMIT * by_day.get(anchor, 0.0):
             continue
         fee = sum(line.cost for line in fees)
         if fee < MIN_SAVING_USD:
             continue
-        b = _billed(frequent + fees, key)
+        last_fee = max(line.day for line in fees)
+        objects = sum(_gb(line) for line in fees if line.day == last_fee)
+        one_off = BATCH_JOB_USD + objects * (COPY_REQUEST_USD + BATCH_OBJECT_USD)
+        payback = one_off / fee
+        if payback > MAX_PAYBACK_MONTHS:
+            continue
+        b = _billed(in_window + fees, key)
         r = _billed_resource(ctx, b, "s3_bucket", key[2], None)
         if ctx.settings.ignores(r.tags):
             continue
-        storage_cost = sum(line.cost for line in frequent)
+        storage_cost = sum(line.cost for line in in_window)
         name = key[2]
         yield Candidate(
             rule_id="R14_s3_int_frequent",
@@ -288,9 +438,8 @@ def s3_intelligent_tiering_frequent(ctx: Context, resources: list[Resource]) -> 
             type="s3_intelligent_tiering_to_standard",
             resource=r,
             title=f"Move bucket {name} from S3 Intelligent-Tiering to S3 Standard: none of its "
-            f"data moved to a cheaper tier in {WINDOW_DAYS} days",
-            current_config={"storageClass": "INTELLIGENT_TIERING",
-                            "monitoringUsd": round(fee, 2)},
+            f"data moved to a cheaper tier in {(end - anchor).days} days",
+            current_config={"storageClass": "INTELLIGENT_TIERING", "monitoringUsd": fee},
             recommended_config={"storageClass": "STANDARD"},
             cost_now=storage_cost + fee,
             cost_after=storage_cost,
@@ -298,25 +447,32 @@ def s3_intelligent_tiering_frequent(ctx: Context, resources: list[Resource]) -> 
             effort="S",
             reversibility="reversible",
             confidence="medium",
-            confidence_notes=["access_pattern_may_change", "copy_costs_two_months_of_fees"],
+            confidence_notes=["access_pattern_may_change", "one_off_copy_cost"],
             risk_factors=[*env_factor(r.tags), {"factor": "loses_automatic_tiering", "points": 10}],
             evidence=[
-                {"kind": "monitoringUsd", "value": round(fee, 2), "days": WINDOW_DAYS},
-                {"kind": "lowerTierGbMonth", "value": 0, "days": WINDOW_DAYS},
-                {"kind": "storedGbMonth", "value": round(sum(f.quantity for f in frequent), 1),
-                 "days": WINDOW_DAYS},
+                {"kind": "monitoringUsd", "value": fee, "days": WINDOW_DAYS},
+                {"kind": "lowerTierGb", "value": 0, "days": (end - anchor).days},
+                {"kind": "storedGb", "value": round(_average_gb(in_window), 1)},
+                {"kind": "monitoredObjects", "value": round(objects)},
+                {"kind": "oneOffUsd", "value": one_off},
+                {"kind": "paybackMonths", "value": round(payback, 1)},
                 *_evidence(b, end),
             ],
             rule_config={"windowDays": WINDOW_DAYS, "minSavingUsd": MIN_SAVING_USD,
-                         "growthLimit": INT_GROWTH_LIMIT},
+                         "growthLimit": INT_GROWTH_LIMIT, "historyDays": HISTORY_DAYS,
+                         "maxPaybackMonths": MAX_PAYBACK_MONTHS},
             console_steps=[
                 "Open the bucket in the S3 console and choose the Management tab.",
                 "Under Lifecycle rules, remove the transition to Intelligent-Tiering, and "
                 "change any upload that asks for Intelligent-Tiering to S3 Standard.",
-                "To move the objects already there, select them on the Objects tab, choose "
-                "Actions, then Edit storage class, and choose Standard.",
+                "To move the objects already there, choose Batch Operations, then Create job. "
+                "Generate the object list from this bucket, filtered to the storage class "
+                "Intelligent-Tiering and objects larger than 128 KB; choose the Copy operation "
+                "with storage class Standard and the same bucket as the destination.",
             ],
-            fix=_s3_fix(name, "S3 Intelligent-Tiering"),
+            fix=_s3_fix(r, "S3 Intelligent-Tiering",
+                        _batch_copy(name, r.account_id, _region_args(r), ["INTELLIGENT_TIERING"],
+                                    INT_MONITORED_FROM_BYTES - 1)),
         )  # fmt: skip
 
 
@@ -426,7 +582,9 @@ def rds_piops_to_gp3(ctx: Context, resources: list[Resource]) -> Iterator[Candid
         cost_after = gb_month * (1 + GP3_GB_MARGIN)
         if cost_now - cost_after < MIN_SAVING_USD:
             continue
-        volume, multi_az = _RDS_IOPS[next(k for k, _ in items if k in _RDS_IOPS)]
+        # The volume type and deployment of the newest day (a database moved from io1 to io2
+        # mid-window is io2 now).
+        volume, multi_az = _RDS_IOPS[max((x.day, k) for k, x in items if k in _RDS_IOPS)[1]]
         notes = ["throughput_not_on_bill"]
         confidence = _confidence(len(b.days), notes)
         latency: dict[str, Any] = (
@@ -441,8 +599,8 @@ def rds_piops_to_gp3(ctx: Context, resources: list[Resource]) -> Iterator[Candid
             rule_version=1,
             type="rds_storage_to_gp3",
             resource=r,
-            title=f"Move database {db} from {volume} to gp3 storage: its {peak:,} IOPS are "
-            "included in gp3",
+            title=f"Move database {db} from {volume} to gp3 storage: its {peak:,} provisioned "
+            "IOPS are included in gp3",
             current_config={"storageType": volume, "iops": now_iops,
                             "allocatedStorageGiB": round(gib), "multiAz": multi_az},
             recommended_config={"storageType": "gp3"},
@@ -459,7 +617,7 @@ def rds_piops_to_gp3(ctx: Context, resources: list[Resource]) -> Iterator[Candid
                 {"kind": "volumeType", "value": volume},
                 {"kind": "provisionedIops", "value": peak, "days": WINDOW_DAYS},
                 {"kind": "gp3IncludedIops", "value": baseline},
-                {"kind": "iopsUsdMonth", "value": round(iops_month, 2)},
+                {"kind": "iopsUsdMonth", "value": iops_month},
                 *_evidence(b, end),
             ],
             rule_config={"windowDays": WINDOW_DAYS, "gp3BaselineIops": baseline,

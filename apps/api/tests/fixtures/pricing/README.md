@@ -82,7 +82,9 @@ Cape Town 0.0542 USD an hour): the shape the planner must price as one product.
 `rules_4c_prices.json` is not in the `GetProducts` shape: it is a summary taken from the public
 bulk files (`offers/v1.0/aws/AmazonS3` and `AmazonRDS`, `current/<region>/index.csv`) of all
 37 Regions, fetched 25 Dec 2026: OnDemand terms, first price tier. `s3` has one price per usage
-type (Region code removed); `rds_storage_gb_month` has the GB-month prices of gp3, io1 and io2
+type (Region code removed), including the S3 Batch Operations prices (`BatchOperations-Jobs` per
+job, `-Objects` per object, `-Manifest` per object listed) that price the one-off copy;
+`rds_storage_gb_month` has the GB-month prices of gp3, io1 and io2
 per Database Engine and deployment (Single-AZ, Multi-AZ, Mirror), editions merged, Multi-AZ DB
 cluster rows left out. Every Region had the same versions: AmazonS3 20261214230727
 (2026-12-14T23:07:27Z) and AmazonRDS 20261218175724 (2026-12-18T17:57:24Z).
