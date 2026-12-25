@@ -46,6 +46,8 @@ const SplitData = lazyRouteComponent(() => import('../pages/applications/SplitDa
 const ApplicationDiagram = lazyRouteComponent(() => import('../pages/applications/ApplicationDiagram'), 'ApplicationDiagram')
 const OptionDetail = lazyRouteComponent(() => import('../pages/applications/OptionDetail'), 'OptionDetail')
 const DeployReport = lazyRouteComponent(() => import('../pages/applications/Report'), 'Report')
+// PRD v2 LOC (ADR-035): off unless the deployment turns it on; the page sends anyone else to the Overview.
+const DataLocation = lazyRouteComponent(() => import('../pages/location/Location'), 'DataLocation')
 
 /** For routes whose component wraps a lazy page: load the page's chunk with the route. */
 const preload = (page: { preload?: () => Promise<void> | undefined }) => async () => {
@@ -385,6 +387,7 @@ const reports = createRoute({
     return <Reports month={month} />
   },
 })
+const dataLocation = createRoute({ getParentRoute: () => app, path: '/location', component: DataLocation })
 const settings = createRoute({
   getParentRoute: () => app,
   path: '/settings',
@@ -428,6 +431,7 @@ const routeTree = root.addChildren([
     applicationReport,
     applicationGroup,
     reports,
+    dataLocation,
     settings,
   ]),
 ])

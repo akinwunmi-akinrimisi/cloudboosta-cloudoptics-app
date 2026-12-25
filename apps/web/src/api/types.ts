@@ -139,6 +139,8 @@ export interface Tenant {
   narrativeRealNames?: boolean
   /** The budget guardrail check is on for this deployment (PRD v2 GRD, ADR-026); the Overview needs it. */
   guardrailCheck?: boolean
+  /** The data-location map and region planner are on for this deployment (PRD v2 LOC, ADR-035). */
+  dataLocation?: boolean
 }
 
 export type CheckStatus = 'ok' | 'warning' | 'error' | 'skipped'
@@ -1262,6 +1264,120 @@ export interface Guardrails {
   checks: GuardrailCheck[]
 }
 
+/** An AWS Region or Local Zone, from AWS's own lists (ADR-035). */
+export interface LocationPlace {
+  code: string
+  name: string
+  country: string
+  kind: 'region' | 'local_zone'
+  /** A Local Zone's parent Region. */
+  parent: string | null
+}
+
+/** Inside Nigeria or Kenya, outside, or no country (no Region on the bill, or one AWS doesn't list). */
+export type DataWhere = 'inside' | 'outside' | 'couldnt_tell'
+
+/** One stored-data service in one Region of one account, with the bill lines it came from. */
+export interface DataLocationRow {
+  accountId: string
+  service: string
+  kind: 'storage' | 'database'
+  regionId: string | null
+  place: LocationPlace | null
+  where: DataWhere
+  firstDay: string
+  lastDay: string
+  billRows: number
+  /** At most five. */
+  usageTypes: string[]
+  /** Null when the bill names no resource for these lines (never 0). */
+  resources: number | null
+  /** At most twenty. */
+  resourceIds: string[]
+}
+
+/** A rule text. Not reviewed: not read yet, so no link, date or summary. */
+export interface RuleText {
+  key: string
+  title: string
+  publisher: string
+  reviewed: boolean
+  url: string | null
+  readOn: string | null
+  says: string | null
+}
+
+/** PRD v2 LOC AC2, AC3: where the bill says the workspace's data is stored. */
+export interface DataMap {
+  notice: string
+  firstDay: string | null
+  lastDay: string | null
+  inside: number
+  outside: number
+  couldntTell: number
+  rows: DataLocationRow[]
+  rules: RuleText[]
+}
+
+export type ServiceStatus = 'here' | 'parent' | 'no' | 'couldnt_check'
+
+/**
+ * One location's month at list price over the lines it could price. All amounts null when it priced
+ * none; `couldntPrice` is the bill's list cost of the lines it couldn't (never counted as 0).
+ */
+export interface PlannerLocation {
+  place: LocationPlace
+  why: string
+  now: Shown | null
+  estimated: Shown | null
+  /** Estimated minus now: negative is cheaper. */
+  difference: Shown | null
+  couldntPrice: Shown | null
+  pricedLines: number
+  couldntPriceLines: number
+}
+
+export interface PlannerService {
+  family: string
+  label: string
+  cells: { location: string; status: ServiceStatus; text: string; note: string }[]
+}
+
+export interface PlannerEstimate {
+  location: string
+  amount: Shown | null
+  /** Why there is no amount. */
+  reason: string | null
+  /** Where it was priced: the location, or Africa (Cape Town) for what the Lagos zone doesn't offer. */
+  pricedIn: string | null
+}
+
+export interface PlannerLine {
+  accountId: string
+  service: string
+  usageType: string
+  regionId: string
+  quantity: string | null
+  now: Shown | null
+  estimates: PlannerEstimate[]
+}
+
+/** PRD v2 6a: the workspace's usage at list price in Cape Town, the Lagos Local Zone and Europe. */
+export interface RegionPlanner {
+  basis: string
+  firstDay: string | null
+  lastDay: string | null
+  locations: PlannerLocation[]
+  services: PlannerService[]
+  lines: PlannerLine[]
+  notCompared: Shown | null
+  notComparedLines: number
+  globalCost: Shown | null
+  globalLines: number
+  /** Prices not cached yet were asked for: look again later. */
+  pricesAsked: boolean
+}
+
 /**
  * One total (`amountUsd`, `expiresOn`) or each credit with its own expiry (`credits`, 1 to 20). Every
  * expiry date is required. `asOf` defaults to the last day of last month: AWS's "Amount remaining" is
@@ -1703,6 +1819,9 @@ export interface Api extends DeployApi, PartnerApi {
   getCreditsCliff(tenantId: string): Promise<CreditsCliff>
   /** PRD v2 GRD: whether each AWS connection has a budget alert or budget action. Viewers and up. */
   getGuardrails(tenantId: string): Promise<Guardrails>
+  /** PRD v2 LOC (ADR-035): 404 while the deployment has it off. Viewers and up. */
+  getDataMap(tenantId: string): Promise<DataMap>
+  getRegionPlanner(tenantId: string): Promise<RegionPlanner>
   /** Admins only: the balance from the AWS Billing console (Credits page). */
   setCreditBalance(tenantId: string, body: CreditBalanceInput): Promise<CreditsRunway>
   listReports(tenantId: string): Promise<ReportList>

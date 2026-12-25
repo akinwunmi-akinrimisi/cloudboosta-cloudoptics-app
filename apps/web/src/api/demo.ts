@@ -117,6 +117,8 @@ import type {
   CreditsRunway,
   GuardrailCheck,
   Guardrails,
+  DataMap,
+  RegionPlanner,
   DigestPreview,
   DigitalOceanOAuthConfig,
   ExportJob,
@@ -190,6 +192,7 @@ import type {
 } from './types'
 import { ApiError, RATE_FAR } from './types'
 import { demoAdvisory, demoCommitments, demoR8 } from './demoCommitments'
+import { demoDataMap, demoPlanner } from './demoLocation'
 import { demoCsv } from './demoExports'
 import {
   DEMO_AZURE_CHECKS,
@@ -1411,6 +1414,7 @@ export class DemoApi implements Api {
       engineerDayCost: null,
       engineerDayCurrency: null,
       guardrailCheck: true,
+      dataLocation: true,
     }
     this.state.tenants.push(tenant)
     me.memberships.push({
@@ -1424,7 +1428,7 @@ export class DemoApi implements Api {
 
   async getTenant(tenantId: string): Promise<Tenant> {
     await this.tick()
-    return structuredClone({ deployAdvice: true, engineerDayCost: null, engineerDayCurrency: null, narrativeEnabled: false, narrativeRealNames: false, guardrailCheck: true, ...this.tenant(tenantId) })
+    return structuredClone({ deployAdvice: true, engineerDayCost: null, engineerDayCurrency: null, narrativeEnabled: false, narrativeRealNames: false, guardrailCheck: true, dataLocation: true, ...this.tenant(tenantId) })
   }
 
   async updateTenant(tenantId: string, change: TenantChange): Promise<Tenant> {
@@ -1443,7 +1447,7 @@ export class DemoApi implements Api {
     }
     Object.assign(tenant, change)
     this.save()
-    return structuredClone({ deployAdvice: true, engineerDayCost: null, engineerDayCurrency: null, narrativeEnabled: false, narrativeRealNames: false, guardrailCheck: true, ...tenant })
+    return structuredClone({ deployAdvice: true, engineerDayCost: null, engineerDayCurrency: null, narrativeEnabled: false, narrativeRealNames: false, guardrailCheck: true, dataLocation: true, ...tenant })
   }
 
   async listMembers(tenantId: string): Promise<Member[]> {
@@ -3981,6 +3985,25 @@ export class DemoApi implements Api {
    * failed one couldn't be checked. Like the API, pending and validating ones are not listed.
    * The sample workspace adds its second account, with a budget alert, to this answer only.
    */
+  /** The demo shows the data-location pages (off by default in deployments, LOC AC1). */
+  async getDataMap(tenantId: string): Promise<DataMap> {
+    await this.tick()
+    this.tenant(tenantId)
+    return demoDataMap(this.demoAwsAccount(tenantId), isoDay(new Date()))
+  }
+
+  async getRegionPlanner(tenantId: string): Promise<RegionPlanner> {
+    await this.tick()
+    this.tenant(tenantId)
+    const currency = this.requireMe().currency
+    return demoPlanner(this.demoAwsAccount(tenantId), currency, demoRateText(currency), isoDay(new Date()))
+  }
+
+  private demoAwsAccount(tenantId: string): string {
+    const aws = (this.state.connections[tenantId] ?? []).find((c) => (c.provider ?? 'aws') === 'aws' && c.awsAccountId)
+    return aws?.awsAccountId ?? '111122223333'
+  }
+
   async getGuardrails(tenantId: string): Promise<Guardrails> {
     await this.tick()
     this.tenant(tenantId)

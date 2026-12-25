@@ -66,6 +66,9 @@ HOURS_PER_MONTH = Decimal(730)
 #: List (https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonVPC/current/<region>/
 #: index.json, 22 Dec 2026). eu-west-1's is "EU"; us-east-1 rows carry "USE1" or, for some
 #: services (Lambda, ELB, EC2), none. An allow-list, so "EC2-..." is never read as a Region.
+#: Local Zones carry their own: every product of the Lagos Local Zone's EC2 file
+#: (af-south-1-los-1, version 20261224172308, read 25 Dec 2026) starts "LOS1-" (ADR-035). Other
+#: Local Zones' prefixes are not checked, so their usage types keep them (never matched).
 REGION_PREFIXES = frozenset(
     [
         "AFS1",
@@ -94,6 +97,7 @@ REGION_PREFIXES = frozenset(
         "EUW2",
         "EUW3",
         "ILC1",
+        "LOS1",
         "MEC1",
         "MES1",
         "MXC1",
@@ -199,9 +203,15 @@ def rows_from_price_list(
     return rows
 
 
+def strip_region_prefix(usage_type: str) -> str:
+    """The usage type without its Region prefix, in its listed case (a ``usagetype__bare``
+    filter value: sent to the Price List as ``CONTAINS``)."""
+    return _REGION_PREFIX.sub("", usage_type.strip())
+
+
 def bare_usage_type(usage_type: str) -> str:
     """The usage type without its Region prefix, lower case."""
-    return _REGION_PREFIX.sub("", usage_type.strip()).lower()
+    return strip_region_prefix(usage_type).lower()
 
 
 def concrete(

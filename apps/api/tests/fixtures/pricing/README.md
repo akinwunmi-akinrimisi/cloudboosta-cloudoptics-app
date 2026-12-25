@@ -55,3 +55,24 @@ them.
 `lambda_duration_tiered.json` carries the real us-east-1 Arm duration attributes (group
 `AWS-Lambda-Duration-ARM`, usage type `Lambda-GB-Second-ARM`, no `cpuArchitecture`); its SKU,
 tier bounds and prices are still made up.
+
+## Region planner rows (6a-LOC, read 25 Dec 2026)
+
+`price_list_location_6a.json` holds **real** Price List products for the region planner tests
+(`tests/test_location.py`), copied verbatim into the `GetProducts` document shape from the
+public bulk files fetched 25 Dec 2026: every on-demand EC2 product of the usage types
+`LOS1-BoxUsage:t3.medium` and `LOS1-EBS:VolumeUsage.gp2` (Lagos Local Zone,
+`af-south-1-los-1`), `AFS1-BoxUsage:t3.medium` and `AFS1-EBS:VolumeUsage.gp2` (Africa (Cape
+Town), `af-south-1`), and the S3 products `AFS1-TimedStorage-ByteHrs`, `AFS1-Requests-Tier1`,
+`EU-TimedStorage-ByteHrs` and `EU-Requests-Tier1` (`af-south-1`, `eu-west-1`).
+
+| Service | Region | Version | Publication date |
+|---|---|---|---|
+| AmazonEC2 | af-south-1-los-1 | 20261224172308 | 2026-12-24T17:23:08Z |
+| AmazonEC2 | af-south-1 | 20261224172308 | 2026-12-24T17:23:08Z |
+| AmazonS3 | af-south-1, eu-west-1 | 20261214230727 | 2026-12-14T23:07:27Z |
+
+The EC2 rows keep every product of each usage type: Linux, Windows (licence included, its
+infrastructure-only `:box` product and, in Lagos, bring your own licence), RHEL, SUSE, Ubuntu Pro
+and SQL Web. In both places Linux and the Windows `:box` products list one rate (Lagos 0.0624,
+Cape Town 0.0542 USD an hour): the shape the planner must price as one product.

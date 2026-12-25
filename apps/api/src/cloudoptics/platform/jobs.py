@@ -88,6 +88,8 @@ TASK_TIMEOUTS: dict[str, int] = {
     "costmap:pricing.spot_history": 15 * 60,
     # S5b: at most 100 refs a run from our account (#172 review I3), then the re-queues.
     "costmap:pricing.missing_refs": 15 * 60,
+    # The region planner's missing prices (ADR-035): at most 100 refs a run, the same pacing.
+    "location:location.prices": 15 * 60,
     # S5b judges (plan Task 38): one connection's back-test and its Compute Optimizer reads (3 a
     # second per account and Region), under one 15-minute job deadline (deploy_jobs.
     # JUDGE_DEADLINE_S, #180 review I1). The monthly tick only lists connections and queues them.
@@ -217,6 +219,7 @@ def get_job_app() -> procrastinate.App:
     from cloudoptics.guardrails.jobs import blueprint as guardrail_jobs
     from cloudoptics.ingestion.jobs import blueprint as ingestion_jobs
     from cloudoptics.inventory.jobs import blueprint as inventory_jobs
+    from cloudoptics.location.jobs import blueprint as location_jobs
     from cloudoptics.metrics.jobs import blueprint as metrics_jobs
     from cloudoptics.notifications.jobs import blueprint as notification_jobs
     from cloudoptics.privacy.jobs import blueprint as privacy_jobs
@@ -247,6 +250,7 @@ def get_job_app() -> procrastinate.App:
     app.add_tasks_from(export_jobs, namespace="exports")
     app.add_tasks_from(costmap_jobs, namespace="costmap")
     app.add_tasks_from(costmap_deploy_jobs, namespace="costmap")
+    app.add_tasks_from(location_jobs, namespace="location")
     app.add_tasks_from(blueprint, namespace="platform")
     return app
 

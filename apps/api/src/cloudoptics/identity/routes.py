@@ -193,6 +193,9 @@ class Tenant(ApiModel):
     # The budget guardrail check is on for this deployment (PRD v2 GRD, ADR-026): the Overview
     # asks for it, and shows anything of it, only when this is true.
     guardrail_check: bool = Field(default_factory=lambda: get_settings().guardrail_check)
+    # The data-location map and region planner are on for this deployment (PRD v2 LOC AC1,
+    # ADR-035): the web shows their page and link only when this is true.
+    data_location: bool = Field(default_factory=lambda: get_settings().data_location)
 
 
 class Member(ApiModel):
