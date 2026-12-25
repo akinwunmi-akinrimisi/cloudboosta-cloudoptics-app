@@ -22,9 +22,9 @@ from conftest import ADMIN_URL, API_DIR, _with_db
 from psycopg import sql
 from test_cur_migration import OLD_TENANT, _hand_to_owner
 
-#: The revision before 0083 on main (0076, FXT #197). A migration merged on main before this one
+#: The revision before 0083 on main (0089, SEC-A #232). A migration merged on main before this one
 #: moves 0083's down_revision and this constant together.
-PREVIOUS = "0076"
+PREVIOUS = "0089"
 
 OLD_BALANCE = (
     "INSERT INTO credit_balance (id, tenant_id, amount_usd, as_of, expires_on) "
