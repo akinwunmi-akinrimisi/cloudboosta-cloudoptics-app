@@ -126,6 +126,17 @@ describe('plan and billing page', () => {
     await waitFor(() => expect(screen.queryByRole('heading', { name: 'Change to Growth?' })).toBeNull())
   })
 
+  it('“Go back” returns the focus to the plan button that opened the step (WCAG 2.2 SC 2.4.3)', async () => {
+    const { api, user } = await mount({ view: PAID })
+    vi.spyOn(api, 'previewChange').mockResolvedValue({ ...UPGRADE, plan: 'scale' })
+    await user.click(await screen.findByRole('button', { name: 'Change to Scale' }))
+    const heading = await screen.findByRole('heading', { name: 'Change to Scale?' })
+    await waitFor(() => expect(document.activeElement).toBe(heading))
+    await user.click(screen.getByRole('button', { name: 'Go back' }))
+    expect(screen.queryByRole('heading', { name: 'Change to Scale?' })).toBeNull()
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Change to Scale' }))
+  })
+
   it('a plan that has ended with paid time left offers nothing the API would refuse, and says why', async () => {
     const ended: BillingView = {
       ...PAID,
