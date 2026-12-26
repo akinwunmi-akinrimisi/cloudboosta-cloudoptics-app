@@ -173,6 +173,7 @@ function PlanCard({
   subscribed,
   busy,
   onChoose,
+  buttonRef,
 }: {
   offer: PlanOffer
   previous: PlanOffer | undefined
@@ -181,6 +182,7 @@ function PlanCard({
   subscribed: boolean
   busy: boolean
   onChoose: (plan: PaidPlan) => void
+  buttonRef: (button: HTMLButtonElement | null) => void
 }) {
   const price = offer.prices.find((p) => p.interval === interval)
   const added = offer.features.filter((f) => !previous?.features.includes(f))
@@ -201,7 +203,7 @@ function PlanCard({
         (offer.unavailable ? (
           <p className="text-sm text-secondary">{UNAVAILABLE[offer.unavailable]}</p>
         ) : (
-          <Button disabled={busy || !price} onClick={() => onChoose(offer.plan as PaidPlan)}>
+          <Button ref={buttonRef} disabled={busy || !price} onClick={() => onChoose(offer.plan as PaidPlan)}>
             {subscribed ? `Change to ${PLAN_NAMES[offer.plan]}` : `Choose ${PLAN_NAMES[offer.plan]}`}
           </Button>
         ))}
@@ -267,6 +269,8 @@ export function Billing({ checkout }: { checkout?: string }) {
   })
   // A change is shown first (the server's preview) and made only once confirmed (WCAG 2.2 SC 3.3.4).
   const [review, setReview] = useState<PlanPreview | null>(null)
+  // Each plan's button, so "Go back" returns the focus to the one that opened the step (WCAG 2.2 SC 2.4.3).
+  const planButtons = useRef(new Map<string, HTMLButtonElement>())
   const preview = useMutation({ mutationFn: (plan: PaidPlan) => api.previewChange(tenantId as string, plan), onSuccess: setReview })
   const change = useMutation({
     mutationFn: (p: PlanPreview) => api.changePlan(tenantId as string, p.plan, p.prorationDate),
@@ -322,6 +326,7 @@ export function Billing({ checkout }: { checkout?: string }) {
                 busy={busy}
                 onConfirm={() => change.mutate(review)}
                 onBack={() => {
+                  planButtons.current.get(review.plan)?.focus()
                   setReview(null)
                   change.reset()
                 }}
@@ -367,6 +372,10 @@ export function Billing({ checkout }: { checkout?: string }) {
                   subscribed={subscribed}
                   busy={busy}
                   onChoose={(plan) => (subscribed ? preview.mutate(plan) : pay.mutate(plan))}
+                  buttonRef={(button) => {
+                    if (button) planButtons.current.set(offer.plan, button)
+                    else planButtons.current.delete(offer.plan)
+                  }}
                 />
               ))}
             </div>
