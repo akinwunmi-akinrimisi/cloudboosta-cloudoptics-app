@@ -1629,7 +1629,7 @@ async def daily_verify(tenant: str, now: datetime) -> None:
 
 
 @pytest.mark.parametrize("path", ["analysis", "daily_job"])
-@pytest.mark.parametrize("case", ["billed_around_the_gap", "deleted"])
+@pytest.mark.parametrize("case", ["billed_around_the_gap", "deleted", "billed_on_the_newest_day"])
 async def test_a_bill_day_missing_in_the_region_is_not_a_stop(
     client: AsyncClient, login: Any, owner_sql: Any, path: str, case: str
 ) -> None:
@@ -1638,9 +1638,11 @@ async def test_a_bill_day_missing_in_the_region_is_not_a_stop(
     newest complete day. Q11: both still billed on 1 and 3 Oct, and the account has no bill
     lines at all on 2 Oct. Deleted: neither billed in October, and on 2 Oct the account has
     lines in eu-west-1 only. Either way a day of the Region's bill is missing: nothing is
-    verified, whether an analysis or the daily job checks. The analysis no longer finds them
-    (no unbroken window, or not billed since 30 Sep), so they expire; the daily job leaves
-    them open."""
+    verified, whether an analysis or the daily job checks. Billed on the newest day: neither
+    billed on 1 or 2 Oct, both known (the busy endpoint's lines), and both billed again on
+    3 Oct, still filling: they still run, so nothing is verified either. The analysis no
+    longer finds them (no unbroken window, or not billed since 30 Sep), so they expire; the
+    daily job leaves them open."""
     tenant, connection = await without_r8(client, login, owner_sql)
     nat, vpces, other = bill(idle_nat("nat-0idle00000000001")), bill(endpoints()), bill(standard())
     insert_lines(owner_sql, tenant, connection, nat + vpces + other)
@@ -1651,9 +1653,13 @@ async def test_a_bill_day_missing_in_the_region_is_not_a_stop(
         ("R10_idle_nat", "new", None), (VPCE_RULE, "new", None)}  # fmt: skip
     if case == "billed_around_the_gap":
         more = later(nat + vpces + other, (1, 3))
-    else:
+    elif case == "deleted":
         busy = [x for x in vpces if "busy" in x.resource_id]
         more = later(busy, (1, 3)) + later(other, (1, 2, 3))
+    else:
+        busy = [x for x in vpces if "busy" in x.resource_id]
+        idle = [x for x in vpces if "busy" not in x.resource_id]
+        more = later(busy + other, (1, 2, 3)) + later(nat + idle, (3,))
     insert_lines(owner_sql, tenant, connection, more)
     now = datetime(2026, 10, 3, 12, tzinfo=UTC)
     if path == "analysis":
