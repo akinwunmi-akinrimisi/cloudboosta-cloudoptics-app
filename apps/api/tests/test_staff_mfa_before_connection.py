@@ -1,13 +1,14 @@
 """Staff routes check MFA before the request takes a database connection (ADR-029 §8).
 
 ``identity.deps.staff_with_mfa`` decides who is staff from the token's claims and, when the
-token cannot say whether this session used MFA (WorkOS), asks WorkOS whether the person has an
-enrolled factor. It takes no database session. Every route that uses it solves it before
-``platform.db.session_dependency``, which takes the request's connection; FastAPI solves a
-route's dependencies in the order they are declared, each one's own first (fastapi
-``solve_dependencies``), and the route-table walk below pins that order for every staff route.
+token cannot say whether this session used MFA (WorkOS), asks WorkOS about this session
+(``session_used_mfa``, tests/test_staff_session_mfa.py). It takes no database session. Every
+route that uses it solves it before ``platform.db.session_dependency``, which takes the
+request's connection; FastAPI solves a route's dependencies in the order they are declared,
+each one's own first (fastapi ``solve_dependencies``), and the route-table walk below pins that
+order for every staff route.
 
-The probe: a fake WorkOS whose factor lookup stops until the test lets it go. While it is
+The probe: a fake WorkOS whose session lookup stops until the test lets it go. While it is
 stopped, the request pool lends no connection, the app role has no transaction open, and every
 request connection can be taken at once. This is a minimal probe of its own; it can switch to
 the shared one that PR #221 adds to test_outside_calls.py once that merges.
@@ -47,14 +48,18 @@ ROUTES = [
 
 class StaffWorkOS:
     """A verifier like WorkOS's for one staff member: the token cannot say whether MFA was
-    used (``mfa=None``), so the factor lookup is asked. ``answer`` is what the lookup returns
-    or raises; with ``stop`` set, the lookup waits until the test sets ``go``."""
+    used (``mfa=None``), so the session lookup is asked. ``answer`` is what the lookup returns
+    or raises; with ``stop`` set, the lookup waits until the test sets ``go``. The enrolment
+    lookup (the workspace MFA policy's) answers ``enrolled``; staff checks never ask it."""
 
     def __init__(self, email: str, answer: bool | Exception = True, *, stop: bool = False):
         self.email = email
         self.answer = answer
         self.stop = stop
+        self.enrolled = True
         self.asked: list[str] = []
+        self.sessions_asked: list[tuple[str, str | None]] = []
+        self.enrolled_asked: list[str] = []
         self.entered = asyncio.Event()
         self.go = asyncio.Event()
 
@@ -65,16 +70,22 @@ class StaffWorkOS:
             name="Rates Desk",
             email_verified=True,
             mfa=None,
+            session_id=f"sid-{token}",
         )
 
-    async def mfa_enrolled(self, subject: str) -> bool:
+    async def session_used_mfa(self, subject: str, session_id: str | None) -> bool:
         self.asked.append(subject)
+        self.sessions_asked.append((subject, session_id))
         if self.stop:
             self.entered.set()
             await asyncio.wait_for(self.go.wait(), WAIT_S)
         if isinstance(self.answer, Exception):
             raise self.answer
         return self.answer
+
+    async def mfa_enrolled(self, subject: str) -> bool:
+        self.enrolled_asked.append(subject)
+        return self.enrolled
 
 
 @pytest.fixture
@@ -172,16 +183,16 @@ async def test_the_mfa_lookup_runs_with_no_connection_held(
 @pytest.mark.parametrize(
     ("answer", "status", "code"),
     [
-        pytest.param(True, 201, None, id="factor"),
-        pytest.param(False, 401, "mfa_required", id="no-factor"),
+        pytest.param(True, 201, None, id="mfa-session"),
+        pytest.param(False, 401, "mfa_required", id="no-mfa-session"),
         pytest.param(
-            ProviderError("WorkOS auth factor lookup failed (TimeoutError)"),
+            ProviderError("WorkOS session lookup failed (TimeoutError)"),
             503,
             None,
             id="lookup-failed",
         ),
         pytest.param(
-            ProviderCredentialError("WorkOS auth factor lookup returned 401"),
+            ProviderCredentialError("WorkOS session lookup returned 401"),
             503,
             None,
             id="key-refused",
@@ -196,9 +207,9 @@ async def test_a_staff_route_fails_closed_when_mfa_cannot_be_confirmed(
     status: int,
     code: str | None,
 ) -> None:
-    """The lookup's answer decides (ADR-029 §8): no factor is ``401 mfa_required``; a lookup
-    that failed or timed out with nothing to stand in, or WorkOS refusing our API key, is 503.
-    Never access without the check: only a confirmed factor stores the rate."""
+    """The lookup's answer decides (ADR-029 §8): a session that did not use MFA is ``401
+    mfa_required``; a lookup that failed or timed out, or WorkOS refusing our API key, is 503.
+    Never access without the check: only a confirmed session stores the rate."""
     staff(answer)
     day = f"2026-02-{(uuid.uuid4().int % 27) + 1:02d}"
     rate = {"currency": "MUR", "rate": "45.5", "rateDate": day, "reason": "test", "confirm": True}

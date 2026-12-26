@@ -165,9 +165,11 @@ async def test_limits_off_never_refuse(client: AsyncClient, limits) -> None:
         assert (await client.get("/v1/auth/config", headers=headers)).status_code == 200
 
 
-async def test_a_database_failure_lets_requests_through(
+async def test_a_database_failure_lets_requests_through_counted_in_the_process(
     client: AsyncClient, limits, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The shared counter cannot be written: the request goes through, and this process
+    counts it at the same limit (test_rate_limit_fallback.py has the details)."""
     from sqlalchemy.exc import OperationalError
 
     class Broken:
@@ -175,9 +177,14 @@ async def test_a_database_failure_lets_requests_through(
             raise OperationalError("SELECT 1", {}, Exception("down"))
 
     monkeypatch.setattr(ratelimit, "get_side_engine", lambda: Broken())
-    limits.rate_limit_public_per_minute = 1
+    monkeypatch.setattr(ratelimit, "_local", ratelimit._LocalCounts())
+    monkeypatch.setattr(ratelimit, "_clock", lambda: 1_800_000_010.0)  # one window throughout
+    limits.rate_limit_public_per_minute = 2
+    headers = {"do-connecting-ip": an_ip()}
     for _ in range(2):
-        assert (await client.get("/v1/auth/config")).status_code == 200
+        assert (await client.get("/v1/auth/config", headers=headers)).status_code == 200
+    refused = await client.get("/v1/auth/config", headers=headers)
+    assert refused.status_code == 429 and refused.headers["Retry-After"] == "50"
 
 
 @pytest.mark.timing

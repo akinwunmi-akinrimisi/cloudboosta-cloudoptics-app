@@ -84,6 +84,9 @@ class Settings(BaseSettings):
     workos_client_id: str = ""
     workos_api_key: str = ""
     workos_api_base: str = "https://api.workos.com"
+    # Optional: the exact token issuer, for a WorkOS environment whose tokens use an issuer
+    # mode other than the one its discovery document publishes. Empty: the published one.
+    workos_issuer: str = ""
     dev_auth_secret: str = DEV_AUTH_SECRET
 
     # Base64 32-byte key for the local encryptor (connectors/crypto.py): local, test and demo
@@ -101,6 +104,11 @@ class Settings(BaseSettings):
     data_key_cache_seconds: int = Field(default=300, ge=0, le=3600)
     data_key_cache_entries: int = Field(default=1024, ge=1, le=100_000)
     data_key_max_uses: int = Field(default=1000, ge=1)
+    # Daily anchors of the audit chains' heads (audit/anchor.py, ADR-037): an S3 bucket with
+    # Object Lock in compliance mode, written with the broker credentials. Empty: the job only
+    # logs that it is off.
+    audit_anchor_bucket: str = ""
+    audit_anchor_region: str = "eu-west-2"
 
     # Where the broker's own AWS credentials come from (ADR-007). "roles_anywhere": IAM Roles
     # Anywhere with the X.509 certificate and key below (short-lived, refreshed before

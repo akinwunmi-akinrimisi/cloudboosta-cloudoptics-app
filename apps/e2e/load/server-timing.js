@@ -81,8 +81,8 @@ export function dbWaitMs(value) {
  * True for a successful (2xx) answer without a readable `db-wait`: the header was lost on the way
  * (a proxy, a CDN, a middleware change), and an empty `db_wait_ms` Trend would pass its p95
  * threshold on no data (the #217 review). Any other status is not counted: a busy 503 never got
- * a connection, so it carries no `db-wait` (PR #218's review; `busy_answers` counts it), and a
- * 304 or an error may have been answered before one was taken.
+ * a connection (`busy_answers` counts it; since 3a-HOLD-2 its `db-wait` holds the failed wait,
+ * ADR-028 §5), and a 304 or an error may have been answered before one was taken.
  */
 export function lacksDbWait(status, value) {
   return status >= 200 && status < 300 && dbWaitMs(value) === null

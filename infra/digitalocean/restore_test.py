@@ -206,7 +206,7 @@ async def database_checks(url: str, result: Result, allow_empty: bool) -> None:
 
     from cloudoptics.audit.log import verify_chain
 
-    engine = create_async_engine(url, pool_pre_ping=True)
+    engine = create_async_engine(url, pool_pre_ping=True, hide_parameters=True)
     try:
         deadline = time.monotonic() + CONNECT_TIMEOUT_SECONDS
         while True:  # a just-restored cluster can refuse connections for a minute or two

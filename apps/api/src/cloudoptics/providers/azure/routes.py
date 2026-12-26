@@ -10,6 +10,8 @@ consent by getting a token in the directory.
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import re
 import uuid
 from datetime import datetime
@@ -367,10 +369,23 @@ async def _inline_follow_up(tenant_id: uuid.UUID, connection_id: uuid.UUID, expo
     await run_analysis(tenant_id)
 
 
-CONSENT_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1"><title>Cloudoptics</title>
-<style>body{{font-family:system-ui,sans-serif;max-width:32rem;margin:4rem auto;padding:0 1rem;
-line-height:1.5;color:#111}}</style></head><body><h1>{title}</h1><p>{body}</p></body></html>"""
+CONSENT_STYLE = (
+    "body{font-family:system-ui,sans-serif;max-width:32rem;margin:4rem auto;padding:0 1rem;"
+    "line-height:1.5;color:#111}"
+)
+CONSENT_PAGE = (
+    '<!doctype html><html lang="en"><head><meta charset="utf-8">'
+    '<meta name="viewport" content="width=device-width, initial-scale=1"><title>Cloudoptics'
+    "</title><style>"
+    + CONSENT_STYLE.replace("{", "{{").replace("}", "}}")
+    + "</style></head><body><h1>{title}</h1><p>{body}</p></body></html>"
+)
+#: The page's own policy: its one style block (by hash), nothing else, never framed.
+CONSENT_CSP = (
+    "default-src 'none'; style-src 'sha256-"
+    + base64.b64encode(hashlib.sha256(CONSENT_STYLE.encode()).digest()).decode()
+    + "'; frame-ancestors 'none'"
+)
 
 
 @consent_router.get("/consent", response_class=HTMLResponse, include_in_schema=False)
@@ -386,4 +401,6 @@ async def consent_done(admin_consent: str | None = None, error: str | None = Non
             title="Cloudoptics is approved",
             body="Close this tab and go back to Cloudoptics to finish connecting.",
         )
-    return HTMLResponse(page, headers={"Cache-Control": "no-store"})
+    return HTMLResponse(
+        page, headers={"Cache-Control": "no-store", "Content-Security-Policy": CONSENT_CSP}
+    )

@@ -7,12 +7,13 @@ runs locally and in Codespaces without a provider; settings refuse it in staging
 WorkOS AuthKit access tokens are RS256 JWTs signed with keys published at
 ``/sso/jwks/<client_id>``. They carry ``sub`` and ``client_id`` but not the email by
 default, so the verifier reads the email from the WorkOS API (cached per user) unless a JWT
-template adds it. The issuer appears as ``https://api.workos.com``,
-``https://api.workos.com/user_management/<client_id>`` or, for tokens issued through the
-hosted AuthKit domain, ``https://<name>.authkit.app``; all are accepted. The client ID in
-the issuer can be the environment's first client rather than this application's, so any
-client ID is accepted there. The keys are per WorkOS environment, so the signature and the
-``client_id`` claim are what tie a token to this application.
+template adds it. The issuer must equal, exactly, the one WorkOS publishes for this client in
+its OpenID discovery document (``/user_management/<client_id>/.well-known/openid-
+configuration``; it can name the environment's first client rather than this one), read
+before the request takes a database connection and kept for ``ISSUER_TTL_SECONDS``. An
+environment whose tokens use another issuer mode names it in ``CLOUDOPTICS_WORKOS_ISSUER``
+instead. The ``client_id`` claim must be this application's, and an ``aud`` claim (none by
+default; a JWT template can add one) must name it too.
 
 MFA (tenant policy, FR-SEC-05): OIDC and dev tokens report it in the standard ``amr`` claim
 (RFC 8176). WorkOS access tokens document no authentication-method claim (only ``sub``,
@@ -21,6 +22,13 @@ signal is whether the user has an enrolled authentication factor (TOTP, the only
 from the User Management API only when a tenant requires MFA and cached briefly. That proves
 enrolment, not that this session completed a challenge; AuthKit challenges enrolled users at
 sign-in, but its MFA does not apply to SSO sign-ins.
+
+Staff (``session_used_mfa``) are held to more: the token's session (``sid``), read from the
+WorkOS sessions API, must be active, not created by impersonation, begun by a method AuthKit
+asks an enrolled user's TOTP code for (``MFA_SESSION_METHODS``), and begun after the user's
+first authenticator was enrolled. Anything else, SSO included, is refused. A confirmed session
+is reused for ``SESSION_TTL_SECONDS``; a refusal or a failure is never cached, and a failure
+is a ``ProviderError`` (503). It runs before the request takes a database connection.
 
 That lookup runs while the request holds a database connection (it comes after the
 membership query), so it is bounded (ADR-029 §8): one lookup per user at a time, at most
@@ -36,9 +44,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import re
 import time
 from dataclasses import dataclass, field
+from datetime import datetime
 from functools import lru_cache
 from typing import Any, Protocol
 
@@ -59,7 +67,26 @@ FACTOR_LOOKUP_TIMEOUT_S = 2.0
 #: How old a "no factor" answer may be and still stand in while WorkOS fails or is slow. It
 #: only ever denies; a "has a factor" answer is never used past ``FACTOR_TTL_SECONDS``.
 FACTOR_STALE_SECONDS = 3600
-AUTHKIT_ISSUER = re.compile(r"https://[a-z0-9-]+\.authkit\.app")
+#: How a WorkOS session must have begun for a staff member: the methods AuthKit completes only
+#: after an enrolled user's TOTP code (password, email code, social OAuth; WorkOS AuthKit MFA
+#: docs). SSO is not one ("does not apply to SSO users"), nor impersonation, passkeys or the
+#: other ``auth_method`` values (WorkOS Node SDK ``AuthMethod``): those are refused.
+MFA_SESSION_METHODS = frozenset({"password", "magic_code", "oauth"})
+#: How long a session confirmed to have used MFA is trusted before WorkOS is asked again. How
+#: it began never changes; whether it is still active can, and a minute matches the factor
+#: cache. Each check is two reads under WorkOS's per-environment User Management limit.
+SESSION_TTL_SECONDS = 60
+#: How long the session check (two reads) may take before it fails closed.
+SESSION_LOOKUP_TIMEOUT_S = 3.0
+#: A user's newest sessions read in one call (WorkOS's maximum page); the session a token
+#: names is looked for among them, and refused if it is not there.
+SESSIONS_PAGE = 100
+#: How long the issuer WorkOS publishes for this client is reused before it is read again,
+#: and how soon a failed read is tried again while the last one stands in.
+ISSUER_TTL_SECONDS = 3600
+ISSUER_RETRY_SECONDS = 60
+#: How long reading the discovery document may take.
+ISSUER_LOOKUP_TIMEOUT_S = 5.0
 
 log = logging.getLogger(__name__)
 
@@ -81,14 +108,18 @@ class Claims:
     # Whether the provider confirmed the person owns the email; invitations need it.
     email_verified: bool = False
     # Whether this session used a second factor; None means the token cannot say and the
-    # verifier's ``mfa_enrolled`` must be asked (WorkOS).
+    # verifier's ``mfa_enrolled`` (or, for staff, ``session_used_mfa``) must be asked (WorkOS).
     mfa: bool | None = False
+    # The provider's session the token belongs to (WorkOS ``sid``), when it names one.
+    session_id: str | None = None
 
 
 class TokenVerifier(Protocol):
     async def verify(self, token: str) -> Claims: ...
 
     async def mfa_enrolled(self, subject: str) -> bool: ...
+
+    async def session_used_mfa(self, subject: str, session_id: str | None) -> bool: ...
 
 
 def amr_has_mfa(payload: dict[str, Any]) -> bool:
@@ -112,6 +143,9 @@ def _claims(payload: dict[str, Any], *, verified: bool | None = None) -> Claims:
 class _TokenOnlyMfa:
     async def mfa_enrolled(self, subject: str) -> bool:
         return False  # the token's amr claim is the only signal; Claims.mfa is never None
+
+    async def session_used_mfa(self, subject: str, session_id: str | None) -> bool:
+        return False  # as above: only the token's amr claim can say
 
 
 class DevVerifier(_TokenOnlyMfa):
@@ -179,37 +213,92 @@ class WorkOSVerifier:
     api_key: str
     api_base: str = "https://api.workos.com"
     http: httpx.AsyncClient | None = None
+    #: The issuer to compare instead of the published one (``CLOUDOPTICS_WORKOS_ISSUER``).
+    expected_issuer: str = ""
+    #: (when it was read, the issuer WorkOS publishes for this client).
+    _issuer_known: tuple[float, str] | None = None
+    _issuer_lookup: asyncio.Task[str] | None = None
     _profiles: dict[str, tuple[str, str | None, bool]] = field(default_factory=dict)
     _factors: dict[str, tuple[float, bool]] = field(default_factory=dict)
     _lookups: dict[str, asyncio.Task[bool]] = field(default_factory=dict)
+    #: (user, session) -> until when a session confirmed to have used MFA is trusted.
+    _staff_sessions: dict[tuple[str, str], float] = field(default_factory=dict)
+    _session_lookups: dict[tuple[str, str], asyncio.Task[bool]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self._jwks = jwt.PyJWKClient(
             f"{self.api_base}/sso/jwks/{self.client_id}", cache_keys=True, lifespan=3600
         )
-        base = self.api_base.rstrip("/")
-        self._issuers = {base, f"{base}/"}
-        self._client_issuer = re.compile(re.escape(base) + r"/user_management/client_[A-Za-z0-9]+")
 
-    def _decode(self, token: str) -> dict[str, Any]:
+    def _decode(self, token: str, issuer: str) -> dict[str, Any]:
         key = self._jwks.get_signing_key_from_jwt(token)
         payload: dict[str, Any] = jwt.decode(
             token,
             key.key,
             algorithms=["RS256"],
+            # The audience is checked below, only when the token carries one.
             options={"require": ["exp", "sub", "iss"], "verify_aud": False},
         )
         iss = payload["iss"]
-        if not (
-            iss in self._issuers
-            or self._client_issuer.fullmatch(iss)
-            or AUTHKIT_ISSUER.fullmatch(iss)
-        ):
-            raise jwt.InvalidIssuerError(f"unexpected issuer {iss!r}")
+        if iss != issuer:
+            raise jwt.InvalidIssuerError(f"issuer {iss!r} is not the one expected for this client")
+        if "aud" in payload:
+            aud = payload["aud"]
+            named = [aud] if isinstance(aud, str) else aud if isinstance(aud, list) else []
+            if self.client_id not in named:
+                raise jwt.InvalidAudienceError("token audience does not name this client")
         # Required: without the claim, any token from the same WorkOS environment would pass.
         if payload.get("client_id") != self.client_id:
             raise jwt.InvalidTokenError("token was issued to another client")
         return payload
+
+    async def issuer(self) -> str:
+        """The issuer a token must carry: ``expected_issuer`` when set, else the one WorkOS
+        publishes for this client, read once an hour (one read at a time). When a later read
+        fails, the last published issuer stands in (it names WorkOS's issuer for this client,
+        not anyone's access) and the read is tried again after ``ISSUER_RETRY_SECONDS``; with
+        none read yet, ``ProviderError`` (503)."""
+        if self.expected_issuer:
+            return self.expected_issuer
+        known = self._issuer_known
+        if known is not None and time.monotonic() - known[0] < ISSUER_TTL_SECONDS:
+            return known[1]
+        loop = asyncio.get_running_loop()
+        lookup = self._issuer_lookup
+        if lookup is None or lookup.done() or lookup.get_loop() is not loop:
+            lookup = loop.create_task(self._read_issuer())
+            lookup.add_done_callback(lambda done: done.cancelled() or done.exception())
+            self._issuer_lookup = lookup
+        try:
+            return await asyncio.shield(lookup)
+        except (ProviderError, TimeoutError, httpx.HTTPError, ValueError) as exc:
+            failed = f"WorkOS discovery document not read ({type(exc).__name__})"
+            if known is None:
+                raise ProviderError(failed) from exc
+            log.warning("%s; the issuer read before stands in", failed)
+            retry_at = time.monotonic() - ISSUER_TTL_SECONDS + ISSUER_RETRY_SECONDS
+            self._issuer_known = (retry_at, known[1])
+            return known[1]
+
+    async def _read_issuer(self) -> str:
+        url = (
+            f"{self.api_base.rstrip('/')}/user_management/{self.client_id}"
+            "/.well-known/openid-configuration"
+        )
+        async with asyncio.timeout(ISSUER_LOOKUP_TIMEOUT_S):
+            client = self.http or httpx.AsyncClient(timeout=ISSUER_LOOKUP_TIMEOUT_S)
+            try:
+                res = await client.get(url, timeout=ISSUER_LOOKUP_TIMEOUT_S)
+            finally:
+                if self.http is None:
+                    await client.aclose()
+        if res.status_code != 200:
+            raise ProviderError(f"WorkOS discovery document returned {res.status_code}")
+        issuer = res.json().get("issuer")
+        if not isinstance(issuer, str) or not issuer.startswith("https://"):
+            raise ProviderError("WorkOS discovery document names no https issuer")
+        self._issuer_known = (time.monotonic(), issuer)
+        return issuer
 
     async def _profile(self, user_id: str) -> tuple[str, str | None, bool]:
         if user_id not in self._profiles:
@@ -307,8 +396,86 @@ class WorkOSVerifier:
         self._factors[user_id] = (time.monotonic() + FACTOR_TTL_SECONDS, enrolled)
         return enrolled
 
+    async def session_used_mfa(self, subject: str, session_id: str | None) -> bool:
+        """Whether this WorkOS session used MFA, as far as WorkOS records it (module
+        docstring): GET /user_management/users/{id}/sessions for the session the token names,
+        then the user's first authenticator (GET .../auth_factors, oldest first). A token with
+        no session is refused without asking. One lookup per session at a time, within
+        ``SESSION_LOOKUP_TIMEOUT_S``; a "yes" is reused for ``SESSION_TTL_SECONDS``. WorkOS
+        refusing our key (401/403), failing or timing out is a ``ProviderError``: fail closed.
+        """
+        if not session_id:
+            return False
+        key = (subject.removeprefix("workos|"), session_id)
+        until = self._staff_sessions.get(key)
+        if until is not None and until > time.monotonic():
+            return True
+        if not self.api_key:
+            raise ProviderError("checking the session needs the WorkOS API key")
+        loop = asyncio.get_running_loop()
+        lookup = self._session_lookups.get(key)
+        if lookup is None or lookup.get_loop() is not loop:
+            lookup = loop.create_task(self._check_session(*key))
+            self._session_lookups[key] = lookup
+            lookup.add_done_callback(lambda done: self._session_lookup_done(key, done))
+        try:
+            return await asyncio.shield(lookup)
+        except ProviderError:
+            raise
+        except (TimeoutError, httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+            raise ProviderError(f"WorkOS session lookup failed ({type(exc).__name__})") from exc
+
+    def _session_lookup_done(self, key: tuple[str, str], done: asyncio.Task[bool]) -> None:
+        if self._session_lookups.get(key) is done:
+            del self._session_lookups[key]
+        if not done.cancelled():
+            done.exception()  # read here too, for when every waiter has gone
+
+    async def _check_session(self, user_id: str, session_id: str) -> bool:
+        async with asyncio.timeout(SESSION_LOOKUP_TIMEOUT_S):
+            sessions = await self._list(
+                f"/user_management/users/{user_id}/sessions",
+                {"limit": SESSIONS_PAGE, "order": "desc"},
+                "session",
+            )
+            found = next((s for s in sessions if s.get("id") == session_id), None)
+            if found is None or not _session_may_have_used_mfa(found):
+                return False
+            factors = await self._list(
+                f"/user_management/users/{user_id}/auth_factors",
+                {"limit": 1, "order": "asc"},
+                "auth factor",
+            )
+        if not factors or _instant(factors[0]["created_at"]) > _instant(found["created_at"]):
+            return False  # no authenticator when this session began: none was asked for
+        self._staff_sessions[(user_id, session_id)] = time.monotonic() + SESSION_TTL_SECONDS
+        return True
+
+    async def _list(self, path: str, params: dict[str, Any], what: str) -> list[dict[str, Any]]:
+        """One page of a User Management list, its ``data``; our key refused is logged."""
+        client = self.http or httpx.AsyncClient(timeout=SESSION_LOOKUP_TIMEOUT_S)
+        try:
+            res = await client.get(
+                f"{self.api_base}{path}",
+                params=params,
+                headers={"Authorization": f"Bearer {self.api_key}"},
+                timeout=SESSION_LOOKUP_TIMEOUT_S,
+            )
+        finally:
+            if self.http is None:
+                await client.aclose()
+        if res.status_code in (401, 403):
+            log.error("WorkOS refused the API key on the %s lookup (%s)", what, res.status_code)
+            raise ProviderCredentialError(f"WorkOS {what} lookup returned {res.status_code}")
+        if res.status_code != 200:
+            raise ProviderError(f"WorkOS {what} lookup returned {res.status_code}")
+        data = res.json().get("data")
+        if not isinstance(data, list) or not all(isinstance(d, dict) for d in data):
+            raise ProviderError(f"WorkOS {what} lookup returned no list")
+        return data
+
     async def verify(self, token: str) -> Claims:
-        payload = await run_in_threadpool(self._decode, token)
+        payload = await run_in_threadpool(self._decode, token, await self.issuer())
         email, name = payload.get("email"), payload.get("name")
         verified = payload.get("email_verified") is True
         if not email:
@@ -320,13 +487,37 @@ class WorkOSVerifier:
             email_verified=verified,
             # Honour amr if a token ever carries it; otherwise ask WorkOS when it matters.
             mfa=amr_has_mfa(payload) if "amr" in payload else None,
+            session_id=str(payload["sid"]) if payload.get("sid") else None,
         )
+
+
+def _session_may_have_used_mfa(session: dict[str, Any]) -> bool:
+    """What a WorkOS session object says before the authenticator's date is compared: still
+    active, not impersonated, and begun by a method that asks an enrolled user's code."""
+    return (
+        session.get("status") == "active"
+        and not session.get("impersonator")
+        and session.get("auth_method") in MFA_SESSION_METHODS
+    )
+
+
+def _instant(value: Any) -> datetime:
+    """A WorkOS timestamp (ISO 8601, ``Z``); anything else is a ``ValueError``."""
+    if not isinstance(value, str):
+        raise ValueError("not a timestamp")
+    parsed = datetime.fromisoformat(value)
+    if parsed.tzinfo is None:
+        raise ValueError("a timestamp without a time zone")
+    return parsed
 
 
 def build_verifier(settings: Settings) -> TokenVerifier:
     if settings.auth_mode == "oidc" and settings.workos_client_id:
         return WorkOSVerifier(
-            settings.workos_client_id, settings.workos_api_key, settings.workos_api_base
+            settings.workos_client_id,
+            settings.workos_api_key,
+            settings.workos_api_base,
+            expected_issuer=settings.workos_issuer,
         )
     if settings.auth_mode == "oidc":
         return OidcVerifier(settings.oidc_issuer, settings.oidc_audience, settings.oidc_jwks_url)
