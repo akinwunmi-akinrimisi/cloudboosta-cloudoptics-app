@@ -15,7 +15,7 @@ from typing import Any, Literal
 
 from botocore.exceptions import BotoCoreError, ClientError
 
-from cloudoptics.connectors.aws import no_answer
+from cloudoptics.connectors.aws import no_answer, not_now
 
 CheckStatus = Literal["ok", "warning", "error", "skipped"]
 ConnectionStatus = Literal["healthy", "degraded", "failed"]
@@ -76,9 +76,19 @@ def _denied(code: str) -> bool:
 
 
 def _answered(exc: Exception, check: str) -> None:
-    """Raises ``CouldNotCheck`` unless AWS answered about the customer's role. Raised without
-    the AWS error attached, whose message may name an ARN."""
-    if no_answer(exc):
+    """Raises ``CouldNotCheck`` unless AWS answered about the customer's role, without the AWS
+    error attached, whose message may name an ARN. At the AssumeRole, no answer is
+    ``aws.no_answer`` (our own credentials, "not now", none at all). Once the role is assumed,
+    every call is made as the customer's role in their account, so a code about the caller's
+    credentials (OptInRequired, say) is about theirs: an answer. Only "not now" and botocore's
+    own errors are no answer there (#236 review N1)."""
+    if check == "assume_role":
+        unanswered = no_answer(exc)
+    else:
+        unanswered = isinstance(exc, BotoCoreError) or (
+            isinstance(exc, ClientError) and not_now(exc)
+        )
+    if unanswered:
         raise CouldNotCheck(check, _code(exc)) from None
 
 
@@ -124,7 +134,7 @@ def validate_billing_access(
             Metrics=["UnblendedCost"],
         )
         checks.append(Check("cost_explorer", "Read Cost Explorer", "ok", "Cost data readable."))
-    except ClientError as exc:
+    except (ClientError, BotoCoreError) as exc:
         _answered(exc, "cost_explorer")
         code = _code(exc)
         if code == "DataUnavailableException":
@@ -186,7 +196,7 @@ def validate_billing_access(
                     "or create a CUR 2.0 export yourself and reconnect.",
                 )
             )
-    except ClientError as exc:
+    except (ClientError, BotoCoreError) as exc:
         _answered(exc, "cur_export")
         code = _code(exc)
         checks.append(
@@ -219,7 +229,7 @@ def validate_billing_access(
                 checks.append(
                     Check("cur_delivery", "Read the export bucket", "ok", "Export files found.")
                 )
-        except ClientError as exc:
+        except (ClientError, BotoCoreError) as exc:
             _answered(exc, "cur_delivery")
             code = _code(exc)
             checks.append(
@@ -258,7 +268,7 @@ def validate_billing_access(
             checks.append(
                 Check("organization", "Check the account type", "ok", "Account type confirmed.")
             )
-    except ClientError as exc:
+    except (ClientError, BotoCoreError) as exc:
         _answered(exc, "organization")
         code = _code(exc)
         if code == "AWSOrganizationsNotInUseException":
@@ -289,7 +299,7 @@ def validate_billing_access(
     try:
         session.client("savingsplans").describe_savings_plans(maxResults=1)
         checks.append(Check("savings_plans", "Read Savings Plans", "ok", "Savings Plans readable."))
-    except ClientError as exc:
+    except (ClientError, BotoCoreError) as exc:
         _answered(exc, "savings_plans")
         checks.append(
             Check(
