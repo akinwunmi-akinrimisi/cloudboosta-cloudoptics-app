@@ -423,7 +423,7 @@ SELECT id, last_heartbeat, now() - last_heartbeat AS since FROM procrastinate_wo
 | GHCR, GitHub Actions | public repository | 0 | |
 | **Total** | | **about $36 to $39** | ADR-013 estimated $35 with the $5 worker |
 
-Budget: **$50/month for staging**. Set a DigitalOcean billing alert at $40 (console → Billing → Billing alerts) so a forgotten restore cluster or a size change is noticed. Production ([ADR-036](adr/036-production-environment.md), RB-25) is budgeted separately: about $53 a month, about $84 with a standby node; the docs/11g §3.2 target of ≤ $5 of our cloud cost per active tenant applies there.
+Budget: **$50/month for staging**. Set a DigitalOcean billing alert at $40 (console → Billing → Billing alerts) so a forgotten restore cluster or a size change is noticed. Production ([ADR-036](adr/036-production-environment.md), RB-25) is budgeted separately: about $53 a month, about $83 with a standby node; the docs/11g §3.2 target of ≤ $5 of our cloud cost per active tenant applies there.
 
 ---
 
@@ -792,25 +792,82 @@ Production is staging's App Platform layout again, in its **own DigitalOcean tea
 | App | `cloudoptics-production` from `infra/digitalocean/app.production.yaml`, region `lon`, project `Cloudoptics Production` |
 | Database | `cloudoptics-production-pg`, `db-s-1vcpu-2gb` (47 connections, ADR-029), storage autoscaling on, standby optional |
 | AWS | its own account: bucket `cloudoptics-public-<account>`, broker role `CloudopticsProductionBroker`, KMS `alias/cloudoptics-production-secrets`, Roles Anywhere anchors `cloudoptics-production-a/-b`, CI role `CloudopticsProductionDeployer` |
-| Workflows | Production setup, Deploy production (promote, rollback), Restore test (`target: production`); all from `main` only, all in the GitHub environment `production`, one at a time (concurrency group `production`) |
+| Workflows | Production setup, Deploy production (promote, rollback), Restore test (`target: production`); all from `main` only, all in the GitHub environment `production` (no other job can name it), one at a time (concurrency group `production`, which the production restore test joins too) |
+| Rulesets | `main`: changes only through pull requests, no force push, no deletion (step 0). `production/**`: production static-site branches are protected: created once by the workflows, never updated, force-pushed or deleted (step 6) |
 | Secrets (environment `production`) | `PRODUCTION_DIGITALOCEAN_TOKEN`, `PRODUCTION_AWS_DEPLOYER_ROLE_ARN`, `PRODUCTION_WORKOS_API_KEY`, `PRODUCTION_POSTMARK_API`, `PRODUCTION_ALERT_EMAILS`, optional `PRODUCTION_PLATFORM_ADMIN_EMAILS` |
 | Variables (environment `production`) | `PRODUCTION_PUBLIC_HOST`, `PRODUCTION_WORKOS_CLIENT_ID`, `PRODUCTION_POSTMARK_FROM` |
-| Cost | about $53 a month; about $84 with the standby node (ADR-036 §9) |
+| Cost | about $53 a month; about $83 with the standby node (ADR-036 §9; at most $3 more if DigitalOcean bills the static components) |
 
 Every production name starts `PRODUCTION_` on purpose: a GitHub environment secret only replaces a repository secret of the **same** name, so a job reading `DIGITALOCEAN_TOKEN` would get staging's when production's is missing. CI fails if a production job reads anything else, or another job reads a `PRODUCTION_` name.
 
 #### Owner steps, in order (once)
 
-0. **Prerequisites.** This change is merged, and Deploy staging has run once since: `curl -s https://<staging host>/api/healthz` shows a 40-character `build`. Without it nothing can be promoted.
-1. **Domain (founder decision, ADR-036 §6; A recommended).** For option A, move staging first: in one PR change staging's host in the files ADR-036 §6 lists; add `staging.cloudoptics.cloudboosta.com` to the WorkOS **staging** environment's redirect URIs; merge; run Staging setup (it applies the new domain; App Platform adds the record in the `cloudboosta.com` zone it manages and issues the certificate); wait until `https://staging.cloudoptics.cloudboosta.com/api/readyz` answers, then remove the old host from WorkOS staging. App Platform may keep answering on the old host for up to 24 hours. Disconnect any staging connection whose stack points at the old host and reconnect it (stack updates and deletes ignore a failed callback, creates do not).
+0. **Prerequisites.** This change is merged, and Deploy staging has run once since: `curl -s https://<staging host>/api/healthz` shows a 40-character `build`. Without it nothing can be promoted. **Before any production secret exists**, the repository owner adds a ruleset so that `main` takes changes only through pull requests and refuses force pushes and deletion (production runs only what is on `main`). From a checkout of this repository (`gh` fills in `{owner}` and `{repo}`):
+
+   ```bash
+   gh api --method POST "repos/{owner}/{repo}/rulesets" --input - <<'EOF'
+   {
+     "name": "main",
+     "target": "branch",
+     "enforcement": "active",
+     "bypass_actors": [],
+     "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}},
+     "rules": [
+       {"type": "deletion"},
+       {"type": "non_fast_forward"},
+       {"type": "pull_request", "parameters": {
+         "required_approving_review_count": 0,
+         "dismiss_stale_reviews_on_push": false,
+         "require_code_owner_review": false,
+         "require_last_push_approval": false,
+         "required_review_thread_resolution": false
+       }}
+     ]
+   }
+   EOF
+   ```
+
+   `gh api "repos/{owner}/{repo}/rulesets"` then lists it. Raise `required_approving_review_count` when a second person reviews code.
+1. **Domain (founder decision, ADR-036 §6; A recommended).** For option A, move staging first and **keep the old host on staging as an alias** until just before step 8: in one PR change staging's host in the files ADR-036 §6 lists and add the old host `cloudoptics.cloudboosta.com` to staging's spec `domains` as `type: ALIAS`; add `staging.cloudoptics.cloudboosta.com` to the WorkOS **staging** environment's redirect URIs (keep the old one for now); merge; run Staging setup (it applies the domains; App Platform adds the records in the `cloudboosta.com` zone it manages and issues the certificate); wait until `https://staging.cloudoptics.cloudboosta.com/api/readyz` answers. Disconnect any staging connection whose stack points at the old host and reconnect it on the new one (stack updates and deletes ignore a failed callback, creates do not). The old host keeps answering for staging until step 8.
 2. **DigitalOcean team.** Create a new team (top-left team menu → Create a team), name "Cloudoptics Production", billing on the founder's card, members with 2FA only. In that team: API → Generate New Token, name `github-production`, 90 days, **custom scopes**: `app:create`, `app:read`, `app:update`; `database:create`, `database:read`, `database:update`, `database:delete` (only the restore test's temporary cluster is ever deleted), `database:view_credentials`; `project:create`, `project:read`, `project:update`, `project:assign_resource`; `uptime:create`, `uptime:read`, `uptime:update`. If a run fails with 403 on a call, add that scope (the error names the path). Set a billing alert at $70 (Billing → Billing alerts).
-3. **AWS account.** Create a new member account for production (AWS Organizations → Add an AWS account; root MFA; a $10 budget alert). Account-level S3 Block Public Access must allow a public **bucket policy** (the templates bucket is public read of `cfn/v1/*` only, ACLs stay blocked), as in staging's account. In that account, eu-west-2: CloudFormation → Create stack → upload `infra/aws/production-deployer.yaml`, stack name `cloudoptics-production-deployer`, `CreateOidcProvider` `true` (or `false` if the account already has GitHub's provider). Copy the output `DeployerRoleArn`.
+3. **AWS account.** Create a new member account for production (AWS Organizations → Add an AWS account; root MFA; a $10 budget alert). Account-level S3 Block Public Access must allow a public **bucket policy** (the templates bucket is public read of `cfn/v1/*` only, ACLs stay blocked), as in staging's account. Read the repository's OIDC subject prefix (GitHub's immutable format, `repo:<owner>@<owner id>/<repo>@<repo id>`) from a checkout of this repository:
+
+   ```bash
+   gh api "repos/{owner}/{repo}/actions/oidc/customization/sub" --jq 'select(.use_default) | .sub_claim_prefix'
+   ```
+
+   It prints one line starting `repo:`. If it prints nothing, the repository uses a customised subject template: stop and open an issue (the deployer trusts GitHub's default subject only). In the new account, eu-west-2: CloudFormation → Create stack → upload `infra/aws/production-deployer.yaml`, stack name `cloudoptics-production-deployer`, `GitHubSubjectPrefix` = the printed line, `GitHubRepository` as shown (`<owner>/<repo>`), `CreateOidcProvider` `true` (or `false` if the account already has GitHub's provider). The role then trusts only Production setup on `main` in this repository's `production` environment. Copy the output `DeployerRoleArn`. If the repository is ever renamed or moved, update the stack with the new prefix and name before the next Production setup.
 4. **WorkOS production environment.** Dashboard → switch to Production → add a payment method (WorkOS requires one to activate production; AuthKit is free to 1M monthly active users). Redirect URI `https://<production host>/app/`, the same sign-in and sign-out settings as staging, MFA settings as RB-19. API Keys → create one: **it is shown once**. Copy the production client ID and API key.
 5. **Postmark.** Servers → Create server, named **"Cloudoptics Production"** (Production setup refuses a server whose name lacks "production"). Same sender signature or domain as staging (or verify the production one: DKIM and Return-Path). Copy its Server API token.
-6. **GitHub environment.** Settings → Environments → New environment `production`. Required reviewers: the founder and one other; **Prevent self-review** on; **Allow administrators to bypass** off; Deployment branches: Selected branches → `main` only. Add the secrets and variables in the table above. Deploy production pushes branches `production/<commit>`: if a ruleset ever restricts branch creation, allow GitHub Actions to create `production/*`.
-7. **Approval point.** The founder approves, in writing (issue or PR comment): the domain option, about **$53 a month** (or about **$84** with the standby), standby on or off, Roles Anywhere or the IAM user.
-8. **Create production.** Actions → Production setup → Run workflow on `main`: `release: staging`, `kms: required`, `broker_credentials: roles-anywhere`, `standby` as approved. A reviewer approves the run. It checks the credentials (Postmark server name, WorkOS key), works out the release (the commit staging runs, cosign-verified), sets up the AWS account as the deployer role, **proves the broker credentials** (`check_broker.py`), creates the database (a few minutes), the app and the firewall, waits for the deployment and smoke-tests the app's own address. If the broker check fails with Roles Anywhere, run it again with `broker_credentials: iam-user` and open an issue.
-9. **DNS.** In staging's team (which holds the `cloudboosta.com` zone): Networking → Domains → `cloudboosta.com` → add a CNAME from the production host to the app's default address (`<app>.ondigitalocean.app`, production team → Apps → cloudoptics-production → Settings → Domains shows it and the record it expects). Wait for the domain to show Active (App Platform issues the certificate). Then run Production setup again with `release: current`: it creates the two uptime checks once the host answers.
+6. **GitHub environment.** Settings → Environments → create `production`, or open it if it already exists and check every setting below. Do not run Production setup, Deploy production or the production restore test before this step: a run that names an environment that does not exist creates it, without reviewers or branch rules. Settings:
+   - Required reviewers, one of two set-ups (a founder decision, ADR-036 §10, recorded at step 7): **(a)** the founder and a second person, added before step 8, with **Prevent self-review** on, so whoever starts a run cannot approve it; or **(b)** the founder alone with Prevent self-review **off**, and the reason recorded in the step 7 approval. (GitHub needs one approval from the listed reviewers; with one reviewer and Prevent self-review on, that reviewer's own runs cannot be approved.)
+   - **Allow administrators to bypass** off.
+   - Deployment branches: Selected branches → `main` only.
+   - The secrets and variables in the table above.
+
+   Then protect the production static-site branches: the workflows create `production/<commit>` once and never move it. From a checkout of this repository:
+
+   ```bash
+   gh api --method POST "repos/{owner}/{repo}/rulesets" --input - <<'EOF'
+   {
+     "name": "production releases",
+     "target": "branch",
+     "enforcement": "active",
+     "bypass_actors": [],
+     "conditions": {"ref_name": {"include": ["refs/heads/production/**"], "exclude": []}},
+     "rules": [
+       {"type": "update", "parameters": {"update_allows_fetch_and_merge": false}},
+       {"type": "deletion"},
+       {"type": "non_fast_forward"}
+     ]
+   }
+   EOF
+   ```
+
+   It leaves creation open (the workflows push each new release branch with their own token). If a ruleset ever restricts branch creation, allow GitHub Actions to create `production/**`.
+7. **Approval point.** The founder approves, in writing (issue or PR comment): the domain option (A: when to drop the old host's alias from staging), about **$53 a month** (or about **$83** with the standby; at most $3 more if DigitalOcean bills the static components), standby on or off, Roles Anywhere or the IAM user, the reviewers of step 6 (option a or b, with the reason for b), and the rulesets of steps 0 and 6.
+8. **Create production.** Option A only, first: drop the old host's alias from staging's spec (a PR), merge, run Staging setup, and remove the old host from WorkOS staging's redirect URIs. Production setup refuses a host that staging's spec still names, as its domain or an alias. Then Actions → Production setup → Run workflow on `main`: `release: staging`, `kms: required`, `broker_credentials: roles-anywhere`, `standby` as approved. Its first job, without secrets, shows the release (the commit staging runs and its cosign-verified image digest) in the run summary; approve the `setup` job only if that is the release you mean. After approval it verifies the release again, checks the credentials (Postmark server name, WorkOS key), sets up the AWS account as the deployer role, **proves the broker credentials** (`check_broker.py`), creates the database (a few minutes), the app and the firewall, waits for the deployment and smoke-tests the app's own address. If the broker check fails with Roles Anywhere, run it again with `broker_credentials: iam-user` and open an issue.
+9. **DNS.** In staging's team (which holds the `cloudboosta.com` zone): Networking → Domains → `cloudboosta.com`. First delete any record App Platform left there for the production host (an A, AAAA or CNAME record named after it, from staging's old domain or alias). Then add a CNAME from the production host to the app's default address (`<app>.ondigitalocean.app`, production team → Apps → cloudoptics-production → Settings → Domains shows it and the record it expects). Wait for the domain to show Active (App Platform issues the certificate). Then run Production setup again with `release: current` and `commit` = the commit production runs (step 8's run summary shows it): it creates the two uptime checks once the host answers.
 
 #### Verification (after step 9)
 
@@ -833,9 +890,9 @@ Every production name starts `PRODUCTION_` on purpose: a GitHub environment secr
 
 #### Routine operations
 
-- **Promote** (the normal production deploy): Actions → Deploy production → `action: promote` (optionally `commit`: the commit you expect staging to run). The first job, without secrets, shows the commit and the cosign-verified digest in its summary; approve the `promote` job only if that is the release you mean. It verifies again, refuses an older release (use rollback) or one that changes `infra/cloudformation/published/` (run **Production setup** with `release: staging` instead: it uploads the templates first), deploys that commit's spec with the image by digest, waits and smoke-tests. Migrations run first in the PRE_DEPLOY job; if they fail, the old version keeps serving.
-- **Roll back:** Deploy production → `action: rollback` (optionally `deployment`: an App Platform deployment ID). It picks the newest earlier deployment that ran another release and that App Platform accepts (the ten most recent successful ones), and **refuses when the newer release changed migrations**: roll forward instead (RB-08). Data is never rolled back. Keep the `production/<commit>` branches: rollbacks and the console name them.
-- **Re-apply settings or rotate credentials:** Production setup with `release: current` (rotates the Roles Anywhere certificate and re-applies WorkOS, Postmark and alert settings). The certificate lasts `certificate_days` (30 by default); the app warns 7 days before expiry.
-- **Secret rotation:** as RB-18, with production's values in the `production` environment, then Production setup `release: current`. Database passwords: `doctl databases user reset` with a production-team token, then Production setup at once.
+- **Promote** (the normal production deploy): Actions → Deploy production → `action: promote` (optionally `commit`: the commit you expect staging to run). The first job, without secrets, shows the commit and the cosign-verified digest in its summary; approve the `promote` job only if that is the release you mean. After approval it verifies the approved digest again, refuses an older release (use rollback), one that lacks a migration production has run, or one that changes `infra/cloudformation/published/` (run **Production setup** with `release: staging` instead: it uploads the templates first), deploys that commit's spec with the image by digest, waits and smoke-tests. Migrations run first in the PRE_DEPLOY job; if they fail, the old version keeps serving.
+- **Roll back:** Deploy production → `action: rollback` (optionally `deployment`: an App Platform deployment ID). It picks the newest earlier deployment that ran another release and that App Platform accepts (the ten most recent successful ones), and **refuses when the two releases differ in migrations**: roll forward instead (RB-08). App Platform restores that deployment's code, configuration and app spec as a new deployment; the workflow waits for it and checks it runs the target's commit and digest. The image is the one verified when that release was promoted; it is not verified again. Data is never rolled back. Keep the `production/<commit>` branches: rollbacks and the console name them.
+- **Re-apply settings or rotate credentials:** Production setup with `release: current` and `commit` = the commit production runs (the last run's summary, or `build` from `/api/healthz`); it refuses any other commit and keeps production's image (rotates the Roles Anywhere certificate and re-applies WorkOS, Postmark and alert settings). The certificate lasts `certificate_days` (30 by default); the app warns 7 days before expiry.
+- **Secret rotation:** as RB-18, with production's values in the `production` environment, then Production setup `release: current` (with `commit`). Database passwords: `doctl databases user reset` with a production-team token, then Production setup at once.
 - **Restore and DR:** RB-11 with `DEPLOY_ENVIRONMENT=production` and production's team token (locally) or the Restore test workflow with `target: production`. Production has no second-region copy either (docs/10 B5 gap, RB-11).
 - **Failure in a run:** the log shows App Platform's failed steps, and the deploy and run logs only through `scripts/app-log-summary.sh` (exception classes, our frames, exit codes): the repository's logs are public. App IDs, the default address and the AWS account ID are masked. Use the App Platform console (production team) for the full logs.

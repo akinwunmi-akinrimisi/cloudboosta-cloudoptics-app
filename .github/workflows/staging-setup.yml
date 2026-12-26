@@ -18,6 +18,8 @@ on:
     inputs:
       environment:
         description: GitHub environment that holds the credentials
+        type: choice
+        options: [github-pages, staging]
         default: github-pages
         required: true
       kms:
@@ -54,8 +56,6 @@ on:
 
 permissions:
   contents: read
-  # ADR-020: the GitHub OIDC token signs the deployer in to Entra (no Azure secret).
-  id-token: write
 
 concurrency:
   group: staging-setup
@@ -66,6 +66,10 @@ jobs:
     name: AWS account, sign-in and App Platform settings
     runs-on: ubuntu-24.04
     environment: ${{ inputs.environment }}
+    permissions:
+      contents: read
+      # ADR-020: the GitHub OIDC token signs the deployer in to Entra (no Azure secret).
+      id-token: write
     env:
       # Not secret: a secret or a variable.
       WORKOS_CLIENT_ID: ${{ secrets.WORKOS_CLIENT_ID || vars.WORKOS_CLIENT_ID }}

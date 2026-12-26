@@ -1,9 +1,15 @@
 # Sets up and re-applies PRODUCTION (ADR-036, docs/11g RB-25). The production twin of Staging
 # setup, with production's own everything:
-#   1. Production's own AWS account, as the CloudopticsProductionDeployer role through GitHub's
-#      OIDC token (infra/aws/production-deployer.yaml; no AWS key is stored anywhere): template
-#      bucket and templates, the broker role CloudopticsProductionBroker and its credentials
-#      (IAM Roles Anywhere by default, certificate rotated each run), the KMS secrets key.
+#   0. A job without secrets works out the release and shows it to the approver: the commit
+#      staging runs (release=staging) or the commit production runs (release=current, given as
+#      `commit`), on main, and the image cosign verifies as signed for exactly that commit.
+#   1. After approval: the release is checked again, and against production (not older, no
+#      lost migration, scripts/production-compare.sh; release=current must be what production
+#      runs). Then production's own AWS account, as the CloudopticsProductionDeployer role
+#      through GitHub's OIDC token (infra/aws/production-deployer.yaml; no AWS key is stored
+#      anywhere): template bucket and templates, the broker role CloudopticsProductionBroker and
+#      its credentials (IAM Roles Anywhere by default, certificate rotated each run), the KMS
+#      secrets key.
 #   2. A check that those credentials really become production's broker role and can use the
 #      key (infra/aws/check_broker.py), before the app gets them.
 #   3. Production's own DigitalOcean team: database (2 GiB, storage autoscaling, optional
@@ -11,7 +17,8 @@
 #      and its signed image digest), alert recipients, and uptime checks once the host answers.
 #   4. A smoke test on the app's own address.
 # Run it from main (Actions -> Production setup), after the owner steps of RB-25. The
-# `production` environment's required reviewers approve each run before any secret is read.
+# `production` environment's required reviewers approve the second job before any secret is
+# read.
 #
 # Secrets and variables: only PRODUCTION_* names, all in the `production` environment, so
 # nothing falls back to a shared repository value (an environment secret only wins
@@ -31,7 +38,9 @@ on:
         options: [current, staging]
         default: current
       commit:
-        description: With release=staging, the commit you expect staging to run (40 hex; empty = do not check)
+        description: >-
+          release=staging: the commit you expect staging to run (40 hex; empty = do not check).
+          release=current: the commit production runs (required; its last run's summary shows it).
         required: false
         default: ""
       kms:
@@ -67,8 +76,62 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  release:
+    name: Work out the release (no secrets)
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      IMAGE: ghcr.io/${{ github.repository_owner }}/cloudoptics-api
+      IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/container.yml@refs/heads/main
+      REPOSITORY: ${{ github.repository }}
+    outputs:
+      commit: ${{ steps.release.outputs.commit }}
+      digest: ${{ steps.release.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the release must be on main (merge-base)
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4 (cosign v3.1.5)
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv sync --all-packages --locked
+      - name: The release, verified
+        id: release
+        env:
+          RELEASE: ${{ inputs.release }}
+          COMMIT: ${{ inputs.commit }}
+        run: |
+          if [ "$RELEASE" = staging ]; then
+            STAGING_URL=$(DEPLOY_ENVIRONMENT=staging uv run python infra/digitalocean/provision.py public-url) \
+              EXPECTED_COMMIT="$COMMIT" scripts/production-release.sh
+          elif [ -n "$COMMIT" ]; then
+            RELEASE_COMMIT="$COMMIT" scripts/production-release.sh
+          else
+            echo "::error::release=current needs commit: the commit production runs (its last run's summary shows it)."
+            exit 1
+          fi
+      - name: Summary for the approver
+        env:
+          RELEASE: ${{ inputs.release }}
+          COMMIT: ${{ steps.release.outputs.commit }}
+          DIGEST: ${{ steps.release.outputs.digest }}
+        run: |
+          {
+            echo "## Production setup: release=$RELEASE"
+            echo ""
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Commit | \`$COMMIT\` ($(git log -1 --format=%s "$COMMIT")) |"
+            echo "| Image | \`$IMAGE@$DIGEST\` (cosign: container.yml on main, pushed commit above) |"
+            echo ""
+            echo "Approve the setup job only if this is the release you mean (RB-25). After approval it"
+            echo "checks the release again and refuses one older than production's. With release=current"
+            echo "it keeps the image production runs, which must be a signed build of this commit."
+          } >> "$GITHUB_STEP_SUMMARY"
+
   setup:
     name: Production AWS account, broker check and App Platform
+    needs: release
     # Never from another branch: the environment's branch policy says the same (RB-25).
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
@@ -81,6 +144,7 @@ jobs:
       DEPLOY_ENVIRONMENT: production
       IMAGE: ghcr.io/${{ github.repository_owner }}/cloudoptics-api
       IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/container.yml@refs/heads/main
+      REPOSITORY: ${{ github.repository }}
       PUBLIC_HOST: ${{ vars.PRODUCTION_PUBLIC_HOST }}
       # Not secret: a secret or a variable.
       WORKOS_CLIENT_ID: ${{ secrets.PRODUCTION_WORKOS_CLIENT_ID || vars.PRODUCTION_WORKOS_CLIENT_ID }}
@@ -139,30 +203,44 @@ jobs:
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4 (cosign v3.1.5)
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: uv sync --all-packages --locked
-      - name: Work out the release
+      - name: Verify the release again
+        # Staging may have moved while the run waited for approval: it must still run the
+        # approved commit, and the approved digest must verify as that commit's signed image.
+        if: inputs.release == 'staging'
+        env:
+          EXPECTED_COMMIT: ${{ needs.release.outputs.commit }}
+          EXPECTED_DIGEST: ${{ needs.release.outputs.digest }}
+        run: |
+          STAGING_URL=$(DEPLOY_ENVIRONMENT=staging uv run python infra/digitalocean/provision.py public-url) \
+            GITHUB_OUTPUT="$RUNNER_TEMP/again.txt" scripts/production-release.sh
+      - name: Compare with what production runs
         id: release
         env:
           RELEASE: ${{ inputs.release }}
-          EXPECTED_COMMIT: ${{ inputs.commit }}
+          APPROVED_COMMIT: ${{ needs.release.outputs.commit }}
+          APPROVED_DIGEST: ${{ needs.release.outputs.digest }}
           DIGITALOCEAN_TOKEN: ${{ secrets.PRODUCTION_DIGITALOCEAN_TOKEN }}
         run: |
-          if [ "$RELEASE" = staging ]; then
-            STAGING_URL=$(DEPLOY_ENVIRONMENT=staging uv run python infra/digitalocean/provision.py public-url) \
-              scripts/production-release.sh
-            exit 0
+          uv run python infra/digitalocean/provision.py release > "$RUNNER_TEMP/live.txt"
+          live=$(sed -n 's/^commit=//p' "$RUNNER_TEMP/live.txt")
+          live_digest=$(sed -n 's/^digest=//p' "$RUNNER_TEMP/live.txt")
+          if [ "$RELEASE" = current ]; then
+            if [ -z "$live" ]; then
+              echo "::error::Production has no app yet: run with release=staging (RB-25)."
+              exit 1
+            fi
+            if [ "$live" != "$APPROVED_COMMIT" ]; then
+              echo "::error::Production runs $live, not the approved $APPROVED_COMMIT: run again with that commit."
+              exit 1
+            fi
+            # Keep the image production runs: on main, and a signed build of this commit.
+            RELEASE_COMMIT="$live" EXPECTED_DIGEST="$live_digest" scripts/production-release.sh
+          else
+            if [ -n "$live" ]; then
+              scripts/production-compare.sh setup "$live" "$APPROVED_COMMIT"
+            fi
+            { echo "commit=$APPROVED_COMMIT"; echo "digest=$APPROVED_DIGEST"; } >> "$GITHUB_OUTPUT"
           fi
-          uv run python infra/digitalocean/provision.py release > "$RUNNER_TEMP/release.txt"
-          commit=$(sed -n 's/^commit=//p' "$RUNNER_TEMP/release.txt")
-          digest=$(sed -n 's/^digest=//p' "$RUNNER_TEMP/release.txt")
-          if [ -z "$commit" ]; then
-            echo "::error::Production has no app yet: run with release=staging (RB-25)."
-            exit 1
-          fi
-          # The running digest is checked again: only an image container.yml signed on main runs.
-          cosign verify "$IMAGE@$digest" --certificate-identity "$IDENTITY" \
-            --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
-          echo "release: commit $commit, image $digest (signed by container.yml on main)"
-          { echo "commit=$commit"; echo "digest=$digest"; } >> "$GITHUB_OUTPUT"
       - name: Point the release branch at the commit
         # App Platform builds the static sites from a branch, not a commit: production/<commit>
         # is made once and never moved (and kept: rollbacks name it).

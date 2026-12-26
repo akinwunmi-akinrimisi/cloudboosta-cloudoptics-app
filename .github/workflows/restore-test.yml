@@ -4,8 +4,9 @@
 # 30-60 minutes (about $0.02 an hour at db-s-1vcpu-1gb, Nov 2026; $0.05 at production's
 # db-s-1vcpu-2gb, Dec 2026): run it only with the owner's approval. Production runs only from
 # main, in the protected `production` environment, with production's own DigitalOcean team
-# token (ADR-036); staging's job never sees a production secret. Manual only; the schedule below stays commented out until the owner
-# agrees to a monthly run.
+# token (ADR-036), in the concurrency group `production` shared with Production setup and Deploy
+# production; staging's job never sees a production secret. Manual only; the schedule below
+# stays commented out until the owner agrees to a monthly run.
 #
 # This repository's logs are public: the script prints pass/fail lines and timings, never
 # row counts or workspace IDs. The full record (with table counts) is written on the runner
@@ -89,6 +90,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     environment: production
+    # Production's one-at-a-time group (Production setup, Deploy production): a restore test
+    # never overlaps a production change.
+    concurrency:
+      group: production
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2

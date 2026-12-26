@@ -27,9 +27,10 @@ environment's database or app (ADR-036).
 A restore to an arbitrary point in time (not a backup's timestamp) is a console action
 (docs/11g RB-11); this script restores whole daily backups.
 
-Reads DIGITALOCEAN_TOKEN of the environment's team (needs database read/create/delete and
-view_credentials). Only the temporary cluster is ever written to: the checks run in one
-transaction that is rolled back.
+Reads DIGITALOCEAN_TOKEN of the environment's team (scopes: ``app:read`` and
+``database:read`` for the team check, ``database:create``, ``database:delete`` and
+``database:view_credentials`` for the temporary cluster, ``project:read`` to place it). Only the
+temporary cluster is ever written to: the checks run in one transaction that is rolled back.
 """
 
 from __future__ import annotations

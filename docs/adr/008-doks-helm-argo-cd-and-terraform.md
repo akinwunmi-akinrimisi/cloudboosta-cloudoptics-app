@@ -1,6 +1,6 @@
 # ADR-008: DOKS, Helm, Argo CD and Terraform
 
-**Status:** Proposed; **production hosting superseded by [ADR-036](036-production-environment.md) (25 Dec 2026)**. The founder decided production is a second DigitalOcean App Platform app with its own managed PostgreSQL, not DOKS. The image-signing part stands and is built: cosign keyless signing in `.github/workflows/container.yml`, verified before every staging and production deploy (App Platform has no admission controller, so the deploy workflows do the check Kyverno would have done; docs/11g §4.4).
+**Status:** Proposed; **production hosting superseded by [ADR-036](036-production-environment.md) (25 Dec 2026)**. The founder decided production is a second DigitalOcean App Platform app with its own managed PostgreSQL, not DOKS. The image-signing part stands and is built: cosign keyless signing in `.github/workflows/container.yml`, verified before every staging deploy and before every production promotion and setup (App Platform has no admission controller, so the deploy workflows do the check Kyverno would have done; docs/11g §4.4). A production rollback redeploys a digest that was verified when it was promoted; it does not verify the signature again (ADR-036 §4).
 
 ## Context
 

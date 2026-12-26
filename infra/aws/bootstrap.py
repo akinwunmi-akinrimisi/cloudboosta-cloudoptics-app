@@ -33,10 +33,11 @@ With inputs (environment variables the Staging setup workflow sets from its inpu
   * ``DELETE_BROKER_USER=true`` (with ``roles-anywhere``): deletes the IAM user and its keys
     and drops it from the broker role's trust policy. Only once Roles Anywhere works.
 
-Runs in GitHub Actions: staging with an admin key (``staging-setup.yml``), production as the
-deployer role through GitHub's OIDC token (``production-setup.yml``,
-``infra/aws/production-deployer.yaml``). Outputs go to ``$GITHUB_ENV`` (secrets masked) for the
-next step, or are printed without secrets locally.
+Runs in GitHub Actions: Staging setup (``staging-setup.yml``) for staging; Production setup
+(``production-setup.yml``) for production, as the deployer role through GitHub's OIDC token
+(``infra/aws/production-deployer.yaml``), which may change only resources tagged for
+production. Outputs go to ``$GITHUB_ENV`` (secrets masked) for the next step, or are printed
+without secrets locally.
 """
 
 from __future__ import annotations
@@ -321,19 +322,31 @@ def ensure_user(iam: Any) -> None:
 
 # IAM says MalformedPolicyDocument, KMS MalformedPolicyDocumentException.
 PROPAGATING = {"MalformedPolicyDocument", "MalformedPolicyDocumentException"}
+# Production's deployer role may turn on a KMS key's rotation or change a Roles Anywhere
+# resource only by its tags (production-deployer.yaml), and a new resource's tags can take a
+# while to count: KMS says up to five minutes ("ABAC for AWS KMS"). Only calls on a resource
+# this run created wait.
+TAGS_PROPAGATING = {"AccessDeniedException"}
 
 
-def retry_while_propagating(call: Any, attempts: int = 12, delay: float = 5.0) -> Any:
+def retry_while_propagating(
+    call: Any, attempts: int = 12, delay: float = 5.0, codes: set[str] = PROPAGATING
+) -> Any:
     """IAM is eventually consistent: a new user can be rejected as a principal for a while."""
     for attempt in range(attempts):
         try:
             return call()
         except ClientError as exc:
             code = exc.response.get("Error", {}).get("Code")
-            if code not in PROPAGATING or attempt == attempts - 1:
+            if code not in codes or attempt == attempts - 1:
                 raise
             time.sleep(delay)
     return None
+
+
+def after_creating(call: Any) -> Any:
+    """A call on a resource created moments ago, while its tags start to count (5 minutes)."""
+    return retry_while_propagating(call, attempts=31, delay=10.0, codes=TAGS_PROPAGATING)
 
 
 def ensure_role(
@@ -416,6 +429,8 @@ def ensure_kms_key(kms: Any, account: str, broker_role_arn: str) -> str:
         key_arn = str(created["KeyMetadata"]["Arn"])
         kms.create_alias(AliasName=KMS_ALIAS, TargetKeyId=key_arn)
         print(f"created KMS key {KMS_ALIAS}")
+        after_creating(lambda: kms.enable_key_rotation(KeyId=key_arn))
+        return key_arn
     kms.enable_key_rotation(KeyId=key_arn)
     return key_arn
 
@@ -527,7 +542,7 @@ def ensure_trust_anchors(ra: Any, now: datetime) -> list[dict[str, Any]]:
             placeholder, _ = new_ca(now, 1)  # its key is discarded: it signs nothing
             found[name] = ra.create_trust_anchor(
                 name=name, source=_anchor_source(_pem(placeholder)), enabled=True, tags=RA_TAGS
-            )["trustAnchor"]
+            )["trustAnchor"] | {"created_now": True}
             print(f"created Roles Anywhere trust anchor {name}")
     return sorted(found.values(), key=lambda a: (a.get("updatedAt") or now, a["name"]))
 
@@ -556,9 +571,16 @@ def rotate_certificate(ra: Any, anchor: dict[str, Any], now: datetime, days: int
     ca_cert, ca_key = new_ca(now, days)
     leaf, leaf_key = new_leaf(ca_cert, ca_key, now, days)
     del ca_key
-    ra.update_trust_anchor(
-        trustAnchorId=anchor["trustAnchorId"], source=_anchor_source(_pem(ca_cert))
-    )
+
+    def update() -> Any:
+        return ra.update_trust_anchor(
+            trustAnchorId=anchor["trustAnchorId"], source=_anchor_source(_pem(ca_cert))
+        )
+
+    if anchor.get("created_now"):
+        after_creating(update)
+    else:
+        update()
     if not anchor.get("enabled", True):
         ra.enable_trust_anchor(trustAnchorId=anchor["trustAnchorId"])
     key_pem = leaf_key.private_bytes(
@@ -654,6 +676,12 @@ def refuse_shared_account(iam: Any) -> None:
             iam.get_role(RoleName=other.role)
         except iam.exceptions.NoSuchEntityException:
             continue
+        except ClientError as exc:  # AccessDenied and the like: unknown is not "not there"
+            code = exc.response.get("Error", {}).get("Code")
+            sys.exit(
+                f"refusing: cannot tell whether this AWS account holds {other.environment}'s "
+                f"broker role {other.role} ({code})."
+            )
         sys.exit(
             f"refusing: this AWS account holds {other.environment}'s broker role {other.role}. "
             f"{ENVIRONMENT.capitalize()} needs its own AWS account (ADR-036, docs/11g RB-25)."

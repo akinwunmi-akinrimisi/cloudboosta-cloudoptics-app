@@ -3,17 +3,20 @@
 # `production` environment's required reviewers.
 #
 # promote: the release is the commit staging's /api/healthz reports and the image digest that
-#   cosign verifies as signed by container.yml on main for that commit
+#   cosign verifies as signed by container.yml on main, in a run a push of that commit started
 #   (scripts/production-release.sh). The approver sees both in the run summary before
-#   approving. After approval the deploy job verifies again, refuses a release older than
-#   production's (use rollback) or one that changes the customer templates (run Production
-#   setup with release=staging: it uploads them first), points production/<commit> at the
-#   commit, deploys that commit's app spec with the image BY DIGEST (migrations run first, as
-#   App Platform's pre-deploy job), waits, and smoke-tests the app's own address.
+#   approving. After approval the deploy job checks that staging still runs that commit and
+#   verifies the approved digest again, then (scripts/production-compare.sh) refuses a release
+#   older than production's (use rollback), one without a migration production has run, or one
+#   that changes the customer templates (run Production setup with release=staging: it uploads
+#   them first); then points production/<commit> at the commit, deploys that commit's app spec
+#   with the image BY DIGEST (migrations run first, as App Platform's pre-deploy job), waits
+#   until the live spec runs exactly that commit and digest, and smoke-tests the app's own
+#   address.
 # rollback: App Platform's own rollback to an earlier deployment (the previous release unless
-#   `deployment` is given): its code, image digest and static builds as they were. Refused when
-#   the newer release added database migrations: roll forward instead (RB-08). Data is never
-#   rolled back.
+#   `deployment` is given), which restores its code, configuration and app spec. Refused when
+#   the two releases differ in database migrations: roll forward instead (RB-08). Data is never
+#   rolled back. The image is the one verified when that release was promoted.
 name: Deploy production
 
 on:
@@ -45,6 +48,7 @@ env:
   DEPLOY_ENVIRONMENT: production
   IMAGE: ghcr.io/${{ github.repository_owner }}/cloudoptics-api
   IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/container.yml@refs/heads/main
+  REPOSITORY: ${{ github.repository }}
 
 jobs:
   release:
@@ -80,7 +84,7 @@ jobs:
             echo "| | |"
             echo "|---|---|"
             echo "| Commit | \`$COMMIT\` ($(git log -1 --format=%s "$COMMIT")) |"
-            echo "| Image | \`$IMAGE@$DIGEST\` (cosign: container.yml on main) |"
+            echo "| Image | \`$IMAGE@$DIGEST\` (cosign: container.yml on main, pushed commit above) |"
             echo ""
             echo "Approve the deploy job only if this is the release you mean (RB-25). After approval it"
             echo "refuses a release older than production's, or one that changes the customer templates."
@@ -107,16 +111,14 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: uv sync --all-packages --locked
       - name: Verify again after approval
-        # Staging may have moved while the run waited for approval: the release must still be
-        # what staging runs, and the digest the one the approver saw.
-        id: again
+        # Staging may have moved while the run waited for approval: staging must still run the
+        # approved commit, and the approved digest must verify as its signed image.
         env:
           EXPECTED_COMMIT: ${{ needs.release.outputs.commit }}
+          EXPECTED_DIGEST: ${{ needs.release.outputs.digest }}
         run: |
           STAGING_URL=$(DEPLOY_ENVIRONMENT=staging uv run python infra/digitalocean/provision.py public-url) \
             GITHUB_OUTPUT="$RUNNER_TEMP/again.txt" scripts/production-release.sh
-          grep -qx "digest=$RELEASE_DIGEST" "$RUNNER_TEMP/again.txt" || {
-            echo "::error::the verified digest changed since the approval request"; exit 1; }
       - name: Compare with what production runs
         env:
           DIGITALOCEAN_TOKEN: ${{ secrets.PRODUCTION_DIGITALOCEAN_TOKEN }}
@@ -127,15 +129,7 @@ jobs:
             echo "::error::Production has no app yet: run Production setup with release=staging (RB-25)."
             exit 1
           fi
-          if ! git merge-base --is-ancestor "$live" "$RELEASE_COMMIT"; then
-            echo "::error::$RELEASE_COMMIT is not newer than production's $live: use action=rollback."
-            exit 1
-          fi
-          if ! git diff --quiet "$live" "$RELEASE_COMMIT" -- infra/cloudformation/published; then
-            echo "::error::The release changes the published customer templates: run Production setup with release=staging, which uploads them before deploying (RB-25)."
-            exit 1
-          fi
-          echo "production runs $live; promoting $RELEASE_COMMIT"
+          scripts/production-compare.sh promote "$live" "$RELEASE_COMMIT"
       - name: Point the release branch at the commit
         run: |
           branch="production/$RELEASE_COMMIT"
@@ -196,16 +190,8 @@ jobs:
           args=()
           if [ -n "$DEPLOYMENT" ]; then args+=(--deployment "$DEPLOYMENT"); fi
           uv run python infra/digitalocean/provision.py rollback-plan "${args[@]}"
-      - name: Refuse when the newer release migrated the database
-        run: |
-          if ! git diff --quiet "$TARGET_COMMIT" "$CURRENT_COMMIT" -- apps/api/migrations/versions; then
-            echo "::error::$CURRENT_COMMIT has migrations that $TARGET_COMMIT lacks: the old code may not run on the new schema. Roll forward with a fix instead (RB-08, RB-25)."
-            exit 1
-          fi
-          if ! git diff --quiet "$TARGET_COMMIT" "$CURRENT_COMMIT" -- infra/cloudformation/published; then
-            echo "::warning::The customer templates differ between the two releases; the bucket keeps the newer ones (RB-25)."
-          fi
-          echo "rolling back from $CURRENT_COMMIT to $TARGET_COMMIT"
+      - name: Refuse when the releases differ in migrations
+        run: scripts/production-compare.sh rollback "$CURRENT_COMMIT" "$TARGET_COMMIT"
       - name: Roll back
         env:
           DIGITALOCEAN_TOKEN: ${{ secrets.PRODUCTION_DIGITALOCEAN_TOKEN }}
