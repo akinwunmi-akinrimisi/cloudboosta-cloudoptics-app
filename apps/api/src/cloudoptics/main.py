@@ -131,6 +131,63 @@ class ServerTiming:
         await self.app(scope, receive, send_with_timing)
 
 
+#: What every API response carries unless it sets the header itself (OWASP Secure Headers
+#: Project; ASVS 4.0.3 14.4). The API serves JSON, so its policy allows no content and no
+#: framing. ``private, no-cache`` lets a browser keep a response but revalidate it each time
+#: (the ETags, platform/conditional.py); routes that must not be kept set ``no-store``.
+SECURITY_HEADERS: tuple[tuple[bytes, bytes], ...] = (
+    (b"x-content-type-options", b"nosniff"),
+    (b"strict-transport-security", b"max-age=63072000; includeSubDomains"),
+    (b"content-security-policy", b"default-src 'none'; frame-ancestors 'none'"),
+    (b"x-frame-options", b"DENY"),
+    (b"referrer-policy", b"no-referrer"),
+    (b"cache-control", b"private, no-cache"),
+)
+#: Where the API's own documentation is served: local, test and demo only (ASVS 14.3.2).
+DOCS_ENVIRONMENTS = frozenset({"local", "test", "demo"})
+
+
+def docs_urls(environment: str) -> dict[str, str | None]:
+    """FastAPI's documentation routes for ``environment``: all off outside local, test, demo."""
+    on = environment in DOCS_ENVIRONMENTS
+    return {
+        "openapi_url": "/openapi.json" if on else None,
+        "docs_url": "/docs" if on else None,
+        "redoc_url": "/redoc" if on else None,
+    }
+
+
+class SecurityHeaders:
+    """Adds ``SECURITY_HEADERS`` to every HTTP response, errors and 304s included, each only
+    when the response does not set it: a route's own ``Cache-Control`` or
+    ``Content-Security-Policy`` stands. The documentation pages (``html_paths``, local, test
+    and demo only) load Swagger UI and ReDoc from a CDN, so they get no
+    ``Content-Security-Policy``."""
+
+    def __init__(self, app: ASGIApp, html_paths: frozenset[str] = frozenset()) -> None:
+        self.app = app
+        self.html_paths = html_paths
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        docs = scope.get("path") in self.html_paths
+
+        async def send_with_headers(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers = list(message.get("headers", []))
+                present = {name.lower() for name, _ in headers}
+                for name, value in SECURITY_HEADERS:
+                    if name in present or (docs and name == b"content-security-policy"):
+                        continue
+                    headers.append((name, value))
+                message = {**message, "headers": headers}
+            await send(message)
+
+        await self.app(scope, receive, send_with_headers)
+
+
 def _problem(request: Request, status: int, title: str, **extra: object) -> JSONResponse:
     """RFC 9457 problem details (docs/09 §3.4)."""
     return JSONResponse(
@@ -149,12 +206,8 @@ def _problem(request: Request, status: int, title: str, **extra: object) -> JSON
 def create_app() -> FastAPI:
     settings = get_settings()
     settings.require_aws_connection_settings()
-    app = FastAPI(
-        title="Cloudoptics API",
-        version=__version__,
-        docs_url="/docs" if settings.environment != "production" else None,
-        lifespan=lifespan,
-    )
+    docs = docs_urls(settings.environment)
+    app = FastAPI(title="Cloudoptics API", version=__version__, lifespan=lifespan, **docs)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,
@@ -163,6 +216,11 @@ def create_app() -> FastAPI:
         expose_headers=["etag", "retry-after", "ratelimit", "ratelimit-policy", "server-timing"],
     )
     app.add_middleware(ServerTiming)
+    # Outermost, so CORS preflights and every error response get the headers too.
+    html = {docs["docs_url"], docs["redoc_url"], app.swagger_ui_oauth2_redirect_url}
+    app.add_middleware(
+        SecurityHeaders, html_paths=frozenset(p for p in html if p and docs["docs_url"])
+    )
 
     @app.exception_handler(NotModified)
     async def not_modified(request: Request, exc: NotModified) -> Response:

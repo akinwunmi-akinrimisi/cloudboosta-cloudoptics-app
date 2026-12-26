@@ -3,6 +3,7 @@ import react from '@vitejs/plugin-react'
 import type { Plugin } from 'vite'
 import { defineConfig } from 'vitest/config'
 
+import { contentSecurityPolicy } from './scripts/content-security-policy.mjs'
 import { forbidDemoApi } from './scripts/forbid-demo-api.mjs'
 
 // The demo (VITE_API_MODE=demo, served at /demo/ and mirrored on GitHub Pages) is sample data:
@@ -93,7 +94,7 @@ export default defineConfig({
   // Where the build is served (docs/14 §7.2): /app/ on staging, /demo/ for the demo, the
   // repository path on GitHub Pages, / in development and tests.
   base: process.env.VITE_BASE ?? '/',
-  plugins: [react(), tailwindcss(), demoNoindex(), collectSharedModules(), forbidDemoApi()],
+  plugins: [react(), tailwindcss(), demoNoindex(), contentSecurityPolicy(), collectSharedModules(), forbidDemoApi()],
   build: {
     rolldownOptions: {
       output: {
