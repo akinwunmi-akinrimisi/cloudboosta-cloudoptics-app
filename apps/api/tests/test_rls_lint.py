@@ -84,6 +84,9 @@ CROSS_TENANT_POLICIES: dict[tuple[str, str], str] = {
     ),
     ("data_deletion", "scheduler_read"): "the deletion job finds due workspaces",
     ("connect_invite", "scheduler_read"): "the sweep job finds connected or expired invites",
+    ("jira_issue_link", "scheduler_read"): (
+        "the Jira sweep finds due and stalled issue links, ids only (0086, ADR-033)"
+    ),
     ("map_snapshot", "scheduler_read"): "the build sweep finds unbuilt newest snapshots (0054)",
     ("map_setting", "scheduler_read"): "the build sweep finds settings newer than the map (0055)",
     ("export_job", "scheduler_expire_read"): "the cleanup job finds expired exports",

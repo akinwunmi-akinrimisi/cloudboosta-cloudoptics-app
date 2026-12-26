@@ -424,6 +424,18 @@ def seed_connection(owner_sql: Sql, tenant: str, conn: str, account: str) -> Non
             rec,
         ),
         (
+            # 4b-JIRA (0086): the recommendation's Jira issue goes with it.
+            "INSERT INTO jira_issue_link (id, tenant_id, recommendation_id, cloud_id, site_url, "
+            "project_id, issue_type_id, status, issue_id, issue_key, issue_url, created_at, "
+            "requested_by) VALUES (%s, %s, %s, 'site-1', 'https://acme.atlassian.net', "
+            "'10000', '10002', 'created', '10021', 'EX-21', "
+            "'https://acme.atlassian.net/browse/EX-21', now(), %s)",
+            uuid.uuid4(),
+            tenant,
+            rec,
+            uuid.uuid4(),
+        ),
+        (
             # A Google Cloud connection's settings row (0044); keyed by the connection.
             "INSERT INTO gcp_connection (connection_id, tenant_id, billing_account_id, "
             "export_project_id, export_dataset_id, export_table_id, export_kind, "
@@ -544,6 +556,16 @@ def seed_workspace(owner_sql: Sql, tenant: str) -> None:
         (
             "INSERT INTO design_partner_answer (tenant_id, question, answer) "
             "VALUES (%s, 6, 'Seeded answer')",
+            tenant,
+        ),
+        (
+            # 4b-JIRA (0086): the workspace's Jira site, its tokens only encrypted.
+            "INSERT INTO jira_connection (id, tenant_id, status, sites, cloud_id, site_name, "
+            "site_url, scope, access_enc, refresh_enc, access_expires_at) VALUES (%s, %s, "
+            "'connected', '[]', 'site-1', 'Acme', 'https://acme.atlassian.net', "
+            "'read:jira-work write:jira-work offline_access', '\\x01', '\\x02', now()) "
+            "ON CONFLICT (tenant_id) DO NOTHING",
+            uuid.uuid4(),
             tenant,
         ),
     ]

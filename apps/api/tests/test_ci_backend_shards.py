@@ -48,6 +48,16 @@ CLOCK_WITHOUT_BOUND = {
         "test_sign_in_connects_and_loads_costs": _DAYS,
         "test_renewal_before_expiry": _DAYS,
     },
+    "test_jira_issues.py": {
+        # A lower bound from a time read before the call, which a slow runner cannot break.
+        "test_a_429_on_create_is_not_sent_again_on_its_own": (
+            "not_before at least Retry-After (120 s) past a time read first; the test never "
+            "comes near the 120 s it then waits"
+        ),
+        "test_a_renewal_rate_limited_too_often_fails": (
+            "not_before at least Retry-After (1 s) past a time read first, a lower bound"
+        ),
+    },
     "test_mfa_policy.py": {
         # No lookup timeout to beat: the fake WorkOS refuses at once (401/403).
         "test_3a_3_workos_refusing_our_key_fails_closed_and_logs_an_error": _OLD,
@@ -499,6 +509,13 @@ TIMING_BY_HAND = {
     "test_health.py": {
         "test_3a_3_a_flood_of_readyz_calls_runs_one_query_a_second": (
             "the 50 calls must land inside READY_CACHE_S (0.5 s) and readyz's 1.5 s check"
+        ),
+    },
+    "test_jira_oauth.py": {
+        "test_a_removal_while_the_grant_is_being_saved_waits_and_then_ends_it": (
+            "the removal is given up to 5 s (polled every 10 ms) to reach its lock wait before "
+            "the save goes on; on a busy runner it may not, and the test then passes without "
+            "showing the wait"
         ),
     },
     "test_perf_seed.py": {

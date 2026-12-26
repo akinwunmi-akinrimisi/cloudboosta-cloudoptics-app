@@ -159,6 +159,10 @@ TABLES: dict[str, TenantTable] = {
     "guardrail_check": TenantTable("connection_id"),  # PRD v2 GRD (0078): counts only
     "recommendation": TenantTable("recommendation"),
     "recommendation_event": TenantTable("recommendation_event"),
+    # 4b-JIRA (0086, ADR-033): a recommendation's Jira issue links go with it (by its id, as
+    # its history); the workspace's Jira site and encrypted tokens are workspace-wide.
+    "jira_issue_link": TenantTable("recommendation_event"),
+    "jira_connection": TenantTable(None),
     "anomaly": TenantTable("account"),
     # Shared by every connection's cost rows; unused ones go with a connection's data.
     "tag_set": TenantTable(None),

@@ -20,6 +20,7 @@ from sqlalchemy import text
 
 from cloudoptics.audit import log as audit
 from cloudoptics.identity.deps import AdminAccess, CurrentUser, Role, Session
+from cloudoptics.integrations.jira import tokens as jira_tokens
 from cloudoptics.notifications.email import Email, send_now
 from cloudoptics.platform import db
 from cloudoptics.platform.api import ApiModel, user_actor
@@ -236,15 +237,25 @@ async def change_role(
         text("UPDATE membership SET role = :r WHERE tenant_id = :t AND user_id = :u"),
         {"r": body.role, "t": access.tenant_id, "u": user_id},
     )
+    # No longer an admin: a Jira grant they made stops being used (ADR-033 §4).
+    ended = (
+        await jira_tokens.end_admin_grant(session, access.tenant_id, user_id, "admin_demoted")
+        if body.role != "admin"
+        else None
+    )
+    actor = user_actor(request, access.user.id)
     await audit.record(
         session,
         tenant_id=access.tenant_id,
-        actor=user_actor(request, access.user.id),
+        actor=actor,
         action="member.role_changed",
         target_type="user",
         target_id=str(user_id),
         before={"role": role},
         after={"role": body.role},
+    )
+    await jira_tokens.record_admin_grant_ended(
+        session, access.tenant_id, actor, ended, "admin_demoted"
     )
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
@@ -260,14 +271,20 @@ async def remove_member(
         text("DELETE FROM membership WHERE tenant_id = :t AND user_id = :u"),
         {"t": access.tenant_id, "u": user_id},
     )
+    # Gone from the workspace: a Jira grant they made stops being used (ADR-033 §4).
+    ended = await jira_tokens.end_admin_grant(session, access.tenant_id, user_id, "admin_removed")
+    actor = user_actor(request, access.user.id)
     await audit.record(
         session,
         tenant_id=access.tenant_id,
-        actor=user_actor(request, access.user.id),
+        actor=actor,
         action="member.removed",
         target_type="user",
         target_id=str(user_id),
         before={"role": role},
+    )
+    await jira_tokens.record_admin_grant_ended(
+        session, access.tenant_id, actor, ended, "admin_removed"
     )
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 

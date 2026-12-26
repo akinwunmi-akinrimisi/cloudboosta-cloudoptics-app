@@ -8,9 +8,9 @@ Caveat: the number after each item is how many tests the manifest cites, not a m
 
 ## All items
 
-done 56, gated 16, partial 36, todo 31, owner 11, phase7 12
+done 56, gated 17, partial 36, todo 30, owner 11, phase7 12
 
-Stages 3a to 6c: done 7, gated 8, partial 18, todo 22, owner 8, phase7 0
+Stages 3a to 6c: done 7, gated 9, partial 18, todo 21, owner 8, phase7 0
 
 Items proven only by samples: 9
 
@@ -134,11 +134,11 @@ done 0, gated 0, partial 0, todo 3, owner 1, phase7 0
 
 ## Stage 4b · Faster alerts and integrations
 
-done 0, gated 0, partial 1, todo 3, owner 0, phase7 0
+done 0, gated 1, partial 1, todo 2, owner 0, phase7 0
 
 - `4b-1` partial (2 tests): Early spike warning from usage metrics (ALR)
 - `4b-2` todo (0 tests): Slack, Microsoft Teams, WhatsApp delivery (ALR)
-- `4b-3` todo (0 tests): Jira ticket from a recommendation
+- `4b-3` gated (33 tests): Jira ticket from a recommendation
 - `4b-gate` todo (0 tests): A test spike reaches Slack within 30 minutes of the usage metric.
 
 ## Stage 4c · Depth

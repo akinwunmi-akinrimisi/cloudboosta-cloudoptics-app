@@ -1,7 +1,7 @@
 import { Link } from '@tanstack/react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, ExternalLink, ShieldCheck } from 'lucide-react'
-import { useRef, useState } from 'react'
+import { lazy, Suspense, useRef, useState } from 'react'
 
 import { useApi } from '../app/context'
 import type {
@@ -24,6 +24,9 @@ import { accountLabel, accountNoun } from '../lib/providers'
 import { RULES } from '../lib/rules'
 import { formatAmount } from '../lib/money'
 import { Kpi, useCloudWords, useMoney, useWorkspace } from './Workspace'
+
+// Only for workspaces with Jira on (4b-JIRA): its own chunk.
+const JiraIssue = lazy(() => import('./jira/Jira').then((m) => ({ default: m.JiraIssue })))
 
 const FACTORS: Record<string, string> = {
   production: 'Tagged as production',
@@ -945,7 +948,7 @@ function History({ rec, tenantId, canComment }: { rec: Recommendation; tenantId:
 /** One recommendation (PRD US-3.2): evidence, risk, the fix and how to roll it back. */
 export function RecommendationDetail({ recommendationId }: { recommendationId: string }) {
   const api = useApi()
-  const { me, tenantId } = useWorkspace()
+  const { me, tenantId, tenant } = useWorkspace()
   const { money } = useMoney()
   const rec = useQuery({
     queryKey: ['recommendation', tenantId, recommendationId],
@@ -982,6 +985,11 @@ export function RecommendationDetail({ recommendationId }: { recommendationId: s
           </div>
         )}
       </div>
+      {tenant.data?.jiraIssues === true && (
+        <Suspense fallback={null}>
+          <JiraIssue tenantId={tenantId} recommendationId={r.id} canCreate={role === 'admin' || role === 'member'} />
+        </Suspense>
+      )}
       <Outcome rec={r} money={money} />
       {r.ruleId === 'R8_savings_plan' && (
         <Alert tone="info">

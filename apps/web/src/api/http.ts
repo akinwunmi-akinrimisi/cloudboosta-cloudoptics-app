@@ -100,6 +100,7 @@ import type {
   DailyCosts,
   DataDeletion,
   DigitalOceanOAuthConfig,
+  JiraMethod,
   Me,
   OfficialAverage,
   RatesPaid,
@@ -126,6 +127,27 @@ import type {
   TenantDeletion,
 } from './types'
 import { ApiError, MFA_REQUIRED_MESSAGE, rateLimitedMessage, untitled } from './types'
+
+// The only paths Api.jiraCall reaches (4b-JIRA): /v1/tenants/{t}/integrations/jira… and
+// /v1/tenants/{t}/recommendations/{r}/jira-issue. No segment starts with "." or holds "%": no
+// Jira id needs encoding.
+const JIRA_PATH = /^\/v1\/tenants\/[^/.%][^/%]*\/(?:integrations\/jira(?:\/[^/.%][^/%]*)*|recommendations\/[^/.%][^/%]*\/jira-issue)$/
+
+// A path fetch sends unchanged, and a Jira route. fetch parses the path as a URL (WHATWG URL),
+// which can change it, so the path must parse back to exactly itself before it is matched;
+// anything else is refused before it is sent.
+function isJiraPath(path: string): boolean {
+  if ([...path].some((c) => c === '\\' || c <= ' ' || c === '\u007f')) return false
+  let url: URL
+  try {
+    // Any http(s) base parses a path the same way (and localhost names no outside service).
+    url = new URL(path, 'http://localhost')
+  } catch {
+    return false
+  }
+  if (url.pathname + url.search !== path) return false
+  return JIRA_PATH.test(url.pathname)
+}
 
 const TOKEN_KEY = 'co.token'
 // lib/attribution's session key: forgotten once a workspace has been created with it.
@@ -800,6 +822,11 @@ export class HttpApi implements Api {
 
   disconnectConnection(tenantId: string, connectionId: string): Promise<void> {
     return this.request('DELETE', `/v1/tenants/${tenantId}/connections/${connectionId}`)
+  }
+
+  jiraCall<T>(method: JiraMethod, path: string, body?: unknown): Promise<T> {
+    if (!isJiraPath(path)) return Promise.reject(new Error('Not a Jira route.'))
+    return this.request(method, path, body)
   }
 
   deleteConnectionData(tenantId: string, connectionId: string, confirm: string): Promise<DataDeletion> {
