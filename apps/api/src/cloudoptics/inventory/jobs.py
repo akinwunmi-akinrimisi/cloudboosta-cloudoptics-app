@@ -27,7 +27,12 @@ async def defer_scan(app: procrastinate.App, tenant_id: str, connection_id: str)
     )
 
 
-@blueprint.task(name="inventory.scan", queue="inventory", retry=1)
+#: A failed scan (our own credentials refused, a fault before any account) is tried once
+#: more, five minutes later rather than at once (ADR-029 §8).
+SCAN_RETRY = procrastinate.RetryStrategy(max_attempts=1, wait=300)
+
+
+@blueprint.task(name="inventory.scan", queue="inventory", retry=SCAN_RETRY)
 async def scan(tenant_id: str, connection_id: str) -> str:
     inventory = await capability_for(tenant_id, connection_id, "inventory")
     if inventory is None:
