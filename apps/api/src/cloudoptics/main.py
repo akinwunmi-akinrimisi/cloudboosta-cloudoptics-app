@@ -207,7 +207,14 @@ def create_app() -> FastAPI:
     settings = get_settings()
     settings.require_aws_connection_settings()
     docs = docs_urls(settings.environment)
-    app = FastAPI(title="Cloudoptics API", version=__version__, lifespan=lifespan, **docs)
+    app = FastAPI(
+        title="Cloudoptics API",
+        version=__version__,
+        lifespan=lifespan,
+        openapi_url=docs["openapi_url"],
+        docs_url=docs["docs_url"],
+        redoc_url=docs["redoc_url"],
+    )
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,
