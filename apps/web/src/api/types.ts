@@ -139,6 +139,8 @@ export interface Tenant {
   narrativeRealNames?: boolean
   /** The budget guardrail check is on for this deployment (PRD v2 GRD, ADR-026); the Overview needs it. */
   guardrailCheck?: boolean
+  /** The data-location map and region planner are on for this deployment (PRD v2 LOC, ADR-035). */
+  dataLocation?: boolean
 }
 
 export type CheckStatus = 'ok' | 'warning' | 'error' | 'skipped'
@@ -1262,6 +1264,159 @@ export interface Guardrails {
   checks: GuardrailCheck[]
 }
 
+/** An AWS Region or Local Zone, from AWS's own lists (ADR-035). */
+export interface LocationPlace {
+  code: string
+  name: string
+  country: string
+  kind: 'region' | 'local_zone'
+  /** A Local Zone's parent Region: its code, and its name as AWS lists it. */
+  parent: string | null
+  parentName: string | null
+}
+
+/** In Nigeria or Kenya, outside both, or no country (no Region on the bill, or one AWS doesn't list). */
+export type DataWhere = 'inside' | 'outside' | 'couldnt_tell'
+
+/** One stored-data service in one Region of one account, with the bill lines it came from. */
+export interface DataLocationRow {
+  accountId: string
+  service: string
+  kind: 'storage' | 'database' | 'logs' | 'stream' | 'recovery'
+  regionId: string | null
+  place: LocationPlace | null
+  where: DataWhere
+  /** The words shown: "In Nigeria", "In Kenya", "Outside Nigeria and Kenya" or "Couldn't tell". */
+  flag: string
+  firstDay: string
+  lastDay: string
+  billRows: number
+  /** At most five. */
+  usageTypes: string[]
+  /** Null when the bill names no resource for these lines (never 0). */
+  resources: number | null
+  /** At most twenty. */
+  resourceIds: string[]
+}
+
+/** A rule text. Not reviewed: not read yet, so no link, date or summary. */
+export interface RuleText {
+  key: string
+  title: string
+  publisher: string
+  reviewed: boolean
+  url: string | null
+  readOn: string | null
+  says: string | null
+}
+
+/** Storage and databases, then logs, streams and recovery. A group with no rows is left out. */
+export interface DataGroup {
+  key: 'stores' | 'logs_streams_recovery'
+  label: string
+  rows: DataLocationRow[]
+}
+
+/** PRD v2 LOC AC2, AC3: where the bill says the workspace's data is stored. */
+export interface DataMap {
+  notice: string
+  firstDay: string | null
+  lastDay: string | null
+  /** Rows in Nigeria or Kenya, outside both, and couldn't tell (every group). */
+  inside: number
+  outside: number
+  couldntTell: number
+  groups: DataGroup[]
+  rules: RuleText[]
+}
+
+export type ServiceStatus = 'here' | 'parent' | 'no' | 'couldnt_check'
+
+/**
+ * Lines counted together and the bill's list cost of them. `amount` is null when there are none, and
+ * when any has no list cost on the bill (`unlistedLines`): no figure, never 0.
+ */
+export interface LinesCost {
+  amount: Shown | null
+  lines: number
+  unlistedLines: number
+}
+
+/**
+ * One location's month at list price over the lines it could price. All amounts null when it priced
+ * none. `elsewhere`: priced lines priced at another location (Lagos: Africa (Cape Town)).
+ */
+/** A source a sentence of fact rests on, with the day it was read. */
+export interface SourceRef {
+  title: string
+  url: string
+  readOn: string
+}
+
+export interface PlannerLocation {
+  place: LocationPlace
+  /** Why it is compared: only what its sources say. */
+  why: string
+  whySources: SourceRef[]
+  now: Shown | null
+  estimated: Shown | null
+  /** Estimated minus now, from the two shown figures: negative is cheaper. */
+  difference: Shown | null
+  pricedLines: number
+  elsewhere: { place: LocationPlace; lines: number }[]
+  couldntPrice: LinesCost
+}
+
+export interface PlannerService {
+  family: string
+  label: string
+  cells: { location: string; status: ServiceStatus; text: string; note: string }[]
+}
+
+export interface PlannerEstimate {
+  location: string
+  amount: Shown | null
+  /** Why there is no amount. */
+  reason: string | null
+  /** Where it was priced: the location, or Africa (Cape Town) for what the Lagos zone doesn't offer. */
+  pricedIn: string | null
+}
+
+export interface PlannerLine {
+  accountId: string
+  service: string
+  usageType: string
+  regionId: string
+  quantity: string | null
+  /** The quantity's unit as the AWS Price List names it ("Hrs", "GB-Mo"), when the cache knows it. */
+  unit: string | null
+  now: Shown | null
+  estimates: PlannerEstimate[]
+}
+
+/**
+ * What the planner did about prices the cache didn't hold: nothing was missing, it asked for them,
+ * a fetch was already waiting, they failed within the last hour, or they weren't asked for this time.
+ */
+export type PricesStatus = 'none' | 'asked' | 'waiting' | 'cooling_down' | 'not_asked'
+
+/** PRD v2 6a: the workspace's usage at list price in Cape Town, the Lagos Local Zone and Europe. */
+export interface RegionPlanner {
+  notice: string
+  basis: string
+  firstDay: string | null
+  lastDay: string | null
+  locations: PlannerLocation[]
+  services: PlannerService[]
+  lines: PlannerLine[]
+  /** Lines past the costliest 50. */
+  notCompared: LinesCost
+  /** Lines with no Region (global services). */
+  noRegion: LinesCost
+  /** The API's sentence for the reader (null when nothing was missing). */
+  prices: { status: PricesStatus; text: string | null }
+}
+
 /**
  * One total (`amountUsd`, `expiresOn`) or each credit with its own expiry (`credits`, 1 to 20). Every
  * expiry date is required. `asOf` defaults to the last day of last month: AWS's "Amount remaining" is
@@ -1703,6 +1858,9 @@ export interface Api extends DeployApi, PartnerApi {
   getCreditsCliff(tenantId: string): Promise<CreditsCliff>
   /** PRD v2 GRD: whether each AWS connection has a budget alert or budget action. Viewers and up. */
   getGuardrails(tenantId: string): Promise<Guardrails>
+  /** PRD v2 LOC (ADR-035): 404 while the deployment has it off. Viewers and up. */
+  getDataMap(tenantId: string): Promise<DataMap>
+  getRegionPlanner(tenantId: string): Promise<RegionPlanner>
   /** Admins only: the balance from the AWS Billing console (Credits page). */
   setCreditBalance(tenantId: string, body: CreditBalanceInput): Promise<CreditsRunway>
   listReports(tenantId: string): Promise<ReportList>

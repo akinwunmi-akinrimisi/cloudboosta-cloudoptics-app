@@ -13,6 +13,19 @@ Cost metrics (PRD FR-ING-04):
   off per day.
 - ``x_NetCost``: net unblended cost (after discounts). Credits and refunds are their own
   ``Credit`` lines, so summing every category gives spend after credits.
+
+Usage and list cost (``ConsumedQuantity``, ``ListCost``): a ``SavingsPlanNegation`` line is no
+usage and has no list cost of its own, so both are 0 on it (mapping ``cur2-focus-2``; review
+#227 round 2 N8). CUR 2.0 line item types (table-dictionary-cur2-line-item.html, read 25 Dec
+2026): "SavingsPlanCoveredUsage: Any On-Demand cost that is covered by your Savings Plan.
+Savings Plan covered usage line items are offset by the corresponding Savings Plan negation
+items"; "SavingsPlanNegation - Any offset cost through your Savings Plan benefit". The Savings
+Plans page's example (cur-sp.html, read 25 Dec 2026) shows the negation's usage amount as the
+covered amount negated (-1.5 for 1 + 0.5 covered hours); our CUR fixture generator
+(``tools/cur-fixture``) repeats it positive. Summed as usage, either would add -1.5 or +1.5
+hours that were never run, so a usage type's billed rate (list cost / quantity) would name the
+wrong product in the region planner. Its billed cost is kept: the invoice still nets the
+covered cost out.
 """
 
 from __future__ import annotations
@@ -26,7 +39,7 @@ import pyarrow.compute as _pc
 # pyarrow-stubs overloads are narrower than what compute functions accept at runtime.
 pc: Any = _pc
 
-MAPPING_VERSION = "cur2-focus-1"
+MAPPING_VERSION = "cur2-focus-2"
 
 # pyarrow-stubs overloads are narrower than what compute functions accept; arrays flowing
 # through compute chains are typed loosely.
@@ -263,6 +276,7 @@ def normalise(batch: pa.RecordBatch) -> pa.Table:
     is_sp_fee = _is(line_type, "SavingsPlanRecurringFee")
     is_ri_fee = _is(line_type, "RIFee")
     is_amortised_away = _is(line_type, "SavingsPlanNegation", "SavingsPlanUpfrontFee")
+    is_negation = _is(line_type, "SavingsPlanNegation")
 
     effective = billed
     effective = pc.if_else(pc.and_(is_sp_fee, has_sp_commitment), sp_unused, effective)
@@ -319,10 +333,14 @@ def normalise(batch: pa.RecordBatch) -> pa.Table:
         "AvailabilityZone": az,
         "ResourceId": _text(batch, "line_item_resource_id"),
         "PricingUnit": _text(batch, "pricing_unit"),
-        "ConsumedQuantity": _col(batch, "line_item_usage_amount", f64),
+        "ConsumedQuantity": pc.if_else(
+            is_negation, zero, _col(batch, "line_item_usage_amount", f64)
+        ),
         "BilledCost": billed,
         "EffectiveCost": effective,
-        "ListCost": _col(batch, "pricing_public_on_demand_cost", f64),
+        "ListCost": pc.if_else(
+            is_negation, zero, _col(batch, "pricing_public_on_demand_cost", f64)
+        ),
         "BillingCurrency": _col(batch, "line_item_currency_code", pa.string()),
         "CommitmentDiscountId": _coalesce(sp_arn, ri_arn),
         "CommitmentDiscountType": commitment_type,

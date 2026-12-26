@@ -55,6 +55,8 @@ import type {
   CreditsCliff,
   CreditsRunway,
   Guardrails,
+  DataMap,
+  RegionPlanner,
   DigestPreview,
   ExportJob,
   ExportRequest,
@@ -267,6 +269,14 @@ export class HttpApi implements Api {
 
   getCreditsCliff(tenantId: string): Promise<CreditsCliff> {
     return this.request('GET', `/v1/tenants/${tenantId}/costs/credits/cliff`)
+  }
+
+  getDataMap(tenantId: string): Promise<DataMap> {
+    return this.request('GET', `/v1/tenants/${tenantId}/location/data-map`)
+  }
+
+  getRegionPlanner(tenantId: string): Promise<RegionPlanner> {
+    return this.request('GET', `/v1/tenants/${tenantId}/location/planner`)
   }
 
   setCreditBalance(tenantId: string, body: CreditBalanceInput): Promise<CreditsRunway> {

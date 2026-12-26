@@ -44,6 +44,7 @@ from cloudoptics.identity import invites as invite_routes
 from cloudoptics.identity import routes as identity_routes
 from cloudoptics.ingestion import routes as ingestion_routes
 from cloudoptics.inventory import routes as inventory_routes
+from cloudoptics.location import routes as location_routes
 from cloudoptics.notifications import routes as notification_routes
 from cloudoptics.platform.api import ApiProblem
 from cloudoptics.platform.conditional import NotModified
@@ -269,6 +270,7 @@ def create_app() -> FastAPI:
     app.include_router(trend_routes.router)
     app.include_router(commitment_routes.router)
     app.include_router(guardrail_routes.router)
+    app.include_router(location_routes.router)
     app.include_router(anomaly_routes.router)
     app.include_router(anomaly_routes.settings_router)
     app.include_router(notification_routes.router)

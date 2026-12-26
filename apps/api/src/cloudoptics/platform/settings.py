@@ -236,6 +236,13 @@ class Settings(BaseSettings):
     # infra/digitalocean/app.yaml and Staging setup, so the Overview's "update access" offer works
     # from day one. Env CLOUDOPTICS_GUARDRAIL_CHECK.
     guardrail_check: bool = False
+    # The data-location map and the region planner (PRD v2 stage 6a, LOC; ADR-035): built now and
+    # off until design partners confirm the need (LOC AC1, founder 24 Dec 2026). Off, both routes
+    # answer 404 like a route that does not exist, the page and its link are hidden, and the
+    # planner's price job fetches nothing. infra/digitalocean/app.yaml does not set it, so every
+    # deployment runs this default (test_location.py ties the two). Env
+    # CLOUDOPTICS_DATA_LOCATION.
+    data_location: bool = False
     # The application diagram's AWS Architecture Icons (ADR-023 section 7, Q6). On during the
     # beta (founder S4-F3, 16 Dec 2026); false swaps every AWS icon for a neutral glyph on screen
     # and in every export, if counsel says no. Env CLOUDOPTICS_COSTMAP_AWS_ICONS.

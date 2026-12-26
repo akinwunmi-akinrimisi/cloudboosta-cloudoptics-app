@@ -101,7 +101,8 @@ export function magnitude(amount: string): number {
   return Number(amount)
 }
 
-function dayWords(iso: string): string {
+/** "5 Jul 2021": a date as the pages write it (UTC). */
+export function dayWords(iso: string): string {
   return new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })
 }
 

@@ -35,6 +35,8 @@ const LAZY_AREAS: Record<string, RegExp> = {
   spend: /[\\/]src[\\/]pages[\\/](Costs|Budgets|Anomalies|Reports|Commitments)\.tsx/,
   // Cloudboosta staff only.
   staff: /[\\/]src[\\/]pages[\\/]staff[\\/]/,
+  // The data-location map and region planner (PRD v2 LOC, ADR-035): off unless the deployment turns it on.
+  location: /[\\/]src[\\/]pages[\\/]location[\\/]/,
 }
 
 // Modules that two or more lazy owners need (an owner is one area, or one lazy route or chunk that is

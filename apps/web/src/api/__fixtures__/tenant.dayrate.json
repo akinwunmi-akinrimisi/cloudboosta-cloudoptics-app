@@ -1,6 +1,7 @@
 {
   "countryCode": "NG",
   "createdAt": "2026-12-16T09:00:00Z",
+  "dataLocation": false,
   "deployAdvice": false,
   "engineerDayCost": "400000.00",
   "engineerDayCurrency": "NGN",

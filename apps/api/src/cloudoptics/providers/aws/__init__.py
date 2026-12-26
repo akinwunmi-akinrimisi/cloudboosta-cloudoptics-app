@@ -65,7 +65,7 @@ class Accounts:
 
 
 class BillingSource:
-    """CUR 2.0 from the customer's S3 bucket, mapped to FOCUS (``cur2-focus-1``)."""
+    """CUR 2.0 from the customer's S3 bucket, mapped to FOCUS (``cur2-focus-2``)."""
 
     async def ingest(self, tenant_id: uuid.UUID, connection_id: uuid.UUID) -> IngestResult:
         from cloudoptics.ingestion import service

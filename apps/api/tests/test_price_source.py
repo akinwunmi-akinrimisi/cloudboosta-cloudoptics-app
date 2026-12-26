@@ -365,6 +365,8 @@ def test_app_role_may_update_fetched_at_only(app, owner_sql) -> None:  # type: i
         "aws_spot_fetch",
         "catalogue_price_check",
         "aws_price_miss",
+        "aws_price_listed",
+        "aws_price_attempt",
     )
     columns = owner_sql(
         "SELECT table_name, column_name FROM information_schema.column_privileges"
@@ -373,6 +375,10 @@ def test_app_role_may_update_fetched_at_only(app, owner_sql) -> None:  # type: i
         list(tables),
     )
     assert columns == [
+        ("aws_price_attempt", "attempted_at"),
+        ("aws_price_attempt", "outcome"),
+        ("aws_price_listed", "fetched_at"),
+        ("aws_price_listed", "version"),
         ("aws_price_miss", "looked_at"),
         ("aws_price_miss", "reason"),
         ("aws_price_rate", "fetched_at"),
@@ -625,6 +631,132 @@ async def test_spot_page_cap_stores_nothing_for_the_region(app, owner_sql, monke
     assert owner_sql("SELECT count(*) FROM aws_spot_fetch") == [(0,)]
 
 
+# --- Two writers of one (service, Region) (review #227 round 2 S2) -------------------------------
+#
+# PostgreSQL 16, 13.3.4 Deadlocks: "The best defense against deadlocks is generally to avoid them
+# by being certain that all applications using a database acquire locks on multiple objects in a
+# consistent order." 13.3.5: transaction-level advisory locks "are automatically released at the
+# end of the transaction" (explicit-locking.html, read 25 Dec 2026).
+
+LOCATION_DOCS: list[dict[str, Any]] = json.loads(
+    (FIXTURES / "price_list_location_6a.json").read_text(encoding="utf-8")
+)
+CPT_EC2 = [
+    json.dumps(d)
+    for d in LOCATION_DOCS
+    if d["product"]["attributes"]["regionCode"] == "af-south-1" and d["serviceCode"] == "AmazonEC2"
+]
+BY_USAGE = PriceRef(service="AmazonEC2", filters={"usagetype__bare": "BoxUsage:t3.medium"})
+BY_TYPE = PriceRef(service="AmazonEC2", filters={"instanceType": "t3.medium"})
+
+
+def _price_reset(owner_sql: Any) -> None:
+    owner_sql("TRUNCATE aws_price_rate, aws_price_miss, aws_price_listed, aws_price_attempt")
+
+
+async def test_two_writers_of_one_group_never_deadlock(app, owner_sql) -> None:  # type: ignore[no-untyped-def]
+    """Probe P4 of the #227 round-2 review: S5b's and the planner's writers on one (service,
+    Region) with overlapping SKUs fetched in opposite orders deadlocked (40P01) in 7 of 8
+    rounds. Both now succeed every round."""
+    import asyncio
+
+    from cloudoptics.platform.db import get_sessionmaker
+
+    async def fwd(ref: PriceRef, region: str) -> list[str]:
+        return list(CPT_EC2)
+
+    async def rev(ref: PriceRef, region: str) -> list[str]:
+        return list(reversed(CPT_EC2))
+
+    async def one(ref: PriceRef, fetch: Any) -> Any:
+        async with get_sessionmaker()() as db:
+            got = await price_source.refresh_prices(db, [(ref, "af-south-1")], fetch=fetch, now=NOW)
+        return (got.ok, got.failed)
+
+    for _ in range(8):
+        _price_reset(owner_sql)
+        # Both run to the end before anything is checked: no writer is left holding locks.
+        pair = await asyncio.gather(one(BY_USAGE, fwd), one(BY_TYPE, rev), return_exceptions=True)
+        assert pair == [([("AmazonEC2", "af-south-1")], [])] * 2, pair
+
+
+async def test_a_writer_waits_for_the_groups_lock_and_inserts_in_order(  # type: ignore[no-untyped-def]
+    app, owner_sql
+) -> None:
+    """Both defences, each on its own: the writer takes the (service, Region) advisory lock at
+    the start of its transaction (a writer holding it makes the next one wait, seen in
+    ``pg_locks``, not timed), and inserts in (sku, term, version) order whatever the fetch's."""
+    import asyncio
+
+    from cloudoptics.platform.db import get_sessionmaker
+
+    _price_reset(owner_sql)
+
+    async def rev(ref: PriceRef, region: str) -> list[str]:
+        return list(reversed(CPT_EC2))
+
+    waiting = "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted"
+    inserted: list[tuple[str, str, str]] = []
+
+    async def writer() -> price_source.RefreshResult:
+        async with get_sessionmaker()() as db:
+            execute = db.execute
+
+            async def recording(statement: Any, params: Any = None, **kw: Any) -> Any:
+                if statement is price_source.INSERT_RATE:
+                    inserted.append((params["sku"], params["term"], params["version"]))
+                return await execute(statement, params, **kw)
+
+            db.execute = recording  # type: ignore[method-assign]
+            return await price_source.refresh_prices(
+                db, [(BY_USAGE, "af-south-1")], fetch=rev, now=NOW
+            )
+
+    tasks: list[asyncio.Task[price_source.RefreshResult]] = []
+    try:
+        async with get_sessionmaker()() as holder, holder.begin():
+            key = price_source.group_lock_key("AmazonEC2", "af-south-1")
+            await holder.execute(price_source.LOCK_GROUP, {"k": key})
+            tasks.append(asyncio.create_task(writer()))
+            for _ in range(400):
+                await asyncio.sleep(0.025)
+                if owner_sql(waiting) == [(1,)]:
+                    break
+            assert owner_sql(waiting) == [(1,)], "the writer did not wait for the group's lock"
+            assert not tasks[0].done() and inserted == []
+    finally:
+        # The holder's transaction is over (lock released): the writer always finishes.
+        done = await asyncio.gather(*tasks, return_exceptions=True)
+    [got] = done
+    assert isinstance(got, price_source.RefreshResult), got
+    assert got.ok == [("AmazonEC2", "af-south-1")] and owner_sql(waiting) == [(0,)]
+    assert len(inserted) > 1 and inserted == sorted(inserted)
+    # Another group's lock is another key: Cape Town's EC2 never waits for Ireland's S3.
+    assert price_source.group_lock_key("AmazonEC2", "af-south-1") != price_source.group_lock_key(
+        "AmazonS3", "af-south-1"
+    )
+
+
+async def test_verify_prices_survives_a_failed_fetch(  # type: ignore[no-untyped-def]
+    app, owner_sql, monkeypatch, caplog, capsys
+) -> None:
+    """Review #227 round 2 S2: the weekly check handles a failure the way ``missing_refs_run``
+    and ``location.prices`` do: it logs the exception's type only (public CI logs) and returns,
+    instead of failing the job."""
+    _owner_reset(owner_sql)
+    monkeypatch.setattr(deploy_jobs, "_deploy_on", lambda: True)
+
+    async def broken(ref: PriceRef, region: str) -> list[str]:
+        raise RuntimeError("not for the logs")
+
+    summary = await deploy_jobs.verify_prices_run(fetch=broken, now=NOW)
+    assert summary == {"checked": 0, "failed": 0, "fetch_failed": 1}
+    out = capsys.readouterr()
+    logged = out.out + out.err + caplog.text
+    assert "RuntimeError" in logged and "not for the logs" not in logged
+    assert owner_sql("SELECT count(*) FROM catalogue_price_check") == [(0,)]
+
+
 async def test_price_page_cap_fails_the_group(app, owner_sql) -> None:  # type: ignore[no-untyped-def]
     _owner_reset(owner_sql)
 
@@ -739,7 +871,7 @@ def test_pricing_jobs_registered(app) -> None:  # type: ignore[no-untyped-def]
 # --- only the worker writes the price tables ----------------------------------------------------
 
 WRITE = re.compile(
-    r"\b(INSERT\s+INTO|UPDATE|DELETE\s+FROM|TRUNCATE)\s+(aws_price_rate|aws_spot_price|aws_spot_fetch|catalogue_price_check|aws_price_miss)\b",
+    r"\b(INSERT\s+INTO|UPDATE|DELETE\s+FROM|TRUNCATE)\s+(aws_price_rate|aws_spot_price|aws_spot_fetch|catalogue_price_check|aws_price_miss|aws_price_listed|aws_price_attempt)\b",
     re.IGNORECASE,
 )
 

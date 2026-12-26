@@ -66,6 +66,9 @@ HOURS_PER_MONTH = Decimal(730)
 #: List (https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonVPC/current/<region>/
 #: index.json, 22 Dec 2026). eu-west-1's is "EU"; us-east-1 rows carry "USE1" or, for some
 #: services (Lambda, ELB, EC2), none. An allow-list, so "EC2-..." is never read as a Region.
+#: Local Zones carry their own: every product of the Lagos Local Zone's EC2 file
+#: (af-south-1-los-1, version 20261224172308, read 25 Dec 2026) starts "LOS1-" (ADR-035). Other
+#: Local Zones' prefixes are not checked, so their usage types keep them (never matched).
 REGION_PREFIXES = frozenset(
     [
         "AFS1",
@@ -94,6 +97,7 @@ REGION_PREFIXES = frozenset(
         "EUW2",
         "EUW3",
         "ILC1",
+        "LOS1",
         "MEC1",
         "MES1",
         "MXC1",
@@ -199,9 +203,15 @@ def rows_from_price_list(
     return rows
 
 
+def strip_region_prefix(usage_type: str) -> str:
+    """The usage type without its Region prefix, in its listed case (a ``usagetype__bare``
+    filter value: sent to the Price List as ``CONTAINS``)."""
+    return _REGION_PREFIX.sub("", usage_type.strip())
+
+
 def bare_usage_type(usage_type: str) -> str:
     """The usage type without its Region prefix, lower case."""
-    return _REGION_PREFIX.sub("", usage_type.strip()).lower()
+    return strip_region_prefix(usage_type).lower()
 
 
 def concrete(
@@ -264,6 +274,22 @@ def _range(value: str) -> Decimal | None:
         return Decimal(value)
     except InvalidOperation:
         return None
+
+
+def tier_cost(
+    rows: Sequence[RateRow], quantity: Decimal, position: Decimal, unit_convert: str = ""
+) -> Decimal:
+    """The cost of ``quantity`` units added at monthly ``position`` across one SKU's price
+    dimensions (its tiers by ``beginRange`` / ``endRange``; one row is one tier from 0)."""
+    start, end = position, position + quantity
+    cost = Decimal(0)
+    for row in rows:
+        lo = _range(row.attrs.get("begin_range", "0")) or Decimal(0)
+        hi = _range(row.attrs.get("end_range", "Inf"))
+        overlap = (end if hi is None else min(end, hi)) - max(start, lo)
+        if overlap > 0:
+            cost += overlap * _convert(row.usd, unit_convert)
+    return cost
 
 
 def _median_weighted(segments: list[tuple[Decimal, float]]) -> Decimal:
@@ -407,15 +433,7 @@ class RateCard:
         hits = self._one_sku(ref, region, variant, context)
         if isinstance(hits, CouldntPrice):
             return hits
-        start, end = position, position + quantity
-        cost = Decimal(0)
-        for row in hits:
-            lo = _range(row.attrs.get("begin_range", "0")) or Decimal(0)
-            hi = _range(row.attrs.get("end_range", "Inf"))
-            overlap = (end if hi is None else min(end, hi)) - max(start, lo)
-            if overlap > 0:
-                cost += overlap * _convert(row.usd, ref.unit_convert)
-        return cost
+        return tier_cost(hits, quantity, position, ref.unit_convert)
 
     def spot_p50(
         self,

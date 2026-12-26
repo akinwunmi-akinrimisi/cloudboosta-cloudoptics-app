@@ -8,9 +8,9 @@ Caveat: the number after each item is how many tests the manifest cites, not a m
 
 ## All items
 
-done 56, gated 11, partial 35, todo 37, owner 11, phase7 12
+done 56, gated 16, partial 35, todo 32, owner 11, phase7 12
 
-Stages 3a to 6c: done 7, gated 5, partial 17, todo 26, owner 8, phase7 0
+Stages 3a to 6c: done 7, gated 8, partial 17, todo 23, owner 8, phase7 0
 
 Items proven only by samples: 9
 
@@ -181,11 +181,11 @@ done 1, gated 0, partial 1, todo 2, owner 0, phase7 0
 
 ## Stage 6a · Location and region
 
-done 0, gated 0, partial 0, todo 3, owner 0, phase7 0
+done 0, gated 3, partial 0, todo 0, owner 0, phase7 0
 
-- `6a-1` todo (0 tests): Data-location map against CBN and Kenya rules (LOC)
-- `6a-2` todo (0 tests): Region planner on AWS: Cape Town, Lagos Local Zone, Europe (naira-priced local clouds join in 7c)
-- `6a-gate` todo (0 tests): Built now behind a setting that stays off; turned on only if design partners confirm the need (24 Dec 2026).
+- `6a-1` gated (4 tests): Data-location map against CBN and Kenya rules (LOC)
+- `6a-2` gated (22 tests): Region planner on AWS: Cape Town, Lagos Local Zone, Europe (naira-priced local clouds join in 7c)
+- `6a-gate` gated (3 tests): Built now behind a setting that stays off; turned on only if design partners confirm the need (24 Dec 2026).
 
 ## Stage 6b · Action
 
@@ -335,8 +335,8 @@ done 4, gated 0, partial 6, todo 0, owner 0, phase7 0
 
 ## Spec LOC — Data-location map (stage 6a)
 
-done 0, gated 0, partial 0, todo 2, owner 1, phase7 0
+done 0, gated 2, partial 0, todo 0, owner 1, phase7 0
 
-- `LOC-AC1` owner (0 tests): Only built if design partners confirm the need (question 5).
-- `LOC-AC2` todo (0 tests): Lists storage and databases by region and country, flags those outside Nigeria or Kenya.
-- `LOC-AC3` todo (0 tests): Labelled as information, not legal advice; links to the rule texts once we've read them.
+- `LOC-AC1` owner (3 tests): Only built if design partners confirm the need (question 5).
+- `LOC-AC2` gated (9 tests): Lists storage and databases by region and country, flags those outside Nigeria or Kenya.
+- `LOC-AC3` gated (8 tests): Labelled as information, not legal advice; links to the rule texts once we've read them.

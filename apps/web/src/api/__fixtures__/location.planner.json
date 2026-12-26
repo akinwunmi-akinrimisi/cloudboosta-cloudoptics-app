@@ -1,0 +1,580 @@
+{
+  "basis": "List prices before discounts, credits and commitments, for your last 30 days of usage. No latency figures: we show none without an official source.",
+  "firstDay": "2026-11-21",
+  "lastDay": "2026-12-20",
+  "lines": [
+    {
+      "accountId": "111122223333",
+      "estimates": [
+        {
+          "amount": {
+            "amount": "2510801.46",
+            "basis": "official",
+            "currency": "NGN",
+            "estimated": false,
+            "kind": "latest",
+            "noRate": false,
+            "rate": "1537.125000",
+            "rateDate": "2026-12-25"
+          },
+          "location": "af-south-1",
+          "pricedIn": "af-south-1",
+          "reason": null
+        },
+        {
+          "amount": {
+            "amount": "2510801.46",
+            "basis": "official",
+            "currency": "NGN",
+            "estimated": false,
+            "kind": "latest",
+            "noRate": false,
+            "rate": "1537.125000",
+            "rateDate": "2026-12-25"
+          },
+          "location": "af-south-1-los-1",
+          "pricedIn": "af-south-1",
+          "reason": null
+        },
+        {
+          "amount": {
+            "amount": "2107705.80",
+            "basis": "official",
+            "currency": "NGN",
+            "estimated": false,
+            "kind": "latest",
+            "noRate": false,
+            "rate": "1537.125000",
+            "rateDate": "2026-12-25"
+          },
+          "location": "eu-west-1",
+          "pricedIn": "eu-west-1",
+          "reason": null
+        }
+      ],
+      "now": {
+        "amount": "2510801.46",
+        "basis": "official",
+        "currency": "NGN",
+        "estimated": false,
+        "kind": "latest",
+        "noRate": false,
+        "rate": "1537.125000",
+        "rateDate": "2026-12-25"
+      },
+      "quantity": "60000",
+      "regionId": "af-south-1",
+      "service": "Amazon S3",
+      "unit": "GB-Mo",
+      "usageType": "AFS1-TimedStorage-ByteHrs"
+    },
+    {
+      "accountId": "111122223333",
+      "estimates": [
+        {
+          "amount": null,
+          "location": "af-south-1",
+          "pricedIn": null,
+          "reason": "Not offered here"
+        },
+        {
+          "amount": null,
+          "location": "af-south-1-los-1",
+          "pricedIn": null,
+          "reason": "Not offered here"
+        },
+        {
+          "amount": {
+            "amount": "461137.50",
+            "basis": "official",
+            "currency": "NGN",
+            "estimated": false,
+            "kind": "latest",
+            "noRate": false,
+            "rate": "1537.125000",
+            "rateDate": "2026-12-25"
+          },
+          "location": "eu-west-1",
+          "pricedIn": "eu-west-1",
+          "reason": null
+        }
+      ],
+      "now": {
+        "amount": "461137.50",
+        "basis": "official",
+        "currency": "NGN",
+        "estimated": false,
+        "kind": "latest",
+        "noRate": false,
+        "rate": "1537.125000",
+        "rateDate": "2026-12-25"
+      },
+      "quantity": "720",
+      "regionId": "eu-west-1",
+      "service": "Amazon MemoryDB",
+      "unit": null,
+      "usageType": "EU-NodeUsage:db.r6g.large"
+    },
+    {
+      "accountId": "111122223333",
+      "estimates": [
+        {
+          "amount": {
+            "amount": "59984.77",
+            "basis": "official",
+            "currency": "NGN",
+            "estimated": false,
+            "kind": "latest",
+            "noRate": false,
+            "rate": "1537.125000",
+            "rateDate": "2026-12-25"
+          },
+          "location": "af-south-1",
+          "pricedIn": "af-south-1",
+          "reason": null
+        },
+        {
+          "amount": {
+            "amount": "69059.95",
+            "basis": "official",
+            "currency": "NGN",
+            "estimated": false,
+            "kind": "latest",
+            "noRate": false,
+            "rate": "1537.125000",
+            "rateDate": "2026-12-25"
+          },
+          "location": "af-south-1-los-1",
+          "pricedIn": "af-south-1-los-1",
+          "reason": null
+        },
+        {
+          "amount": null,
+          "location": "eu-west-1",
+          "pricedIn": null,
+          "reason": "Price not fetched yet"
+        }
+      ],
+      "now": {
+        "amount": "69059.95",
+        "basis": "official",
+        "currency": "NGN",
+        "estimated": false,
+        "kind": "latest",
+        "noRate": false,
+        "rate": "1537.125000",
+        "rateDate": "2026-12-25"
+      },
+      "quantity": "720",
+      "regionId": "af-south-1-los-1",
+      "service": "EC2 servers",
+      "unit": "Hrs",
+      "usageType": "LOS1-BoxUsage:t3.medium"
+    },
+    {
+      "accountId": "111122223333",
+      "estimates": [
+        {
+          "amount": {
+            "amount": "20120.97",
+            "basis": "official",
+            "currency": "NGN",
+            "estimated": false,
+            "kind": "latest",
+            "noRate": false,
+            "rate": "1537.125000",
+            "rateDate": "2026-12-25"
+          },
+          "location": "af-south-1",
+          "pricedIn": "af-south-1",
+          "reason": null
+        },
+        {
+          "amount": {
+            "amount": "30281.36",
+            "basis": "official",
+            "currency": "NGN",
+            "estimated": false,
+            "kind": "latest",
+            "noRate": false,
+            "rate": "1537.125000",
+            "rateDate": "2026-12-25"
+          },
+          "location": "af-south-1-los-1",
+          "pricedIn": "af-south-1-los-1",
+          "reason": null
+        },
+        {
+          "amount": null,
+          "location": "eu-west-1",
+          "pricedIn": null,
+          "reason": "Price not fetched yet"
+        }
+      ],
+      "now": {
+        "amount": "30281.36",
+        "basis": "official",
+        "currency": "NGN",
+        "estimated": false,
+        "kind": "latest",
+        "noRate": false,
+        "rate": "1537.125000",
+        "rateDate": "2026-12-25"
+      },
+      "quantity": "100",
+      "regionId": "af-south-1-los-1",
+      "service": "EBS disks",
+      "unit": "GB-Mo",
+      "usageType": "LOS1-EBS:VolumeUsage.gp2"
+    }
+  ],
+  "locations": [
+    {
+      "couldntPrice": {
+        "amount": {
+          "amount": "461137.50",
+          "basis": "official",
+          "currency": "NGN",
+          "estimated": false,
+          "kind": "latest",
+          "noRate": false,
+          "rate": "1537.125000",
+          "rateDate": "2026-12-25"
+        },
+        "lines": 1,
+        "unlistedLines": 0
+      },
+      "difference": {
+        "amount": "-19235.58",
+        "basis": "official",
+        "currency": "NGN",
+        "estimated": false,
+        "kind": "latest",
+        "noRate": false,
+        "rate": "1537.125000",
+        "rateDate": "2026-12-25"
+      },
+      "elsewhere": [],
+      "estimated": {
+        "amount": "2590907.19",
+        "basis": "official",
+        "currency": "NGN",
+        "estimated": false,
+        "kind": "latest",
+        "noRate": false,
+        "rate": "1537.125000",
+        "rateDate": "2026-12-25"
+      },
+      "now": {
+        "amount": "2610142.77",
+        "basis": "official",
+        "currency": "NGN",
+        "estimated": false,
+        "kind": "latest",
+        "noRate": false,
+        "rate": "1537.125000",
+        "rateDate": "2026-12-25"
+      },
+      "place": {
+        "code": "af-south-1",
+        "country": "South Africa",
+        "kind": "region",
+        "name": "Africa (Cape Town)",
+        "parent": null,
+        "parentName": null
+      },
+      "pricedLines": 3,
+      "why": "The only AWS Region in Africa (AWS Regions list, read 25 Dec 2026). An opt-in Region: an account administrator must enable it before it can be used.",
+      "whySources": [
+        {
+          "readOn": "2026-12-25",
+          "title": "AWS Regions",
+          "url": "https://docs.aws.amazon.com/global-infrastructure/latest/regions/aws-regions.html"
+        },
+        {
+          "readOn": "2026-12-25",
+          "title": "Enable or disable AWS Regions in your account",
+          "url": "https://docs.aws.amazon.com/accounts/latest/reference/manage-acct-regions.html"
+        }
+      ]
+    },
+    {
+      "couldntPrice": {
+        "amount": {
+          "amount": "461137.50",
+          "basis": "official",
+          "currency": "NGN",
+          "estimated": false,
+          "kind": "latest",
+          "noRate": false,
+          "rate": "1537.125000",
+          "rateDate": "2026-12-25"
+        },
+        "lines": 1,
+        "unlistedLines": 0
+      },
+      "difference": {
+        "amount": "0.00",
+        "basis": "official",
+        "currency": "NGN",
+        "estimated": false,
+        "kind": "latest",
+        "noRate": false,
+        "rate": "1537.125000",
+        "rateDate": "2026-12-25"
+      },
+      "elsewhere": [
+        {
+          "lines": 1,
+          "place": {
+            "code": "af-south-1",
+            "country": "South Africa",
+            "kind": "region",
+            "name": "Africa (Cape Town)",
+            "parent": null,
+            "parentName": null
+          }
+        }
+      ],
+      "estimated": {
+        "amount": "2610142.77",
+        "basis": "official",
+        "currency": "NGN",
+        "estimated": false,
+        "kind": "latest",
+        "noRate": false,
+        "rate": "1537.125000",
+        "rateDate": "2026-12-25"
+      },
+      "now": {
+        "amount": "2610142.77",
+        "basis": "official",
+        "currency": "NGN",
+        "estimated": false,
+        "kind": "latest",
+        "noRate": false,
+        "rate": "1537.125000",
+        "rateDate": "2026-12-25"
+      },
+      "place": {
+        "code": "af-south-1-los-1",
+        "country": "Nigeria",
+        "kind": "local_zone",
+        "name": "Nigeria (Lagos)",
+        "parent": "af-south-1",
+        "parentName": "Africa (Cape Town)"
+      },
+      "pricedLines": 3,
+      "why": "The only AWS Region or Local Zone in Nigeria (AWS lists, read 25 Dec 2026): a Local Zone of Africa (Cape Town). An account administrator must enable Africa (Cape Town), then opt in to the Lagos zone, before it can be used.",
+      "whySources": [
+        {
+          "readOn": "2026-12-25",
+          "title": "AWS Regions",
+          "url": "https://docs.aws.amazon.com/global-infrastructure/latest/regions/aws-regions.html"
+        },
+        {
+          "readOn": "2026-12-25",
+          "title": "AWS Local Zones locations",
+          "url": "https://aws.amazon.com/about-aws/global-infrastructure/localzones/locations/"
+        },
+        {
+          "readOn": "2026-12-25",
+          "title": "Getting started with AWS Local Zones",
+          "url": "https://docs.aws.amazon.com/local-zones/latest/ug/getting-started.html"
+        }
+      ]
+    },
+    {
+      "couldntPrice": {
+        "amount": {
+          "amount": "99341.31",
+          "basis": "official",
+          "currency": "NGN",
+          "estimated": false,
+          "kind": "latest",
+          "noRate": false,
+          "rate": "1537.125000",
+          "rateDate": "2026-12-25"
+        },
+        "lines": 2,
+        "unlistedLines": 0
+      },
+      "difference": {
+        "amount": "-403095.66",
+        "basis": "official",
+        "currency": "NGN",
+        "estimated": false,
+        "kind": "latest",
+        "noRate": false,
+        "rate": "1537.125000",
+        "rateDate": "2026-12-25"
+      },
+      "elsewhere": [],
+      "estimated": {
+        "amount": "2568843.30",
+        "basis": "official",
+        "currency": "NGN",
+        "estimated": false,
+        "kind": "latest",
+        "noRate": false,
+        "rate": "1537.125000",
+        "rateDate": "2026-12-25"
+      },
+      "now": {
+        "amount": "2971938.96",
+        "basis": "official",
+        "currency": "NGN",
+        "estimated": false,
+        "kind": "latest",
+        "noRate": false,
+        "rate": "1537.125000",
+        "rateDate": "2026-12-25"
+      },
+      "place": {
+        "code": "eu-west-1",
+        "country": "Ireland",
+        "kind": "region",
+        "name": "Europe (Ireland)",
+        "parent": null,
+        "parentName": null
+      },
+      "pricedLines": 2,
+      "why": "Lowest S3 Standard list prices of those compared: Ireland, London and Frankfurt (AWS Price List of 14 Dec 2026, read 25 Dec 2026). On by default in every AWS account.",
+      "whySources": [
+        {
+          "readOn": "2026-12-25",
+          "title": "AWS Price List: Amazon S3 in Europe (Ireland)",
+          "url": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonS3/current/eu-west-1/index.json"
+        },
+        {
+          "readOn": "2026-12-25",
+          "title": "AWS Price List: Amazon S3 in Europe (London)",
+          "url": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonS3/current/eu-west-2/index.json"
+        },
+        {
+          "readOn": "2026-12-25",
+          "title": "AWS Price List: Amazon S3 in Europe (Frankfurt)",
+          "url": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonS3/current/eu-central-1/index.json"
+        },
+        {
+          "readOn": "2026-12-25",
+          "title": "AWS Regions",
+          "url": "https://docs.aws.amazon.com/global-infrastructure/latest/regions/aws-regions.html"
+        }
+      ]
+    }
+  ],
+  "noRegion": {
+    "amount": null,
+    "lines": 0,
+    "unlistedLines": 0
+  },
+  "notCompared": {
+    "amount": null,
+    "lines": 0,
+    "unlistedLines": 0
+  },
+  "notice": "Information only, not legal advice. This shows where your AWS bills say your storage, databases, logs and backups are, and extracts from rule texts we have read. It does not say whether a rule applies to you or whether you comply. Ask a lawyer.",
+  "prices": {
+    "status": "not_asked",
+    "text": "Some prices weren't fetched yet, and they weren't asked for this time. Look again later."
+  },
+  "services": [
+    {
+      "cells": [
+        {
+          "location": "af-south-1",
+          "note": "AWS Price List, read 25 Dec 2026",
+          "status": "no",
+          "text": "Not offered"
+        },
+        {
+          "location": "af-south-1-los-1",
+          "note": "AWS Price List, read 25 Dec 2026",
+          "status": "no",
+          "text": "Not offered"
+        },
+        {
+          "location": "eu-west-1",
+          "note": "AWS Price List, read 25 Dec 2026",
+          "status": "here",
+          "text": "Offered here"
+        }
+      ],
+      "family": "memorydb",
+      "label": "Amazon MemoryDB"
+    },
+    {
+      "cells": [
+        {
+          "location": "af-south-1",
+          "note": "AWS Price List, read 25 Dec 2026",
+          "status": "here",
+          "text": "Offered here"
+        },
+        {
+          "location": "af-south-1-los-1",
+          "note": "AWS Local Zones features page, read 25 Dec 2026",
+          "status": "parent",
+          "text": "Runs in Africa (Cape Town)"
+        },
+        {
+          "location": "eu-west-1",
+          "note": "AWS Price List, read 25 Dec 2026",
+          "status": "here",
+          "text": "Offered here"
+        }
+      ],
+      "family": "s3",
+      "label": "Amazon S3"
+    },
+    {
+      "cells": [
+        {
+          "location": "af-south-1",
+          "note": "AWS Price List, read 25 Dec 2026",
+          "status": "here",
+          "text": "Offered here"
+        },
+        {
+          "location": "af-south-1-los-1",
+          "note": "gp2 disks only; snapshots are kept in Africa (Cape Town)",
+          "status": "here",
+          "text": "Offered here"
+        },
+        {
+          "location": "eu-west-1",
+          "note": "AWS Price List, read 25 Dec 2026",
+          "status": "here",
+          "text": "Offered here"
+        }
+      ],
+      "family": "ebs",
+      "label": "EBS disks"
+    },
+    {
+      "cells": [
+        {
+          "location": "af-south-1",
+          "note": "AWS Price List, read 25 Dec 2026",
+          "status": "here",
+          "text": "Offered here"
+        },
+        {
+          "location": "af-south-1-los-1",
+          "note": "T3, C5, R5, G4dn and M5 servers only",
+          "status": "here",
+          "text": "Offered here"
+        },
+        {
+          "location": "eu-west-1",
+          "note": "AWS Price List, read 25 Dec 2026",
+          "status": "here",
+          "text": "Offered here"
+        }
+      ],
+      "family": "ec2",
+      "label": "EC2 servers"
+    }
+  ]
+}

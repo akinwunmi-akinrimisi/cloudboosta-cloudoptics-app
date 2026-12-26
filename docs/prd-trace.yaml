@@ -857,18 +857,48 @@ items:
     note: "Measured in the beta of this stage; the moves M1 to M12 are not built."
   - id: 6a-1
     text: "Data-location map against CBN and Kenya rules (LOC)"
-    status: todo
-    tests: []
-    note: "Built now behind a setting that stays off (24 Dec 2026); not started."
+    status: gated
+    tests:
+      - "apps/api/tests/test_location.py::test_loc_ac2_ac3_data_map_by_region_and_country"
+      - "apps/api/tests/test_location.py::test_loc_ac2_fold_groups_flags_and_traces_each_row"
+      - "apps/api/tests/test_location.py::test_loc_ac3_links_only_rule_texts_read_from_their_official_source"
+      - "apps/web/src/pages/location/Location.test.tsx::LOC-AC2: storage and databases by location and country"
+    note: "Storage, databases, logs, streams and recovery copies by AWS Region and country from the bill, flagged in neutral words against Nigeria and Kenya, with the CBN, NDPA and Kenya rule texts read on 25 Dec 2026. Built but off (ADR-035): the setting data_location (CLOUDOPTICS_DATA_LOCATION) defaults to off and no deployment sets it; the routes answer 404 and the page and its link are hidden until design partners confirm the need (LOC-AC1, design-partner question 5)."
   - id: 6a-2
     text: "Region planner on AWS: Cape Town, Lagos Local Zone, Europe (naira-priced local clouds join in 7c)"
-    status: todo
-    tests: []
-    note: "Built now behind a setting that stays off (24 Dec 2026); not started."
+    status: gated
+    tests:
+      - "apps/api/tests/test_location.py::test_6a_2_linux_in_lagos_priced_in_cape_town_by_its_own_rate"
+      - "apps/api/tests/test_location.py::test_6a_2_products_one_rate_can_be_that_cost_apart_there_get_no_figure"
+      - "apps/api/tests/test_location.py::test_6a_2_couldnt_price_is_never_zero_and_says_why"
+      - "apps/api/tests/test_location.py::test_6a_2_planner_in_the_readers_currency_rounded_once"
+      - "apps/api/tests/test_location.py::test_6a_2_prices_job_fetches_and_remembers_what_aws_lists_none_for"
+      - "apps/api/tests/test_location.py::test_6a_2_a_partly_cached_usage_type_is_never_taken_for_the_whole"
+      - "apps/api/tests/test_location.py::test_6a_2_the_cache_remembers_which_refs_it_fetched_and_under_which_version"
+      - "apps/api/tests/test_location.py::test_6a_2_a_sum_missing_a_list_cost_is_no_figure"
+      - "apps/api/tests/test_location.py::test_6a_2_api_couldnt_price_without_list_costs_is_no_figure"
+      - "apps/api/tests/test_location.py::test_6a_2_why_each_location_says_only_what_its_sources_say"
+      - "apps/api/tests/test_location.py::test_6a_2_the_rate_match_boundary_is_half_a_percent_inclusive"
+      - "apps/api/tests/test_location.py::test_6a_2_a_lone_single_rate_product_must_still_be_the_billed_rate"
+      - "apps/api/tests/test_location.py::test_6a_2_the_planner_reads_each_cached_row_once"
+      - "apps/api/tests/test_location.py::test_6a_2_the_reader_sets_no_date_and_only_missing_prices_are_asked_for"
+      - "apps/api/tests/test_location.py::test_6a_2_the_comparison_runs_after_the_connection_is_given_back"
+      - "apps/api/tests/test_location.py::test_6a_2_a_failed_fetch_is_not_asked_again_within_its_cooldown"
+      - "apps/api/tests/test_location.py::test_6a_2_prices_says_what_the_queue_did"
+      - "apps/api/tests/test_location.py::test_6a_2_a_busy_job_queue_is_never_a_503_on_the_planner"
+      - "apps/api/tests/test_location.py::test_6a_2_defer_once_says_whether_it_queued"
+      - "apps/api/tests/test_location.py::test_6a_2_savings_plan_negation_lines_are_not_usage"
+      - "apps/api/tests/test_price_source.py::test_two_writers_of_one_group_never_deadlock"
+      - "apps/web/src/pages/location/Location.test.tsx::6a-2: the planner lays out the API's figures as sent"
+    note: "Africa (Cape Town), the Lagos Local Zone and Europe (Ireland) at list price from the shared Price List cache, service availability per location, couldn't price never 0, money rounded once in the reader's currency. Built but off (ADR-035): the setting data_location (CLOUDOPTICS_DATA_LOCATION) defaults to off and no deployment sets it; the routes answer 404 and the page and its link are hidden until design partners confirm the need (LOC-AC1, design-partner question 5)."
   - id: 6a-gate
     text: "Built now behind a setting that stays off; turned on only if design partners confirm the need (24 Dec 2026)."
-    status: todo
-    tests: []
+    status: gated
+    tests:
+      - "apps/api/tests/test_location.py::test_loc_ac1_off_by_default_and_no_deployment_turns_it_on"
+      - "apps/api/tests/test_location.py::test_loc_ac1_routes_answer_like_a_missing_route_while_off"
+      - "apps/web/src/pages/location/Location.test.tsx::LOC-AC1: while off there is no link"
+    note: "Built and off (ADR-035). Turning it on is a founder decision after design partners answer question 5: set CLOUDOPTICS_DATA_LOCATION in infra/digitalocean/app.yaml, then Staging setup."
   - id: 6b-1
     text: "Opt-in write role and one-click fixes"
     status: todo
@@ -1696,13 +1726,35 @@ items:
   - id: LOC-AC1
     text: "Only built if design partners confirm the need (question 5)."
     status: owner
-    tests: []
-    owner_action: "Design partners confirm the need (design-partner question 5)."
+    tests:
+      - "apps/api/tests/test_location.py::test_loc_ac1_off_by_default_and_no_deployment_turns_it_on"
+      - "apps/api/tests/test_location.py::test_loc_ac1_routes_answer_like_a_missing_route_while_off"
+      - "apps/web/src/pages/location/Location.test.tsx::LOC-AC1: while off there is no link"
+    owner_action: "Design partners confirm the need (design-partner question 5); then the founder turns it on (CLOUDOPTICS_DATA_LOCATION). Built now and off by founder decision of 24 Dec 2026 (ADR-035). Note: the CBN data-localisation circular takes full effect on 1 Jan 2027."
   - id: LOC-AC2
     text: "Lists storage and databases by region and country, flags those outside Nigeria or Kenya."
-    status: todo
-    tests: []
+    status: gated
+    tests:
+      - "apps/api/tests/test_location.py::test_loc_ac2_ac3_data_map_by_region_and_country"
+      - "apps/api/tests/test_location.py::test_loc_ac2_fold_groups_flags_and_traces_each_row"
+      - "apps/api/tests/test_location.py::test_loc_ac2_lagos_is_a_local_zone_in_nigeria_and_unknowns_have_no_country"
+      - "apps/api/tests/test_location.py::test_loc_ac2_only_storage_and_database_lines_count"
+      - "apps/api/tests/test_location.py::test_loc_ac2_an_empty_workspace_has_an_empty_map"
+      - "apps/api/tests/test_location.py::test_loc_ac2_flags_say_the_country_and_never_compliant"
+      - "apps/api/tests/test_location.py::test_loc_ac2_logs_streams_and_recovery_count_as_their_own_group"
+      - "apps/web/src/api/location.test.ts::LOC-AC2 LOC-AC3: the data-map capture parses as DataMap"
+      - "apps/web/src/pages/location/Location.test.tsx::LOC-AC2: storage and databases by location and country"
+    note: "Built but off (ADR-035): the setting data_location (CLOUDOPTICS_DATA_LOCATION) defaults to off and no deployment sets it; the routes answer 404 and the page and its link are hidden until design partners confirm the need (LOC-AC1, design-partner question 5)."
   - id: LOC-AC3
     text: "Labelled as information, not legal advice; links to the rule texts once we've read them."
-    status: todo
-    tests: []
+    status: gated
+    tests:
+      - "apps/api/tests/test_location.py::test_loc_ac3_links_only_rule_texts_read_from_their_official_source"
+      - "apps/api/tests/test_location.py::test_loc_ac3_a_rule_without_a_read_date_is_never_linked"
+      - "apps/api/tests/test_location.py::test_loc_ac3_rule_summaries_are_checked_paraphrases"
+      - "apps/api/tests/test_location.py::test_loc_ac3_the_notice_says_information_only_on_both_cards"
+      - "apps/api/tests/test_location.py::test_loc_ac2_ac3_data_map_by_region_and_country"
+      - "apps/web/src/api/location.test.ts::LOC-AC2 LOC-AC3: the data-map capture parses as DataMap"
+      - "apps/web/src/api/location.test.ts::LOC-AC3: the demo's notice and rule texts are the API's own"
+      - "apps/web/src/pages/location/Location.test.tsx::LOC-AC3: labelled information, not legal advice"
+    note: "Five rule texts read from cbn.gov.ng, ndpc.gov.ng and odpc.go.ke on 25 Dec 2026, summarised as checked paraphrases with verbatim quotes; the NDPA implementation directive 2025 is listed as not yet reviewed. Counsel should check the summaries before it is turned on. Built but off (ADR-035): the setting data_location (CLOUDOPTICS_DATA_LOCATION) defaults to off and no deployment sets it; the routes answer 404 and the page and its link are hidden until design partners confirm the need (LOC-AC1, design-partner question 5)."

@@ -9,6 +9,7 @@ import {
   LayoutDashboard,
   Lightbulb,
   LogOut,
+  MapPin,
   Menu,
   Moon,
   PiggyBank,
@@ -44,10 +45,16 @@ const NAV = [
   { to: '/settings', label: 'Settings', icon: Settings },
 ] as const
 
-function MainNav({ onNavigate }: { onNavigate?: () => void }) {
+// PRD v2 LOC (ADR-035): listed only when the deployment has it on (the API answers 404 otherwise).
+// Its own icon (review #227 round 2 N6: Applications' Boxes twice read as one place; MapPin
+// adds about 0.3 KB to the first load, within the 300 KB budget).
+const LOCATION = { to: '/location', label: 'Data location', icon: MapPin } as const
+
+function MainNav({ onNavigate, location = false }: { onNavigate?: () => void; location?: boolean }) {
+  const items = location ? [...NAV.slice(0, -2), LOCATION, ...NAV.slice(-2)] : NAV
   return (
     <nav aria-label="Main" className="flex flex-col gap-1 px-2 pb-4">
-      {NAV.map(({ to, label, icon: Icon }) => (
+      {items.map(({ to, label, icon: Icon }) => (
         <Link
           key={to}
           to={to}
@@ -138,10 +145,10 @@ export function AppShell() {
         <div className="flex h-14 items-center gap-2 px-4 font-semibold">
           <Logo size={26} /> Cloudoptics
         </div>
-        <MainNav />
+        <MainNav location={tenant.data?.dataLocation === true} />
       </aside>
       <Drawer open={menuOpen} onClose={() => setMenuOpen(false)} label="Cloudoptics" trigger={menuButton}>
-        <MainNav onNavigate={() => setMenuOpen(false)} />
+        <MainNav location={tenant.data?.dataLocation === true} onNavigate={() => setMenuOpen(false)} />
       </Drawer>
       <div className="min-w-0" inert={menuOpen}>
         {api.mode === 'demo' && <SampleDataBanner />}
