@@ -25,13 +25,13 @@ and ``outcome`` of ``aws_price_attempt``; only ``costmap/price_source.py`` write
 (``test_only_worker_modules_write_price_tables``).
 
 Revision ID: 0088
-Revises: 0083
+Revises: 0087
 """
 
 from cloudoptics.platform.migration_sql import run_sql
 
 revision = "0088"
-down_revision = "0083"
+down_revision = "0087"
 branch_labels = None
 depends_on = None
 

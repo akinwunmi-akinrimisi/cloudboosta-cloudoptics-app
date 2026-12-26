@@ -22,8 +22,10 @@ read 20 Dec 2026). ``TokenBucket`` keeps us under it.
 
 **All or nothing.** ``refresh_prices`` fetches every ref of one (service, Region) before writing
 any of it, then writes the group in one transaction. A fetch in a new Price List version is
-written only if it covers every SKU of the current version (else "partial_version"): a refresh
-of some refs never switches the version the card reads and drops the others. A failed call, or
+written only if it covers every SKU of the current version that this fetch's own refs match (else
+"partial_version"). Limit: a narrow refresh under a newer version that covers its own refs does
+switch the group's current version, so the group's other usage types read as not priced until
+they are fetched again (S5b's daily missing-refs run requeues them). A failed call, or
 a fetch that mixes Price List versions, writes nothing: the last good version stays and keeps its
 own dates, so the rate card never mixes versions (§3.2). A row seen again only moves ``fetched_at``.
 

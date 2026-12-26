@@ -331,8 +331,9 @@ async def test_reload_of_pre_change_month_is_reloaded(
 # 0062, on main at bf8c8d0 (before this change): no row and no effective cost may move.
 # bf8c8d0: 66198a33...a6dd9. Mapping cur2-focus-2 (review #227 round 2 N8) moved one field on
 # purpose: a SavingsPlanNegation line is no usage, so the Savings-Plan-covered instance
-# i-0prodweb000000001 is 24 hours a day, not 48 (its 30 resource rows). No row, no billed,
-# effective or list cost and no daily row moved.
+# i-0prodweb000000001 is 24 hours a day, not 48: 60 rows moved in usage quantity only (its 30
+# resource rows and the 30 daily AFS1-BoxUsage:m5.xlarge rows). No row count, no billed,
+# effective or list cost and no split row moved.
 BEFORE_DIGEST = "ade88d159a35280e2c1a9935c5b93544be8b8e64ca405988d080d894c15b1d8a"
 
 

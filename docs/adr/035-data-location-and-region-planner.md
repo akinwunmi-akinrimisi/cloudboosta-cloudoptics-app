@@ -88,7 +88,7 @@ Not reviewed: the NDPA General Application and Implementation Directive 2025 (fo
 ## Consequences
 
 - One migration (0088, revising 0083: `aws_price_listed` and `aws_price_attempt`, public price data, no `tenant_id`; the app role may SELECT and INSERT, and UPDATE only `version`, `fetched_at`, `attempted_at` and `outcome`), no new AWS permission, no call to a customer account.
-- CUR mapping version `cur2-focus-2`: Savings Plan negation lines carry no usage and no list cost. Exports loaded under `cur2-focus-1` keep the old quantities until their period is loaded again; billed, effective and net costs are the same under both.
+- CUR mapping version `cur2-focus-2`: Savings Plan negation lines carry no usage and no list cost. Exports loaded under `cur2-focus-1` keep the old quantities until a new export version of their period is loaded (a manual reload of the same version does not rewrite them yet); billed, effective and net costs are the same under both.
 - The shared price cache grows with Cape Town, Lagos and Ireland rows for the usage types customers have, fetched only while the feature is on.
 - A customer's data map is only as good as the bill: storage that never bills (free tier) does not show; a line without a Region is "couldn't tell".
 
