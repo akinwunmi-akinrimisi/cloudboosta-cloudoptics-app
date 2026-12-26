@@ -10,7 +10,8 @@ url = context.config.get_main_option("sqlalchemy.url") or get_settings().databas
 
 
 def run_migrations_online() -> None:
-    engine = create_engine(url, poolclass=pool.NullPool)
+    # No bound parameters in error messages or logs (CI logs are public).
+    engine = create_engine(url, poolclass=pool.NullPool, hide_parameters=True)
     with engine.connect() as connection:
         context.configure(connection=connection, transaction_per_migration=True)
         with context.begin_transaction():

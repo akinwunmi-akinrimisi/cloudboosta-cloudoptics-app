@@ -2,7 +2,9 @@
 
 import asyncio
 import logging
+import os
 import time
+import traceback
 import weakref
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -13,7 +15,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 from sqlalchemy import text
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -65,6 +67,7 @@ PROBLEM_JSON = "application/problem+json"
 #: What a request gets when a connection pool stayed full for its whole timeout (ADR-029 §4).
 BUSY_TITLE = "The service is busy. Try again in a few seconds."
 BUSY_RETRY_AFTER_S = 5
+DATABASE_ERROR_TITLE = "Something went wrong on our side. Try again later."
 READY_SQL = text("SELECT 1")
 #: How long one /readyz answer is reused (ADR-029 §5): a flood of public /api/readyz calls
 #: runs one query a second, so it cannot crowd out App Platform's own check.
@@ -188,6 +191,19 @@ class SecurityHeaders:
         await self.app(scope, receive, send_with_headers)
 
 
+def _our_frame(exc: BaseException) -> str:
+    """The innermost line of this package that the exception passed through, or "unknown"."""
+    ours = [
+        f
+        for f in traceback.extract_tb(exc.__traceback__)
+        if f"{os.sep}cloudoptics{os.sep}" in f.filename
+    ]
+    if not ours:
+        return "unknown"
+    frame = ours[-1]
+    return f"{frame.filename.rsplit(f'{os.sep}cloudoptics{os.sep}', 1)[-1]}:{frame.lineno}"
+
+
 def _problem(request: Request, status: int, title: str, **extra: object) -> JSONResponse:
     """RFC 9457 problem details (docs/09 §3.4)."""
     return JSONResponse(
@@ -256,13 +272,27 @@ def create_app() -> FastAPI:
         response.headers["Retry-After"] = str(BUSY_RETRY_AFTER_S)
         return response
 
-    @app.exception_handler(OperationalError)
-    async def database_refused(request: Request, exc: OperationalError) -> JSONResponse:
+    @app.exception_handler(SQLAlchemyError)
+    async def database_error(request: Request, exc: SQLAlchemyError) -> JSONResponse:
         """PostgreSQL out of connection slots (53300) is the same "busy" (ADR-029 §4); any
-        other database error stays a 500."""
-        if not too_many_connections(exc):
-            raise exc
-        return await busy(request, exc)
+        other database error stays a 500. Its body is generic, and its log line has the
+        exception's types, the SQLSTATE, the code line and the route's template only: the
+        error's text, and a traceback's, can hold the statement, values (a unique violation's
+        DETAIL) and constraint names."""
+        if isinstance(exc, OperationalError) and too_many_connections(exc):
+            return await busy(request, exc)
+        route = getattr(request.scope.get("route"), "path", "unknown")
+        cause = getattr(exc, "orig", None)
+        log.error(
+            "database error %s (%s, SQLSTATE %s) at %s on %s %s",
+            type(exc).__name__,
+            type(cause).__name__,
+            getattr(cause, "sqlstate", None) or "none",
+            _our_frame(exc),
+            request.method,
+            route,
+        )
+        return _problem(request, 500, DATABASE_ERROR_TITLE, code="internal_error")
 
     @app.exception_handler(RequestValidationError)
     async def validation_problem(request: Request, exc: RequestValidationError) -> JSONResponse:

@@ -126,10 +126,12 @@ def _connect_args() -> dict[str, Any]:
 
 def _engine(pool: Pool) -> AsyncEngine:
     """Every engine of the app is built here, as the app's runtime role (one place for the
-    connection arguments), each checking every checkout for a leftover context."""
+    connection arguments), each checking every checkout for a leftover context. Bound
+    parameters never appear in its errors or logs (``hide_parameters``)."""
     engine = create_async_engine(
         get_settings().app_database_url,
         pool_pre_ping=True,
+        hide_parameters=True,
         connect_args=_connect_args(),
         **pool_settings(pool),
     )
