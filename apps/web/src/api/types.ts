@@ -141,6 +141,112 @@ export interface Tenant {
   guardrailCheck?: boolean
   /** The data-location map and region planner are on for this deployment (PRD v2 LOC, ADR-035). */
   dataLocation?: boolean
+  /** Plans and billing are on for this deployment (PRD v2 4a, ADR-032); Settings shows the page only then. */
+  billing?: boolean
+}
+
+// --- Plans and billing (PRD v2 4a, ADR-032; apps/api/src/cloudoptics/billing/routes.py) ---
+
+export type Plan = 'free' | 'starter' | 'growth' | 'scale'
+export type PaidPlan = Exclude<Plan, 'free'>
+export type BillingCurrency = 'USD' | 'GBP' | 'NGN'
+export type BillingInterval = 'month' | 'year'
+
+/** A flat price: a decimal string in the currency's minor unit, formatted only. */
+export interface PlanPrice {
+  amount: string
+  currency: BillingCurrency
+  interval: BillingInterval
+  /** The design partners' launch price. */
+  partner: boolean
+}
+
+/**
+ * Why a plan cannot be chosen now: the plan you have (or the one running to the end of its paid
+ * period), the workspace is being deleted, an invoice is unpaid, the plan is set to end, a change
+ * is waiting to start or being made, below your spend band, or no price in this currency.
+ */
+export type PlanUnavailable =
+  | 'current'
+  | 'deleting'
+  | 'past_due'
+  | 'ending'
+  | 'change_scheduled'
+  | 'change_pending'
+  | 'below_band'
+  | 'no_price'
+
+export interface PlanOffer {
+  plan: Plan
+  /** Feature keys (billing/catalogue.py FEATURES). */
+  features: string[]
+  prices: PlanPrice[]
+  /** Why it cannot be chosen now (the API refuses it): see `PlanUnavailable`. */
+  unavailable: PlanUnavailable | null
+}
+
+export interface Billing {
+  plan: Plan
+  /** The plan whose features apply now (a downgraded or canceled plan is kept to the end of the paid period). */
+  effectivePlan: Plan
+  status: 'free' | 'trialing' | 'active' | 'past_due' | 'canceled'
+  provider: 'stripe' | 'paystack' | null
+  currency: BillingCurrency
+  interval: BillingInterval | null
+  periodEnd: string | null
+  cancelAtPeriodEnd: boolean
+  keptPlan: Plan | null
+  keptUntil: string | null
+  pastDueUntil: string | null
+  scheduledChange: { plan: PaidPlan; startsAt: string | null } | null
+  designPartner: boolean
+  designPartnerUntil: string | null
+  nairaPriceLockedUntil: string | null
+  /** A Paystack plan change is being made (its calls to Paystack have not finished). */
+  changePending: boolean
+  checkoutOpen: boolean
+  /** The average of the last three full months of AWS spend, in US dollars (a decimal string). */
+  band: { averageUsd: string; months: number; plan: Plan; over: boolean; appliesFrom: string | null }
+  /** `cloudAccounts` null: no limit. */
+  limits: { cloudAccounts: number | null; cloudAccountsUsed: number }
+  plans: PlanOffer[]
+  /** The prices are examples (test mode): the real ones are not set yet. */
+  placeholderPrices: boolean
+}
+
+export interface Invoice {
+  provider: 'stripe' | 'paystack'
+  ref: string
+  number: string | null
+  status: 'draft' | 'open' | 'paid' | 'uncollectible' | 'void' | 'failed'
+  currency: BillingCurrency
+  amountDue: string
+  amountPaid: string
+  periodStart: string | null
+  periodEnd: string | null
+  issuedAt: string
+}
+
+/** The provider's hosted checkout page: the browser goes there to pay. */
+/** What a plan change will do, shown for the admin to confirm before it is made (WCAG 2.2 SC 3.3.4). */
+export interface PlanPreview {
+  plan: PaidPlan
+  upgrade: boolean
+  /** `now`: charged now and applied once paid (a Stripe upgrade); `period_end`: nothing now, the new plan from `startsAt`. */
+  when: 'now' | 'period_end'
+  /** Charged now: Stripe's own invoice preview (a decimal string). */
+  amountDue: string
+  /** The new plan's price per interval (a decimal string). */
+  newAmount: string
+  currency: BillingCurrency
+  /** Sent back with the change, so the charge is the amount shown. */
+  prorationDate: number | null
+  startsAt: string | null
+}
+
+export interface CheckoutStart {
+  checkoutId: string
+  url: string
 }
 
 export type CheckStatus = 'ok' | 'warning' | 'error' | 'skipped'
@@ -2041,6 +2147,21 @@ export interface Api extends DeployApi, PartnerApi {
   requestSupportGrant(body: SupportGrantRequest): Promise<SupportGrant>
   /** Staff only: end an active grant now. */
   endSupportGrant(grantId: string): Promise<SupportGrant>
+  /** Admins only, while billing is on (404 otherwise): the plan, prices in `currency`, band and limits. */
+  getBilling(tenantId: string, currency?: BillingCurrency): Promise<Billing>
+  /** Admins only: the server picks the price; the browser then goes to `url` to pay. */
+  startCheckout(tenantId: string, choice: { plan: PaidPlan; currency: BillingCurrency; interval: BillingInterval }): Promise<CheckoutStart>
+  /** Back from the hosted page: read the checkout now rather than wait for its webhook. */
+  refreshCheckout(tenantId: string, checkoutId: string): Promise<Billing>
+  /** Admins only: what a change will do, before it is made. Writes nothing. */
+  previewChange(tenantId: string, plan: PaidPlan): Promise<PlanPreview>
+  /** `prorationDate`: the preview's, so a Stripe upgrade charges what was shown. */
+  changePlan(tenantId: string, plan: PaidPlan, prorationDate?: number | null): Promise<Billing>
+  /** Ends the plan at the end of the period paid for. */
+  cancelPlan(tenantId: string): Promise<Billing>
+  /** Keeps a plan that was set to end. */
+  resumePlan(tenantId: string): Promise<Billing>
+  listInvoices(tenantId: string): Promise<Invoice[]>
 }
 
 export class ApiError extends Error {

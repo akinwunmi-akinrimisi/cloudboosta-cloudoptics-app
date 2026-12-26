@@ -98,6 +98,10 @@ import { connectionKind, connectionLabel, providerOf } from '../lib/providers'
 import type {
   AccountList,
   AzureConnection,
+  Billing,
+  CheckoutStart,
+  PlanPreview,
+  Invoice,
   AzureConnectionCreate,
   AzureConnectionSetup,
   AzureSignInApplied,
@@ -4527,6 +4531,45 @@ export class DemoApi implements Api {
   async endSupportGrant(_grantId: string): Promise<SupportGrant> {
     await this.tick()
     throw new ApiError(403, 'Support access is not available in the demo.')
+  }
+
+  // Plans and billing (ADR-032) are off in the demo, as in a deployment without them: the
+  // workspace has no `billing` flag, so Settings shows no billing page, and the API answers 404.
+  private async billingOff(): Promise<never> {
+    await this.tick()
+    throw new ApiError(404, 'Not Found')
+  }
+
+  getBilling(_tenantId: string): Promise<Billing> {
+    return this.billingOff()
+  }
+
+  startCheckout(_tenantId: string): Promise<CheckoutStart> {
+    return this.billingOff()
+  }
+
+  refreshCheckout(_tenantId: string, _checkoutId: string): Promise<Billing> {
+    return this.billingOff()
+  }
+
+  previewChange(_tenantId: string): Promise<PlanPreview> {
+    return this.billingOff()
+  }
+
+  changePlan(_tenantId: string): Promise<Billing> {
+    return this.billingOff()
+  }
+
+  cancelPlan(_tenantId: string): Promise<Billing> {
+    return this.billingOff()
+  }
+
+  resumePlan(_tenantId: string): Promise<Billing> {
+    return this.billingOff()
+  }
+
+  listInvoices(_tenantId: string): Promise<Invoice[]> {
+    return this.billingOff()
   }
 
   private hasData(tenantId: string): boolean {

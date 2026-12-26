@@ -719,6 +719,7 @@ items:
       - "apps/api/tests/test_billing_lifecycle.py::test_one_payer_two_workspaces_each_get_their_own_paystack_plan"
       - "apps/api/tests/test_billing_lifecycle.py::test_a_payment_for_a_deleted_workspace_is_ended_and_staff_are_told"
       - "apps/api/tests/test_billing_lifecycle.py::test_a_wrong_amount_ends_the_subscription_and_staff_are_told"
+      - "apps/web/src/pages/billing/Billing.test.tsx::only the providers"
     note: "Built against the Stripe and Paystack test modes with billing off (ADR-032, 24 Dec decision). Turning it on needs the owner's test accounts, keys, webhook endpoints and the founder's prices (4a-1)."
   - id: 4a-3
     text: "Plan limits, upgrade and downgrade, invoices"
@@ -736,6 +737,8 @@ items:
       - "apps/api/tests/test_billing_limits.py::test_free_counts_a_google_cloud_account_and_its_reconnect"
       - "apps/api/tests/test_billing_lifecycle.py::test_a_paystack_change_applies_at_its_start_whichever_event_comes_first"
       - "apps/api/tests/test_billing_lifecycle.py::test_a_stripe_upgrade_preview_is_what_is_charged"
+      - "apps/web/src/pages/billing/Billing.test.tsx::on a paid plan: the renewal date, a change of plan, ending at the period end, and invoices"
+      - "apps/web/src/pages/billing/Billing.test.tsx::a band over the plan is a notice for the next cycle"
     note: "Built with billing off (ADR-032): the Free plan's one cloud account, upgrade now and downgrade at the period end, invoices read from the provider. Prices are placeholders until the founder sets them (4a-1)."
   - id: 4a-gate
     text: "Paid sign-up works end to end in both payment methods."
@@ -743,6 +746,8 @@ items:
     tests:
       - "apps/api/tests/test_billing_routes.py::test_paid_sign_up_end_to_end_with_stripe"
       - "apps/api/tests/test_billing_routes.py::test_paid_sign_up_end_to_end_with_paystack"
+      - "apps/web/src/pages/billing/Billing.test.tsx::shows the plans with flat prices"
+      - "apps/web/src/pages/billing/Billing.test.tsx::back from the payment page, reads the checkout once"
     note: "Passes in CI against fakes that answer with the vendors' documented objects. The gate itself is run on staging in each vendor's test mode once the owner has set up the test accounts, keys and webhook endpoints (ADR-032, owner actions)."
   - id: 4b-1
     text: "Early spike warning from usage metrics (ALR)"
