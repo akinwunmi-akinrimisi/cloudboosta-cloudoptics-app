@@ -460,7 +460,8 @@ async def test_paystack_change_disables_first_then_starts_the_new_plan_at_the_ne
     assert created["plan"] == GROWTH_NGN.provider_ref
     assert change.reading is None and change.scheduled_ref
     assert change.starts_at == current.period_end
-    assert abs(change.starts_at - current.as_of - timedelta(days=30)) < timedelta(minutes=5)  # type: ignore[operator]
+    # A month on: Paystack bills a monthly plan on the day of the month it was created.
+    assert timedelta(days=27) <= change.starts_at - current.as_of <= timedelta(days=32)  # type: ignore[operator]
 
 
 async def test_paystack_cancel_keeps_the_paid_period(paystack: fake_paystack.FakePaystack) -> None:

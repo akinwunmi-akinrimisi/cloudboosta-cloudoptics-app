@@ -119,8 +119,10 @@ CHANGE_PENDING = text(
     "AND (expires_at IS NULL OR expires_at > :now) LIMIT 1"
 )
 #: What a deleted workspace leaves at its providers: its checkouts' and changes' references.
+#: The workspace's own rows, by its id as well as by RLS (review round 2, nit 9).
 CHECKOUTS_TO_END = text(
-    "SELECT id, provider, status, kind, session_ref, subscription_ref FROM billing_checkout"
+    "SELECT id, provider, status, kind, session_ref, subscription_ref FROM billing_checkout "
+    "WHERE tenant_id = :t"
 )
 TOMBSTONE = text(
     "INSERT INTO billing_tombstone (provider, kind, ref, deletion_id) "
@@ -435,7 +437,7 @@ async def end_for_deletion(
     marks: set[tuple[str, str, str]] = set()
     if stored.provider is not None and stored.account.subscription_ref is not None:
         ended.add((stored.provider, stored.account.subscription_ref))
-    for row in await session.execute(CHECKOUTS_TO_END):
+    for row in await session.execute(CHECKOUTS_TO_END, {"t": tenant_id}):
         marks.add((row.provider, "checkout", str(row.id)))
         if row.session_ref:
             marks.add((row.provider, "session", row.session_ref))
@@ -662,7 +664,8 @@ async def _without_workspace(session: AsyncSession, provider: str, reading: Read
         if seen.subscription_ref:
             to_end.append(seen.subscription_ref)
         else:
-            chosen = await _candidate(session, provider, reading, None)
+            # Only one on the plan paid for: never another workspace's (review round 2, 4(a)).
+            chosen = await _candidate(session, provider, reading, seen.price_ref)
             if chosen is None:
                 return "awaiting_subscription"
             to_end.append(chosen.subscription_ref)

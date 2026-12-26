@@ -425,6 +425,7 @@ class Stripe:
         proration_date: int | None = None,
         since: datetime | None = None,
         final: bool = False,
+        starts_at: datetime | None = None,
     ) -> PlanChange:
         if current.item_ref is None:
             raise ProviderError("the Stripe subscription has no item", retry=False)

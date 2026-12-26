@@ -41,7 +41,8 @@ class ProviderError(Exception):
         #: The provider's error code or type (Stripe ``error.code``), when it gave one.
         self.code = code
         #: A Paystack plan change that failed after disabling the old subscription: whether the
-        #: old one was enabled again (``None``: nothing had been changed).
+        #: old one was enabled again (``None``: no enable was tried, which does not say whether
+        #: the old one was disabled: the caller reads it again, PR #228 review round 2, R2).
         self.undone = undone
 
 
@@ -117,6 +118,8 @@ class CheckoutReading:
     amount_minor: int | None
     customer_ref: str | None
     subscription_ref: str | None
+    #: The plan it subscribes to, when the provider says (Paystack's ``plan_object``).
+    price_ref: str | None = None
 
 
 @dataclass(frozen=True)
@@ -215,6 +218,7 @@ class Subscriptions(Protocol):
         proration_date: int | None = None,
         since: datetime | None = None,
         final: bool = False,
+        starts_at: datetime | None = None,
     ) -> PlanChange: ...
 
     async def end(self, subscription_ref: str) -> Ended:

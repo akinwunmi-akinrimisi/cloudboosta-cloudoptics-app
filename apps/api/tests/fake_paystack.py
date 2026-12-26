@@ -13,8 +13,10 @@ and does nothing; ``fail_once[path]`` answers the next N with 503 and does nothi
 ``lose_answer[path]`` does the next N but answers 500 (the answer lost on the way back).
 ``clock`` fixes the time objects are stamped with (``paid_at``, ``createdAt``).
 
-``pay(reference)`` stands in for the customer paying on the hosted page: the transaction
-succeeds, the customer and the subscription on the transaction's plan exist, and the events
+``pay(reference)`` stands in for the customer paying on the hosted page (``card`` names the
+card's authorization code, one card by default): the transaction succeeds, the customer and the
+subscription on the transaction's plan exist, charging that card and next due one billing
+period later (``next_payment``, the Subscriptions guide's rule, read 26 Dec 2026), and the events
 Paystack would send are returned (``charge.success`` and ``subscription.create``, with the
 documented ``{"event": ..., "data": ...}`` payload); ``signed`` turns one into a webhook with
 ``Paystack-Signature`` (and the legacy ``x-paystack-signature``).
@@ -48,6 +50,19 @@ def _code(prefix: str) -> str:
     return f"{prefix}_{secrets.token_hex(8)}"
 
 
+def next_payment(created: datetime, interval: str) -> datetime:
+    """When a subscription created at ``created`` is next charged: "billed on the same day,
+    every month"; one "created on or between the 29th - 31st, will get billed on the 28th of
+    every subsequent month" (docs-v2.paystack.com/docs/payments/subscriptions, read 26 Dec
+    2026). A year: the same day a year later (29 February: the 28th)."""
+    if interval == "annually":
+        day = min(created.day, 28) if created.month == 2 else created.day
+        return created.replace(year=created.year + 1, day=day)
+    month = created.month % 12 + 1
+    year = created.year + (created.month == 12)
+    return created.replace(year=year, month=month, day=min(created.day, 28))
+
+
 def plan_object(price: catalogue.Price, plan_id: int) -> dict[str, Any]:
     return {
         "domain": "test",
@@ -69,8 +84,9 @@ def plan_object(price: catalogue.Price, plan_id: int) -> dict[str, Any]:
     }
 
 
+AUTH_CODE = "AUTH_6tmt288t0o"
 AUTHORIZATION = {
-    "authorization_code": "AUTH_6tmt288t0o",
+    "authorization_code": AUTH_CODE,
     "bin": "408408",
     "last4": "4081",
     "exp_month": "12",
@@ -256,9 +272,12 @@ class FakePaystack:
             }
         return self.customers[email]
 
-    def pay(self, reference: str, *, amount: int | None = None) -> list[dict[str, Any]]:
-        """The customer pays: returns the events Paystack sends (``charge.success``, then
-        ``subscription.create`` when the subscription exists)."""
+    def pay(
+        self, reference: str, *, amount: int | None = None, card: str | None = None
+    ) -> list[dict[str, Any]]:
+        """The customer pays (with the card whose authorization code is ``card``): returns the
+        events Paystack sends (``charge.success``, then ``subscription.create`` when the
+        subscription exists)."""
         tx = self.transactions[reference]
         now = self._now()
         customer = self._customer(tx["_email"])
@@ -267,7 +286,7 @@ class FakePaystack:
             gateway_response="Successful",
             paid_at=iso(now),
             paidAt=iso(now),
-            authorization=dict(AUTHORIZATION),
+            authorization=dict(AUTHORIZATION, authorization_code=card or AUTH_CODE),
             customer=dict(customer),
         )
         if amount is not None:
@@ -280,7 +299,12 @@ class FakePaystack:
     def create_subscription_for(self, reference: str) -> dict[str, Any]:
         tx = self.transactions[reference]
         plan = tx["plan_object"]
-        sub = self._subscription(tx["customer"], plan, self._now() + timedelta(days=30))
+        sub = self._subscription(
+            tx["customer"],
+            plan,
+            next_payment(self._now(), plan["interval"]),
+            card=tx["authorization"]["authorization_code"],
+        )
         return {"event": "subscription.create", "data": self._webhook_subscription(sub)}
 
     @staticmethod
@@ -290,7 +314,12 @@ class FakePaystack:
     # --- Subscriptions ----------------------------------------------------------------------
 
     def _subscription(
-        self, customer: dict[str, Any], plan: dict[str, Any], next_payment: datetime
+        self,
+        customer: dict[str, Any],
+        plan: dict[str, Any],
+        next_payment: datetime,
+        *,
+        card: str = "",
     ) -> dict[str, Any]:
         code = _code("SUB")
         now = self._now()
@@ -305,7 +334,7 @@ class FakePaystack:
             },
             "plan": dict(plan),
             "integration": 100032,
-            "authorization": dict(AUTHORIZATION),
+            "authorization": dict(AUTHORIZATION, authorization_code=card or AUTH_CODE),
             "domain": "test",
             "start": int(now.timestamp()),
             "status": "active",
@@ -358,7 +387,7 @@ class FakePaystack:
         if customer is None or plan is None:
             return self._error(400, "Customer or plan not found")
         start = datetime.fromisoformat(str(body.get("start_date")).replace("Z", "+00:00"))
-        sub = self._subscription(customer, plan, start)
+        sub = self._subscription(customer, plan, start, card=str(body.get("authorization", "")))
         return self._ok("Subscription successfully created", self._public(sub))
 
     def _toggle(self, body: dict[str, Any], enable: bool) -> httpx.Response:
