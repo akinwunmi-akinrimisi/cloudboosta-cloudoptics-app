@@ -22,7 +22,7 @@ import pytest
 
 from cloudoptics.costmap.deploy.simulate import price_vector, term_rate
 from cloudoptics.costmap.options.catalogue import load_catalogue
-from cloudoptics.costmap.options.rates import CouldntPrice, RateCard, rows_from_price_list
+from cloudoptics.costmap.options.rates import CouldntPrice, Rate, RateCard, rows_from_price_list
 
 FIXTURES = Path(__file__).parent / "fixtures" / "pricing"
 REGION = "eu-west-2"
@@ -256,6 +256,108 @@ def test_load_balancer_terms_name_one_sku_in_other_regions(
     assert {r.sku for r in got} == {sku}
 
 
+# --- T17: data transfer between Availability Zones (DC21, 26 Dec 2026) ----------------------
+#
+# Copied verbatim from the public AWSDataTransfer bulk files (version 20261216201215, fetched
+# 26 Dec 2026; fixtures README). Each Region lists one charged product for traffic between its
+# zones (``transferType`` "IntraRegion", ``<prefix>-DataTransfer-Regional-Bytes``, 0.01 USD a GB;
+# us-east-1 has no prefix) beside the ``xAZ-In`` / ``xAZ-Out`` rows at 0.00. The decoys: those,
+# the internet outbound row and two London-Ireland rows, all with ``fromRegionCode`` eu-west-2.
+DT_DOCS: list[dict[str, Any]] = json.loads(
+    (FIXTURES / "price_list_data_transfer_intra_region.json").read_text(encoding="utf-8")
+)
+INTRA_REGION = {
+    "af-south-1": "BSKNS9ERBM7JPTQY",
+    "eu-west-1": "F8E5RBBTWDY6X6HP",
+    "eu-west-2": "AZWZGVDMDUNKBDTF",
+    "us-east-1": "PNUBVW4CPC8XA46W",
+}
+
+
+def _get_products(ref: Any, region: str) -> list[str]:
+    """``GetProducts`` as documented: every filter of ``price_source.api_filters`` (TERM_MATCH
+    equal, CONTAINS a substring; names and values case-insensitive), the Region included."""
+    from cloudoptics.costmap import price_source
+
+    out = []
+    for doc in DT_DOCS:
+        attrs = {k.lower(): str(v).lower() for k, v in doc["product"]["attributes"].items()}
+        attrs["productfamily"] = doc["product"]["productFamily"].lower()
+        hit = True
+        for f in price_source.api_filters(ref, region):
+            have, want = attrs.get(f["Field"].lower()), f["Value"].lower()
+            hit = (
+                hit
+                and have is not None
+                and (want in have if f["Type"] == "CONTAINS" else have == want)
+            )
+        if hit:
+            out.append(json.dumps(doc))
+    return out
+
+
+@pytest.mark.parametrize("driver", ["gb_out_of_az", "gb_into_az"])
+@pytest.mark.parametrize(("region", "sku"), sorted(INTRA_REGION.items()))
+def test_t17_cross_az_terms_name_the_regional_bytes_product(
+    region: str, sku: str, driver: str
+) -> None:
+    """The bill records cross-zone traffic as ``DataTransfer-Regional-Bytes``, one line for each
+    side, each at the same rate (CUR guide; EC2 pricing "$0.01/GB in each direction"). So both
+    drivers name that one product, and the call to AWS returns it alone: the 0.00 ``xAZ`` rows
+    never reach the card."""
+    ref = _term("cross_az_transfer", driver).price_ref
+    docs = _get_products(ref, region)
+    assert [json.loads(d)["product"]["sku"] for d in docs] == [sku]
+    card = RateCard(rows_from_price_list(ref.service, region, docs, FETCHED), [], TODAY)
+    rate = card.resolve(ref, region, None)
+    assert isinstance(rate, Rate), rate
+    assert (rate.sku, rate.usd, rate.unit) == (sku, Decimal("0.0100000000"), "GB")
+    # The card's own exact match names it among every row the Region lists in the fixture
+    # (the decoys too), whatever the API filter returned.
+    own = [json.dumps(d) for d in DT_DOCS if d["product"]["attributes"]["fromRegionCode"] == region]
+    whole = RateCard(rows_from_price_list(ref.service, region, own, FETCHED), [], TODAY)
+    named = whole.sku_rows(ref, region)
+    assert not isinstance(named, CouldntPrice) and {r.sku for r in named} == {sku}
+
+
+def test_t17_a_gb_between_zones_is_billed_on_both_sides_once() -> None:
+    """One GB that leaves one zone and enters another is one GB out (the sender's line) and one
+    GB in (the receiver's line): 0.02 USD in eu-west-2, never 0.01 (one side missed) or 0.04."""
+    option = CATALOGUE.options["cross_az_transfer"]
+    region = "eu-west-2"
+    card = RateCard(
+        rows_from_price_list("AWSDataTransfer", region, _get_products(_xaz(), region), FETCHED),
+        [],
+        TODAY,
+    )
+    assert [t.driver for t in option.cost] == ["gb_out_of_az", "gb_into_az"]
+    rates = [card.resolve(t.price_ref, region, None) for t in option.cost]
+    assert all(isinstance(r, Rate) for r in rates), rates
+    assert sum(r.usd * 1 for r in rates if isinstance(r, Rate)) == Decimal("0.0200000000")
+    # DC21 is settled (usage type, product and both directions pinned): no medium cap is left.
+    assert option.confidence_rules == []
+
+
+def test_t17_the_moves_and_the_catalogue_share_one_cross_az_ref() -> None:
+    """Architecture move M7 subtracts the same inter-AZ price: one ref, so one fetch and one
+    ``aws_price_listed`` row serve both."""
+    from cloudoptics.costmap.arch import prices
+    from cloudoptics.costmap.price_source import ref_key
+
+    for term in CATALOGUE.options["cross_az_transfer"].cost:
+        assert term.price_ref == prices.inter_az() == _xaz()
+        assert ref_key(term.price_ref, "eu-west-2") == ref_key(prices.inter_az(), "eu-west-2")
+
+
+def _xaz() -> Any:
+    from cloudoptics.costmap.options.schema import PriceRef
+
+    return PriceRef(
+        service="AWSDataTransfer",
+        filters={"transferType": "IntraRegion", "usagetype__bare": "DataTransfer-Regional-Bytes"},
+    )
+
+
 def test_fixtures_readme_names_each_real_files_versions() -> None:
     """#181 review M3: each service's file has its own Price List version; the README lists
     every one exactly (service, version, publication date)."""
@@ -264,6 +366,7 @@ def test_fixtures_readme_names_each_real_files_versions() -> None:
         "price_list_eu_west_2_compute.json",
         "price_list_eu_west_2_other.json",
         "price_list_elb_us_east_1_eu_west_1.json",
+        "price_list_data_transfer_intra_region.json",
     ):
         assert f"`{name}`" in readme, name
         docs = json.loads((FIXTURES / name).read_text(encoding="utf-8"))

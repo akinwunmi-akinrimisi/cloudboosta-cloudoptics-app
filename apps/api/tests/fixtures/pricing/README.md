@@ -120,3 +120,27 @@ cluster rows left out. Every Region had the same versions: AmazonS3 202612142307
 (2026-12-14T23:07:27Z) and AmazonRDS 20261218175724 (2026-12-18T17:57:24Z).
 `test_bill_rules_4c.py::test_the_price_list_backs_each_formula` checks the rules' price
 assumptions against it. No price from it enters code.
+
+## Data transfer between Availability Zones (T17, read 26 Dec 2026)
+
+`price_list_data_transfer_intra_region.json` holds **real** AWSDataTransfer products for the
+cross-AZ component (`costmap/options/components.yaml` `cross_az_transfer`), copied verbatim
+(product, attributes, on-demand terms, SKU, prices, `version`, `publicationDate`) into the
+`GetProducts` document shape from the public bulk files fetched 26 Dec 2026 (05:21-05:35 UTC):
+https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AWSDataTransfer/current/eu-west-2/index.json
+and the same path for `eu-west-1`, `us-east-1` and `af-south-1`.
+
+| File | Service | Version | Publication date |
+|---|---|---|---|
+| `price_list_data_transfer_intra_region.json` | AWSDataTransfer | 20261216201215 | 2026-12-16T20:12:15Z |
+
+Kept: every product whose `fromRegionCode` and `toRegionCode` are the Region and whose
+`transferType` starts with `IntraRegion`, in all four Regions: the charged `IntraRegion` product
+(`<prefix>-DataTransfer-Regional-Bytes`, 0.01 USD per GB; us-east-1's usage type has no prefix)
+and the `IntraRegion-xAZ-In` / `IntraRegion-xAZ-Out` products listed at 0.00. Decoys from
+eu-west-2 that a loose filter would also catch: internet outbound (`AWS Outbound`,
+`EUW2-DataTransfer-Out-Bytes`, tiered) and London to Ireland (`InterRegion Outbound`
+`EUW2-EU-AWS-Out-Bytes`, `InterRegion Inbound` `EUW2-EU-AWS-In-Bytes`). Rows carry
+`fromRegionCode`, not `regionCode`. `tests/test_catalogue_price_list.py` checks that both cross-AZ
+terms name exactly the charged product in each Region, through the documented `GetProducts`
+filters and through the rate card's own match.

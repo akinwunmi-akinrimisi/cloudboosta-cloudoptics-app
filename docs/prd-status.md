@@ -184,7 +184,7 @@ done 1, gated 0, partial 2, todo 1, owner 0, phase7 0
 done 0, gated 3, partial 0, todo 0, owner 0, phase7 0
 
 - `6a-1` gated (4 tests): Data-location map against CBN and Kenya rules (LOC)
-- `6a-2` gated (22 tests): Region planner on AWS: Cape Town, Lagos Local Zone, Europe (naira-priced local clouds join in 7c)
+- `6a-2` gated (23 tests): Region planner on AWS: Cape Town, Lagos Local Zone, Europe (naira-priced local clouds join in 7c)
 - `6a-gate` gated (3 tests): Built now behind a setting that stays off; turned on only if design partners confirm the need (24 Dec 2026).
 
 ## Stage 6b · Action
@@ -322,7 +322,7 @@ done 6, gated 0, partial 2, todo 0, owner 0, phase7 0
 
 done 4, gated 0, partial 6, todo 0, owner 0, phase7 0
 
-- `ARC-AC1` done (5 tests): Recommends only from a fixed, reviewed, versioned catalogue of deployment options and moves (ADR-024 §3, M13 to M36), with dated official sources and prices from AWS at run time.
+- `ARC-AC1` done (6 tests): Recommends only from a fixed, reviewed, versioned catalogue of deployment options and moves (ADR-024 §3, M13 to M36), with dated official sources and prices from AWS at run time.
 - `ARC-AC2` partial (6 tests): Each recommendation shows the saving as a range (P10 to P90), effort in engineer-days (our estimate), payback, the traffic at which it stops paying, the effect on each Well-Architected pillar, confidence, checks before moving, rollback and migration steps. Payback appears only once the team's day rate is entered; there is no default rate (ADR-024 Q11).
 - `ARC-AC3` done (3 tests): Tuning what the application already uses is shown before re-platforming, and re-platform moves are compared with the tuned setup.
 - `ARC-AC4` done (3 tests): Recommends a re-platform move only if Cloudoptics prices today's setup within 5% of the bill for that application. Otherwise it says it couldn't check.

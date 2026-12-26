@@ -487,7 +487,9 @@ def test_architecture_schema_rules(
 #: ``version_of`` does. S5b's approvals are tied to them (``deploy.plan.decision_key``), so the
 #: architecture moves, their facts and their WA ids must never change them. A deliberate change
 #: to an S5b option or move updates these values (and asks S5b's approvals again, as it should).
-MAIN_OPTIONS_VERSION = "oc9ddf9561df5"
+#: S5b PRICES (26 Dec 2026): ``cross_az_transfer`` priced from the one charged product (T17,
+#: DC21; components.yaml) moved the options version from oc9ddf9561df5; moves unchanged.
+MAIN_OPTIONS_VERSION = "o85a3bd551aef"
 MAIN_MOVES_VERSION = "mbbce0d44b974"
 
 

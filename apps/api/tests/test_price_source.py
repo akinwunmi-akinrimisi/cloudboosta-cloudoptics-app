@@ -263,7 +263,10 @@ async def test_token_bucket_paces_five_per_second_burst_ten() -> None:
 
 
 def _owner_reset(owner_sql: Any) -> None:
-    owner_sql("TRUNCATE aws_price_rate, aws_spot_price, aws_spot_fetch, catalogue_price_check")
+    owner_sql(
+        "TRUNCATE aws_price_rate, aws_spot_price, aws_spot_fetch, catalogue_price_check,"
+        " aws_price_miss, aws_price_listed, aws_price_attempt"
+    )
 
 
 async def _refresh(refs: list[tuple[PriceRef, str]], fetch: Any) -> price_source.RefreshResult:
@@ -783,6 +786,424 @@ async def test_price_page_cap_fails_the_group(app, owner_sql) -> None:  # type: 
 
     result = await _refresh([(EC2_LINUX, "us-east-1")], endless)
     assert result.failed == [("AmazonEC2", "us-east-1", "PageCapError")]
+
+
+# --- PRICE-GROUP: one Price List version for every caller of a group (26 Dec 2026) ---------------
+#
+# The card reads one version per (service, Region); S5b, the architecture moves and the region
+# planner each fetch their own refs into it. A fetch that would switch the group to a new version
+# first covers every ref fetched in full under the current one, fetched with no transaction or
+# lock held (ADR-029 §8), or the switch is refused and the old version stays.
+
+EUW2 = "eu-west-2"
+EUW2_DOCS: list[dict[str, Any]] = [
+    *json.loads((FIXTURES / "price_list_eu_west_2_other.json").read_text(encoding="utf-8")),
+    *json.loads((FIXTURES / "price_list_eu_west_2_compute.json").read_text(encoding="utf-8")),
+]
+#: The fixture's own EC2 version (real rows) and later ones a fake publication moves to.
+V1, V2, V3, V4 = "20261222000154", "20261229000000", "20270105000000", "20270112000000"
+NAT_HOURS = PriceRef(service="AmazonEC2", filters={"usagetype__bare": "NatGateway-Hours"})
+NAT_BYTES = PriceRef(service="AmazonEC2", filters={"usagetype__bare": "NatGateway-Bytes"})
+GP3 = PriceRef(service="AmazonEC2", filters={"usagetype__bare": "EBS:VolumeUsage.gp3"})
+APP_IN_TRANSACTION = (
+    "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+    "AND usename = 'cloudoptics_app' AND xact_start IS NOT NULL"
+)
+ADVISORY_LOCKS = (
+    "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' "
+    "AND database = (SELECT oid FROM pg_database WHERE datname = current_database())"
+)
+
+
+def _get_products(ref: PriceRef, region: str) -> list[dict[str, Any]]:
+    """``GetProducts`` as documented over the fixture: every ``api_filters`` filter (TERM_MATCH
+    equal, CONTAINS a substring; names and values case-insensitive), the Region included."""
+    out = []
+    for doc in EUW2_DOCS:
+        if doc["serviceCode"] != ref.service:
+            continue
+        attrs = {k.lower(): str(v).lower() for k, v in doc["product"]["attributes"].items()}
+        attrs["productfamily"] = doc["product"]["productFamily"].lower()
+        hit = True
+        for f in price_source.api_filters(ref, region):
+            have, want = attrs.get(f["Field"].lower()), f["Value"].lower()
+            hit = (
+                hit
+                and have is not None
+                and (want in have if f["Type"] == "CONTAINS" else have == want)
+            )
+        if hit:
+            out.append(doc)
+    return out
+
+
+class PriceList:
+    """A fake Price List publishing the fixture's products under ``version``. It records each
+    call (service, filters) and, at each call, how many app transactions and advisory locks
+    the database holds: the ADR-029 §8 hold rule says none."""
+
+    def __init__(self, owner_sql: Any, version: str) -> None:
+        self.owner_sql = owner_sql
+        self.version = version
+        self.calls: list[tuple[str, str]] = []
+        self.held: list[int] = []
+        #: filters key -> an exception to raise, or a version to answer with instead.
+        self.odd: dict[str, Exception | str] = {}
+        #: filters keys AWS no longer lists (an empty answer).
+        self.gone: set[str] = set()
+        self.on_call: Any = None
+
+    async def __call__(self, ref: PriceRef, region: str) -> list[str]:
+        key = json.dumps(ref.filters, sort_keys=True)
+        self.calls.append((ref.service, key))
+        sql = self.owner_sql
+        self.held.append(sql(APP_IN_TRANSACTION)[0][0] + sql(ADVISORY_LOCKS)[0][0])
+        if self.on_call is not None:
+            self.on_call(ref)
+        odd = self.odd.get(key)
+        if isinstance(odd, Exception):
+            raise odd
+        if key in self.gone:
+            return []
+        version = odd if isinstance(odd, str) else self.version
+        return [json.dumps({**d, "version": version}) for d in _get_products(ref, region)]
+
+
+def _key(ref: PriceRef) -> tuple[str, str]:
+    return (ref.service, json.dumps(ref.filters, sort_keys=True))
+
+
+async def _refresh_at(
+    refs: list[PriceRef], fetch: PriceList, at: datetime
+) -> price_source.RefreshResult:
+    from cloudoptics.platform.db import get_sessionmaker
+
+    async with get_sessionmaker()() as db:
+        got = await price_source.refresh_prices(db, [(r, EUW2) for r in refs], fetch=fetch, now=at)
+        assert not db.in_transaction()
+    return got
+
+
+def _listed(owner_sql: Any) -> dict[str, str]:
+    rows = owner_sql(
+        "SELECT filters_key, version FROM aws_price_listed WHERE service = 'AmazonEC2'"
+    )
+    return {str(k): str(v) for k, v in rows}
+
+
+async def _versions_priced(refs: list[PriceRef], today: date) -> dict[str, str | None]:
+    """Each ref's priced version in eu-west-2 (``None``: couldn't price), and the card's."""
+    card = await _card([EUW2], today)
+    out: dict[str, str | None] = {"card": card.versions().get("AmazonEC2", {}).get(EUW2)}
+    for ref in refs:
+        rate = card.resolve(ref, EUW2, None)
+        out[ref.filters["usagetype__bare"]] = rate.version if isinstance(rate, Rate) else None
+    return out
+
+
+async def test_price_group_a_switch_covers_every_ref_fetched_in_full(app, owner_sql) -> None:  # type: ignore[no-untyped-def]
+    """The acceptance case. A caches X and Y under v1; B then fetches only Z and AWS answers
+    with v2. B's write finds X and Y recorded under the current version, ends its transaction,
+    fetches them with nothing held, and switches the group: X, Y and Z all price under v2."""
+    _owner_reset(owner_sql)
+    a = PriceList(owner_sql, V1)
+    assert (await _refresh_at([NAT_HOURS, NAT_BYTES], a, NOW)).ok == [("AmazonEC2", EUW2)]
+    assert await _versions_priced([NAT_HOURS, NAT_BYTES, GP3], NOW.date()) == {
+        "card": V1, "NatGateway-Hours": V1, "NatGateway-Bytes": V1, "EBS:VolumeUsage.gp3": None,
+    }  # fmt: skip
+    # The probe sees a transaction when one is open (so its zeros below mean something).
+    from sqlalchemy import text
+
+    from cloudoptics.platform.db import get_sessionmaker
+
+    async with get_sessionmaker()() as s, s.begin():
+        await s.execute(text("SELECT 1"))
+        assert owner_sql(APP_IN_TRANSACTION) == [(1,)]
+    b = PriceList(owner_sql, V2)
+    later = NOW + timedelta(days=1)
+    got = await _refresh_at([GP3], b, later)
+    assert got.ok == [("AmazonEC2", EUW2)] and got.failed == [] and got.empty == set()
+    # Z first, then the two refs it must cover, in key order; nothing held at any call.
+    assert b.calls == [_key(GP3), _key(NAT_BYTES), _key(NAT_HOURS)]
+    assert b.held == [0, 0, 0]
+    assert await _versions_priced([NAT_HOURS, NAT_BYTES, GP3], later.date()) == {
+        "card": V2, "NatGateway-Hours": V2, "NatGateway-Bytes": V2, "EBS:VolumeUsage.gp3": V2,
+    }  # fmt: skip
+    assert set(_listed(owner_sql).values()) == {V2} and len(_listed(owner_sql)) == 3
+    # The same version again is no switch: only the asked ref is fetched.
+    again = PriceList(owner_sql, V2)
+    assert (await _refresh_at([GP3], again, later)).ok == [("AmazonEC2", EUW2)]
+    assert again.calls == [_key(GP3)]
+
+
+@pytest.mark.parametrize(
+    ("odd", "code"),
+    [
+        (
+            ClientError(
+                {"Error": {"Code": "ThrottlingException", "Message": "Rate exceeded"}},
+                "GetProducts",
+            ),
+            "ThrottlingException",
+        ),
+        (price_source.PageCapError("GetProducts: more than 200 pages"), "PageCapError"),
+        (V3, "mixed_versions"),  # AWS published again between the calls
+    ],
+    ids=["throttled", "page_cap", "another_version"],
+)
+async def test_price_group_a_switch_that_cannot_cover_is_refused(  # type: ignore[no-untyped-def]
+    app, owner_sql, odd: Exception | str, code: str
+) -> None:
+    """When a ref the new version must cover can't be fetched under it, the switch is refused:
+    nothing is written, and A's prices still read under v1 (Z waits for a later fetch)."""
+    _owner_reset(owner_sql)
+    await _refresh_at([NAT_HOURS, NAT_BYTES], PriceList(owner_sql, V1), NOW)
+    before = owner_sql("SELECT sku, term, version, fetched_at FROM aws_price_rate ORDER BY 1, 2, 3")
+    listed = _listed(owner_sql)
+    b = PriceList(owner_sql, V2)
+    b.odd[_key(NAT_HOURS)[1]] = odd
+    later = NOW + timedelta(days=1)
+    got = await _refresh_at([GP3], b, later)
+    assert got.ok == [] and got.failed == [("AmazonEC2", EUW2, code)]
+    assert owner_sql(
+        "SELECT sku, term, version, fetched_at FROM aws_price_rate ORDER BY 1, 2, 3"
+    ) == (before)
+    assert _listed(owner_sql) == listed
+    assert await _versions_priced([NAT_HOURS, NAT_BYTES, GP3], later.date()) == {
+        "card": V1, "NatGateway-Hours": V1, "NatGateway-Bytes": V1, "EBS:VolumeUsage.gp3": None,
+    }  # fmt: skip
+    # The callers' outcome: a refused group is a partial version or a failed fetch for Z.
+    asked = {price_source.ref_key(GP3, EUW2)}
+    assert price_source.outcomes_of(got, asked) == {price_source.ref_key(GP3, EUW2): code}
+
+
+async def test_price_group_a_ref_aws_no_longer_lists_does_not_hold_the_group(  # type: ignore[no-untyped-def]
+    app, owner_sql
+) -> None:
+    """Under v2 AWS lists nothing for Y. Its widened fetch comes back empty: that is AWS's answer
+    under the new version, so the group still switches (holding it would leave every caller on
+    v1 until it went stale) and Y reads as AWS listing nothing."""
+    _owner_reset(owner_sql)
+    await _refresh_at([NAT_HOURS, NAT_BYTES], PriceList(owner_sql, V1), NOW)
+    b = PriceList(owner_sql, V2)
+    b.gone.add(_key(NAT_BYTES)[1])
+    later = NOW + timedelta(days=1)
+    got = await _refresh_at([GP3], b, later)
+    assert got.ok == [("AmazonEC2", EUW2)]
+    assert got.empty == {price_source.ref_key(NAT_BYTES, EUW2)}
+    assert price_source.misses_of(got, {price_source.ref_key(GP3, EUW2)}) == {
+        price_source.ref_key(NAT_BYTES, EUW2): "no_product"
+    }
+    assert await _versions_priced([NAT_HOURS, NAT_BYTES, GP3], later.date()) == {
+        "card": V2, "NatGateway-Hours": V2, "NatGateway-Bytes": None, "EBS:VolumeUsage.gp3": V2,
+    }  # fmt: skip
+    # Y keeps its v1 record: it was not fetched in full under v2.
+    assert _listed(owner_sql)[_key(NAT_BYTES)[1]] == V1
+
+
+async def test_price_group_covers_only_refs_listed_under_the_current_version(  # type: ignore[no-untyped-def]
+    app, owner_sql
+) -> None:
+    """Only refs recorded under the current version are fetched again: one recorded under an
+    older version, or a row that is no ref (it does not come back to its own key), is not."""
+    _owner_reset(owner_sql)
+    await _refresh_at([NAT_HOURS], PriceList(owner_sql, V1), NOW)
+    insert = (
+        "INSERT INTO aws_price_listed (service, region, filters_key, version, fetched_at)"
+        " VALUES ('AmazonEC2', %s, %s, %s, %s)"
+    )
+    owner_sql(insert, EUW2, _key(NAT_BYTES)[1], "20261101000000", NOW)  # an older version
+    owner_sql(insert, EUW2, '{"usagetype__bare":"EBS:VolumeUsage.gp3"}', V1, NOW)  # not a ref_key
+    owner_sql(insert, EUW2, "not json", V1, NOW)
+    b = PriceList(owner_sql, V2)
+    got = await _refresh_at([GP3], b, NOW + timedelta(days=1))
+    assert got.ok == [("AmazonEC2", EUW2)]
+    assert b.calls == [_key(GP3), _key(NAT_HOURS)]
+
+
+async def test_price_group_gives_up_after_bounded_rounds(app, owner_sql) -> None:  # type: ignore[no-untyped-def]
+    """Another writer records a new ref under the current version each time this one widens.
+    After ``MAX_WIDEN_ROUNDS`` rounds of fetching, the switch is refused and nothing is written;
+    every round's fetch ran with nothing held."""
+    _owner_reset(owner_sql)
+    await _refresh_at([NAT_HOURS], PriceList(owner_sql, V1), NOW)
+    before = owner_sql("SELECT count(*) FROM aws_price_rate")
+    rounds = {"n": 0}
+
+    def racing(ref: PriceRef) -> None:
+        if ref.filters.get("usagetype__bare") == "EBS:VolumeUsage.gp3":
+            return  # the asked ref itself
+        rounds["n"] += 1
+        racer = PriceRef(service="AmazonEC2", filters={"usagetype__bare": f"Racer-{rounds['n']}"})
+        owner_sql(
+            "INSERT INTO aws_price_listed (service, region, filters_key, version, fetched_at)"
+            " VALUES ('AmazonEC2', %s, %s, %s, %s)",
+            EUW2,
+            price_source.ref_key(racer, EUW2)[2],
+            V1,
+            NOW,
+        )
+
+    b = PriceList(owner_sql, V2)
+    b.on_call = racing
+    got = await _refresh_at([GP3], b, NOW + timedelta(days=1))
+    assert got.ok == [] and got.failed == [("AmazonEC2", EUW2, "partial_version")]
+    assert rounds["n"] == price_source.MAX_WIDEN_ROUNDS == 3
+    assert len(b.calls) == 1 + price_source.MAX_WIDEN_ROUNDS and set(b.held) == {0}
+    assert owner_sql("SELECT count(*) FROM aws_price_rate") == before
+    assert await _versions_priced([NAT_HOURS], NOW.date()) == {"card": V1, "NatGateway-Hours": V1}
+
+
+async def test_price_group_still_refuses_a_partial_switch_of_the_asked_refs(  # type: ignore[no-untyped-def]
+    app, owner_sql
+) -> None:
+    """#168 M5 is kept: the asked ref's own SKU missing under the new version still refuses the
+    switch, the widened rows counting as fetched (the widened ref covers its own)."""
+    _owner_reset(owner_sql)
+    await _refresh_at([NAT_HOURS, GP3], PriceList(owner_sql, V1), NOW)
+    b = PriceList(owner_sql, V2)
+    b.gone.add(_key(GP3)[1])
+    got = await _refresh_at([GP3, NAT_BYTES], b, NOW + timedelta(days=1))
+    assert got.failed == [("AmazonEC2", EUW2, "partial_version")]
+    assert await _versions_priced([NAT_HOURS, GP3], NOW.date()) == {
+        "card": V1, "NatGateway-Hours": V1, "EBS:VolumeUsage.gp3": V1,
+    }  # fmt: skip
+
+
+def test_price_group_listed_refs_are_rebuilt_from_their_key() -> None:
+    """``filters_key`` holds a fetched ref's filters exactly (``ref_key``), so every caller's
+    ref shape comes back; anything else is no ref."""
+    from cloudoptics.costmap import deploy_jobs as dj
+    from cloudoptics.costmap.arch import prices
+    from cloudoptics.costmap.options.catalogue import load_catalogue
+    from cloudoptics.location import jobs as location_jobs
+
+    shapes = [
+        location_jobs.price_ref("AmazonEC2", "BoxUsage:t3.medium"),
+        prices.nat_hours(),
+        prices.inter_az(),
+        prices.rds_instance("postgres", "db.m5.large", multi_az=True),
+        *[r for o in load_catalogue().options.values() for r in dj.checkable_refs(o)],
+    ]
+    assert len(shapes) > 40
+    for ref in shapes:
+        service, region, filters_key = price_source.ref_key(ref, EUW2)
+        back = price_source.listed_ref(service, region, filters_key)
+        assert back is not None and (back.service, back.filters) == (ref.service, ref.filters)
+        assert price_source.ref_key(back, EUW2) == (service, region, filters_key)
+    fargate = PriceRef(
+        service="AmazonECS",
+        by_variant={"x86_64": {"usagetype__bare": "Fargate-GB-Hours"}},
+    )
+    for odd in (
+        '{"usagetype__bare":"BoxUsage:t3.medium"}',  # not the key json.dumps writes
+        "not json",
+        '["usagetype__bare"]',
+        '{"usagetype__ends": "x"}',  # not a filter
+        '{"n": 1}',
+        price_source.ref_key(fargate, EUW2)[2],  # a by_variant key is never fetched
+    ):
+        assert price_source.listed_ref("AmazonEC2", EUW2, odd) is None, odd
+
+
+async def test_price_group_s5b_arch_and_location_share_one_version(  # type: ignore[no-untyped-def]
+    app, owner_sql, monkeypatch
+) -> None:
+    """The acceptance case through the real callers of the (AmazonEC2, eu-west-2) group: the
+    region planner's job (``location.prices``), the architecture moves' job
+    (``costmap.arch_prices``) and S5b's weekly price check (``catalogue.verify_prices``). Each
+    sees a newer version than the one before; after each, every ref the others fetched still
+    prices, under the one version the card reads."""
+    from cloudoptics.costmap import arch_jobs
+    from cloudoptics.costmap.arch import prices
+    from cloudoptics.costmap.options.catalogue import load_catalogue
+    from cloudoptics.location import jobs as location_jobs
+    from cloudoptics.location import planner
+    from cloudoptics.platform.db import get_sessionmaker
+    from cloudoptics.platform.settings import get_settings
+
+    _owner_reset(owner_sql)
+    monkeypatch.setattr(get_settings(), "data_location", True)
+    monkeypatch.setattr(get_settings(), "costmap_moves", True)
+    monkeypatch.setattr(deploy_jobs, "_deploy_on", lambda: True)
+    monkeypatch.setattr(deploy_jobs, "_admins", lambda: [])
+    s5b_ebs = deploy_jobs.checkable_refs(load_catalogue().options["ec2_on_demand"])
+    [s5b_gp3] = [r for r in s5b_ebs if r.service == "AmazonEC2"]
+    planner_gp3 = planner.ref_for("AmazonEC2", "EUW2-EBS:VolumeUsage.gp3")
+    planner_nat = planner.ref_for("AmazonEC2", "EUW2-NatGateway-Hours")
+    every = [planner_gp3, planner_nat, prices.nat_hours(), prices.nat_bytes(), s5b_gp3]
+
+    async def state(at: datetime) -> tuple[str | None, dict[str, str | None], dict[str, bool]]:
+        async with get_sessionmaker()() as db, db.begin():
+            card = await price_source.load_rate_card(db, [EUW2], at.date())
+            listed = await price_source.load_listed(db, [EUW2])
+        version = card.versions().get("AmazonEC2", {}).get(EUW2)
+        rates = {}
+        for ref in every:
+            rate = card.resolve(ref, EUW2, None)
+            rates[json.dumps(ref.filters, sort_keys=True)] = (
+                rate.version if isinstance(rate, Rate) else None
+            )
+        whole = {  # the planner reads a usage type only when its own ref is listed at the card's
+            ref.filters["usagetype__bare"]: listed.get(price_source.ref_key(ref, EUW2)) == version
+            for ref in (planner_gp3, planner_nat)
+        }
+        return version, rates, whole
+
+    def key(ref: PriceRef) -> str:
+        return json.dumps(ref.filters, sort_keys=True)
+
+    # 1. The planner fetches gp3 storage by usage type (v1).
+    at = NOW
+    fetch = PriceList(owner_sql, V1)
+    assert (
+        await location_jobs.prices_run(
+            [["AmazonEC2", "EBS:VolumeUsage.gp3", EUW2]], fetch=fetch, now=at
+        )
+        == 1
+    )
+    version, rates, whole = await state(at)
+    assert version == V1 and rates[key(planner_gp3)] == V1 and whole["EBS:VolumeUsage.gp3"]
+
+    # 2. The architecture moves fetch the NAT gateway refs and AWS answers v2.
+    at = NOW + timedelta(days=1)
+    fetch = PriceList(owner_sql, V2)
+    payload = arch_jobs.encode([(prices.nat_hours(), EUW2), (prices.nat_bytes(), EUW2)])
+    assert await arch_jobs.arch_prices_run(payload, fetch=fetch, now=at) == 2
+    assert (planner_gp3.service, key(planner_gp3)) in fetch.calls  # covered
+    assert set(fetch.held) == {0}
+    version, rates, whole = await state(at)
+    assert version == V2
+    assert rates[key(planner_gp3)] == rates[key(prices.nat_hours())] == V2
+    assert rates[key(prices.nat_bytes())] == V2 and whole["EBS:VolumeUsage.gp3"]
+
+    # 3. S5b's weekly check fetches every catalogue ref (its gp3 ref is not the planner's) at v3.
+    at = NOW + timedelta(days=2)
+    fetch = PriceList(owner_sql, V3)
+    summary = await deploy_jobs.verify_prices_run(fetch=fetch, now=at)
+    assert "fetch_failed" not in summary
+    assert (planner_gp3.service, key(planner_gp3)) in fetch.calls and set(fetch.held) == {0}
+    version, rates, whole = await state(at)
+    assert version == V3 and whole["EBS:VolumeUsage.gp3"]
+    assert {
+        rates[key(r)] for r in (planner_gp3, prices.nat_hours(), prices.nat_bytes(), s5b_gp3)
+    } == {V3}
+
+    # 4. The planner asks for the NAT hours by usage type at v4: S5b's, the moves' and its own
+    # gp3 ref are covered.
+    at = NOW + timedelta(days=3)
+    fetch = PriceList(owner_sql, V4)
+    assert (
+        await location_jobs.prices_run(
+            [["AmazonEC2", "NatGateway-Hours", EUW2]], fetch=fetch, now=at
+        )
+        == 1
+    )
+    for ref in (planner_gp3, prices.nat_hours(), prices.nat_bytes(), s5b_gp3):
+        assert (ref.service, key(ref)) in fetch.calls, ref
+    version, rates, whole = await state(at)
+    assert version == V4 and set(rates.values()) == {V4} and all(whole.values())
+    assert set(_listed(owner_sql).values()) == {V4}
 
 
 # --- the weekly check (X7) and the daily freshness check -----------------------------------------
