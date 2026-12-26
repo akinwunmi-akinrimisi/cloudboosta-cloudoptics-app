@@ -24,7 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from cloudoptics.analytics import funnel
 from cloudoptics.identity.auth import Claims, ProviderError, bearer_claims, get_verifier
-from cloudoptics.platform import ratelimit
+from cloudoptics.platform import db, ratelimit
 from cloudoptics.platform.api import ApiProblem
 from cloudoptics.platform.db import scope, session_dependency
 from cloudoptics.platform.ids import uuid7
@@ -53,6 +53,8 @@ class CurrentUser:
     auth_subject: str = ""
     # From the token; None means ask the identity provider (see has_mfa).
     mfa: bool | None = False
+    # The provider's session the token belongs to (WorkOS ``sid``), for the staff check.
+    session_id: str | None = None
 
 
 def is_platform_admin(user: CurrentUser | Claims) -> bool:
@@ -77,6 +79,25 @@ async def mfa_met(mfa: bool | None, subject: str) -> bool:
         return await get_verifier().mfa_enrolled(subject)
     except ProviderError as exc:
         log.error("MFA lookup failed: %s", exc)
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "Could not check multi-factor authentication with the sign-in provider",
+        ) from exc
+
+
+async def staff_session_used_mfa(mfa: bool | None, subject: str, session_id: str | None) -> bool:
+    """Whether this staff session used MFA: the token's answer (``mfa``), or, when it cannot
+    say (None), the identity provider's record of this very session (identity/auth.py
+    ``session_used_mfa``: an active, non-impersonated session begun by a method that asks
+    an enrolled user's TOTP code, after the code was enrolled). An enrolled factor alone is
+    not enough. Fails closed: a lookup that fails is 503. Uses no database connection, and
+    callers hold none while it runs (ADR-029 §8)."""
+    if mfa is not None:
+        return mfa
+    try:
+        return await get_verifier().session_used_mfa(subject, session_id)
+    except ProviderError as exc:
+        log.error("staff session check failed: %s", exc)
         raise HTTPException(
             status.HTTP_503_SERVICE_UNAVAILABLE,
             "Could not check multi-factor authentication with the sign-in provider",
@@ -152,6 +173,7 @@ async def current_user(
         email_verified=claims.email_verified,
         auth_subject=claims.subject,
         mfa=claims.mfa,
+        session_id=claims.session_id,
     )
 
 
@@ -187,14 +209,21 @@ async def _support_access(
     request: Request, tenant_id: uuid.UUID, user: CurrentUser, session: AsyncSession, minimum: Role
 ) -> TenantAccess:
     """No membership: a staff member with an active break-glass grant for this workspace
-    may read it (viewer routes, safe methods); everyone else gets the same 404 as before."""
+    may read it (viewer routes, safe methods); everyone else gets the same 404 as before.
+    The staff session must have used MFA (``staff_session_used_mfa``); when that means asking
+    the identity provider, the request gives its connection back first and takes one again
+    after (``db.release``/``db.resume``, ADR-029 §8)."""
     grant = (
         await support.active_grant(session, tenant_id, user.id) if is_platform_admin(user) else None
     )
     if grant is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Workspace not found")
-    if not await has_mfa(user):
+    if user.mfa is None:
+        await db.release(session)
+    if not await staff_session_used_mfa(user.mfa, user.auth_subject, user.session_id):
         raise mfa_required_problem()
+    if user.mfa is None:
+        await db.resume(session)
     allowed = minimum == "viewer" and request.method in support.SAFE_METHODS
     await support.record_request(
         grant.id, tenant_id, request.method, request.url.path, allowed=allowed
@@ -213,8 +242,8 @@ def require_role(minimum: Role):  # type: ignore[no-untyped-def]
     (routes outside a tenant, such as /v1/me, stay open so the app can explain). Too-low
     roles return 403.
 
-    Cloudoptics staff with an active break-glass grant (``cloudoptics.support``) and an MFA
-    session pass viewer routes for GET/HEAD only, as a viewer, in a read-only transaction;
+    Cloudoptics staff with an active break-glass grant (``cloudoptics.support``) and a session
+    that used MFA pass viewer routes for GET/HEAD only, as a viewer, in a read-only transaction;
     anything else is refused with 403 ``support_read_only``. Every such request is recorded.
     """
 
@@ -247,16 +276,18 @@ AdminAccess = Annotated[TenantAccess, Depends(require_role("admin"))]
 
 
 async def staff_with_mfa(claims: Annotated[Claims, Depends(rate_limited_claims)]) -> Claims:
-    """Cloudoptics staff (``is_platform_admin``) signed in with multi-factor authentication:
-    the check every ``/v1/admin`` route depends on (OWASP ASVS 4.0.3, 4.3.1). Anyone else gets
-    403; staff without MFA get ``401 mfa_required``; a factor lookup that fails gets 503 (never
-    access without the check). It decides from the token's claims and takes no database
-    session, so the identity provider's factor lookup runs before the request holds a
-    connection (ADR-029 §8). Each staff router adds its own scope on top (analytics, support
-    console, rate entry); tests walk the route table for this dependency and its order."""
+    """Cloudoptics staff (``is_platform_admin``) whose session used multi-factor
+    authentication: the check every ``/v1/admin`` route depends on (OWASP ASVS 4.0.3, 4.3.1).
+    Anyone else gets 403; a staff session that did not use MFA (or that the identity provider
+    cannot show did: SSO, impersonation, begun before the authenticator was enrolled) gets
+    ``401 mfa_required``; a lookup that fails gets 503 (never access without the check). It
+    decides from the token's claims and takes no database session, so the identity provider's
+    session lookup runs before the request holds a connection (ADR-029 §8). Each staff router
+    adds its own scope on top (analytics, support console, rate entry); tests walk the route
+    table for this dependency and its order."""
     if not is_platform_admin(claims):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Cloudoptics staff only")
-    if not await mfa_met(claims.mfa, claims.subject):
+    if not await staff_session_used_mfa(claims.mfa, claims.subject, claims.session_id):
         raise mfa_required_problem()
     return claims
 
@@ -267,7 +298,7 @@ async def staff_member(
     """The signed-in staff member's account, after ``staff_with_mfa``. The staff check is
     declared before ``User`` on purpose: FastAPI solves a dependency's own dependencies in the
     order they are declared, each before the dependency that needs it, so ``staff_with_mfa``
-    (and any factor lookup) finishes before ``current_user`` takes the request's connection
+    (and any session lookup) finishes before ``current_user`` takes the request's connection
     (``session_dependency``), the same pattern as ``rate_limited_claims`` (ADR-029 §4). The
     staff check is repeated on the account's row, whose email sign-in has just matched to the
     token's."""
