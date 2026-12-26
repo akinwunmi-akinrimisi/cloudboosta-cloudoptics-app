@@ -641,6 +641,28 @@ async def test_reload_reconcile_and_discovery_through_the_shared_routes(
     )
     assert r.status_code == 200 and r.json()["periods"][0]["outcome"] == "unchanged"
 
+    # MAP-RELOAD: the same rows loaded under an older mapping are read again.
+    month = max(gcp.rows)
+    owner_sql(
+        "UPDATE ingest_batch SET mapping_version = 'gcp-focus-0' WHERE connection_id = %s "
+        "AND billing_period = %s AND status = 'succeeded'",
+        conn,
+        month,
+    )
+    owner_sql("DELETE FROM sync_run WHERE connection_id = %s AND job_type = 'cur.reload'", conn)
+    r = await client.post(
+        f"/v1/tenants/{tenant}/connections/{conn}/reload",
+        json={"period": f"{month:%Y-%m}"},
+        headers=headers,
+    )
+    assert r.status_code == 200 and r.json()["periods"][0]["outcome"] == "reloaded"
+    assert owner_sql(
+        "SELECT mapping_version FROM ingest_batch WHERE connection_id = %s "
+        "AND billing_period = %s AND status = 'succeeded'",
+        conn,
+        month,
+    ) == [(billing.MAPPING_VERSION,)]
+
     assert await billing.discover(uuid.UUID(tenant), uuid.UUID(conn)) == "succeeded"
     listed = owner_sql(
         "SELECT provider_account_id, org_status FROM cloud_account WHERE connection_id = %s "
