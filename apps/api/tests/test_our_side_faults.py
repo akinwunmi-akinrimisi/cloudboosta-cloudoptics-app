@@ -300,6 +300,102 @@ async def test_3a_3_a_queued_check_that_fails_on_our_side_otherwise_gives_the_st
     assert alerts == [] and mailer.sent == []
 
 
+def waits(task: Any) -> list[float]:
+    """The seconds a task's failed job waits before each retry, until it is given up."""
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+
+    out: list[float] = []
+    while True:
+        now = datetime.now(UTC)
+        decision = task.retry_strategy.get_retry_decision(
+            exception=RuntimeError(), job=SimpleNamespace(attempts=len(out))
+        )
+        if decision is None:
+            return out
+        out.append(round((decision.retry_at - now).total_seconds()))
+
+
+def test_3a_3_a_check_that_got_no_answer_is_tried_again_over_minutes() -> None:
+    """A queued validation that got no answer is tried again after a wait, not at once
+    (Procrastinate's RetryStrategy): its attempts cover several minutes, so a throttled
+    minute does not use them all up, and no single wait is long, since a retry waiting in
+    todo holds the queueing lock (a "Check again" meanwhile queues nothing). The 6-hourly
+    check and the inventory scan wait before their retry too (the #236 review's I1)."""
+    from cloudoptics.connectors.jobs import check_connection, validate_connection
+    from cloudoptics.inventory.jobs import scan
+
+    validate = waits(validate_connection)
+    assert len(validate) >= 3 and min(validate) > 0
+    assert sum(validate) >= 180 and max(validate) <= 120
+    assert waits(check_connection) and min(waits(check_connection)) >= 60
+    assert waits(scan) and min(waits(scan)) >= 60
+
+
+async def new_connection(client: AsyncClient, login, email: str) -> tuple[str, str]:  # type: ignore[no-untyped-def]
+    """A connection made by an admin, not yet checked (pending, no health)."""
+    account = "".join(secrets.choice("0123456789") for _ in range(12))
+    headers = await login(email)
+    tenant = (
+        await client.post("/v1/tenants", json={"name": "W", "countryCode": "KE"}, headers=headers)
+    ).json()["id"]
+    r = await client.post(
+        f"/v1/tenants/{tenant}/connections", json={"awsAccountId": account}, headers=headers
+    )
+    return tenant, r.json()["connection"]["id"]
+
+
+async def test_3a_3_a_new_connection_whose_checks_got_no_answer_is_checked_again(
+    client: AsyncClient, login, owner_sql, mailer, alerts, broker, monkeypatch
+) -> None:  # type: ignore[no-untyped-def]
+    """A connection whose stack has reported (its callback arrived: the version it reported,
+    or a stack change waiting for its check) but whose every check got no answer is pending
+    with no health, which the onboarding and invite pages show as still running. Once it has
+    waited 30 minutes, the 6-hourly run queues its validation again (with the follow-ups a
+    first check starts). A connection whose stack never reported is left alone, and so is
+    one made in the last 30 minutes (the #236 review's I1)."""
+    from cloudoptics.connectors import jobs
+    from cloudoptics.connectors.validation import CouldNotCheck
+
+    stranded = await new_connection(client, login, "stranded@example.com")
+    stack_change = await new_connection(client, login, "stranded-change@example.com")
+    never_deployed = await new_connection(client, login, "never-deployed@example.com")
+    recent = await new_connection(client, login, "stranded-recent@example.com")
+    for _, c in (stranded, recent):
+        owner_sql("UPDATE cloud_connection SET stack_version = '2.4.0' WHERE id = %s", c)
+    owner_sql(
+        "UPDATE cloud_connection SET pending_stack = CAST(%s AS jsonb) WHERE id = %s",
+        '{"stackName": "cloudoptics-access", "stackVersion": "2.4.0"}',
+        stack_change[1],
+    )
+    tenant, connection = stranded
+    owner_sql("UPDATE cloud_connection SET status = 'validating' WHERE id = %s", connection)
+    broker("broker", sts_error("Throttling", 400))
+    for _ in range(1 + len(waits(jobs.validate_connection))):  # every attempt the queue makes
+        with pytest.raises(CouldNotCheck):
+            await jobs.validate_connection(tenant, connection)
+    assert owner_sql("SELECT status, health FROM cloud_connection WHERE id = %s", connection) == [
+        ("pending", None)
+    ]
+    for _, c in (stranded, stack_change, never_deployed):
+        owner_sql(
+            "UPDATE cloud_connection SET created_at = now() - interval '31 minutes' WHERE id = %s",
+            c,
+        )
+
+    queued: list[tuple[str, str, str]] = []
+
+    async def capture(app: Any, name: str, lock: str, *_: Any, **kw: Any) -> None:
+        queued.append((name, lock, kw["connection_id"]))
+
+    monkeypatch.setattr(jobs, "defer_once", capture)
+    await jobs.health_check(0)
+    ours = {c for _, c in (stranded, stack_change, never_deployed, recent)}
+    assert sorted(q for q in queued if q[2] in ours) == sorted(
+        (jobs.VALIDATE_TASK, f"validate:{c}", c) for c in (stranded[1], stack_change[1])
+    )
+
+
 #: (check, service, call): every check validation makes once the role is assumed.
 LATER = [
     ("cost_explorer", "ce", "get_cost_and_usage"),

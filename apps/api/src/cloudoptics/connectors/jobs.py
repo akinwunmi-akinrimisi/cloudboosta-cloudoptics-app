@@ -68,7 +68,17 @@ GIVE_STATUS_BACK = text(
 )
 
 
-@blueprint.task(name="connection.validate", queue="connections", retry=2)
+VALIDATE_TASK = "connectors:connection.validate"
+
+#: A validation that decided nothing is tried again after 33, 39, 57 and 111 s (Procrastinate's
+#: RetryStrategy: ``wait + exponential_wait ** (attempts + 1)`` before each retry): five
+#: attempts over about four minutes, so a throttled minute or a short fault on our side does
+#: not use them all up. No wait is long, since a retry waiting in todo holds the queueing lock
+#: (``validate:<id>``): an admin's "Check again" meanwhile queues nothing (ADR-029 §8).
+VALIDATE_RETRY = procrastinate.RetryStrategy(max_attempts=4, wait=30, exponential_wait=3)
+
+
+@blueprint.task(name="connection.validate", queue="connections", retry=VALIDATE_RETRY)
 async def validate_connection(tenant_id: str, connection_id: str) -> str:
     try:
         result = await _validate(tenant_id, connection_id)
@@ -105,7 +115,11 @@ async def validate_connection(tenant_id: str, connection_id: str) -> str:
 CHECK_TASK = "connectors:connection.check"
 
 
-@blueprint.task(name="connection.check", queue="connections", retry=1)
+#: The 6-hourly check is tried once more, two minutes later rather than at once.
+CHECK_RETRY = procrastinate.RetryStrategy(max_attempts=1, wait=120)
+
+
+@blueprint.task(name="connection.check", queue="connections", retry=CHECK_RETRY)
 async def check_connection(tenant_id: str, connection_id: str) -> str:
     """A scheduled health check: validation only, without the follow-up loads."""
     result = await _validate(tenant_id, connection_id)
@@ -181,11 +195,24 @@ class RemovalCheckError(RuntimeError):
     """AWS answered with something other than 'role gone' or 'role works'."""
 
 
+#: A new AWS connection whose every check got no answer (ADR-029 §8): its stack has reported
+#: (the version from its callback, or a stack change waiting for its check), it was never
+#: validated, and it was made more than 30 minutes ago, past its queued validation's retries.
+#: The onboarding and invite pages show it as still running, with no "Check again". One whose
+#: stack never reported is left alone: nothing can be checked there yet.
+STRANDED = text(
+    "SELECT tenant_id, id FROM cloud_connection WHERE provider = 'aws' AND status = 'pending' "
+    "AND health IS NULL AND (stack_version IS NOT NULL OR pending_stack IS NOT NULL) "
+    "AND created_at < now() - interval '30 minutes'"
+)
+
+
 @blueprint.periodic(cron="17 */6 * * *")
 @blueprint.task(name="connections.health", queue="connections", queueing_lock="connections.health")
 async def health_check(timestamp: int) -> int:
     """Every 6 hours: re-check every connection that has been validated (FR-CON-09), so a
-    broken role or export is noticed and its admins are told."""
+    broken role or export is noticed and its admins are told; and validate again a new
+    connection left without an answer (``STRANDED``)."""
     async with get_sessionmaker()() as session, session.begin():
         await scheduler_scope(session)
         rows = (
@@ -196,6 +223,7 @@ async def health_check(timestamp: int) -> int:
                 )
             )
         ).all()
+        stranded = (await session.execute(STRANDED)).all()
     from cloudoptics.platform.jobs import get_job_app
 
     app = get_job_app()
@@ -207,7 +235,17 @@ async def health_check(timestamp: int) -> int:
             tenant_id=str(tenant_id),
             connection_id=str(connection_id),
         )
-    return len(rows)
+    for tenant_id, connection_id in stranded:
+        # The validation a first check queues (with its follow-ups), under its queueing lock:
+        # nothing more while one is still queued.
+        await defer_once(
+            app,
+            VALIDATE_TASK,
+            f"validate:{connection_id}",
+            tenant_id=str(tenant_id),
+            connection_id=str(connection_id),
+        )
+    return len(rows) + len(stranded)
 
 
 REFRESH_TASK = "connectors:connection.refresh_token"
