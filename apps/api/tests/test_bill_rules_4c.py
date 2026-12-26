@@ -1629,7 +1629,9 @@ async def daily_verify(tenant: str, now: datetime) -> None:
 
 
 @pytest.mark.parametrize("path", ["analysis", "daily_job"])
-@pytest.mark.parametrize("case", ["billed_around_the_gap", "deleted", "billed_on_the_newest_day"])
+@pytest.mark.parametrize(
+    "case", ["billed_around_the_gap", "deleted", "billed_on_the_newest_day", "gone_since_1_oct"]
+)
 async def test_a_bill_day_missing_in_the_region_is_not_a_stop(
     client: AsyncClient, login: Any, owner_sql: Any, path: str, case: str
 ) -> None:
@@ -1642,7 +1644,9 @@ async def test_a_bill_day_missing_in_the_region_is_not_a_stop(
     billed on 1 or 2 Oct, both known (the busy endpoint's lines), and both billed again on
     3 Oct, still filling: they still run, so nothing is verified either. The analysis no
     longer finds them (no unbroken window, or not billed since 30 Sep), so they expire; the
-    daily job leaves them open."""
+    daily job leaves them open. Gone since 1 Oct: billed on 1 Oct, not on 2 or 3 Oct (both
+    known). The one complete day without them is 2 Oct (3 Oct is still filling), so nothing
+    is verified yet; the rules still find them (billed within two days of the end)."""
     tenant, connection = await without_r8(client, login, owner_sql)
     nat, vpces, other = bill(idle_nat("nat-0idle00000000001")), bill(endpoints()), bill(standard())
     insert_lines(owner_sql, tenant, connection, nat + vpces + other)
@@ -1659,17 +1663,24 @@ async def test_a_bill_day_missing_in_the_region_is_not_a_stop(
     else:
         busy = [x for x in vpces if "busy" in x.resource_id]
         idle = [x for x in vpces if "busy" not in x.resource_id]
-        more = later(busy + other, (1, 2, 3)) + later(nat + idle, (3,))
+        last = (3,) if case == "billed_on_the_newest_day" else (1,)
+        more = later(busy + other, (1, 2, 3)) + later(nat + idle, last)
     insert_lines(owner_sql, tenant, connection, more)
     now = datetime(2026, 10, 3, 12, tzinfo=UTC)
     if path == "analysis":
         await engine.run_analysis(uuid.UUID(tenant), now=now)
-        expected = ("expired", "unchanged")
+        expected = ("new", None) if case == "gone_since_1_oct" else ("expired", "unchanged")
     else:
         await daily_verify(tenant, now)
         expected = ("new", None)
     assert set(owner_sql(query, tenant, VPCE_RULE)) == {
         ("R10_idle_nat", *expected), (VPCE_RULE, *expected)}  # fmt: skip
+
+
+def box(account: tuple[str, str], rid: str) -> Line:
+    """EC2 instance hours: bill lines of the account that the rules do not read."""
+    return Line(rid, account, "us-east-1", "us-east-1a", "AmazonEC2", "USE1-BoxUsage:t3.micro",
+                "RunInstances", rid, "Hrs", 0.0104, 24)  # fmt: skip
 
 
 async def test_each_account_s_bill_ends_on_its_own_day(
@@ -1683,11 +1694,6 @@ async def test_each_account_s_bill_ends_on_its_own_day(
     gateway: the daily job reads PROD's own 1 and 2 Oct, not 3 and 4 Oct (DEV's complete
     days, when PROD's 4 Oct is not in), and verifies it."""
     tenant, connection = await without_r8(client, login, owner_sql)
-
-    def box(account: tuple[str, str], rid: str) -> Line:
-        return Line(rid, account, "us-east-1", "us-east-1a", "AmazonEC2",
-                    "USE1-BoxUsage:t3.micro", "RunInstances", rid, "Hrs", 0.0104, 24)  # fmt: skip
-
     prod_box, dev_box = bill(box(PROD, "i-0prod000000000001")), bill(box(DEV, "i-0dev00000000002"))
     lines = bill(idle_nat("nat-0prod00000000001"), idle_nat("nat-0dev000000000002", DEV))
     insert_lines(owner_sql, tenant, connection,
@@ -1708,6 +1714,32 @@ async def test_each_account_s_bill_ends_on_its_own_day(
     await daily_verify(tenant, datetime(2026, 10, 6, 12, tzinfo=UTC))
     assert owner_sql(query, tenant) == [
         ("nat-0prod00000000001", "verified", "nat_gateway_not_billed")]  # fmt: skip
+
+
+@pytest.mark.parametrize("billed_in_october", [False, True])
+async def test_the_engine_ends_each_window_on_the_account_s_newest_day(
+    client: AsyncClient, login: Any, owner_sql: Any, billed_in_october: bool
+) -> None:
+    """Review round 3 B2 in the engine. PROD's io1 database and an Extended Support charge
+    are billed to 30 Sep. Alone, 30 Sep is PROD's newest day, and R3b and R6b find them.
+    When PROD's EC2 instance hours (lines the rules do not read) go on to 3 Oct, PROD's
+    newest day is 3 Oct: the database has nothing on the complete day (2 Oct) and the charge
+    stopped three days before the end, so nothing is found. The engine gives the rules each
+    account's newest day over all its lines, not the newest of the lines they read."""
+    tenant, connection = await without_r8(client, login, owner_sql)
+    support = Line("es", PROD, "eu-west-1", "", "AmazonRDS",
+                   "EU-ExtendedSupport:Yr1-Yr2:PostgreSQL11", "CreateDBInstance",
+                   f"arn:aws:rds:eu-west-1:{PROD[0]}:db:legacy", "vCPU-Hours", 0.1, 48)  # fmt: skip
+    hours = bill(box(PROD, "i-0prod000000000001"))
+    lines = bill(io1(), support) + hours
+    if billed_in_october:
+        lines += later(hours, (1, 2, 3))
+    insert_lines(owner_sql, tenant, connection, lines)
+    await engine.run_analysis(uuid.UUID(tenant), now=datetime(2026, 10, 4, 6, tzinfo=UTC))
+    query = ("SELECT rule_id FROM recommendation WHERE tenant_id = %s AND status = 'new' "
+             "AND rule_id IN (%s, 'R6b_extended_support')")  # fmt: skip
+    found = {rule for (rule,) in owner_sql(query, tenant, PIOPS)}
+    assert found == (set() if billed_in_october else {PIOPS, "R6b_extended_support"})
 
 
 @pytest.mark.parametrize("log_group", [False, True])
