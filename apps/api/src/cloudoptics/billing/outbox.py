@@ -81,6 +81,13 @@ ALERTS: dict[str, tuple[str, str]] = {
         "at the period end. Enable it in the Paystack dashboard, or ask the customer to keep "
         "the plan in Settings, Plan and billing.",
     ),
+    "change_unknown": (
+        "a plan change's outcome is not known",
+        "Paystack did not say whether the change made a new subscription, or made one late "
+        "beside an old plan that will end. Look up the customer's subscriptions in the Paystack "
+        "dashboard and check both, the old plan's and the new plan's, before changing either: "
+        "keep exactly one that will charge.",
+    ),
     "event_failed": (
         "an event could not be applied",
         "The event was retried and never applied (its workspace was never found, the "
@@ -290,7 +297,15 @@ async def _failed(kind: str, provider: str, ref: str, checkout_id: uuid.UUID | N
     if kind == "change_plan" and checkout_id is not None:
         from cloudoptics.billing import changes
 
-        await changes.abandon(checkout_id, provider, ref)
+        try:
+            outcome = await changes.abandon(checkout_id, provider, ref)
+        except Exception as exc:  # not closed: staff are told below
+            log.warning("billing: a change was not abandoned (%s)", type(exc).__name__)
+        else:
+            # Closed as its last attempt would have been: staff were told what to do, if
+            # anything. A change is never made by hand: that could charge twice (round 3, F1).
+            log.warning("billing: change task closed on %s (%s)", ref, outcome)
+            return
     async with get_sessionmaker()() as session, session.begin():
         await alert(session, "task_failed", provider, f"{kind}:{ref}", checkout_id=checkout_id)
         queued = take(session)

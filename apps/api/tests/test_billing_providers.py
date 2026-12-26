@@ -653,6 +653,145 @@ async def test_paystack_change_reuses_the_subscription_it_created(
     assert len(paystack.subscriptions) == 3
 
 
+async def test_paystack_change_never_takes_a_subscription_off_its_date_or_made_before_it(
+    paystack: fake_paystack.FakePaystack,
+) -> None:
+    """Review round 3, G2 and G3: the subscription a change already made is the payer's on the
+    new plan, starting within a minute of the change's date and created since the change
+    began. One starting two minutes off, or one made before the change began, is another
+    subscription: the change makes its own."""
+    _, events = await _paid_paystack(paystack)
+    code = events[1]["data"]["subscription_code"]
+    subs = registry.get("paystack").subscriptions
+    current = await subs.fetch(code)
+    assert current.period_end is not None
+    customer = paystack.subscriptions[code]["customer"]
+    growth = paystack.plans[GROWTH_NGN.provider_ref]
+    paystack.clock = current.as_of - timedelta(seconds=5)
+    before = paystack._subscription(customer, growth, current.period_end)["subscription_code"]
+    paystack.clock = None
+    off = paystack._subscription(customer, growth, current.period_end + timedelta(minutes=2))
+    change = await subs.change(current, GROWTH_NGN, upgrade=True, key="k", since=current.as_of)
+    assert change.scheduled_ref not in (before, off["subscription_code"])
+    assert len(paystack.subscriptions) == 4
+    creates = [r for r in paystack.requests if r.method == "POST" and r.url.path == "/subscription"]
+    assert len(creates) == 1
+
+
+async def test_paystack_finds_every_subscription_a_change_made_by_its_customer(
+    paystack: fake_paystack.FakePaystack,
+) -> None:
+    """Review round 3, F1 and F2: what a change made is looked up by the customer (Fetch
+    Customer, then List Subscriptions), with the rules the change itself reuses by: on the new
+    plan, starting within a minute of the change's date (30 s off is the same date, 2 minutes
+    off is not), created since the change began, oldest first. With no answer the look fails,
+    so the caller never takes "none found" for "none made"."""
+    _, events = await _paid_paystack(paystack)
+    code = events[1]["data"]["subscription_code"]
+    subs = registry.get("paystack").subscriptions
+    current = await subs.fetch(code)
+    assert current.period_end is not None
+    starts, since = current.period_end, current.as_of
+    customer = paystack.subscriptions[code]["customer"]
+    growth = paystack.plans[GROWTH_NGN.provider_ref]
+    paystack.clock = since - timedelta(seconds=5)
+    paystack._subscription(customer, growth, starts)  # made before the change began
+    paystack.clock = since + timedelta(seconds=1)
+    near = paystack._subscription(customer, growth, starts + timedelta(seconds=30))
+    paystack._subscription(customer, growth, starts + timedelta(minutes=2))
+    paystack._subscription(customer, paystack.plans[STARTER_NGN.provider_ref], starts)
+    paystack.clock = since + timedelta(seconds=2)
+    exact = paystack._subscription(customer, growth, starts - timedelta(seconds=59))
+    paystack.clock = None
+    found = await subs.made_by_change(current.customer_ref, GROWTH_NGN, starts, since)
+    assert [r.subscription_ref for r in found] == [
+        near["subscription_code"],
+        exact["subscription_code"],
+    ]
+    assert all(r.price == GROWTH_NGN for r in found)
+    fetched = [r for r in paystack.requests if r.url.path.startswith("/customer/")]
+    assert [r.url.path for r in fetched] == [f"/customer/{current.customer_ref}"]
+    paystack.subscriptions[near["subscription_code"]]["status"] = "non-renewing"
+    again = await subs.made_by_change(current.customer_ref, GROWTH_NGN, starts, since)
+    assert [r.subscription_ref for r in again] == [exact["subscription_code"]]
+    paystack.fail_with = 503
+    with pytest.raises(ProviderError):
+        await subs.made_by_change(current.customer_ref, GROWTH_NGN, starts, since)
+    paystack.fail_with = None
+    with pytest.raises(RefusedReadingError):
+        await subs.made_by_change("not a customer code", GROWTH_NGN, starts, since)
+
+
+@pytest.mark.parametrize(("interval", "low", "high"), [("month", 27, 32), ("year", 361, 367)])
+def test_paystack_a_payments_subscription_first_charges_one_period_after_it(
+    interval: str, low: int, high: int
+) -> None:
+    """Review round 3, F3: a payment binds a subscription only if it first charges one billing
+    period after the payment: 27 to 32 days for a month (the 28th rule, a day either side for
+    the time of day), 361 to 367 days for a year (Paystack does not document a year; the
+    monthly 28th rule applied to it, read in Lagos at midnight, is the shortest)."""
+    from datetime import UTC, datetime
+
+    from cloudoptics.billing.providers.paystack import charges_a_period_after
+
+    paid = datetime(2027, 3, 31, 10, 0, tzinfo=UTC)
+    second = timedelta(seconds=1)
+    assert charges_a_period_after(interval, paid, paid + timedelta(days=low))
+    assert charges_a_period_after(interval, paid, paid + timedelta(days=high))
+    assert not charges_a_period_after(interval, paid, paid + timedelta(days=low) - second)
+    assert not charges_a_period_after(interval, paid, paid + timedelta(days=high) + second)
+
+
+def test_paystack_the_window_holds_every_documented_next_payment_2027_to_2029() -> None:
+    """Review round 3, F3 (the verifier's calendar): a payment at four times of day on every
+    day from 2027 to 2029, its subscription made 5 s later, the day read in UTC or in Lagos
+    (UTC+1), and the next payment at the same time, at local midnight or at 07:00 UTC; for a
+    year, with and without the monthly 28th rule. Every one falls inside the window."""
+    from datetime import UTC, date, datetime
+    from datetime import time as clock_time
+
+    from cloudoptics.billing.providers.paystack import charges_a_period_after
+
+    def documented_next(created: datetime, interval: str, *, annual_28th: bool) -> datetime:
+        """Paystack's documented rule (subscriptions guide, read 26 Dec 2026): monthly, the
+        same day; created on the 29th to 31st, the 28th. Annual is not documented: the same
+        day a year later (29 Feb: 28 Feb), or, with ``annual_28th``, the 28th rule as well."""
+        if interval == "year":
+            day = created.day
+            if (created.month == 2 and day == 29) or (annual_28th and day > 28):
+                day = 28
+            return created.replace(year=created.year + 1, day=day)
+        month = created.month % 12 + 1
+        year = created.year + (created.month == 12)
+        return created.replace(year=year, month=month, day=min(created.day, 28))
+
+    lagos = timedelta(hours=1)
+    misses: list[str] = []
+    day = date(2027, 1, 1)
+    while day <= date(2029, 12, 31):
+        for at in (
+            clock_time(0, 0, 30),
+            clock_time(7, 0),
+            clock_time(22, 59, 30),
+            clock_time(23, 30),
+        ):
+            paid = datetime.combine(day, at, UTC)
+            made = paid + timedelta(seconds=5)
+            for shift in (timedelta(0), lagos):
+                local = made + shift
+                for interval, rule in (("month", False), ("year", False), ("year", True)):
+                    nxt_local = documented_next(local, interval, annual_28th=rule)
+                    for nxt in (
+                        nxt_local - shift,
+                        nxt_local.replace(hour=0, minute=0, second=0) - shift,
+                        nxt_local.replace(hour=7, minute=0, second=0),
+                    ):
+                        if not charges_a_period_after(interval, paid, nxt):
+                            misses.append(f"{interval} {rule} {paid:%Y-%m-%d %H:%M} {nxt}")
+        day += timedelta(days=1)
+    assert misses == []
+
+
 async def test_paystack_change_with_no_answer_leaves_the_old_plan_disabled_for_the_retry(
     paystack: fake_paystack.FakePaystack,
 ) -> None:

@@ -655,8 +655,9 @@ async def test_an_outage_after_the_disable_tells_staff_on_the_last_attempt(
 ) -> None:
     """Review round 2, R2 (the verifier's scenario): attempt 1 disables the old subscription
     and the create gets no answer; then Paystack is down for every later attempt, the last one
-    included. The old plan is left set to end with no new one, so the last attempt tells staff
-    (``change_not_undone``), and the task's outcome says nothing was undone."""
+    included. Whether the create was made is unknown (round 3, F1: the last attempt's look for
+    it gets no answer either), so staff are told to check both subscriptions, not to enable
+    the old one (``change_unknown``), and the task's outcome says so."""
     _, paystack = billing
     tenant, headers = await workspace(client, login, "Outage Ltd")
     await paid_paystack(client, paystack, tenant, headers)
@@ -673,8 +674,8 @@ async def test_an_outage_after_the_disable_tells_staff_on_the_last_attempt(
     paystack.fail_with = None
     assert paystack.subscriptions[old]["status"] == "non-renewing"  # the plan will end
     assert charging(paystack, old) == []  # and no new one was made
-    assert alerts(staff) == ["Cloudoptics billing: a plan change could not be undone"]
-    assert change_tasks(owner_sql) == [("failed", "change_not_undone")]
+    assert alerts(staff) == ["Cloudoptics billing: a plan change's outcome is not known"]
+    assert change_tasks(owner_sql) == [("failed", "change_unknown")]
     guard = owner_sql(
         "SELECT status FROM billing_checkout WHERE kind = 'change' AND tenant_id = %s", tenant
     )

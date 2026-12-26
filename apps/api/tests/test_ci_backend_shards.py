@@ -598,6 +598,16 @@ HELPER_CLOCK_WITHOUT_BOUND = {
 # hangs on how threads are scheduled. Each must stay marked. MODULE stands for a module's mark.
 MODULE = "(module)"
 TIMING_BY_HAND = {
+    "test_billing_change_outcomes.py": {
+        "test_a_last_attempt_out_of_time_after_paystack_made_the_change_adopts_it": (
+            "the app's time budget (billing outbox BUDGET, set to 1 s) must run out at the "
+            "held answer of the last attempt"
+        ),
+        "test_a_create_paystack_commits_after_the_retry_looked_is_ended": (
+            "the app's time budget (billing outbox BUDGET, set to 1 s) must run out at the "
+            "held create, before Paystack commits it"
+        ),
+    },
     "test_billing_lifecycle.py": {
         "test_a_change_attempt_out_of_time_is_retried_and_reuses_what_it_made": (
             "the app's time budget (billing outbox BUDGET, set to 1 s) must run out at the "

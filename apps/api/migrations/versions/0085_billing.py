@@ -1,6 +1,6 @@
 """PRD v2 4a (ADR-032): plans and billing, in the payment providers' test modes.
 
-Expand only: six new tables and one lookup function; nothing existing changes.
+Expand only: six new tables and two lookup functions; nothing existing changes.
 
 - ``billing_account``: one row per workspace that has started a checkout, holding the state
   machine's state (``billing/state.py``) and the provider's references (customer, subscription,
@@ -15,7 +15,9 @@ Expand only: six new tables and one lookup function; nothing existing changes.
   Stripe session's own expiry; Paystack's transactions have none, so 30 minutes here) and
   provider references. At most one open checkout per workspace (a partial UNIQUE index: two
   requests at once cannot both start one, OWASP ASVS 5.0 2.3.4). Goes with the workspace. The
-  sweep reads it across workspaces (``scheduler_read``) for lapsed checkouts and due changes.
+  sweep reads it across workspaces (``scheduler_read``) for lapsed checkouts and due changes,
+  and for changes to look for strays of before they start (``checked_at``: when it last
+  looked, PR #228 review round 3, F2(b)).
 - ``billing_invoice``: the invoices and payments read from the provider (amounts in minor
   units, status, dates, references; no hosted links, names or emails). Kept when the workspace
   is deleted (privacy/deletion.py KEPT: tax and accounting records), so it has no foreign key
@@ -34,6 +36,12 @@ Expand only: six new tables and one lookup function; nothing existing changes.
   exists, so the job needs the workspace a checkout, session, subscription or (Stripe only)
   customer belongs to. SECURITY DEFINER with a fixed ``search_path``; it returns that
   workspace's id and nothing else.
+- ``billing_change_for(provider, customer, price, starts, created)``: the Paystack plan
+  changes a subscription no workspace holds may be a stray of (a create Paystack committed
+  after the change looked for it, review round 3, F2(c)): the workspace's plan is the
+  customer's, the change is to that plan, starts within a minute of that date and began by
+  then. SECURITY DEFINER like ``billing_owner``; it returns the workspace's and the change's
+  ids only, at most two (two alike are not ours to choose between).
 
 Revision ID: 0085
 Revises: 0088
@@ -96,6 +104,7 @@ CREATE TABLE billing_checkout (
   subscription_ref text CHECK (char_length(subscription_ref) <= 255),
   starts_at        timestamptz,
   expires_at       timestamptz,
+  checked_at       timestamptz,
   created_by       uuid,
   created_at       timestamptz NOT NULL DEFAULT now(),
   updated_at       timestamptz NOT NULL DEFAULT now(),
@@ -214,6 +223,25 @@ $$;
 REVOKE ALL ON FUNCTION billing_owner(text, text, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION billing_owner(text, text, text) TO {APP_ROLE};
 
+CREATE FUNCTION billing_change_for(p_provider text, p_customer text, p_price text,
+                                   p_starts timestamptz, p_created timestamptz)
+RETURNS TABLE (tenant_id uuid, id uuid)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+  SELECT c.tenant_id, c.id FROM public.billing_checkout c
+  JOIN public.billing_account a ON a.tenant_id = c.tenant_id AND a.provider = c.provider
+  WHERE c.provider = p_provider AND c.kind = 'change' AND a.customer_ref = p_customer
+    AND c.price_ref = p_price
+    AND c.starts_at > p_starts - interval '1 minute'
+    AND c.starts_at < p_starts + interval '1 minute'
+    AND date_trunc('second', c.created_at) <= p_created
+  ORDER BY c.created_at
+  LIMIT 2
+$$;
+REVOKE ALL ON FUNCTION billing_change_for(text, text, text, timestamptz, timestamptz)
+  FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION billing_change_for(text, text, text, timestamptz, timestamptz)
+  TO {APP_ROLE};
+
 -- FORCE row-level security binds the owner too (doadmin on staging is not a superuser): the
 -- function, running as the owner, must see every account and checkout to find one's workspace.
 DO $$
@@ -221,6 +249,8 @@ DECLARE owner_name name := (SELECT tableowner FROM pg_tables
                             WHERE schemaname = 'public' AND tablename = 'billing_account');
 BEGIN
   EXECUTE format('ALTER FUNCTION billing_owner(text, text, text) OWNER TO %I', owner_name);
+  EXECUTE format('ALTER FUNCTION billing_change_for(text, text, text, timestamptz, '
+                 'timestamptz) OWNER TO %I', owner_name);
   EXECUTE format('CREATE POLICY billing_account_owner ON billing_account FOR SELECT TO %I '
                  'USING (true)', owner_name);
   EXECUTE format('CREATE POLICY billing_checkout_owner ON billing_checkout FOR SELECT TO %I '
@@ -229,6 +259,7 @@ END $$;
 """
 
 DOWNGRADE = """
+DROP FUNCTION IF EXISTS billing_change_for(text, text, text, timestamptz, timestamptz);
 DROP FUNCTION IF EXISTS billing_owner(text, text, text);
 DROP TABLE IF EXISTS billing_tombstone;
 DROP TABLE IF EXISTS billing_task;

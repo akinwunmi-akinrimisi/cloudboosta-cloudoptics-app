@@ -99,11 +99,14 @@ CHARGING = ("active", "attention")
 #: period. "Billing for subscriptions with a monthly interval depends on the day of the month
 #: the subscription was created ... Subscriptions created on or between the 29th - 31st, will
 #: get billed on the 28th of every subsequent month" (docs-v2.paystack.com/docs/payments/
-#: subscriptions, read 26 Dec 2026): 28 to 31 days for a month, 365 or 366 for a year, and a
-#: day either side for the time of day it is charged (PR #228 review round 2, 4(a)).
+#: subscriptions, read 26 Dec 2026): 28 to 31 days for a month, and a day either side for the
+#: time of day it is charged (PR #228 review round 2, 4(a)). A year is not documented: 365 or
+#: 366 days, or as few as 362 if the monthly 28th rule applies to it too, less a day for the
+#: time of day read in Lagos (review round 3, F3: 361 to 367; the owner confirms annual dates
+#: in test mode, ADR-032 owner action 7).
 NEXT_PAYMENT = {
     "month": (timedelta(days=27), timedelta(days=32)),
-    "year": (timedelta(days=364), timedelta(days=367)),
+    "year": (timedelta(days=361), timedelta(days=367)),
 }
 #: List Subscriptions: the documented page size, and how many pages a payer's list is read to.
 PER_PAGE = 50
@@ -297,6 +300,14 @@ def transaction_reading(tx: Mapping[str, Any]) -> tuple[CheckoutReading | None, 
     return checkout, invoice
 
 
+def charges_a_period_after(interval: str, paid_at: datetime, next_payment: datetime) -> bool:
+    """Whether a subscription that first charges again at ``next_payment`` is one billing
+    period after a payment at ``paid_at`` (``NEXT_PAYMENT``): only such a one may be the
+    subscription the payment made."""
+    low, high = NEXT_PAYMENT[interval]
+    return low <= next_payment - paid_at <= high
+
+
 def reference_for(checkout_id: str) -> str:
     return f"co-{uuid.UUID(checkout_id)}"
 
@@ -411,8 +422,9 @@ class Paystack:
                 continue  # not a catalogue plan, or live mode: never one of ours
             if reading.created_at is None or reading.created_at < paid_at:
                 continue
-            low, high = NEXT_PAYMENT[reading.price.interval]
-            if reading.period_end is not None and low <= reading.period_end - paid_at <= high:
+            if reading.period_end is not None and charges_a_period_after(
+                reading.price.interval, paid_at, reading.period_end
+            ):
                 named.append(reading)
         named.sort(key=lambda r: (r.created_at, r.subscription_ref))
         return tuple(named)
@@ -543,16 +555,34 @@ class Paystack:
         starts: datetime,
         since: datetime | None,
     ) -> str | None:
-        """A subscription this change already created: the same customer, on the new plan,
-        starting on the same date, created since the change began."""
+        """A subscription this change already created (``_made``), the oldest."""
+        made = await self._made(sub.get("customer"), price, starts, since)
+        made = [m for m in made if m.get("subscription_code") != sub.get("subscription_code")]
+        return (
+            _match(_SUBSCRIPTION, made[0].get("subscription_code"), "subscription")
+            if made
+            else None
+        )
+
+    async def _made(
+        self,
+        customer: object,
+        price: catalogue.Price,
+        starts: datetime,
+        since: datetime | None,
+    ) -> list[dict[str, Any]]:
+        """The subscriptions a change made, oldest first: the customer's, on the new plan,
+        still charging, starting within a minute of the change's date and created since the
+        change began (to the second: Paystack's times have no fraction)."""
         if since is None:
-            return None
+            return []
         floor = since.astimezone(UTC).replace(microsecond=0)
-        for other in await self._subscriptions_of(sub.get("customer")):
+        found: list[tuple[datetime, str, dict[str, Any]]] = []
+        for other in await self._subscriptions_of(customer):
             plan = other.get("plan")
             code = other.get("subscription_code")
             if (
-                code == sub.get("subscription_code")
+                not isinstance(code, str)
                 or not isinstance(plan, dict)
                 or plan.get("plan_code") != price.provider_ref
                 or other.get("status") not in CHARGING
@@ -569,8 +599,33 @@ class Paystack:
                 and abs(start - starts) < timedelta(minutes=1)
                 and created >= floor
             ):
-                return _match(_SUBSCRIPTION, code, "subscription")
-        return None
+                found.append((created, code, other))
+        found.sort(key=lambda f: (f[0], f[1]))
+        return [other for _, _, other in found]
+
+    async def made_by_change(
+        self,
+        customer_ref: str,
+        price: catalogue.Price,
+        starts: datetime,
+        since: datetime,
+    ) -> list[SubscriptionReading]:
+        """Every subscription a plan change of this customer made (``_made``), as Paystack
+        holds it now: the customer is read by its code (Fetch Customer) for the integer id
+        List Subscriptions takes. Raises ``ProviderError`` when Paystack does not answer, so
+        "none found" always means none made (PR #228 review round 3, F1 and F2)."""
+        code = _match(_CUSTOMER, customer_ref, "customer")
+        customer = await _get(f"/customer/{quote(code, safe='')}")
+        if not isinstance(customer, dict) or customer.get("customer_code") != code:
+            raise RefusedReadingError("Paystack answered another customer")
+        now = _now()
+        found = []
+        for other in await self._made(customer, price, starts, since):
+            try:
+                found.append(subscription_reading(other, now))
+            except RefusedReadingError:
+                continue  # live mode or not a catalogue plan: never one of ours
+        return found
 
     async def end(self, subscription_ref: str) -> Ended:
         sub = await self._raw_subscription(subscription_ref)

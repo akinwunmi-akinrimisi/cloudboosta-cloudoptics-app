@@ -442,6 +442,12 @@ class Stripe:
         sub = await _post(f"/v1/subscriptions/{current.subscription_ref}", form, key=key)
         return PlanChange(reading=subscription_reading(sub, datetime.now(UTC)))
 
+    async def made_by_change(
+        self, customer_ref: str, price: catalogue.Price, starts: datetime, since: datetime
+    ) -> list[SubscriptionReading]:
+        """A Stripe change is made in place: it never makes a new subscription."""
+        return []
+
     async def end(self, subscription_ref: str) -> Ended:
         path = f"/v1/subscriptions/{_ref(subscription_ref, 'sub_')}"
         sub = await _get(path)

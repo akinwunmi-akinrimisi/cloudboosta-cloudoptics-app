@@ -65,6 +65,10 @@ SAVE_ACCOUNT = text(
     "price_locked_until = :price_locked_until, updated_at = now() WHERE tenant_id = :t"
 )
 OWNER = text("SELECT billing_owner(:provider, :kind, :ref)")
+#: The change records a Paystack subscription may be a stray of (``billing_change_for``).
+CHANGE_FOR = text(
+    "SELECT tenant_id, id FROM billing_change_for(:provider, :customer, :price, :starts, :created)"
+)
 CHECKOUT = text(
     "SELECT id, kind, provider, currency, billing_interval, plan, price_ref, amount_minor, "
     "partner, status, session_ref, checkout_url, customer_ref, subscription_ref, starts_at, "
@@ -635,6 +639,68 @@ async def apply_reading(
     return Applied(owner, outcome)
 
 
+async def _stray_of_change(
+    session: AsyncSession, provider: str, sub: SubscriptionReading
+) -> str | None:
+    """A Paystack subscription no workspace holds that a plan change made late (review round
+    3, F2(c)): the same customer as the workspace's plan, on the change's plan, starting
+    within a minute of its start date and created since it began (the rules the change itself
+    reuses by), and exactly one change so (two of one payer's workspaces alike are not ours to
+    choose between). A recorded change keeps its own subscription and this one is ended; so
+    is a failed change's while the workspace's plan renews; if that plan will end, staff are
+    told to check both. ``None``: not a stray, or its change is still being made (the event is
+    tried again)."""
+    if sub.period_end is None or sub.created_at is None:
+        return None
+    rows = (
+        await session.execute(
+            CHANGE_FOR,
+            {
+                "provider": provider,
+                "customer": sub.customer_ref,
+                "price": sub.price.provider_ref,
+                "starts": sub.period_end,
+                "created": sub.created_at,
+            },
+        )
+    ).all()
+    if len(rows) != 1:
+        return None
+    tenant_id, checkout_id = rows[0]
+    await scope(session, tenant_id=tenant_id)
+    change = await get_checkout(session, checkout_id)
+    if change is None or change.status == "starting":
+        return None
+    renewing = sub.status in state.LIVE_STATUSES and not sub.cancel_at_period_end
+    if not renewing:
+        return "duplicate_already_ended"
+    account = (await load(session, tenant_id)).account
+    plan_renews = (
+        account.subscription_ref is not None
+        and account.status in state.LIVE_STATUSES
+        and not account.cancel_at_period_end
+    )
+    if change.status != "failed" or plan_renews:
+        log.warning("billing: a change's stray %s subscription is ended", provider)
+        await audit.record(
+            session,
+            tenant_id=tenant_id,
+            actor=SYSTEM,
+            action="billing.plan_change_duplicate_ended",
+            target_type="billing_account",
+            target_id=str(tenant_id),
+            after={"plan": change.plan},
+        )
+        await outbox.enqueue(
+            session, "end_subscription", provider, sub.subscription_ref, "duplicate_change"
+        )
+        return "duplicate_ended"
+    await outbox.alert(
+        session, "change_unknown", provider, sub.subscription_ref, checkout_id=checkout_id
+    )
+    return "change_unknown"
+
+
 async def _without_workspace(session: AsyncSession, provider: str, reading: Reading) -> str:
     """A reading no workspace holds: a deleted workspace's (its tombstone), else not known yet
     ("unknown": the event is tried again, as an earlier one may make it known).
@@ -656,6 +722,8 @@ async def _without_workspace(session: AsyncSession, provider: str, reading: Read
         )
     ).first()
     if found is None:
+        if provider == "paystack" and sub is not None:
+            return await _stray_of_change(session, provider, sub) or "unknown"
         return "unknown"
     to_end: list[str] = []
     paid = False

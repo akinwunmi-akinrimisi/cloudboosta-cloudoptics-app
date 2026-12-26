@@ -82,6 +82,9 @@ DONE = frozenset(
         "scheduled",
         "second_subscription",
         "deleted_workspace",
+        "duplicate_ended",
+        "duplicate_already_ended",
+        "change_unknown",
         "refused:amount_mismatch",
         "refused:price_mismatch",
         "refused:second_subscription",
@@ -194,7 +197,8 @@ async def _leave(provider: str, dedup_key: str, outcome: str) -> None:
 async def sweep_once(now: datetime) -> int:
     """Queue pending events again (in order received), close those out of attempts (staff are
     told), and forget closed ones after ``KEEP_CLOSED``; then lapse checkouts past their
-    expiry, apply due plan changes and run the outbox. Returns how many events were queued."""
+    expiry, apply due plan changes, look for strays of changes before they start (review round
+    3, F2(b)) and run the outbox. Returns how many events were queued."""
     async with get_sessionmaker()() as session, session.begin():
         gone = (await session.execute(GIVE_UP, {"max": MAX_ATTEMPTS})).all()
         for row in gone:
@@ -216,6 +220,7 @@ async def sweep_once(now: datetime) -> int:
             await defer_event(app, provider, dedup_key)
     await lapse_checkouts(now)
     await changes.apply_due(now)
+    await changes.reconcile(now)
     await outbox.sweep(now)
     return len(due)
 

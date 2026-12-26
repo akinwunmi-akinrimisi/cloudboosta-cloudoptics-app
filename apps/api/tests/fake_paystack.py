@@ -4,8 +4,9 @@ Install it with ``billing.providers.http.set_transport(fake.transport())``; noth
 Paystack. Every answer copies the envelope and objects documented at docs-v2.paystack.com/docs/
 api (read 25 Dec 2026): ``{"status": true, "message": ..., "data": ...}``; Initialize
 Transaction, Verify Transaction, Create / List (``customer`` the customer's integer id,
-``perPage`` default 50, ``page``, with ``meta``) / Fetch / Enable / Disable Subscription, with
-amounts in kobo and ``domain: "test"``. Errors are ``{"status": false, "message": ...}`` with a
+``perPage`` default 50, ``page``, with ``meta``) / Fetch / Enable / Disable Subscription, and
+Fetch Customer (``GET /customer/:email_or_code``, read 26 Dec 2026), with amounts in kobo and
+``domain: "test"``. Errors are ``{"status": false, "message": ...}`` with a
 4xx status. Paystack keeps one customer per email, so one payer paying twice is one customer.
 
 Failure modes for the tests: ``refuse[path]`` answers every POST to ``path`` with that error
@@ -32,6 +33,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from urllib.parse import unquote
 
 import httpx
 
@@ -157,6 +159,35 @@ class FakePaystack:
             if tx is None:
                 return self._error(400, "Transaction reference not found")
             return self._ok("Verification successful", tx)
+        if path.startswith("/customer/"):
+            key = unquote(path.rsplit("/", 1)[-1])
+            found = next(
+                (c for c in self.customers.values() if key in (c["customer_code"], c["email"])),
+                None,
+            )
+            if found is None:
+                return self._error(404, "Customer not found")
+            stamp = iso(self._now())
+            return self._ok(
+                "Customer retrieved",
+                {
+                    "transactions": [],
+                    "subscriptions": [],
+                    "authorizations": [],
+                    **found,
+                    "domain": "test",
+                    "integration": 100032,
+                    "identified": False,
+                    "identifications": None,
+                    "dedicated_account": None,
+                    "total_transactions": 0,
+                    "total_transaction_value": [],
+                    "createdAt": stamp,
+                    "updatedAt": stamp,
+                    "created_at": stamp,
+                    "updated_at": stamp,
+                },
+            )
         if path == "/subscription":
             customer = request.url.params.get("customer")
             per_page = int(request.url.params.get("perPage", "50"))

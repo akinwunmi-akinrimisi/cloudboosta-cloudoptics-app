@@ -221,6 +221,14 @@ class Subscriptions(Protocol):
         starts_at: datetime | None = None,
     ) -> PlanChange: ...
 
+    async def made_by_change(
+        self, customer_ref: str, price: Price, starts: datetime, since: datetime
+    ) -> list[SubscriptionReading]:
+        """Every subscription a plan change made as a new subscription (Paystack): the
+        customer's, on ``price``, starting at ``starts`` and created since ``since``, oldest
+        first. Raises ``ProviderError`` when the provider does not answer."""
+        ...
+
     async def end(self, subscription_ref: str) -> Ended:
         """Stop the subscription charging again, now (a duplicate, or a deleted workspace's)."""
         ...

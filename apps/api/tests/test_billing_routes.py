@@ -33,13 +33,15 @@ pytestmark = pytest.mark.usefixtures("database")
 def _empty_inbox(owner_sql: Any) -> None:
     """The webhook inbox and the task outbox are shared by every workspace, and the sweep reads
     every workspace's checkouts: each test starts with both empty and no other test's checkout
-    left open or due (each test's provider fakes know only its own)."""
+    left open, due or still to be looked at for strays (each test's provider fakes know only
+    its own)."""
     owner_sql("DELETE FROM billing_event")
     owner_sql("DELETE FROM billing_task")
     owner_sql(
         "UPDATE billing_checkout SET status = 'expired' WHERE status IN ('starting', 'open') "
         "OR (kind = 'change' AND status = 'scheduled')"
     )
+    owner_sql("UPDATE billing_checkout SET checked_at = 'infinity' WHERE kind = 'change'")
 
 
 @pytest.fixture
