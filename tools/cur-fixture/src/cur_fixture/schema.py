@@ -61,6 +61,17 @@ SPLIT_FIELDS: list[Any] = [
 ]
 CUR2_SPLIT_SCHEMA = pa.schema(list(CUR2_SCHEMA) + SPLIT_FIELDS)
 
+# CUR 2.0 capacity reservation columns (table-dictionary-cur2-capacity-reservation, read 25 Dec
+# 2026): "Added by: INCLUDE CAPACITY RESERVATION DATA". The ARN is set on a charge related to a
+# capacity reservation; status (Reserved, Cancelling, Used, Unused) and type (ODCR, EC2
+# CapacityBlocks for ML) are set when the ARN is and the line is Usage, SavingsPlanCoveredUsage
+# or DiscountedUsage. ``generate(..., capacity_reservation=True)`` adds them.
+CAPACITY_RESERVATION_FIELDS: list[Any] = [
+    pa.field("capacity_reservation_capacity_reservation_arn", pa.string()),
+    pa.field("capacity_reservation_capacity_reservation_status", pa.string()),
+    pa.field("capacity_reservation_capacity_reservation_type", pa.string()),
+]
+
 LINE_ITEM_TYPES = frozenset(
     {
         "Usage",

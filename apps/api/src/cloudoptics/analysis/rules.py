@@ -65,6 +65,14 @@ class BilledUsage:
     cost: float
     quantity: float
     tags: dict[str, str] = field(default_factory=dict)
+    # The part of ``cost`` a Savings Plan or a reservation covered (``sp_effective_usd`` +
+    # ``ri_effective_usd``): such usage is already discounted (R17, R22 fail closed on it).
+    covered_cost: float = 0.0
+    # CUR 2.0 capacity reservation columns (INCLUDE_CAPACITY_RESERVATION_DATA): the statuses
+    # (Reserved, Cancelling, Used, Unused) and types (ODCR, EC2 CapacityBlocks for ML) of the
+    # row's lines, comma-separated; None when a line has none (R22 fails closed on it).
+    capacity_reservation_status: str | None = None
+    capacity_reservation_type: str | None = None
 
 
 @dataclass

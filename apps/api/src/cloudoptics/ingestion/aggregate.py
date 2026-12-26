@@ -97,6 +97,15 @@ class ResourceDailyCost:
     # covered (CommitmentDiscountType "Savings Plan" / "Reservation").
     sp_effective: Decimal = Decimal(0)
     ri_effective: Decimal = Decimal(0)
+    # CUR 2.0 capacity reservation status and type of the group's lines (R22, review of #235
+    # B2): the distinct values, sorted and comma-separated; None unless every line has one
+    # (an export without capacity reservation data, or a line AWS leaves empty).
+    capacity_reservation_status: str | None = None
+    capacity_reservation_type: str | None = None
+
+
+#: The capacity reservation columns kept per resource row, in ``ResourceDailyCost`` order.
+CAPACITY_RESERVATION_COLUMNS = ("x_CapacityReservationStatus", "x_CapacityReservationType")
 
 
 # Usage cost per split row and day: who used part of a shared resource (cost map stage 3).
@@ -194,6 +203,8 @@ class DailyAggregator:
     _sums: dict[tuple[Any, ...], _Sums] = field(default_factory=dict)
     # [effective, quantity, list, list line count, SP-covered, RI-covered, line count]
     _resource_sums: dict[tuple[Any, ...], list[float]] = field(default_factory=dict)
+    # Per CAPACITY_RESERVATION_COLUMNS: (lines with a value, the distinct values)
+    _resource_cr: dict[tuple[Any, ...], list[tuple[int, set[str]]]] = field(default_factory=dict)
     _split_sums: dict[tuple[Any, ...], list[float]] = field(default_factory=dict)
 
     def update(self, focus: pa.Table) -> None:
@@ -269,6 +280,8 @@ class DailyAggregator:
                 ("x_SpEffective", "sum"),
                 ("x_RiEffective", "sum"),
                 ("ChargeCategory", "count"),  # every line: the filter above made it "Usage"
+                *((c, "count") for c in CAPACITY_RESERVATION_COLUMNS),  # lines with a value
+                *((c, "distinct") for c in CAPACITY_RESERVATION_COLUMNS),
             ]
         )
         columns = [grouped[c].to_pylist() for c in RESOURCE_KEY_COLUMNS]
@@ -279,7 +292,15 @@ class DailyAggregator:
         sp = grouped["x_SpEffective_sum"].to_pylist()
         ri = grouped["x_RiEffective_sum"].to_pylist()
         lines = grouped["ChargeCategory_count"].to_pylist()
+        cr: list[tuple[list[Any], list[Any]]] = [
+            (grouped[f"{c}_count"].to_pylist(), grouped[f"{c}_distinct"].to_pylist())
+            for c in CAPACITY_RESERVATION_COLUMNS
+        ]
         for i, key in enumerate(zip(*columns, strict=True)):
+            if any(n[i] for n, _ in cr):
+                seen = self._resource_cr.setdefault(key, [(0, set()), (0, set())])
+                for j, (n, values) in enumerate(cr):
+                    seen[j] = (seen[j][0] + n[i], seen[j][1] | set(values[i]))
             sums = self._resource_sums.setdefault(key, [0.0] * 7)
             sums[0] += cost[i] or 0.0
             sums[1] += quantity[i] or 0.0
@@ -333,6 +354,13 @@ class DailyAggregator:
         )
         return rows
 
+    def _capacity_reservation(self, key: tuple[Any, ...], lines: float) -> list[str | None]:
+        """Each capacity reservation column's values, or None unless every line had one."""
+        seen = self._resource_cr.get(key)
+        if seen is None:
+            return [None, None]
+        return [",".join(sorted(v)) if n == lines else None for n, v in seen]
+
     def resource_rows(self) -> list[ResourceDailyCost]:
         rows = [
             ResourceDailyCost(
@@ -348,6 +376,8 @@ class DailyAggregator:
                 list_cost=_money(list_cost) if list_n == lines else None,
                 sp_effective=_money(sp),
                 ri_effective=_money(ri),
+                capacity_reservation_status=self._capacity_reservation(key, lines)[0],
+                capacity_reservation_type=self._capacity_reservation(key, lines)[1],
             )
             for key, (cost, quantity, list_cost, list_n, sp, ri, lines) in (
                 self._resource_sums.items()

@@ -145,7 +145,7 @@ done 0, gated 0, partial 1, todo 3, owner 0, phase7 0
 
 done 0, gated 0, partial 2, todo 3, owner 0, phase7 0
 
-- `4c-1` partial (49 tests): 8 to 10 more savings rules (S3, NAT and data transfer, Lambda, deeper RDS)
+- `4c-1` partial (80 tests): 8 to 10 more savings rules (S3, NAT and data transfer, Lambda, deeper RDS)
 - `4c-2` partial (2 tests): Network charges view
 - `4c-3` todo (0 tests): Card-limit warning (CLW)
 - `4c-4` todo (0 tests): SAML single sign-on

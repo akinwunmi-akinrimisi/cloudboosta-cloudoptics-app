@@ -291,9 +291,10 @@ async def _store(
                     "INSERT INTO cost_resource_daily (tenant_id, connection_id, provider, "
                     "usage_date, billing_period, provider_account_id, service_code, region_id, "
                     "usage_type, resource_id, tag_set_hash, effective_cost_usd, usage_quantity, "
-                    "list_cost_usd, sp_effective_usd, ri_effective_usd) "
+                    "list_cost_usd, sp_effective_usd, ri_effective_usd, "
+                    "capacity_reservation_status, capacity_reservation_type) "
                     "VALUES (:t, :c, :prov, :d, :p, :acct, :svc, :region, :usage_type, :resource, "
-                    ":tags, :effective, :qty, :list, :sp, :ri)"
+                    ":tags, :effective, :qty, :list, :sp, :ri, :cr_status, :cr_type)"
                 ),
                 [
                     {
@@ -313,6 +314,8 @@ async def _store(
                         "list": r.list_cost,
                         "sp": r.sp_effective,
                         "ri": r.ri_effective,
+                        "cr_status": r.capacity_reservation_status,
+                        "cr_type": r.capacity_reservation_type,
                     }
                     for r in loaded.resource_rows
                 ],

@@ -61,6 +61,7 @@ class FakeEc2:
                     "VolumeId": "vol-loose",
                     "VolumeType": "gp2",
                     "Size": 100,
+                    "MultiAttachEnabled": False,
                     "State": "available",
                     "CreateTime": LAUNCH,
                     "Tags": [{"Key": "team", "Value": "data"}],
@@ -309,7 +310,17 @@ async def test_scan_stores_resources_and_access(
         connection,
     )[0]
     assert config[0]["sizeGiB"] == 100 and config[0]["volumeType"] == "gp2"
+    # Multi-Attach as DescribeVolumes gives it (R3c needs it to be False, not missing).
+    assert config[0]["multiAttachEnabled"] is False
     assert config[1] == {"team": "data"}
+    # Not in the answer (Volume.MultiAttachEnabled is "Required: No"): kept as unknown, never
+    # as off, so R3c leaves the volume alone (review of #235: S4, mutant SC-1).
+    attached = owner_sql(
+        "SELECT config FROM resource WHERE resource_id = 'vol-attached' "
+        "AND region_id = 'eu-west-1' AND connection_id = %s",
+        connection,
+    )[0][0]
+    assert "multiAttachEnabled" in attached and attached["multiAttachEnabled"] is None
     lb = owner_sql(
         "SELECT config FROM resource WHERE resource_id = 'idle' AND region_id = 'eu-west-1' "
         "AND connection_id = %s",

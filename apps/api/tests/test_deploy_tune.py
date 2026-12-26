@@ -895,6 +895,20 @@ def test_m18_not_shown_below_28_days() -> None:
     assert "M18" in run(ctx, ("M18",))
 
 
+def test_m21_leaves_unused_provisioned_concurrency_to_r16() -> None:
+    """Review of #235, S1: provisioned concurrency billed with no provisioned duration served
+    no request. Rule R16_lambda_provisioned_idle says remove it; M21 (schedule it off in quiet
+    hours) would say the opposite, so it says nothing. Any provisioned duration: M21's."""
+    bill = dict(fixture("m21")["bill"])
+    bill["qty:provisioned_duration_gb_seconds"] = "0"
+    assert "M21" not in run(build("m21", bill=_bill(bill)), ("M21",))
+    bill["qty:provisioned_duration_gb_seconds"] = "1"
+    assert run(build("m21", bill=_bill(bill)), ("M21",))["M21"].status == "recommended"
+    # No provisioned concurrency on the bill either: nothing to defer, M21's own outcome.
+    bill = {"qty:provisioned_duration_gb_seconds": "0", "qty:provisioned_gb_seconds": "0"}
+    assert "M21" in run(build("m21", bill=_bill(bill)), ("M21",))
+
+
 def test_m21_says_its_amount_is_one_figure_from_the_bill() -> None:
     """#176 review minor: M21's P10, P50 and P90 are one bill figure; the card says so."""
     got = run(build("m21"), ("M21",))["M21"]
