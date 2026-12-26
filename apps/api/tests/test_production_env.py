@@ -1412,6 +1412,13 @@ def steps_running(job: dict[str, Any], needle: str) -> list[int]:
     return [i for i, s in enumerate(job["steps"]) if needle in str(s.get("run", ""))]
 
 
+def conditional_steps(job: dict[str, Any]) -> dict[str, str]:
+    """The steps of a job that may not run, by name, with their condition."""
+    return {
+        str(s.get("name", s.get("uses", s.get("run")))): s["if"] for s in job["steps"] if "if" in s
+    }
+
+
 def test_deploy_production_promotes_only_what_the_approver_saw_after_the_checks() -> None:
     wf = workflow("deploy-production.yml")
     assert wf["env"]["IDENTITY"] == SIGNER
@@ -1433,6 +1440,14 @@ def test_deploy_production_promotes_only_what_the_approver_saw_after_the_checks(
     check = step_index(rollback, "Refuse when the releases differ in migrations")
     roll = step_index(rollback, "Roll back")
     assert check < roll
+    # Every check runs: only the failure explanations are conditional.
+    assert not conditional_steps(release)
+    assert conditional_steps(promote) == {
+        "Explain a failed deployment": "failure() && env.APP_ID != ''"
+    }
+    assert conditional_steps(rollback) == {
+        "Explain a failed rollback": "failure() && env.PREVIOUS_DEPLOYMENT != ''"
+    }
 
 
 def test_production_setup_shows_the_release_first_and_checks_it_before_any_change() -> None:
@@ -1461,6 +1476,13 @@ def test_production_setup_shows_the_release_first_and_checks_it_before_any_chang
     assert app["env"]["RELEASE_COMMIT"] == "${{ steps.release.outputs.commit }}"
     assert app["env"]["RELEASE_DIGEST"] == "${{ steps.release.outputs.digest }}"
     assert setup["permissions"] == {"contents": "write", "id-token": "write"}
+    # Every check runs; staging's release is verified again (release=current is checked against
+    # production in the next step), and only the failure explanation is otherwise conditional.
+    assert not conditional_steps(release)
+    assert conditional_steps(setup) == {
+        "Verify the release again": "inputs.release == 'staging'",
+        "Explain a failed deployment": "failure() && env.APP_ID != ''",
+    }
 
 
 def test_staging_workflows_are_unchanged_in_what_they_read() -> None:
@@ -1925,7 +1947,11 @@ def test_setup_verifies_staging_s_release_again_after_approval(history: History)
     assert ok.returncode == 0, ok.stdout + ok.stderr
     assert "public-url token=none" in history.log("uv")
     assert history.step(*step, context, FAKE_HEALTHZ='{"build": "c3"}').returncode != 0
-    moved = history.step(*step, context, FAKE_TAG_DIGEST=OTHER_DIGEST, FAKE_SIGNED="")
+    # The tag moved to another signed build while the run waited: the approved digest is
+    # what must verify, and here it no longer does.
+    moved = history.step(
+        *step, context, FAKE_TAG_DIGEST=OTHER_DIGEST, FAKE_SIGNED=f"{OTHER_DIGEST}=c2"
+    )
     assert moved.returncode != 0
 
 
