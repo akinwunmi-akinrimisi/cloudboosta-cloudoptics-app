@@ -361,11 +361,18 @@ async def _reconnect(
     session: Session,
 ) -> ConnectionSetup:
     """A disconnected account connected again: same row (its cost history stays), fresh
-    External ID and settings, back to pending until the new stack is checked."""
+    External ID and settings, back to pending until the new stack is checked.
+
+    The old stack's version goes with its name: nothing has reported for the new External
+    ID yet, so the 6-hourly safety net (jobs.STRANDED) leaves the connection alone until the
+    new stack's callback (the #236 verify's R1). Every decision made on the version also
+    checks that the stack is the access stack, which the older name set here is not, so the
+    setup offered and the pages shown are the same; the version itself reads as none, which
+    is what it means on the older stacks."""
     await session.execute(
         text(
             "UPDATE cloud_connection SET status = 'pending', health = NULL, account_type = :type, "
-            "role_arn = :arn, external_id_enc = :ext, stack_name = :stack, "
+            "role_arn = :arn, external_id_enc = :ext, stack_name = :stack, stack_version = NULL, "
             "create_cur_export = :cur, cur_bucket = :bucket, cur_prefix = NULL, "
             "cur_region = NULL, cur_export_arn = NULL, permission_checks = '[]', "
             "last_error = NULL, last_validated_at = NULL, account_verified_at = NULL, "
