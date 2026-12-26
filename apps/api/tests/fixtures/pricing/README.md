@@ -55,3 +55,17 @@ them.
 `lambda_duration_tiered.json` carries the real us-east-1 Arm duration attributes (group
 `AWS-Lambda-Duration-ARM`, usage type `Lambda-GB-Second-ARM`, no `cpuArchitecture`); its SKU,
 tier bounds and prices are still made up.
+
+## Rules from the bill (ADR-031, read 25 Dec 2026)
+
+`rules_4c_prices.json` is not in the `GetProducts` shape: it is a summary taken from the public
+bulk files (`offers/v1.0/aws/AmazonS3` and `AmazonRDS`, `current/<region>/index.csv`) of all
+37 Regions, fetched 25 Dec 2026: OnDemand terms, first price tier. `s3` has one price per usage
+type (Region code removed), including the S3 Batch Operations prices (`BatchOperations-Jobs` per
+job, `-Objects` per object, `-Manifest` per object listed) that price the one-off copy;
+`rds_storage_gb_month` has the GB-month prices of gp3, io1 and io2
+per Database Engine and deployment (Single-AZ, Multi-AZ, Mirror), editions merged, Multi-AZ DB
+cluster rows left out. Every Region had the same versions: AmazonS3 20261214230727
+(2026-12-14T23:07:27Z) and AmazonRDS 20261218175724 (2026-12-18T17:57:24Z).
+`test_bill_rules_4c.py::test_the_price_list_backs_each_formula` checks the rules' price
+assumptions against it. No price from it enters code.

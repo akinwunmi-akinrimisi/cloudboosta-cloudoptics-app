@@ -176,10 +176,11 @@ def test_decide() -> None:
 
 
 def test_bill_only_items_are_not_gone() -> None:
-    """R6b/R10 (and R8) have no inventory resource: only the rule no longer firing counts."""
+    """R6b (and R8) have no inventory resource: only the rule no longer firing counts. R10
+    and the other rules in BILLED_RULES read the bill instead (test_bill_rules_4c.py)."""
     from dataclasses import replace
 
-    open_item = replace(item("R10_idle_nat", status="new", missing=True), bill_only=True)
+    open_item = replace(item("R6b_extended_support", status="new", missing=True), bill_only=True)
     assert not open_item.gone
     result = verification.default_check(open_item)
     assert result == verification.UNCHANGED
