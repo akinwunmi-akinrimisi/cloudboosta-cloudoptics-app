@@ -511,6 +511,13 @@ TIMING_BY_HAND = {
             "the 50 calls must land inside READY_CACHE_S (0.5 s) and readyz's 1.5 s check"
         ),
     },
+    "test_jira_oauth.py": {
+        "test_a_removal_while_the_grant_is_being_saved_waits_and_then_ends_it": (
+            "the removal is given up to 5 s (polled every 10 ms) to reach its lock wait before "
+            "the save goes on; on a busy runner it may not, and the test then passes without "
+            "showing the wait"
+        ),
+    },
     "test_perf_seed.py": {
         "test_3a_2c_one_connection_writes_every_cost_row_in_a_fixed_order_xl_first": (
             "threads paced by sleeps: a made month must wait for the slower writer "
