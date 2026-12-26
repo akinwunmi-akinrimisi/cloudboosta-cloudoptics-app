@@ -151,11 +151,21 @@ def mask(value: str) -> None:
 
 def refuse_shared_team() -> None:
     """Production and staging never share a DigitalOcean team (ADR-036): a token sees every
-    app and database of its team, so seeing the other environment's means it could change it."""
-    apps = {a["spec"]["name"] for a in call("GET", "/apps?per_page=200").get("apps") or []}
-    clusters = {c["name"] for c in call("GET", "/databases").get("databases") or []}
+    app and database of its team, so seeing the other environment's means it could change it.
+    The other environment's resources are its app and cluster names and anything named after
+    them (restore-test clusters ``<cluster>-restore-test-...``), and clusters with its tag. A
+    list the token may not read is a refusal too (``call`` exits on any HTTP error)."""
+    apps = [a["spec"]["name"] for a in call("GET", "/apps?per_page=200").get("apps") or []]
+    clusters = call("GET", "/databases").get("databases") or []
     for other in other_environments():
-        seen = sorted({other.app_name} & apps | {other.db_cluster} & clusters)
+        seen = sorted(
+            {name for name in apps if name.startswith(other.app_name)}
+            | {
+                c["name"]
+                for c in clusters
+                if c["name"].startswith(other.db_cluster) or other.name in (c.get("tags") or [])
+            }
+        )
         if seen:
             sys.exit(
                 f"refusing: this token also sees {other.name}'s {', '.join(seen)}. Staging and "
@@ -387,16 +397,23 @@ def staging_host() -> str:
     return primary_host(render_spec({}, ENVIRONMENTS["staging"].spec))
 
 
+def staging_hosts() -> set[str]:
+    """Every host staging's spec claims: its primary domain and any alias."""
+    spec = render_spec({}, ENVIRONMENTS["staging"].spec)
+    return {str(d["domain"]).lower() for d in spec.get("domains", [])}
+
+
 def public_host() -> str:
     if not ENV.pinned_release:
         return staging_host()
     host = (os.environ.get("PUBLIC_HOST") or "").strip().lower()
     if not HOST.fullmatch(host):
         sys.exit("Set PUBLIC_HOST to production's host name (ADR-036 domain decision)")
-    if host == staging_host():
+    if host in staging_hosts():
         sys.exit(
-            f"refusing: PUBLIC_HOST {host} is staging's host. Move staging to its own host "
-            "first (ADR-036 option A, docs/11g RB-25), then give production this one."
+            f"refusing: PUBLIC_HOST {host} is one of staging's hosts. Move staging to its own "
+            "host first and drop the old one from staging's spec (ADR-036 option A, docs/11g "
+            "RB-25), then give production this one."
         )
     return host
 
@@ -474,17 +491,19 @@ def wait_for_deployment(
     sys.exit(f"no live deployment after {minutes} minutes")
 
 
-def wait_and_report(app_id: str, before: str | None, expected_commit: str) -> None:
-    """Wait for the deployment, then hand its address to the smoke test (masked)."""
+def wait_and_report(
+    app_id: str, before: str | None, expected_commit: str, expected_digest: str
+) -> None:
+    """Wait for the deployment, check the live spec runs exactly the release (commit and image
+    digest), then hand the app's address to the smoke test (masked)."""
     wait_for_deployment(app_id, before)
     app = call("GET", f"/apps/{app_id}")["app"]
     url = str(app.get("default_ingress") or app.get("live_url") or "").rstrip("/")
     if not url.startswith("https://"):
         sys.exit("App Platform gave the app no https address")
     mask(url)
-    release = live_release(app)
-    if not release or release[0] != expected_commit:
-        sys.exit("the app's spec does not name the expected release")
+    if live_release(app) != (expected_commit, expected_digest):
+        sys.exit("the app's spec does not name the expected release (commit and image digest)")
     emit({"DEFAULT_URL": url})
 
 
@@ -529,8 +548,11 @@ def rollback_plan(app: dict[str, Any], deployment_id: str | None) -> dict[str, s
 
 
 def rollback(app: dict[str, Any], deployment_id: str) -> str:
-    """App Platform's rollback: the earlier deployment's code, spec and static builds as they
-    were. ``skip_pin``: committed at once, so the next promotion is not blocked."""
+    """App Platform's rollback, which "restores the app's code, configuration, and app spec,
+    but does not affect database data" (DigitalOcean). It creates a new deployment (phase
+    PENDING_BUILD first); ``wait`` follows it to ACTIVE. ``skip_pin``: committed at once, so
+    the next promotion is not blocked. The image is the digest the earlier deployment ran,
+    verified when it was promoted; the rollback does not verify it again."""
     before = (deployments(app["id"])[:1] or [{}])[0].get("id")
     call(
         "POST",
@@ -811,9 +833,13 @@ def main(argv: list[str]) -> None:
     elif command == "public-url":
         print(public_url())
     elif command == "wait":
-        # After ``app`` (APP_ID, PREVIOUS_DEPLOYMENT) or ``rollback`` (the same two).
-        commit = os.environ.get("EXPECTED_COMMIT") or release_from_env()[0]
-        wait_and_report(os.environ["APP_ID"], os.environ.get("PREVIOUS_DEPLOYMENT"), commit)
+        # After ``app`` (APP_ID, PREVIOUS_DEPLOYMENT; the release from RELEASE_COMMIT and
+        # RELEASE_DIGEST) or ``rollback`` (the same two, and EXPECTED_COMMIT, EXPECTED_DIGEST).
+        if os.environ.get("EXPECTED_COMMIT"):
+            release = (os.environ["EXPECTED_COMMIT"], os.environ.get("EXPECTED_DIGEST") or "")
+        else:
+            release = release_from_env()
+        wait_and_report(os.environ["APP_ID"], os.environ.get("PREVIOUS_DEPLOYMENT"), *release)
     elif command == "rollback-plan":
         app = production_app()
         chosen = argv[argv.index("--deployment") + 1] if "--deployment" in argv else None
@@ -825,7 +851,13 @@ def main(argv: list[str]) -> None:
         target = os.environ["TARGET_DEPLOYMENT"]
         plan = rollback_plan(app, target)  # checked again just before the call
         before = rollback(app, plan["TARGET_DEPLOYMENT"])
-        emit({"PREVIOUS_DEPLOYMENT": before, "EXPECTED_COMMIT": plan["TARGET_COMMIT"]})
+        emit(
+            {
+                "PREVIOUS_DEPLOYMENT": before,
+                "EXPECTED_COMMIT": plan["TARGET_COMMIT"],
+                "EXPECTED_DIGEST": plan["TARGET_DIGEST"],
+            }
+        )
     else:
         status()
 

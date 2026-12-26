@@ -6,12 +6,13 @@
 
 Staging runs on App Platform with one managed PostgreSQL cluster ([ADR-013](013-digitalocean-app-platform-staging.md)). There is no production. The pilot is 8 to 12 workspaces ([ADR-029](029-database-connection-budget.md) sizes the database for them; PRD v2 stage 3d). The older production design ([ADR-008](008-doks-helm-argo-cd-and-terraform.md), docs/10 B1 and B6, docs/11g sections 1 to 3) was DOKS with Helm, Argo CD and Terraform at about $470 to $1,210 a month. That is far more than 8 to 12 workspaces need, and it is a stack nobody runs today.
 
-Four facts shape the design:
+Five facts shape the design:
 
 1. **A DigitalOcean token sees its whole team.** Personal access tokens are scoped by resource type (apps, databases, ...), not by resource. A token that can deploy staging can delete production if both live in one team. Teams are free.
-2. **Customers' roles trust one principal ARN.** The customer templates take `CloudopticsPrincipalArn` as a parameter and trust exactly it, with the customer's External ID (`infra/cloudformation/*.yaml`; a test now checks every `Principal: {AWS: …}` in them is that parameter). The environment that issues the stack fills the parameter. A broker in a shared AWS account could be changed by an admin of either environment.
+2. **Customers' roles trust one principal ARN.** The customer templates take `CloudopticsPrincipalArn` as a parameter and trust exactly it, with the customer's External ID (`infra/cloudformation/*.yaml`; a test checks every `Principal: {AWS: …}` in them is that parameter, with the `sts:ExternalId` condition). The environment that issues the stack fills the parameter. A broker in a shared AWS account could be changed by an admin of either environment.
 3. **A GitHub environment secret only wins over a repository secret of the same name.** A production job that read a shared name such as `secrets.DIGITALOCEAN_TOKEN` could silently get another environment's value whenever production's was missing.
 4. **App Platform cannot pin a static site to a commit.** Static sites build from a branch (`git.branch`); images can be pinned by `digest` (and then take no `tag`).
+5. **GitHub's OIDC subject for this repository carries its IDs.** Repositories created after 15 July 2026 get GitHub's immutable subject format by default: `repo:<owner>@<owner id>/<repo>@<repo id>:environment:<name>`, so a renamed or re-created repository of the same name never matches. This repository uses it (`use_immutable_subject`, read from the GitHub API on 26 Dec 2026).
 
 ## Decision
 
@@ -34,13 +35,14 @@ Four facts shape the design:
 
 | | Staging | Production | What stops a mix-up |
 |---|---|---|---|
-| DigitalOcean team, app, database | staging's team | its own team | `provision.py refuse_shared_team()`: any run (database, app, release, rollback, restore test) stops before changing anything if its token can see the other environment's app or cluster. Both directions are tested |
-| AWS account | staging's | a new account (AWS multi-account guidance: separate production from non-production) | `bootstrap.py refuse_shared_account()`: stops if the account holds the other environment's broker role. Tested both ways |
+| DigitalOcean team, app, database | staging's team | its own team | `provision.py refuse_shared_team()`: any run (database, app, release, rollback, restore test) stops before changing anything if its token can see the other environment's app or cluster, anything named after them (such as its restore-test clusters) or a cluster with its tag. A list the token may not read (403) is a refusal too. Both directions are tested |
+| AWS account | staging's | a new account (AWS multi-account guidance: separate production from non-production) | `bootstrap.py refuse_shared_account()`: stops if the account holds the other environment's broker role, or if it cannot tell (AccessDenied). Tested both ways |
 | Broker role | `CloudopticsBroker` | `CloudopticsProductionBroker` | The API and worker refuse to start when `CLOUDOPTICS_CLOUDOPTICS_PRINCIPAL_ARN` is not their own environment's role (`settings.BROKER_ROLE_NAMES`, equal to `bootstrap.NAMES` by test) |
 | KMS key | `alias/cloudoptics-staging-secrets` | `alias/cloudoptics-production-secrets`, `required` from day one | The key policy names only that account's broker role |
 | Roles Anywhere | anchors `cloudoptics-staging-a/-b`, CN `cloudoptics-staging-broker` | `cloudoptics-production-a/-b`, CN `cloudoptics-production-broker` | Separate accounts; the trust policy pins anchors and CN |
 | Template bucket | `cloudoptics-public-<staging account>` | `cloudoptics-public-<production account>` | Settings already refuse a template URL that is not this account's bucket |
-| How CI reaches AWS | an admin key (Staging setup) | **no key**: GitHub's OIDC token for `repo:…:environment:production` becomes `CloudopticsProductionDeployer` (`infra/aws/production-deployer.yaml`), which may do only what `bootstrap.py` does, on production's names. A test checks the policy covers every AWS call `bootstrap.py` makes | The role's trust names this repository's `production` environment only |
+| How CI reaches AWS | Staging setup, as today | **no key**: GitHub's OIDC token becomes `CloudopticsProductionDeployer` (`infra/aws/production-deployer.yaml`), which may do only what `bootstrap.py` does, on production's names, in production's own account; turning on a KMS key's rotation and changing a Roles Anywhere anchor or profile also need the resource's `env=production` tag (setting a key policy does not: KMS checks at `CreateKey` that the caller may set the new key's policy, before its tags apply). A test compares the policy statement by statement (actions, resources, conditions) and checks it covers every AWS call `bootstrap.py` makes | The role trusts one subject and one workflow: `<prefix>:environment:production`, where `<prefix>` is the repository's immutable subject prefix (fact 5), which the owner reads from the GitHub API when creating the stack (RB-25 step 3), and `job_workflow_ref` = Production setup on `main` (an AWS STS condition key) |
+| GitHub environment `production` | `staging`, `github-pages` | its own, with required reviewers and `main` only (RB-25 step 6) | Only the four production jobs can run in it: Staging setup's `environment` input is a fixed list (`github-pages`, `staging`), and a test fails if any other job could name `production` |
 | WorkOS | staging environment | production environment (separate users, organisations, keys) | Production setup checks the API key works; the runbook pairs it with the production client ID |
 | Postmark | staging's server | a server named "Cloudoptics Production" | Production setup refuses a token whose server name lacks "production" |
 | GitHub secrets | staging's existing names | environment `production` only, every name `PRODUCTION_*` | Tests: production jobs read only `PRODUCTION_*` names; no other job reads one |
@@ -51,19 +53,23 @@ Four facts shape the design:
 ### 3. Releases: promote what staging runs, by signed digest
 
 - **Build stamp.** `container.yml` passes `CLOUDOPTICS_BUILD_SHA=${{ github.sha }}` into the image; `/healthz` returns it as `build` (only a 40-hex value; null otherwise).
-- **Deploy production** (`deploy-production.yml`, `workflow_dispatch` only, every job `if: github.ref == 'refs/heads/main'`, concurrency group `production` shared with Production setup):
-  1. A job without secrets runs `scripts/production-release.sh`: the commit is what staging's `/api/healthz` reports (and the commit the operator typed, if any), it must be on main, and `cosign verify` of `cloudoptics-api:sha-<commit>` against `container.yml@refs/heads/main` and GitHub's OIDC issuer gives the digest. The run summary shows commit and digest to the approver. There is no `digest` input: nobody can type one in.
-  2. After approval (environment `production`), the deploy job verifies again (staging may have moved while it waited; the digest must be the one approved), reads what production runs, refuses a release that is not newer (use rollback) or that changes `infra/cloudformation/published/` (run Production setup instead, which uploads the templates before it deploys), creates the branch `production/<commit>` at the commit (never moved, kept for rollbacks), checks out the commit and applies **that commit's** spec with the image by digest. It waits for a deployment newer than the one live before, checks the live spec names the release, and smoke-tests the app's own address (masked in the public log): `/api/healthz` must report the commit, then readyz, sign-in config and the path layout.
-- **Production setup** (`production-setup.yml`) sets production up and re-applies it: `release=current` keeps the running release (rotating credentials), `release=staging` takes staging's, verified the same way. It runs the release commit's `bootstrap.py` (as the deployer role), then `check_broker.py` (the new credentials must become `CloudopticsProductionBroker` and make and open a tenant data key) before the app gets them, then `provision.py app`, wait and smoke test.
+- **The release must be on main.** Every commit production runs or checks out is an ancestor of `origin/main`, checked before anything of it is checked out or run.
+- **The signature binds the workflow commit.** `scripts/production-release.sh` runs `cosign verify` with the signer `container.yml@refs/heads/main`, GitHub's OIDC issuer, and the certificate's repository (this one), trigger (`push`) and workflow SHA (the release commit). An image is accepted for a commit only if a push of that very commit built and signed it.
+- **Deploy production** (`deploy-production.yml`, `workflow_dispatch` only, every job `if: github.ref == 'refs/heads/main'`, concurrency group `production` shared with Production setup and the production restore test):
+  1. A job without secrets runs `production-release.sh`: the commit is what staging's `/api/healthz` reports (and the commit the operator typed, if any), on main, and the verification of `cloudoptics-api:sha-<commit>` gives the digest. The run summary shows commit and digest to the approver. There is no `digest` input: nobody can type one in.
+  2. After approval (environment `production`), the deploy job checks that staging still runs the commit and verifies **the approved digest itself** again (`cloudoptics-api@<digest>`, the same claims), reads what production runs, and `scripts/production-compare.sh promote` refuses a release that is not newer (use rollback), that lacks a migration production has run, or that changes `infra/cloudformation/published/` (run Production setup instead, which uploads the templates before it deploys). It then creates the branch `production/<commit>` at the commit (never moved, kept for rollbacks), checks out the commit and applies **that commit's** spec with the image by digest. It waits for a deployment newer than the one live before, checks the live spec runs exactly that commit and digest, and smoke-tests the app's own address (masked in the public log): `/api/healthz` must report the commit, then readyz, sign-in config and the path layout.
+- **Production setup** (`production-setup.yml`) has the same two jobs. The first, without secrets, shows the release: `release=staging` takes staging's, as above; `release=current` takes the commit production runs, which the operator gives (the last run's summary shows it), on main and signed for that commit. After approval, `release=staging` is verified again as above and, once production exists, compared like a promotion (`production-compare.sh setup`: not older, no lost migration; template changes are allowed because setup uploads them first). `release=current` must be what production runs, and production's own image must verify as a signed build of that commit; it is kept. The job then runs the release commit's `bootstrap.py` (as the deployer role), then `check_broker.py` (the new credentials must become `CloudopticsProductionBroker` and make and open a tenant data key) before the app gets them, then `provision.py app`, wait and smoke test.
+- **Production static-site branches are protected.** A repository ruleset on `production/**` allows creating a branch but not updating, deleting or force-pushing it (RB-25 step 6).
 - Promotions are a person's decision, not a merge's: approvals come from the `production` environment's required reviewers.
+- The workflow steps and both scripts run in CI against fake tools and a real git history (`test_production_env.py`): each refusal above has a test that fails if the refusal goes.
 
 ### 4. Rollback
 
-`Deploy production` with `action=rollback` uses App Platform's own rollback (`POST /v2/apps/{id}/rollback`, `skip_pin: true` so the next promotion is not blocked): the earlier deployment's spec, image digest and static builds as they were. The target is the newest earlier deployment that ran another release and that App Platform's validate call accepts (it keeps the ten most recent successful deployments), or a deployment ID given by hand. **It refuses when the newer release added or changed migrations** (`git diff` of `apps/api/migrations/versions`): the old code may not run on the new schema; roll forward with a fix instead (RB-08). Rollback never touches data. Customer templates are not rolled back (the bucket keeps the newer ones; a warning says so).
+`Deploy production` with `action=rollback` uses App Platform's own rollback (`POST /v2/apps/{id}/rollback`, `skip_pin: true` so the next promotion is not blocked). In DigitalOcean's words, rolling back "restores the app's code, configuration, and app spec, but does not affect database data". The call creates a new deployment (it starts in phase `PENDING_BUILD`); the workflow waits for it to be live and checks its spec runs the target's commit and digest. The target is the newest earlier deployment that ran another release and that App Platform's validate call accepts (it keeps the ten most recent successful deployments), or a deployment ID given by hand. **It refuses when the two releases differ in migrations** (`production-compare.sh rollback`): the old code may not run on the new schema; roll forward with a fix instead (RB-08). The image is the digest that release ran, verified when it was promoted; the rollback does not verify the signature again. Customer templates are not rolled back (the bucket keeps the newer ones; a warning says so).
 
 ### 5. Database safety
 
-Daily backups with 7 days of point-in-time recovery are included (a restore always makes a new cluster). `Restore test` gains `target=production` (main only, production environment, production's team token): restore the latest backup to a temporary cluster, check it, delete it. Trusted sources: the app only (`provision.py` sets it on every run). TLS is required by DigitalOcean.
+Daily backups with 7 days of point-in-time recovery are included (a restore always makes a new cluster). `Restore test` gains `target=production` (main only, production environment, production's team token, concurrency group `production` so it never overlaps a production change): restore the latest backup to a temporary cluster, check it, delete it. Trusted sources: the app only (`provision.py` sets it on every run). TLS is required by DigitalOcean.
 
 **Standby node: the founder's call, off at the start.** A standby needs a plan with 2 GB of RAM or more (so 2 GiB qualifies), is promoted automatically when the primary fails, and bills as much as the primary. Without it, a node failure means the minutes it takes DigitalOcean to replace the node, and recovery to the last point in time. The pilot's data is re-fetchable from customers' AWS bills, so I recommend starting without and turning it on (`standby: on`, one Production setup run) before the first paying customer or once a pilot customer depends on the daily digest. Risk to check when creating the cluster: DigitalOcean's newer "Standard Edition" may differ for standby nodes on some accounts; the owner confirms in the console that "Add standby node" is offered.
 
@@ -77,7 +83,13 @@ The host is the GitHub variable `PRODUCTION_PUBLIC_HOST`; `provision.py` refuses
 | B | Production gets a new name (for example `app.cloudoptics.cloudboosta.com`); staging keeps its host | Nothing about staging changes | The public site and the name in circulation stay on staging; customers learn a second name; the marketing site must move or be served twice |
 | C | Production starts on an interim host and takes the main name later | Fast to start | The worst: every pilot stack's `CallbackUrl` and every link must change later; avoid |
 
-Recommendation: **A**, done as RB-25 step 1 before production exists. The production record is a CNAME the owner adds in the `cloudboosta.com` zone (in staging's team, so App Platform in production's team cannot manage it: the spec has no `zone`).
+Recommendation: **A**, in this order (RB-25):
+
+1. Step 1: staging moves to `staging.cloudoptics.cloudboosta.com` as its primary domain and **keeps `cloudoptics.cloudboosta.com` as an alias**, so the name in circulation keeps answering.
+2. Just before step 8: drop the alias from staging's spec and run Staging setup. `provision.py` refuses production's host while staging's spec still claims it, as primary or alias (tested), so the order is enforced.
+3. Step 8 creates production; step 9 removes any record App Platform left in the zone for the host, then adds production's CNAME. The main host is unanswered only between the alias's removal and the CNAME (minutes to hours), not for days.
+
+The production record is a CNAME the owner adds in the `cloudboosta.com` zone (in staging's team, so App Platform in production's team cannot manage it: the spec has no `zone`).
 
 ### 7. Broker credentials: IAM Roles Anywhere, with the IAM user as fallback
 
@@ -96,7 +108,7 @@ Cheapest safe start, monthly:
 | `api` | `apps-s-1vcpu-1gb-fixed` × 1 | 10.00 |
 | `worker` | `apps-s-1vcpu-1gb-fixed` × 1 (the size in `app.yaml` since 24 Dec 2026, not the $5 0.5 GB of ADR-013) | 10.00 |
 | `migrate` | `apps-s-1vcpu-0.5gb`, about a minute per deploy | < 0.10 |
-| `site`, `web`, `demo` | static, in an app with paid components | 0 |
+| `site`, `web`, `demo` | static, in an app with paid components (DigitalOcean's pricing page does not say whether these are billed; at worst $3 for the app) | 0 (at most 3.00) |
 | PostgreSQL | `db-s-1vcpu-2gb`, 1 node, daily backups and 7-day PITR included | 30.45 ($0.04531/hour) |
 | Storage autoscaling | +10 GiB steps at $0.215/GiB only past 80 % full; pilot data about 0.6 GB | 0 expected |
 | Uptime | 2 checks, first free | 1.00 |
@@ -107,7 +119,7 @@ Cheapest safe start, monthly:
 | Postmark production server | a second server on the same account (Basic: up to 5 servers, 10,000 emails) | 0 extra |
 | GitHub environment, DigitalOcean team | free | 0 |
 | **Total** | | **about $53** |
-| Standby node (§5) | a second `db-s-1vcpu-2gb` node | **+30.45, about $84** |
+| Standby node (§5) | a second `db-s-1vcpu-2gb` node | **+30.45, about $83** |
 
 Upgrade path, in order of need: (1) the standby (+$30.45); (2) two API instances: `apps-s-1vcpu-1gb` × 2 ($24 instead of $10; the fixed size runs one instance only), which ADR-029's budget allows on 47 connections (re-run the test); (3) a 4 GiB database ($60.90) if memory or CPU, not connections, runs out; (4) a larger worker with a higher concurrency, re-checked against the budget. At 8 to 12 workspaces, $53 is $4.40 to $6.60 a workspace; docs/10 B6 targets $5 at 100.
 
@@ -117,11 +129,13 @@ For comparison: the old DOKS estimate was $470 to $1,210 a month (docs/10 B6), a
 
 1. This design (ADR-036) and the PR: no cost.
 2. The domain option (§6; A recommended).
-3. Monthly cost: about $53, or about $84 with the standby; the standby on or off at the start (§5; off recommended).
+3. Monthly cost: about $53, or about $83 with the standby (at most $3 more if DigitalOcean bills the static components); the standby on or off at the start (§5; off recommended).
 4. Broker credentials: Roles Anywhere (recommended) or the IAM user (§7).
 5. Creating the production AWS account, DigitalOcean team, WorkOS production environment (billing details) and Postmark server (RB-25 steps 2 to 6).
 6. Each Production setup, Deploy production and production restore test run (the environment's required reviewers).
 7. Go-live: the legal pages switches (`SITE_LEGAL_PAGES`, `SITE_LEGAL_APPROVED` are `off` in both specs; ADR-025) are a go-live blocker to decide.
+8. Reviewers of the `production` environment (RB-25 step 6): (a) add a second reviewer before step 8, so every run is approved by someone other than the person who started it; or (b) turn off "Prevent self-review" and record why (one person runs and approves).
+9. The repository rulesets of RB-25 step 0 (`main`) and step 6 (`production/**`), which change how everyone merges and pushes.
 
 ## Consequences
 
@@ -131,7 +145,10 @@ For comparison: the old DOKS estimate was $470 to $1,210 a month (docs/10 B6), a
 - No canary or progressive rollout (docs/10 B3 step 13): App Platform replaces instances and keeps the old deployment when health checks fail. Rollback is App Platform's, minutes, not instant.
 - Static sites build from a per-release branch `production/<commit>`; those branches must not be deleted while their deployments may be rolled back to.
 - Production runs the release commit's spec, scripts and templates; a fix to `provision.py` on main reaches production with the next promotion.
-- Pre-existing issues found and left for their own changes: the Staging setup wait step polls the newest deployment and can see the old one `ACTIVE`; `bootstrap.py` now prints only the last four digits of the AWS account ID (both environments); `CLOUDOPTICS_PLATFORM_ADMIN_EMAILS` was not managed by `provision.py` (now it is, as a secret, from `PLATFORM_ADMIN_EMAILS`).
+- `bootstrap.py` prints the last four digits of the AWS account ID and masks the whole ID in the Actions log, in both environments.
+- `provision.py` manages `CLOUDOPTICS_PLATFORM_ADMIN_EMAILS` as a secret, from `PLATFORM_ADMIN_EMAILS`, in both environments.
+- A known limitation of Staging setup, unchanged here: its wait step follows the newest deployment, which can be the one already live. Production's workflows wait for a deployment newer than the one live before (`provision.py wait`).
+- The customer roles trust one broker ARN, and the deployer one OIDC subject: a repository renamed or moved needs the deployer stack updated with its new subject prefix and name (RB-25 step 3), as GitHub's subject changes with it.
 
 ## Alternatives considered
 
@@ -143,6 +160,22 @@ For comparison: the old DOKS estimate was $470 to $1,210 a month (docs/10 B6), a
 - **An IAM user with an access key for CI in production.** Rejected: GitHub's OIDC token needs no stored key.
 
 ## Sources (read 25 Dec 2026 unless dated otherwise)
+
+Added in review round 1 (read 26 Dec 2026):
+
+- GitHub, OpenID Connect reference (immutable subject format `repo:OWNER@OWNER-ID/REPO@REPO-ID:…`, default for repositories created after 15 July 2026; the environment in the subject; `job_workflow_ref`): https://docs.github.com/en/actions/reference/security/oidc
+- GitHub changelog, 23 Apr 2026, "Immutable subject claims for GitHub Actions OIDC tokens": https://github.blog/changelog/2026-04-23-immutable-subject-claims-for-github-actions-oidc-tokens/
+- GitHub REST API, OIDC (`GET /repos/{owner}/{repo}/actions/oidc/customization/sub` returns `use_default`, `use_immutable_subject` and `sub_claim_prefix`): https://docs.github.com/en/rest/actions/oidc
+- AWS IAM, condition keys for OIDC federation, GitHub (`token.actions.githubusercontent.com:job_workflow_ref` and others, usable in a role trust policy): https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_iam-condition-keys.html#condition-keys-wif ; AWS STS service authorization reference: https://docs.aws.amazon.com/service-authorization/latest/reference/list_awssecuritytokenservice.html
+- AWS service authorization reference, KMS (the `key` resource takes `aws:ResourceTag/${TagKey}`; PutKeyPolicy and EnableKeyRotation act on it): https://docs.aws.amazon.com/service-authorization/latest/reference/list_awskeymanagementservice.html ; IAM Roles Anywhere (the `trust-anchor` and `profile` resources take `aws:ResourceTag/${TagKey}`): https://docs.aws.amazon.com/service-authorization/latest/reference/list_awsidentityandaccessmanagementrolesanywhere.html
+- AWS KMS, ABAC (tag and alias changes can take up to five minutes to affect authorization): https://docs.aws.amazon.com/kms/latest/developerguide/abac.html ; CreateKey (the key policy "must allow the calling principal to make a subsequent `PutKeyPolicy` request"): https://docs.aws.amazon.com/kms/latest/APIReference/API_CreateKey.html ; IAM policy examples, allow a user to create KMS keys (the caller can get `kms:PutKeyPolicy` from an IAM policy or the new key's policy): https://docs.aws.amazon.com/kms/latest/developerguide/customer-managed-policies.html#iam-policy-example-create-key
+- Sigstore cosign verify (`--certificate-github-workflow-repository`, `-sha`, `-trigger`): https://github.com/sigstore/cosign/blob/main/doc/cosign_verify.md
+- GitHub REST API, repository rulesets (`creation`, `update`, `deletion`, `non_fast_forward`, `pull_request` rules; `~DEFAULT_BRANCH`): https://docs.github.com/en/rest/repos/rules
+- GitHub, managing environments ("Running a workflow that references an environment that does not exist will create an environment with the referenced name", without protection rules; Prevent self-review): https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments
+- DigitalOcean, manage deployments (rollback "restores the app's code, configuration, and app spec, but does not affect database data"; ten most recent successful deployments; last verified 25 Mar 2026): https://docs.digitalocean.com/products/app-platform/how-to/manage-deployments/ ; API, Rollback App ("A new deployment will be created to perform the rollback"; the example response's phase is `PENDING_BUILD`): https://docs.digitalocean.com/reference/api/reference/apps/
+- DigitalOcean App Platform pricing (static sites: free for up to three static-only apps, $3 a month for each further app with static components; last verified 5 Nov 2026): https://docs.digitalocean.com/products/app-platform/details/pricing/
+
+Read 25 Dec 2026:
 
 - DigitalOcean App Platform pricing (last verified 5 Nov 2026): https://docs.digitalocean.com/products/app-platform/details/pricing/
 - DigitalOcean Managed Databases pricing: https://www.digitalocean.com/pricing/managed-databases and https://docs.digitalocean.com/products/databases/postgresql/details/pricing/

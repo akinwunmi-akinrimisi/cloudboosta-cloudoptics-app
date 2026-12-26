@@ -242,7 +242,7 @@ Merge to main ─► CD
 
 ## B6. Cost controls for our own infrastructure ("we practise FinOps on ourselves")
 
-**Estimated monthly run-rate.** Superseded 25 Dec 2026: production on App Platform costs **about $53 a month, about $84 with a standby database node**, and staging about $36 to $39 (list prices read 25 Dec 2026, dated sources in [ADR-036 §9](adr/036-production-environment.md) and docs/11g §4.5). The original DOKS estimate below (22 Oct 2026, about $470 to $1,210 for production) is kept for the record only.
+**Estimated monthly run-rate.** Superseded 25 Dec 2026: production on App Platform costs **about $53 a month, about $83 with a standby database node**, and staging about $36 to $39 (list prices read 25 Dec 2026, dated sources in [ADR-036 §9](adr/036-production-environment.md) and docs/11g §4.5). The original DOKS estimate below (22 Oct 2026, about $470 to $1,210 for production) is kept for the record only.
 
 *Original estimate (MVP on DOKS; superseded):*
 
