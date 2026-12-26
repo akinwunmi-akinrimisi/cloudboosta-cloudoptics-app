@@ -106,3 +106,27 @@ above it is copied verbatim from the public bulk files, fetched 25 Dec 2026, int
 
 `tests/test_arch_moves.py::test_each_ref_names_one_real_sku` checks that every reference the
 moves use names exactly one SKU here.
+
+## Data transfer between Availability Zones (T17, read 26 Dec 2026)
+
+`price_list_data_transfer_intra_region.json` holds **real** AWSDataTransfer products for the
+cross-AZ component (`costmap/options/components.yaml` `cross_az_transfer`), copied verbatim
+(product, attributes, on-demand terms, SKU, prices, `version`, `publicationDate`) into the
+`GetProducts` document shape from the public bulk files fetched 26 Dec 2026 (05:21-05:35 UTC):
+https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AWSDataTransfer/current/eu-west-2/index.json
+and the same path for `eu-west-1`, `us-east-1` and `af-south-1`.
+
+| File | Service | Version | Publication date |
+|---|---|---|---|
+| `price_list_data_transfer_intra_region.json` | AWSDataTransfer | 20261216201215 | 2026-12-16T20:12:15Z |
+
+Kept: every product whose `fromRegionCode` and `toRegionCode` are the Region and whose
+`transferType` starts with `IntraRegion`, in all four Regions: the charged `IntraRegion` product
+(`<prefix>-DataTransfer-Regional-Bytes`, 0.01 USD per GB; us-east-1's usage type has no prefix)
+and the `IntraRegion-xAZ-In` / `IntraRegion-xAZ-Out` products listed at 0.00. Decoys from
+eu-west-2 that a loose filter would also catch: internet outbound (`AWS Outbound`,
+`EUW2-DataTransfer-Out-Bytes`, tiered) and London to Ireland (`InterRegion Outbound`
+`EUW2-EU-AWS-Out-Bytes`, `InterRegion Inbound` `EUW2-EU-AWS-In-Bytes`). Rows carry
+`fromRegionCode`, not `regionCode`. `tests/test_catalogue_price_list.py` checks that both cross-AZ
+terms name exactly the charged product in each Region, through the documented `GetProducts`
+filters and through the rate card's own match.

@@ -438,6 +438,7 @@ Usage-type suffixes and filter keys are illustrative. T17 pins them through `Get
 - **Free tiers** are excluded on both sides of every comparison (how they show in FOCUS `ListCost` is T13).
 - **Availability.** An option is available in a Region if all its references resolve there.
 - **EC2 Spot prices** are not in the Price List. They are read from our account with `ec2:DescribeSpotPriceHistory`, mapped by Availability Zone ID (T24).
+- **One version for every caller of a (service, Region)** (PRICE-GROUP, 26 Dec 2026; found in the #227 and #233 reviews). The cache is shared by S5b, the architecture moves (ADR-023) and the region planner (ADR-035), each fetching its own refs, and the card reads one Price List version per (service, Region). Before, a narrow fetch that came back in a newer version switched the group, and every other caller's usage types, cached only under the old version, stopped pricing until that caller fetched them again. Now `price_source.refresh_prices` makes a switch cover every ref recorded as fetched in full under the current version (`aws_price_listed`, migration 0088): the write's transaction finds the ones this call has not fetched, ends, fetches them with no transaction or lock held (ADR-029 §8; never under the group's advisory lock), and starts again, at most `MAX_WIDEN_ROUNDS` (3) times. If a widened fetch fails, answers in another version, or the rounds run out (another writer keeps recording refs), the switch is refused: nothing is written, the old version stays current for every caller, and the group is reported failed (the AWS error code, `mixed_versions` or `partial_version`). A widened ref that AWS no longer lists comes back empty and does not hold the group (that is AWS's answer under the new version; holding the group would leave every caller's prices to go stale); it is reported as `no_product`. A listed ref is rebuilt from `filters_key`, which is `ref_key`'s JSON of the ref's filters, checked by working the key out again: no migration. Rows cached before 0088 recorded no ref and are not covered; S5b's daily missing-refs run fetches them again.
 
 ### 3.3 v1 entries (assessed in S5b)
 
@@ -470,6 +471,8 @@ Usage-type suffixes and filter keys are illustrative. T17 pins them through `Get
 | `dynamodb_provisioned` | open | P, T | RCU-hours, WCU-hours, storage | Provisioned floor | V-DDB-SWITCH | DynamoDB provisioned pricing |
 
 **Components priced inside alternatives:** NAT (hourly + GB), interface and gateway endpoints, public IPv4 ($0.005 per hour, confirmed, still read from the Price List), and cross-AZ transfer (DC21).
+
+*Cross-AZ transfer, settled 26 Dec 2026 (T17, DC21).* The bill records traffic between the zones of one Region as `<Region>-DataTransfer-Regional-Bytes` (us-east-1: no prefix), with one line for each side ("you'll see two `DataTransfer-Regional-Bytes` line items for each data transfer", CUR guide), and the EC2 On-Demand page charges it "at $0.01/GB in each direction" (the text is in the page's HTML; a fetch of the rendered page shows none, which is why DC21 had cited the RDS page). The AWSDataTransfer offer (version 20261216201215, read in eu-west-2, eu-west-1, us-east-1 and af-south-1) lists one charged product per Region for it: `transferType` "IntraRegion", 0.01 USD per GB, keyed by `fromRegionCode` (no `regionCode`). Beside it, `IntraRegion-xAZ-In` and `IntraRegion-xAZ-Out` are listed at 0.00; no guide says what the bill charges against them, so they are never the rate. Both drivers (`gb_out_of_az`, `gb_into_az`) now name that one product (`transferType: IntraRegion`, `usagetype__bare: DataTransfer-Regional-Bytes`, the ref the architecture move M7 already used): a GB that crosses is one GB out of its zone and one GB into the other, 0.02 USD in all. The old filters (`IntraRegion Outbound` / `Inbound`) matched no product, so the component could never be priced. The medium cap that waited for T17 is lifted; `options_version` moved from `oc9ddf9561df5` to the value in `tests/test_moves_catalogue.py`.
 
 **Operational burden** (`ops_burden.level`) is our own assessment, not an AWS rating:
 
@@ -1290,7 +1293,7 @@ A recommended re-platform move is drawn in the optimised diagram as a graph tran
 | DC18 | HTTP API 512 KB metering |
 | DC19 | DynamoDB mode-switch limits; autoscaling default target (0.7) |
 | DC20 | ElastiCache serverless ECPU metric |
-| DC21 | Cross-AZ transfer rate |
+| DC21 | Cross-AZ transfer rate (settled 26 Dec 2026: `DataTransfer-Regional-Bytes`, both sides, §3.3) |
 | DC22 | RI size flexibility; RDS RI and Aurora serverless |
 | DC23 | Aurora storage-configuration switch frequency |
 | DC24 | Savings Plans rates per service (Savings Plans price list) for the utilisation check |
@@ -1655,6 +1658,13 @@ These pages back catalogue entries, vetoes and the price cache built in PR 4 (pl
 - Google SRE workbook, "Alerting on SLOs", Approach 2 "Increased Alert Window" ("By increasing the window size, you spend a higher budget amount before triggering an alert."; pros: "Better precision than the previous example: by ensuring that the error rate is sustained for longer"; cons: "Very poor reset time"), https://sre.google/workbook/alerting-on-slos/: the 7-reading mean buys precision (no weekly flap) with detection time (up to 7 readings); the long window buys more (no flap on a cycle of up to four weeks) with more (up to 28 readings).
 - Round 6 (read again 24 Dec 2026): AWS Compute Optimizer, "Rightsizing recommendation preferences", Lookback period, the same page as above ("If you have monthly cycles, the 32-day lookback period can capture monthly workload patterns."), https://docs.aws.amazon.com/compute-optimizer/latest/ug/rightsizing-preferences.html: the precedent for a window about a month long. The 28 readings, the 0.05 band and the flip counts are ours (X16 1(d) round 6, from the tests and the sweep), not AWS's.
 
+**Added by S5b PRICES (T17 and DC21 for cross-AZ transfer; one Price List version per group; read 26 Dec 2026)**
+
+- EC2 On-Demand pricing, "Data Transfer within the same AWS Region" ("Data transferred "in" to and "out" from Amazon EC2, Amazon RDS, Amazon Redshift, Amazon DynamoDB Accelerator (DAX), Amazon ElastiCache instances, and Elastic Network Interfaces across Availability Zones in the same AWS Region is charged at $0.01/GB in each direction."; read from the page's HTML), https://aws.amazon.com/ec2/pricing/on-demand/
+- AWS Data Exports (CUR) user guide, "Understanding data transfer charges" ("Data transfer between Availability Zones in the same AWS Region have a UsageType of `{Region}-DataTransfer-Regional-Bytes`."; "For a given resource, you're charged for both inbound and outbound traffic in a data transfer within an AWS Region. This means for each resource metered, you'll see two `DataTransfer-Regional-Bytes` line items for each data transfer."; usage types without a Region prefix are US East (N. Virginia)), https://docs.aws.amazon.com/cur/latest/userguide/cur-data-transfers-charges.html
+- AWS Price List bulk files, "Getting price list files manually" (`https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/<serviceCode>/<version>/<regionCode>/index.json`; "The `current` version points to the latest version of the price list files"), https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/using-the-aws-price-list-bulk-api-fetching-price-list-files-manually.html
+- AWSDataTransfer offer, version 20261216201215 (published 2026-12-16T20:12:15Z), eu-west-2, eu-west-1, us-east-1 and af-south-1, fetched 26 Dec 2026: https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AWSDataTransfer/current/eu-west-2/index.json (and the same path for each Region)
+
 **Standards followed by the build**
 - `.superpowers/sdd/2026-12-15-costmap-s1-aws/standards.md` (S1–S17) and its sources.
 
@@ -1664,3 +1674,4 @@ These pages back catalogue entries, vetoes and the price cache built in PR 4 (pl
 - **Savings Plans:** "up to" figures are maxima; the ECS 17–26% / 52% figures are discarded.
 - **Amplify:** the two pricing pages disagree, so Amplify is not priced.
 - **NAT:** VPC-page prices are Ohio examples; the Price List decides.
+- **Cross-AZ transfer:** the Price List lists `IntraRegion-xAZ-In` / `-Out` at 0.00 beside the 0.01 `DataTransfer-Regional-Bytes` product. The CUR guide and the EC2 page both name the charged one; we price that (§3.3).
