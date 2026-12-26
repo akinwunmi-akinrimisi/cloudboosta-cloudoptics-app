@@ -22,6 +22,7 @@ from sqlalchemy.exc import IntegrityError
 
 from cloudoptics import providers
 from cloudoptics.audit import log as audit
+from cloudoptics.billing import service as billing_service
 from cloudoptics.connectors import accounts, aws, crypto
 from cloudoptics.connectors.crypto import get_encryptor
 from cloudoptics.connectors.service import (
@@ -308,6 +309,7 @@ async def create_connection(
             "This AWS account is already connected to this workspace. Use Set up again or "
             "Disconnect on the Connections page.",
         )
+    await billing_service.ensure_cloud_account_room(session, access.tenant_id)
     if existing is not None:
         return await _reconnect(existing.id, body, external_id, request, access, session)
     connection_id = uuid7()

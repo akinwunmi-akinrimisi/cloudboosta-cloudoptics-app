@@ -32,6 +32,7 @@ from sqlalchemy.exc import IntegrityError
 from cloudoptics.analytics import funnel
 from cloudoptics.audit import log as audit
 from cloudoptics.audit.log import Actor
+from cloudoptics.billing import service as billing_service
 from cloudoptics.connectors import aws, crypto
 from cloudoptics.connectors.crypto import get_encryptor
 from cloudoptics.connectors.routes import access_link, start_removal_check, start_validation
@@ -170,8 +171,9 @@ async def create_intent(
 ) -> IntentSetup:
     enable_map = body.enable_map if body is not None else False
     # A new data key, when the tenant's is not cached, with the connection given back first
-    # (ADR-029 §8); nothing is written before it.
+    # (ADR-029 §8); nothing is written or locked before it.
     await crypto.ready(session, access.tenant_id, encrypting=True)
+    await billing_service.ensure_cloud_account_room(session, access.tenant_id)
     settings = get_settings()
     external_id = aws.new_external_id()
     intent_id = uuid7()
@@ -346,6 +348,8 @@ async def _connection_from_intent(
             f"AWS account {body.account_id} is already connected to this workspace. "
             "Delete this stack, then use Set up again on the Connections page.",
         )
+    # Two links made while the workspace had room cannot both connect an account on Free.
+    await billing_service.ensure_cloud_account_room(session, body.tenant_id)
     intent = (
         await session.execute(
             text("SELECT external_id_enc FROM connection_intent WHERE id = :i"), {"i": intent_id}

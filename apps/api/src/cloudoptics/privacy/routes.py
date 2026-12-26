@@ -22,6 +22,7 @@ from pydantic import Field
 from sqlalchemy import text
 
 from cloudoptics.audit import log as audit
+from cloudoptics.billing import service as billing_service
 from cloudoptics.identity.deps import AdminAccess, Session
 from cloudoptics.notifications.email import Email
 from cloudoptics.platform import db
@@ -214,6 +215,17 @@ async def schedule_tenant_deletion(
             status.HTTP_409_CONFLICT,
             "deletion_already_scheduled",
             "This workspace is already scheduled for deletion.",
+        )
+    if get_settings().billing_enabled and await billing_service.live_subscription(
+        session, access.tenant_id
+    ):
+        # ADR-032: the paid plan would keep charging with no workspace left to use it. Only
+        # with billing on: off, the page this points to answers 404, and a plan left at the
+        # provider is ended by the deletion itself (billing.service.end_for_deletion).
+        raise ApiProblem(
+            status.HTTP_409_CONFLICT,
+            "paid_plan_active",
+            "This workspace has a paid plan. End it in Settings, Plan and billing, first.",
         )
     when = datetime.now(UTC) + service.grace_period()
     deletion_id = await service.create_request(

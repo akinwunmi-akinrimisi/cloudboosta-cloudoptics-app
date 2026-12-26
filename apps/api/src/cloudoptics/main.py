@@ -24,6 +24,7 @@ from cloudoptics.analytics import routes as analytics_routes
 from cloudoptics.analytics import site as site_routes
 from cloudoptics.anomalies import routes as anomaly_routes
 from cloudoptics.audit import routes as audit_routes
+from cloudoptics.billing import routes as billing_routes
 from cloudoptics.budgets import routes as budget_routes
 from cloudoptics.commitments import routes as commitment_routes
 from cloudoptics.connectors import access as connector_access
@@ -273,6 +274,8 @@ def create_app() -> FastAPI:
     app.include_router(commitment_routes.router)
     app.include_router(guardrail_routes.router)
     app.include_router(location_routes.router)
+    app.include_router(billing_routes.router)
+    app.include_router(billing_routes.webhook_router)
     app.include_router(anomaly_routes.router)
     app.include_router(anomaly_routes.settings_router)
     app.include_router(notification_routes.router)

@@ -354,12 +354,18 @@
     {
       "name": "Microsoft Azure (not offered)",
       "why": "An Azure connector exists in the code but is not offered during the AWS-only pilot. We would check whether it makes Microsoft a sub-processor, and list it with notice if so, before offering it."
+    },
+    {
+      "name": "Stripe and Paystack (not switched on)",
+      "why": "Code to take payments through Stripe (US dollars and pounds) and Paystack (naira) exists but is switched off and has only been tried against their test modes, so no payments are taken during the pilot. When it is switched on, the admin who pays gives their card details on Stripe's or Paystack's own payment page, never to Cloudoptics, and Paystack receives their email address. We would check whether each is a sub-processor, and list it with notice if so, before switching payments on."
     }
   ],
   "hosts": {
     "api.workos.com": "WorkOS",
     "api.postmarkapp.com": "Postmark",
     "pricing.us-east-1.amazonaws.com": "AWS Price List API",
+    "api.stripe.com": "Stripe and Paystack (not switched on)",
+    "api.paystack.co": "Stripe and Paystack (not switched on)",
     "budgets.amazonaws.com": "Your own cloud accounts",
     "api.digitalocean.com": "Your own cloud accounts",
     "cloud.digitalocean.com": "Your own cloud accounts",
@@ -450,7 +456,7 @@
     }
   },
   "code": {
-    "keptOnWorkspaceDeletion": ["audit_log", "data_deletion", "tenant_data_version", "data_version_pending"],
+    "keptOnWorkspaceDeletion": ["audit_log", "data_deletion", "tenant_data_version", "data_version_pending", "billing_invoice"],
     "absent": [
       { "pattern": "DELETE\\s+FROM\\s+audit_log\\b", "claim": "the audit log is not deleted automatically yet (R4)" },
       { "pattern": "DELETE\\s+FROM\\s+app_user\\b", "claim": "accounts are not deleted automatically yet (R5)" },

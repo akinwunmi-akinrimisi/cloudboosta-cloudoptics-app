@@ -49,6 +49,18 @@ SHARED_TABLES: dict[str, str] = {
     "aws_price_attempt": (
         "public AWS Price List data, no workspace data (0088, the planner's last ask per ref)"
     ),
+    "billing_event": (
+        "payment webhook inbox (0085): a provider event id or body hash, the event type and the "
+        "provider object to read; no workspace id, body or personal data"
+    ),
+    "billing_task": (
+        "payment provider calls made after a commit (0085, the outbox): a kind, a provider "
+        "object reference and a reason; no workspace id or personal data"
+    ),
+    "billing_tombstone": (
+        "a deleted workspace's provider references (0085), so a later charge is ended and "
+        "reported; references and the deletion id only, no personal data"
+    ),
     "procrastinate_jobs": (
         "job queue: arguments carry IDs, and location.prices carries public Price List names "
         "(service code, usage type, Region; no workspace id); each job sets its tenant scope"
@@ -83,6 +95,9 @@ CROSS_TENANT_POLICIES: dict[tuple[str, str], str] = {
         "reports read judge (a2)'s round-trip verdicts from the platform workspace (0069)"
     ),
     ("data_deletion", "scheduler_read"): "the deletion job finds due workspaces",
+    ("billing_checkout", "scheduler_read"): (
+        "the billing sweep finds lapsed checkouts and due plan changes (0085)"
+    ),
     ("connect_invite", "scheduler_read"): "the sweep job finds connected or expired invites",
     ("map_snapshot", "scheduler_read"): "the build sweep finds unbuilt newest snapshots (0054)",
     ("map_setting", "scheduler_read"): "the build sweep finds settings newer than the map (0055)",

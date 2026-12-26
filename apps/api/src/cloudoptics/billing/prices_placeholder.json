@@ -1,0 +1,33 @@
+{
+  "placeholder": true,
+  "note": "PLACEHOLDER prices and bands: the founder has not set them (PRD v2 section 7, ADR-032 founder decision D1). Replace this whole file through CLOUDOPTICS_BILLING_CATALOGUE_JSON before billing is turned on anywhere real; the API refuses to start in staging or production with billing on while this placeholder is in use. Amounts are decimal strings in the currency's major unit; each provider_ref is the Stripe Price ID (USD, GBP) or the Paystack plan code (NGN) made in the vendor's test mode by the owner.",
+  "bands_usd": {
+    "free": "2500",
+    "starter": "10000",
+    "growth": "50000"
+  },
+  "naira_lock_months": 12,
+  "prices": [
+    {"plan": "starter", "currency": "USD", "interval": "month", "amount": "1.00", "provider_ref": "price_PLACEHOLDER_starter_usd_month"},
+    {"plan": "starter", "currency": "USD", "interval": "year", "amount": "10.00", "provider_ref": "price_PLACEHOLDER_starter_usd_year"},
+    {"plan": "growth", "currency": "USD", "interval": "month", "amount": "2.00", "provider_ref": "price_PLACEHOLDER_growth_usd_month"},
+    {"plan": "growth", "currency": "USD", "interval": "year", "amount": "20.00", "provider_ref": "price_PLACEHOLDER_growth_usd_year"},
+    {"plan": "scale", "currency": "USD", "interval": "month", "amount": "3.00", "provider_ref": "price_PLACEHOLDER_scale_usd_month"},
+    {"plan": "scale", "currency": "USD", "interval": "year", "amount": "30.00", "provider_ref": "price_PLACEHOLDER_scale_usd_year"},
+    {"plan": "starter", "currency": "GBP", "interval": "month", "amount": "1.00", "provider_ref": "price_PLACEHOLDER_starter_gbp_month"},
+    {"plan": "starter", "currency": "GBP", "interval": "year", "amount": "10.00", "provider_ref": "price_PLACEHOLDER_starter_gbp_year"},
+    {"plan": "growth", "currency": "GBP", "interval": "month", "amount": "2.00", "provider_ref": "price_PLACEHOLDER_growth_gbp_month"},
+    {"plan": "growth", "currency": "GBP", "interval": "year", "amount": "20.00", "provider_ref": "price_PLACEHOLDER_growth_gbp_year"},
+    {"plan": "scale", "currency": "GBP", "interval": "month", "amount": "3.00", "provider_ref": "price_PLACEHOLDER_scale_gbp_month"},
+    {"plan": "scale", "currency": "GBP", "interval": "year", "amount": "30.00", "provider_ref": "price_PLACEHOLDER_scale_gbp_year"},
+    {"plan": "starter", "currency": "NGN", "interval": "month", "amount": "1000.00", "provider_ref": "PLN_PLACEHOLDER_starter_month"},
+    {"plan": "starter", "currency": "NGN", "interval": "year", "amount": "10000.00", "provider_ref": "PLN_PLACEHOLDER_starter_year"},
+    {"plan": "growth", "currency": "NGN", "interval": "month", "amount": "2000.00", "provider_ref": "PLN_PLACEHOLDER_growth_month"},
+    {"plan": "growth", "currency": "NGN", "interval": "year", "amount": "20000.00", "provider_ref": "PLN_PLACEHOLDER_growth_year"},
+    {"plan": "scale", "currency": "NGN", "interval": "month", "amount": "3000.00", "provider_ref": "PLN_PLACEHOLDER_scale_month"},
+    {"plan": "scale", "currency": "NGN", "interval": "year", "amount": "30000.00", "provider_ref": "PLN_PLACEHOLDER_scale_year"},
+    {"plan": "starter", "currency": "USD", "interval": "month", "amount": "0.50", "provider_ref": "price_PLACEHOLDER_partner_starter_usd_month", "partner": true},
+    {"plan": "starter", "currency": "GBP", "interval": "month", "amount": "0.50", "provider_ref": "price_PLACEHOLDER_partner_starter_gbp_month", "partner": true},
+    {"plan": "starter", "currency": "NGN", "interval": "month", "amount": "500.00", "provider_ref": "PLN_PLACEHOLDER_partner_starter_month", "partner": true}
+  ]
+}

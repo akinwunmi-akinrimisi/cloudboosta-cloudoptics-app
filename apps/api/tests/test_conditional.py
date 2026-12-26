@@ -63,6 +63,9 @@ UNVERSIONED = {
     "map_drift_state",  # S5b.9 (0073): the daily drift check's state; its route is not ETagged
     "guardrail_check",  # PRD v2 GRD (0078): the latest guardrail check, read uncached
     "credit_alert",  # PRD v2 CRD (0083): the credits alerts' state, read only by their job
+    "billing_account",  # PRD v2 4a (0085): plan and billing, read uncached (admin only)
+    "billing_checkout",  # the hosted checkouts started, read uncached
+    "billing_invoice",  # invoices read from the payment provider, read uncached
     "notification",
     "notification_preference",
     "resource_metric",

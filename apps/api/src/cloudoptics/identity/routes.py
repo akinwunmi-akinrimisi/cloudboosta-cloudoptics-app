@@ -196,6 +196,9 @@ class Tenant(ApiModel):
     # The data-location map and region planner are on for this deployment (PRD v2 LOC AC1,
     # ADR-035): the web shows their page and link only when this is true.
     data_location: bool = Field(default_factory=lambda: get_settings().data_location)
+    # Plans and billing are on for this deployment (PRD v2 4a, ADR-032): Settings shows the
+    # billing page to admins only when this is true.
+    billing: bool = Field(default_factory=lambda: get_settings().billing_enabled)
 
 
 class Member(ApiModel):

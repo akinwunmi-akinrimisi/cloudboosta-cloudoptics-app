@@ -184,6 +184,13 @@ TABLES: dict[str, TenantTable] = {
     # programme and its answers to the six questions (free text): workspace-wide, staff only.
     "design_partner": TenantTable(None),
     "design_partner_answer": TenantTable(None),
+    # Plans and billing (PRD v2 4a, ADR-032, migration 0085): the plan state and the hosted
+    # checkouts. Before they go, the deletion ends the workspace's subscriptions at the provider
+    # (an outbox row, billing_task) and keeps a tombstone of the provider references
+    # (billing_tombstone, no personal data), so a later payment or renewal is ended and staff
+    # are told (billing.service.end_for_deletion).
+    "billing_account": TenantTable(None),
+    "billing_checkout": TenantTable(None),
 }
 
 # Tables with a tenant_id that a deletion keeps, and why.
@@ -194,6 +201,10 @@ KEPT: dict[str, str] = {
     # workspace row itself bumps them at commit, so they would only be re-created.
     "tenant_data_version": "per-workspace data-version counter for ETags; ID and number only",
     "data_version_pending": "commit-time queue for the data-version counter; ID and number only",
+    # ADR-032: invoices are accounting records the business must keep (UK: six years; Nigeria:
+    # six years). Amounts, dates, status and provider references only: no names, emails or
+    # card details. RLS still isolates them; the app role cannot delete them.
+    "billing_invoice": "invoice records kept for the legal accounting period; no personal data",
 }
 
 _UUIDS = ARRAY(UUID(as_uuid=True))

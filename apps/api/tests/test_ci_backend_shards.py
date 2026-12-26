@@ -41,6 +41,12 @@ CLOCK_WITHOUT_BOUND = {
         "test_planner_past_the_report_timeout_saves_a_timeout": "a stop time already past",
     },
     "test_azure.py": {"test_certificate_and_key_must_match": _DAYS},
+    "test_billing_providers.py": {
+        "test_stripe_checkout_sends_the_catalogue_price_and_no_email": (
+            "the clock is read before the call, so a slow runner only widens the margin"
+        ),
+    },
+    "test_billing_routes.py": {"test_naira_annual_price_is_locked_for_twelve_months": _DAYS},
     "test_data_deletion.py": {
         "test_workspace_deletion_waits_for_the_grace_period_and_can_be_cancelled": _DAYS,
     },
@@ -496,6 +502,12 @@ HELPER_CLOCK_WITHOUT_BOUND = {
 # hangs on how threads are scheduled. Each must stay marked. MODULE stands for a module's mark.
 MODULE = "(module)"
 TIMING_BY_HAND = {
+    "test_billing_lifecycle.py": {
+        "test_a_change_attempt_out_of_time_is_retried_and_reuses_what_it_made": (
+            "the app's time budget (billing outbox BUDGET, set to 1 s) must run out at the "
+            "held answer, after the calls made before it"
+        ),
+    },
     "test_health.py": {
         "test_3a_3_a_flood_of_readyz_calls_runs_one_query_a_second": (
             "the 50 calls must land inside READY_CACHE_S (0.5 s) and readyz's 1.5 s check"

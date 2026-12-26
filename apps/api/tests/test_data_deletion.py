@@ -546,6 +546,23 @@ def seed_workspace(owner_sql: Sql, tenant: str) -> None:
             "VALUES (%s, 6, 'Seeded answer')",
             tenant,
         ),
+        # Plans and billing (0085): a free account, an expired checkout and a kept invoice.
+        ("INSERT INTO billing_account (tenant_id) VALUES (%s)", tenant),
+        (
+            "INSERT INTO billing_checkout (id, tenant_id, kind, provider, currency, "
+            "billing_interval, plan, price_ref, amount_minor, status) "
+            "VALUES (%s, %s, 'checkout', 'stripe', 'USD', 'month', 'starter', 'price_x', 100, "
+            "'expired')",
+            uuid.uuid4(),
+            tenant,
+        ),
+        (
+            "INSERT INTO billing_invoice (tenant_id, provider, ref, status, currency, "
+            "amount_due_minor, amount_paid_minor, issued_at, as_of) "
+            "VALUES (%s, 'stripe', %s, 'paid', 'USD', 100, 100, now(), now())",
+            tenant,
+            f"in_{secrets.token_hex(6)}",
+        ),
     ]
     for sql, *params in rows:
         owner_sql(sql, *params)
