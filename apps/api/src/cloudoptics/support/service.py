@@ -136,7 +136,10 @@ async def record_request(
             )
             await conn.commit()
     except (SQLAlchemyError, OSError) as exc:
-        log.error("support access request not recorded for grant %s: %s", grant_id, exc)
+        # The exception's type only: its text can carry the statement and its parameters.
+        log.error(
+            "support access request not recorded for grant %s (%s)", grant_id, type(exc).__name__
+        )
         raise HTTPException(
             status.HTTP_503_SERVICE_UNAVAILABLE, "Could not record support access; try again"
         ) from exc
