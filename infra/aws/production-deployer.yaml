@@ -1,0 +1,204 @@
+AWSTemplateFormatVersion: "2010-09-09"
+# The role the Production setup workflow becomes in Cloudoptics' PRODUCTION AWS account
+# (ADR-036, docs/11g RB-25). The owner deploys this stack once, by hand, in eu-west-2 of the
+# production account (never in staging's). Production then has no long-lived AWS key in
+# GitHub: each run exchanges GitHub's OIDC token for a one-hour session of this role.
+#
+# Who may become it: exactly one token subject, this repository's `production` environment
+# in GitHub's immutable form (repo:<owner>@<owner id>/<repo>@<repo id>:environment:production,
+# the default for repositories created after 15 July 2026), and exactly one workflow,
+# Production setup on main (the token's job_workflow_ref claim, an AWS STS condition key).
+#
+# The role may do exactly what infra/aws/bootstrap.py does for production, on production's
+# names only (bootstrap.NAMES["production"]; apps/api/tests/test_production_env.py keeps them
+# equal), plus read the staging broker role's name so bootstrap can refuse an account that
+# holds staging. It can rewrite the broker role's policies, so it is as strong as the code on
+# main that it runs: the GitHub environment's required reviewers are its gate.
+Description: Cloudoptics production deployer role for GitHub Actions (OIDC), ADR-036
+
+Parameters:
+  GitHubRepository:
+    Type: String
+    Default: akinwunmi-akinrimisi/cloudboosta-cloudoptics-app
+    AllowedPattern: "[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"
+    Description: owner/name of the repository whose Production setup workflow may deploy
+  GitHubSubjectPrefix:
+    Type: String
+    AllowedPattern: "repo:[A-Za-z0-9-]+@[0-9]+/[A-Za-z0-9_.-]+@[0-9]+"
+    ConstraintDescription: >-
+      GitHub's immutable subject prefix, repo:<owner>@<owner id>/<repo>@<repo id> (docs/11g
+      RB-25 step 3 reads it from the GitHub API)
+    Description: >-
+      The repository's OIDC subject prefix, as docs/11g RB-25 step 3 reads it
+      (sub_claim_prefix of GET /repos/{owner}/{repo}/actions/oidc/customization/sub)
+  CreateOidcProvider:
+    Type: String
+    AllowedValues: ["true", "false"]
+    Default: "true"
+    Description: >-
+      "false" when the account already has the token.actions.githubusercontent.com provider
+      (an account holds one provider per URL).
+
+Conditions:
+  MakeProvider: !Equals [!Ref CreateOidcProvider, "true"]
+
+Resources:
+  GitHubOidcProvider:
+    Type: AWS::IAM::OIDCProvider
+    Condition: MakeProvider
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList:
+        - sts.amazonaws.com
+      Tags:
+        - Key: app
+          Value: cloudoptics
+        - Key: env
+          Value: production
+
+  # Resource ARNs are as narrow as each service allows: S3, IAM and KMS aliases by name;
+  # KMS keys and Roles Anywhere anchors/profiles get random IDs at creation, so those are
+  # this account's and region's; the List*/CreateKey actions have no resource type ("*").
+  # trivy:ignore:AVD-AWS-0057
+  DeployerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: CloudopticsProductionDeployer
+      Description: Production setup (GitHub Actions, environment production) runs bootstrap.py
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: GitHubProductionEnvironmentOnly
+            Effect: Allow
+            Principal:
+              Federated: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: !Sub ${GitHubSubjectPrefix}:environment:production
+                token.actions.githubusercontent.com:job_workflow_ref: !Sub ${GitHubRepository}/.github/workflows/production-setup.yml@refs/heads/main
+      Tags:
+        - Key: app
+          Value: cloudoptics
+        - Key: env
+          Value: production
+      Policies:
+        - PolicyName: bootstrap-production
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: TemplateBucket
+                Effect: Allow
+                Action:
+                  - s3:ListBucket
+                  - s3:CreateBucket
+                  - s3:PutBucketVersioning
+                  - s3:PutBucketTagging
+                  - s3:PutBucketPublicAccessBlock
+                  - s3:PutBucketPolicy
+                Resource: !Sub arn:${AWS::Partition}:s3:::cloudoptics-public-${AWS::AccountId}
+              - Sid: TemplateObjects
+                Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub arn:${AWS::Partition}:s3:::cloudoptics-public-${AWS::AccountId}/cfn/*
+              - Sid: BrokerRole
+                Effect: Allow
+                Action:
+                  - iam:GetRole
+                  - iam:CreateRole
+                  - iam:TagRole
+                  - iam:UpdateAssumeRolePolicy
+                  - iam:PutRolePolicy
+                Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/CloudopticsProductionBroker
+              - Sid: PassBrokerRoleToRolesAnywhereOnly
+                Effect: Allow
+                Action: iam:PassRole
+                Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/CloudopticsProductionBroker
+                Condition:
+                  StringEquals:
+                    iam:PassedToService: rolesanywhere.amazonaws.com
+              - Sid: RefuseAnAccountHoldingStaging
+                Effect: Allow
+                Action: iam:GetRole
+                Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/CloudopticsBroker
+              - Sid: BrokerUserFallback
+                Effect: Allow
+                Action:
+                  - iam:GetUser
+                  - iam:CreateUser
+                  - iam:TagUser
+                  - iam:DeleteUser
+                  - iam:PutUserPolicy
+                  - iam:ListUserPolicies
+                  - iam:DeleteUserPolicy
+                  - iam:ListAccessKeys
+                  - iam:CreateAccessKey
+                  - iam:DeleteAccessKey
+                Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:user/cloudoptics-production-broker
+              - Sid: SecretsKeyCreate
+                Effect: Allow
+                Action: kms:CreateKey
+                Resource: "*"
+              # PutKeyPolicy carries no tag condition: CreateKey's caller must hold it on the key
+              # being created (KMS's policy lockout safety check), before the key's tags apply.
+              - Sid: SecretsKeySetUp
+                Effect: Allow
+                Action:
+                  - kms:DescribeKey
+                  - kms:TagResource
+                  - kms:CreateAlias
+                  - kms:PutKeyPolicy
+                Resource: !Sub arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/*
+              # Rotation: production's key only, by its tags (the KMS key resource takes
+              # aws:ResourceTag; bootstrap waits for a new key's tags to apply).
+              - Sid: SecretsKeyProductionOnly
+                Effect: Allow
+                Action:
+                  - kms:EnableKeyRotation
+                Resource: !Sub arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/*
+                Condition:
+                  StringEquals:
+                    aws:ResourceTag/app: cloudoptics
+                    aws:ResourceTag/env: production
+              - Sid: SecretsKeyAlias
+                Effect: Allow
+                Action:
+                  - kms:DescribeKey
+                  - kms:CreateAlias
+                Resource: !Sub arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:alias/cloudoptics-production-secrets
+              - Sid: RolesAnywhereList
+                Effect: Allow
+                Action:
+                  - rolesanywhere:ListTrustAnchors
+                  - rolesanywhere:ListProfiles
+                  - rolesanywhere:CreateTrustAnchor
+                  - rolesanywhere:CreateProfile
+                Resource: "*"
+              - Sid: RolesAnywhereTag
+                Effect: Allow
+                Action: rolesanywhere:TagResource
+                Resource:
+                  - !Sub arn:${AWS::Partition}:rolesanywhere:${AWS::Region}:${AWS::AccountId}:trust-anchor/*
+                  - !Sub arn:${AWS::Partition}:rolesanywhere:${AWS::Region}:${AWS::AccountId}:profile/*
+              # Changing an anchor or a profile: production's only, by their tags.
+              - Sid: RolesAnywhereProductionOnly
+                Effect: Allow
+                Action:
+                  - rolesanywhere:UpdateTrustAnchor
+                  - rolesanywhere:EnableTrustAnchor
+                  - rolesanywhere:UpdateProfile
+                  - rolesanywhere:EnableProfile
+                Resource:
+                  - !Sub arn:${AWS::Partition}:rolesanywhere:${AWS::Region}:${AWS::AccountId}:trust-anchor/*
+                  - !Sub arn:${AWS::Partition}:rolesanywhere:${AWS::Region}:${AWS::AccountId}:profile/*
+                Condition:
+                  StringEquals:
+                    aws:ResourceTag/app: cloudoptics
+                    aws:ResourceTag/env: production
+
+Outputs:
+  DeployerRoleArn:
+    Description: Store as the `production` environment secret PRODUCTION_AWS_DEPLOYER_ROLE_ARN
+    Value: !GetAtt DeployerRole.Arn

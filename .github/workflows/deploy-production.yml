@@ -1,0 +1,216 @@
+# Promotes to PRODUCTION exactly what staging runs, or rolls production back (ADR-036, docs/11g
+# RB-25). Never on a push or a merge: only by hand, from main, and each run waits for the
+# `production` environment's required reviewers.
+#
+# promote: the release is the commit staging's /api/healthz reports and the image digest that
+#   cosign verifies as signed by container.yml on main, in a run a push of that commit started
+#   (scripts/production-release.sh). The approver sees both in the run summary before
+#   approving. After approval the deploy job checks that staging still runs that commit and
+#   verifies the approved digest again, then (scripts/production-compare.sh) refuses a release
+#   older than production's (use rollback), one without a migration production has run, or one
+#   that changes the customer templates (run Production setup with release=staging: it uploads
+#   them first); then points production/<commit> at the commit, deploys that commit's app spec
+#   with the image BY DIGEST (migrations run first, as App Platform's pre-deploy job), waits
+#   until the live spec runs exactly that commit and digest, and smoke-tests the app's own
+#   address.
+# rollback: App Platform's own rollback to an earlier deployment (the previous release unless
+#   `deployment` is given), which restores its code, configuration and app spec. Refused when
+#   the two releases differ in database migrations: roll forward instead (RB-08). Data is never
+#   rolled back. The image is the one verified when that release was promoted.
+name: Deploy production
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: promote (what staging runs) or rollback (to the previous release)
+        type: choice
+        options: [promote, rollback]
+        default: promote
+      commit:
+        description: promote - the commit you expect staging to run (40 hex; empty = do not check)
+        required: false
+        default: ""
+      deployment:
+        description: rollback - an App Platform deployment ID (empty = the previous release)
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+# One production change at a time: Production setup, Deploy production and their rollbacks.
+concurrency:
+  group: production
+  cancel-in-progress: false
+
+env:
+  DEPLOY_ENVIRONMENT: production
+  IMAGE: ghcr.io/${{ github.repository_owner }}/cloudoptics-api
+  IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/container.yml@refs/heads/main
+  REPOSITORY: ${{ github.repository }}
+
+jobs:
+  release:
+    name: Work out the release (no secrets)
+    if: inputs.action == 'promote' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      commit: ${{ steps.release.outputs.commit }}
+      digest: ${{ steps.release.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4 (cosign v3.1.5)
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv sync --all-packages --locked
+      - name: Staging's release, verified
+        id: release
+        env:
+          EXPECTED_COMMIT: ${{ inputs.commit }}
+        run: |
+          STAGING_URL=$(DEPLOY_ENVIRONMENT=staging uv run python infra/digitalocean/provision.py public-url) \
+            scripts/production-release.sh
+      - name: Summary for the approver
+        env:
+          COMMIT: ${{ steps.release.outputs.commit }}
+          DIGEST: ${{ steps.release.outputs.digest }}
+        run: |
+          {
+            echo "## Promote to production"
+            echo ""
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Commit | \`$COMMIT\` ($(git log -1 --format=%s "$COMMIT")) |"
+            echo "| Image | \`$IMAGE@$DIGEST\` (cosign: container.yml on main, pushed commit above) |"
+            echo ""
+            echo "Approve the deploy job only if this is the release you mean (RB-25). After approval it"
+            echo "refuses a release older than production's, or one that changes the customer templates."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  promote:
+    name: Promote to production
+    needs: release
+    if: inputs.action == 'promote' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    environment: production
+    permissions:
+      contents: write # pushes the release branch production/<commit> the static sites build from
+    env:
+      RELEASE_COMMIT: ${{ needs.release.outputs.commit }}
+      RELEASE_DIGEST: ${{ needs.release.outputs.digest }}
+      PUBLIC_HOST: ${{ vars.PRODUCTION_PUBLIC_HOST }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4 (cosign v3.1.5)
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv sync --all-packages --locked
+      - name: Verify again after approval
+        # Staging may have moved while the run waited for approval: staging must still run the
+        # approved commit, and the approved digest must verify as its signed image.
+        env:
+          EXPECTED_COMMIT: ${{ needs.release.outputs.commit }}
+          EXPECTED_DIGEST: ${{ needs.release.outputs.digest }}
+        run: |
+          STAGING_URL=$(DEPLOY_ENVIRONMENT=staging uv run python infra/digitalocean/provision.py public-url) \
+            GITHUB_OUTPUT="$RUNNER_TEMP/again.txt" scripts/production-release.sh
+      - name: Compare with what production runs
+        env:
+          DIGITALOCEAN_TOKEN: ${{ secrets.PRODUCTION_DIGITALOCEAN_TOKEN }}
+        run: |
+          uv run python infra/digitalocean/provision.py release > "$RUNNER_TEMP/live.txt"
+          live=$(sed -n 's/^commit=//p' "$RUNNER_TEMP/live.txt")
+          if [ -z "$live" ]; then
+            echo "::error::Production has no app yet: run Production setup with release=staging (RB-25)."
+            exit 1
+          fi
+          scripts/production-compare.sh promote "$live" "$RELEASE_COMMIT"
+      - name: Point the release branch at the commit
+        run: |
+          branch="production/$RELEASE_COMMIT"
+          if remote=$(git ls-remote --exit-code origin "refs/heads/$branch" | cut -f1); then
+            [ "$remote" = "$RELEASE_COMMIT" ] || { echo "::error::$branch points elsewhere"; exit 1; }
+          else
+            git push origin "$RELEASE_COMMIT:refs/heads/$branch"
+          fi
+      - name: Use the release's scripts and spec
+        run: |
+          git checkout --detach "$RELEASE_COMMIT"
+          uv sync --all-packages --locked
+      - name: Deploy the release
+        env:
+          DIGITALOCEAN_TOKEN: ${{ secrets.PRODUCTION_DIGITALOCEAN_TOKEN }}
+          ALERT_EMAILS: ${{ secrets.PRODUCTION_ALERT_EMAILS }}
+        run: uv run python infra/digitalocean/provision.py app
+      - name: Wait for the deployment
+        env:
+          DIGITALOCEAN_TOKEN: ${{ secrets.PRODUCTION_DIGITALOCEAN_TOKEN }}
+        run: uv run python infra/digitalocean/provision.py wait
+      - name: Smoke test
+        run: |
+          build=$(curl -sSf "$DEFAULT_URL/api/healthz" | jq -r .build)
+          [ "$build" = "$RELEASE_COMMIT" ] || { echo "::error::production answers with build $build"; exit 1; }
+          curl -sSf -o /dev/null "$DEFAULT_URL/api/readyz"
+          curl -sSf "$DEFAULT_URL/api/v1/auth/config" | jq -e '.provider == "workos"' > /dev/null
+          scripts/check-staging-layout.sh "$DEFAULT_URL"
+          echo "production runs $RELEASE_COMMIT"
+          echo "## Production runs \`$RELEASE_COMMIT\`" >> "$GITHUB_STEP_SUMMARY"
+      - name: Explain a failed deployment
+        # Public logs: App Platform's step names and reasons, the logs only through
+        # scripts/app-log-summary.sh (test_ci_logs.py). To undo: action=rollback (RB-25).
+        if: failure() && env.APP_ID != ''
+        env:
+          DIGITALOCEAN_TOKEN: ${{ secrets.PRODUCTION_DIGITALOCEAN_TOKEN }}
+        run: |
+          uv run python infra/digitalocean/provision.py explain "$RUNNER_TEMP"
+          sh scripts/app-log-summary.sh "$RUNNER_TEMP"/production-deploy.txt "$RUNNER_TEMP"/production-run.txt
+
+  rollback:
+    name: Roll production back
+    if: inputs.action == 'rollback' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    environment: production
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv sync --all-packages --locked
+      - name: Choose the deployment to roll back to
+        env:
+          DIGITALOCEAN_TOKEN: ${{ secrets.PRODUCTION_DIGITALOCEAN_TOKEN }}
+          DEPLOYMENT: ${{ inputs.deployment }}
+        run: |
+          args=()
+          if [ -n "$DEPLOYMENT" ]; then args+=(--deployment "$DEPLOYMENT"); fi
+          uv run python infra/digitalocean/provision.py rollback-plan "${args[@]}"
+      - name: Refuse when the releases differ in migrations
+        run: scripts/production-compare.sh rollback "$CURRENT_COMMIT" "$TARGET_COMMIT"
+      - name: Roll back
+        env:
+          DIGITALOCEAN_TOKEN: ${{ secrets.PRODUCTION_DIGITALOCEAN_TOKEN }}
+        run: uv run python infra/digitalocean/provision.py rollback
+      - name: Wait for the rollback
+        env:
+          DIGITALOCEAN_TOKEN: ${{ secrets.PRODUCTION_DIGITALOCEAN_TOKEN }}
+        run: uv run python infra/digitalocean/provision.py wait
+      - name: Smoke test
+        run: |
+          build=$(curl -sSf "$DEFAULT_URL/api/healthz" | jq -r .build)
+          [ "$build" = "$EXPECTED_COMMIT" ] || { echo "::error::production answers with build $build"; exit 1; }
+          curl -sSf -o /dev/null "$DEFAULT_URL/api/readyz"
+          scripts/check-staging-layout.sh "$DEFAULT_URL"
+          echo "## Production rolled back to \`$EXPECTED_COMMIT\`" >> "$GITHUB_STEP_SUMMARY"
+      - name: Explain a failed rollback
+        if: failure() && env.PREVIOUS_DEPLOYMENT != ''
+        env:
+          DIGITALOCEAN_TOKEN: ${{ secrets.PRODUCTION_DIGITALOCEAN_TOKEN }}
+        run: |
+          uv run python infra/digitalocean/provision.py explain "$RUNNER_TEMP"
+          sh scripts/app-log-summary.sh "$RUNNER_TEMP"/production-deploy.txt "$RUNNER_TEMP"/production-run.txt

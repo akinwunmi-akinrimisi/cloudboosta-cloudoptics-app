@@ -1,0 +1,169 @@
+# Cloudoptics production on DigitalOcean App Platform (ADR-036). Applied by provision.py with
+# DEPLOY_ENVIRONMENT=production, from the Production setup and Deploy production workflows only,
+# in production's own DigitalOcean team. It mirrors infra/digitalocean/app.yaml (staging);
+# apps/api/tests/test_production_env.py fails when the two differ in anything but the lines
+# ADR-036 lists. provision.py fills the __PLACEHOLDERS__:
+#   __PUBLIC_HOST__     production's host name (the GitHub variable PRODUCTION_PUBLIC_HOST),
+#                       never staging's (provision.py refuses it).
+#   __RELEASE_DIGEST__  the image digest of the release, cosign-verified by the workflow.
+#   __RELEASE_BRANCH__  production/<commit>: the branch the workflow points at that commit, so
+#                       the static sites are built from the release's own source.
+#   database URLs and the data key, read from production's own cluster (never committed).
+name: cloudoptics-production
+region: lon
+
+# No zone: cloudboosta.com's DNS zone sits in staging's DigitalOcean team, so App Platform
+# cannot manage the record from production's team. The owner adds the CNAME (RB-25).
+domains:
+  - domain: __PUBLIC_HOST__
+    type: PRIMARY
+
+# Alert rules (WBS OPS-7). The spec holds no recipients: provision.py assigns ALERT_EMAILS
+# (the secret PRODUCTION_ALERT_EMAILS) to every rule after it applies the spec.
+alerts:
+  - rule: DEPLOYMENT_FAILED
+  - rule: DOMAIN_FAILED
+
+# One origin, split by path, as staging (ADR-016 layout H1, docs/14 §7.2, SITE-13).
+ingress:
+  rules:
+    - match: { path: { prefix: /api } }
+      component: { name: api, preserve_path_prefix: false }
+    - match: { path: { prefix: /app } }
+      component: { name: web, preserve_path_prefix: false }
+    - match: { path: { prefix: /demo } }
+      component: { name: demo, preserve_path_prefix: false }
+    - match: { path: { prefix: / } }
+      component: { name: site }
+
+services:
+  - name: api
+    # The release's signed image, by digest (never a tag: a tag can move, a digest cannot).
+    image: &image
+      registry_type: GHCR
+      registry: akinwunmi-akinrimisi
+      repository: cloudoptics-api
+      digest: __RELEASE_DIGEST__
+    # One instance, as staging: ADR-028's 3x load (171 requests a minute) is for 80 workspaces;
+    # the pilot has 8 to 12. Upgrade path (ADR-036): two apps-s-1vcpu-1gb instances (fixed-CPU
+    # sizes run one instance only), which the 2 GiB database's connections allow (ADR-029 §6).
+    instance_size_slug: apps-s-1vcpu-1gb-fixed
+    instance_count: 1
+    http_port: 8000
+    # Readiness only (ADR-029 §5), as staging.
+    health_check:
+      http_path: /readyz
+      initial_delay_seconds: 10
+      period_seconds: 15
+      timeout_seconds: 2
+      failure_threshold: 9
+    alerts:
+      - &alert_cpu { rule: CPU_UTILIZATION, operator: GREATER_THAN, value: 80, window: TEN_MINUTES }
+      - &alert_mem { rule: MEM_UTILIZATION, operator: GREATER_THAN, value: 85, window: TEN_MINUTES }
+      - &alert_restarts { rule: RESTART_COUNT, operator: GREATER_THAN, value: 2, window: THIRTY_MINUTES }
+      - { rule: REQUEST_DURATION_P95_MS, operator: GREATER_THAN, value: 2000, window: TEN_MINUTES }
+    envs:
+      - &env_environment { key: CLOUDOPTICS_ENVIRONMENT, value: production }
+      - &env_auth { key: CLOUDOPTICS_AUTH_MODE, value: oidc }
+      - &env_jobs { key: CLOUDOPTICS_JOBS_MODE, value: queue }
+      - &env_app_db
+        key: CLOUDOPTICS_APP_DATABASE_URL
+        type: SECRET
+        value: __APP_DATABASE_URL__
+      - &env_data_key
+        key: CLOUDOPTICS_LOCAL_DATA_KEY
+        type: SECRET
+        value: __LOCAL_DATA_KEY__
+      - &env_app_url { key: CLOUDOPTICS_APP_URL, value: https://__PUBLIC_HOST__/app }
+      - &env_api_url { key: CLOUDOPTICS_API_PUBLIC_URL, value: https://__PUBLIC_HOST__/api }
+      - key: CLOUDOPTICS_CORS_ORIGINS
+        value: '["https://__PUBLIC_HOST__"]'
+      - key: CLOUDOPTICS_CFN_TEMPLATE_DOWNLOAD_BASE
+        value: https://__PUBLIC_HOST__/cfn
+      # Production setup uploads the release's published templates to production's own bucket
+      # before this spec is applied; Deploy production refuses a release whose published
+      # templates differ from the live one's (run Production setup with it instead).
+      - &env_template_published { key: CLOUDOPTICS_ACCESS_TEMPLATE_PUBLISHED, value: "2.3.0" }
+      - { key: PGAPPNAME, value: cloudoptics-api }
+
+workers:
+  - name: worker
+    image: *image
+    instance_size_slug: apps-s-1vcpu-1gb-fixed
+    instance_count: 1
+    run_command: python -m cloudoptics.worker
+    alerts:
+      - { rule: CPU_UTILIZATION, operator: GREATER_THAN, value: 90, window: ONE_HOUR }
+      - *alert_mem
+      - *alert_restarts
+    envs:
+      - *env_environment
+      - *env_auth
+      - *env_jobs
+      - *env_app_db
+      - *env_data_key
+      - *env_app_url
+      - *env_api_url
+      - *env_template_published
+      - { key: CLOUDOPTICS_DB_POOL_TIMEOUT, value: "30" }
+      - { key: PGAPPNAME, value: cloudoptics-worker }
+
+jobs:
+  - name: migrate
+    kind: PRE_DEPLOY
+    image: *image
+    instance_size_slug: apps-s-1vcpu-0.5gb
+    run_command: alembic -c apps/api/alembic.ini upgrade head
+    envs:
+      - *env_environment
+      - *env_auth
+      - *env_jobs
+      - *env_app_db
+      - *env_data_key
+      - key: CLOUDOPTICS_DATABASE_URL
+        type: SECRET
+        value: __OWNER_DATABASE_URL__
+      - { key: PGAPPNAME, value: cloudoptics-migrate }
+
+static_sites:
+  - name: site
+    git: &git
+      repo_clone_url: https://github.com/akinwunmi-akinrimisi/cloudboosta-cloudoptics-app.git
+      branch: __RELEASE_BRANCH__
+    dockerfile_path: apps/site/Dockerfile
+    output_dir: /src/apps/site/dist
+    error_document: 404.html
+    envs:
+      - key: SITE_URL
+        value: https://__PUBLIC_HOST__
+        scope: BUILD_TIME
+      - key: SITE_LEGAL_PAGES
+        value: "off"
+        scope: BUILD_TIME
+      - key: SITE_LEGAL_APPROVED
+        value: "off"
+        scope: BUILD_TIME
+  - name: web
+    git: *git
+    dockerfile_path: apps/web/Dockerfile
+    output_dir: /src/apps/web/dist
+    catchall_document: index.html
+    envs:
+      - key: VITE_API_URL
+        value: /api
+        scope: BUILD_TIME
+      - key: VITE_BASE
+        value: /app/
+        scope: BUILD_TIME
+  - name: demo
+    git: *git
+    dockerfile_path: apps/web/Dockerfile
+    output_dir: /src/apps/web/dist
+    catchall_document: index.html
+    envs:
+      - key: VITE_API_MODE
+        value: demo
+        scope: BUILD_TIME
+      - key: VITE_BASE
+        value: /demo/
+        scope: BUILD_TIME

@@ -28,8 +28,19 @@ def _no_aws_env(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(name, raising=False)
 
 
+#: Each environment's broker role (ADR-036): customers' stacks trust exactly one of them.
+PRINCIPALS = {
+    "staging": "arn:aws:iam::123456789012:role/CloudopticsBroker",
+    "production": "arn:aws:iam::444455556666:role/CloudopticsProductionBroker",
+}
+
+
 def deployed(env: str = "staging", **overrides: str) -> Settings:
-    values: dict[str, str] = {**GOOD, **overrides}
+    values: dict[str, str] = {
+        **GOOD,
+        "cloudoptics_principal_arn": PRINCIPALS.get(env, GOOD["cloudoptics_principal_arn"]),
+        **overrides,
+    }
     return Settings(
         environment=env,  # type: ignore[arg-type]
         auth_mode="oidc",
@@ -59,15 +70,44 @@ def test_values_from_the_environment_are_accepted(monkeypatch: pytest.MonkeyPatc
 @pytest.mark.parametrize("env", ["staging", "production"])
 @pytest.mark.parametrize("field", list(ENV_NAMES))
 def test_unset_values_are_refused(env: str, field: str) -> None:
+    values = {**GOOD, "cloudoptics_principal_arn": PRINCIPALS[env]}
     s = Settings(
         environment=env,  # type: ignore[arg-type]
         auth_mode="oidc",
         jobs_mode="queue",
         local_data_key=base64.b64encode(secrets.token_bytes(32)).decode(),
-        **{k: v for k, v in GOOD.items() if k != field},  # type: ignore[arg-type]
+        **{k: v for k, v in values.items() if k != field},  # type: ignore[arg-type]
     )
     with pytest.raises(RuntimeError, match=f"{ENV_NAMES[field]} is not set"):
         s.require_aws_connection_settings()
+
+
+@pytest.mark.parametrize(("env", "other"), [("staging", "production"), ("production", "staging")])
+def test_the_other_environments_broker_is_refused(env: str, other: str) -> None:
+    """ADR-036: staging's app must not act as production's broker, nor the other way round;
+    each environment's customer stacks trust only its own broker role."""
+    with pytest.raises(RuntimeError, match=f"must be {env}'s broker role"):
+        deployed(env, cloudoptics_principal_arn=PRINCIPALS[other]).require_aws_connection_settings()
+
+
+@pytest.mark.parametrize("env", ["staging", "production"])
+def test_a_role_with_another_name_is_refused(env: str) -> None:
+    arn = PRINCIPALS[env].replace("Broker", "BrokerCopy")
+    with pytest.raises(RuntimeError, match="broker role"):
+        deployed(env, cloudoptics_principal_arn=arn).require_aws_connection_settings()
+
+
+def test_the_broker_role_names_match_bootstrap() -> None:
+    """The names the app accepts are the ones infra/aws/bootstrap.py creates."""
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[3] / "infra" / "aws" / "bootstrap.py"
+    spec = importlib.util.spec_from_file_location("bootstrap_names", path)
+    assert spec and spec.loader
+    bootstrap = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bootstrap)
+    assert {e: n.role for e, n in bootstrap.NAMES.items()} == settings_module.BROKER_ROLE_NAMES
 
 
 @pytest.mark.parametrize(
