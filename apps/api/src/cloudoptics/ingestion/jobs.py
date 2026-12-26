@@ -1,20 +1,27 @@
 """Background jobs for billing ingestion (ADR-003, docs/11c §1.1 F1). Each job runs the
-connection's provider plug-in (ADR-018); a provider without the capability is skipped."""
+connection's provider plug-in (ADR-018); a provider without the capability is skipped.
+
+After a mapping change the poll also queues, per AWS connection, an automatic reload of the
+months loaded under the older mapping (``ingestion/reload.py``, MAP-RELOAD)."""
 
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import date
 
 import procrastinate
 from sqlalchemy import text
 
+from cloudoptics.ingestion import reload as bills
 from cloudoptics.ingestion.reload import parse_month
 from cloudoptics.ingestion.service import INGESTABLE
 from cloudoptics.platform.db import get_sessionmaker, scheduler_scope
 from cloudoptics.platform.jobs import defer_once
 from cloudoptics.providers import capability_for
+from cloudoptics.providers.base import ReloadOutcome
 
+log = logging.getLogger(__name__)
 blueprint = procrastinate.Blueprint()
 
 UNSUPPORTED = "unsupported"
@@ -49,10 +56,27 @@ async def defer_snapshot(app: procrastinate.App, tenant_id: str, connection_id: 
 
 
 async def defer_reload(
-    app: procrastinate.App, tenant_id: str, connection_id: str, period: str | None
-) -> None:
-    """Queue a reload of one connection's bills (``period``: YYYY-MM, or every month)."""
-    await defer_once(
+    app: procrastinate.App,
+    tenant_id: str,
+    connection_id: str,
+    period: str | None,
+    reason: str | None = None,
+) -> bool:
+    """Queue a reload of one connection's bills (``period``: YYYY-MM, or every month;
+    ``reason`` ``mapping_change``: the poll's automatic reload). False when a reload of the
+    connection already waits in the queue."""
+    if reason:
+        return await defer_once(
+            app,
+            RELOAD_TASK,
+            f"reload:{connection_id}",
+            run_lock=f"bills:{connection_id}",  # not at the same time as an ingest
+            tenant_id=tenant_id,
+            connection_id=connection_id,
+            period=period or "",
+            reason=reason,
+        )
+    return await defer_once(
         app,
         RELOAD_TASK,
         f"reload:{connection_id}",
@@ -107,15 +131,25 @@ async def ingest(tenant_id: str, connection_id: str) -> str:
 
 
 @blueprint.task(name="cur.reload", queue="ingestion")
-async def reload(tenant_id: str, connection_id: str, period: str) -> str:
-    """An admin's reload; then reconciliation, budgets, anomalies and the analysis (the
-    rules that read resource costs, R6b and R10, and verification need the new rows)."""
-    source = await capability_for(tenant_id, connection_id, "billing_source")
-    if source is None:
-        return UNSUPPORTED
-    result = await source.reload(
-        uuid.UUID(tenant_id), uuid.UUID(connection_id), parse_month(period) if period else None
-    )
+async def reload(tenant_id: str, connection_id: str, period: str, reason: str = "") -> str:
+    """An admin's reload, or (``reason`` ``mapping_change``) the poll's automatic one after a
+    mapping change (AWS); then reconciliation, budgets, anomalies, the map's costs (and its S5b
+    reports) and the analysis (the rules that read resource costs, R6b and R10, and
+    verification need the new rows)."""
+    result: ReloadOutcome
+    if reason == bills.MAPPING_CHANGE:
+        result = await bills.reload_connection(
+            uuid.UUID(tenant_id), uuid.UUID(connection_id), reason=bills.MAPPING_CHANGE
+        )
+    else:
+        source = await capability_for(tenant_id, connection_id, "billing_source")
+        if source is None:
+            return UNSUPPORTED
+        result = await source.reload(
+            uuid.UUID(tenant_id),
+            uuid.UUID(connection_id),
+            parse_month(period) if period else None,
+        )
     if result.reloaded:
         await _after_new_bills(tenant_id, connection_id, result.reloaded, analysis=True)
     return result.status
@@ -151,13 +185,22 @@ async def _connections(with_export: bool) -> list[tuple[str, str]]:
 @blueprint.periodic(cron="17 */6 * * *")
 @blueprint.task(name="cur.poll", queue="ingestion", queueing_lock="cur.poll")
 async def poll(timestamp: int) -> int:
-    """Every 6 hours: queue an ingest for each connection with an export (docs/11c §3.1)."""
+    """Every 6 hours: queue an ingest for each connection with an export (docs/11c §3.1), then,
+    for each AWS one with months loaded under an older mapping, an automatic reload of them
+    (``reload.queue_mapping_reload``): queued after the ingest, so the ingest runs first."""
     rows = await _connections(with_export=True)
     from cloudoptics.platform.jobs import get_job_app
 
     app = get_job_app()
     for tenant_id, connection_id in rows:
         await defer_ingest(app, tenant_id, connection_id)
+    for tenant_id, connection_id in rows:
+        try:
+            await bills.queue_mapping_reload(uuid.UUID(tenant_id), uuid.UUID(connection_id))
+        except Exception as exc:  # one connection never stops the others: ids and type only
+            log.warning(
+                "cur.poll: no mapping reload queued for %s (%s)", connection_id, type(exc).__name__
+            )
     return len(rows)
 
 

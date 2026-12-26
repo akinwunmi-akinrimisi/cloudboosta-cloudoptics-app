@@ -2783,6 +2783,7 @@ export class DemoApi implements Api {
     this.connection(tenantId, connectionId)
     const none: ReloadStatus = {
       connectionId, status: 'none', period: null, requestedAt: null, finishedAt: null, periods: [], error: null, nextAllowedAt: null,
+      reason: 'requested',
     }
     const last = this.state.reloads?.[connectionId]
     if (!last) return none

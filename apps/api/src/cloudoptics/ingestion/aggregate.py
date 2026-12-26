@@ -23,7 +23,7 @@ import hashlib
 import json
 import re
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from decimal import Decimal
 from typing import Any, Literal
@@ -356,32 +356,36 @@ class DailyAggregator:
         rows.sort(key=lambda r: (r.usage_date, r.account_id, r.resource_id, r.usage_type))
         return rows
 
-    def _amortise_commitment_fees(self) -> None:
-        """Take each day's used commitment off that day's recurring fees.
+    def _amortise_commitment_fees(self) -> dict[tuple[Any, ...], _Sums]:
+        """The sums with each day's used commitment taken off that day's recurring fees.
 
         Used when the export lacks commitment columns (see ``focus``): covered usage already
-        carries its effective cost, so the fee keeps only the unused part.
+        carries its effective cost, so the fee keeps only the unused part. The fees are
+        amortised into copies, so ``finish()`` can be called again (MAP-RELOAD item 4: in place,
+        a second call took the used part off again and zeroed the unused fee).
         """
         used: dict[tuple[date, str], float] = defaultdict(float)
-        fees: dict[tuple[date, str], list[_Sums]] = defaultdict(list)
+        fees: dict[tuple[date, str], list[tuple[Any, ...]]] = defaultdict(list)
         for key, sums in self._sums.items():
             kind = key[_KIND]
             if kind in ("sp_used", "ri_used"):
                 used[(key[0], kind[:2])] += sums.effective
             elif kind in ("sp_fee", "ri_fee"):
-                fees[(key[0], kind[:2])].append(sums)
-        for slot, fee_rows in fees.items():
-            total_fee = sum(s.effective for s in fee_rows)
+                fees[(key[0], kind[:2])].append(key)
+        out = dict(self._sums)
+        for slot, fee_keys in fees.items():
+            total_fee = sum(self._sums[k].effective for k in fee_keys)
             take = min(used.get(slot, 0.0), total_fee)
             if total_fee <= 0 or take <= 0:
                 continue
-            for s in fee_rows:
-                s.effective -= take * s.effective / total_fee
+            for k in fee_keys:
+                s = self._sums[k]
+                out[k] = replace(s, effective=s.effective - take * s.effective / total_fee)
+        return out
 
     def finish(self) -> list[DailyCost]:
-        self._amortise_commitment_fees()
         merged: dict[tuple[Any, ...], _Sums] = {}
-        for key, sums in self._sums.items():
+        for key, sums in self._amortise_commitment_fees().items():
             merged.setdefault(key[:_KIND], _Sums()).add(sums)
         rows = [
             DailyCost(

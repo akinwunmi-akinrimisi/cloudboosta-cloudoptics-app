@@ -67,8 +67,8 @@ Each runbook follows: **Trigger → Impact → Diagnose → Mitigate → Resolve
 - If ours is wrong: set the tenant banner "figures under review"; disable affected report sends.
 
 **Resolve:**
-- Fix the mapping/aggregation (new mapping version).
-- **Reprocess from raw** (`coctl ingest reprocess --tenant --period --mapping <v>`).
+- Fix the mapping/aggregation and bump `MAPPING_VERSION` (`ingestion/focus.py`).
+- **Reload:** after the deploy the 6-hourly poll reloads, on its own, each AWS connection's months loaded under the older mapping that are still in the bucket and within 120 days of its last bill day (`sync_run` `cur.reload` with `scope.reason` `mapping_change`; `ingestion/reload.py`). For an older month, or to do it now, an admin uses Reload bills (Connections), which now reloads a month whose mapping differs. Check: `SELECT billing_period, mapping_version FROM ingest_batch WHERE connection_id = … AND status = 'succeeded'`.
 - Verify reconciliation passes.
 - Record a "data restated" note (shown in the next report).
 

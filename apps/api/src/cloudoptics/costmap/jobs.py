@@ -416,17 +416,29 @@ async def defer_cost_after_new_bills(tenant_id: str, connection_id: str) -> None
 
 async def cost_after_reload_inline(tenant_id: uuid.UUID, connection_id: uuid.UUID) -> str:
     """Reloaded bills (inline jobs): cost the map now when it is on, so ``map_cost`` gets the
-    reloaded months' list, SP and RI cost (owner action O12; PR 2 review M4). Queued reloads
-    reach ``defer_cost_after_new_bills`` through ``ingestion.jobs._after_new_bills``."""
+    reloaded months' list, SP and RI cost (owner action O12; PR 2 review M4), then queue each
+    confirmed application's S5b report as the queued cost run does (``cost_run``): its price
+    check and Lambda memory read the reloaded quantities (MAP-RELOAD). Queued reloads reach
+    ``defer_cost_after_new_bills`` through ``ingestion.jobs._after_new_bills``."""
     if not await _map_on(tenant_id, connection_id):
         return "none"
     try:
-        return await costs.compute_costs(tenant_id, connection_id)
+        status = await costs.compute_costs(tenant_id, connection_id)
     except Exception as exc:  # the reload's analysis must still run; the sweep re-costs later
         log.warning(
             "costmap cost after reload of %s failed (%s)", connection_id, type(exc).__name__
         )
         return "failed"
+    if status == "costed":
+        try:
+            await _defer_reports(tenant_id, connection_id)
+        except Exception as exc:  # the analysis must still run; the next cost run queues them
+            log.warning(
+                "costmap reports after reload of %s not queued (%s)",
+                connection_id,
+                type(exc).__name__,
+            )
+    return status
 
 
 @blueprint.task(name="costmap.regroup", queue=QUEUE, retry=1)

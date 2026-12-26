@@ -614,6 +614,8 @@ export interface ReloadStatus {
   error: string | null
   /** When another reload may start (one an hour per connection). */
   nextAllowedAt: string | null
+  /** mapping_change: Cloudoptics reloaded, on its own, the months it read before a change in how it reads bills. */
+  reason: 'requested' | 'mapping_change'
 }
 
 export interface DailyCosts {
