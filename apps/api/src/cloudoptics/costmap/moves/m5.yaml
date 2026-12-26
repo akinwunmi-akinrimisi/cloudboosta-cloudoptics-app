@@ -1,0 +1,66 @@
+# Move M5 (ADR-023 §6). Written from the ADR and live reads of 25 Dec 2026.
+# No money here: `saving` names the formula; prices come from the Price List at run time (S42).
+id: M5
+title: Lambda functions on arm64
+kind: architecture
+detect: arch.x86_gb_seconds > 0
+requires:
+- answers.live
+- answers.downtime
+conflicts_with: []
+target_options: []
+saving: The x86 GB-second cost on the bill times one minus the ratio of the arm64 to the x86 duration
+  price for the same GB-seconds (Price List tiers).
+pillars:
+- pillar: operational_excellence
+  score: -1
+  reason: Layers, extensions, images and native dependencies must exist for arm64.
+- pillar: security
+  score: 0
+  reason: No change for this pillar.
+- pillar: reliability
+  score: 0
+  reason: No change for this pillar.
+- pillar: performance_efficiency
+  score: 0
+  reason: 0, or +1 where the function runs faster on arm64 (the ADR's '0/+1').
+- pillar: cost_optimisation
+  score: 1
+  reason: The arm64 duration price is lower than the x86 one.
+- pillar: sustainability
+  score: 1
+  reason: Graviton uses less energy for the same work.
+wa_bp:
+- SUS03-BP04
+sources:
+- key: lambda_2021
+  url: https://aws.amazon.com/about-aws/whats-new/2021/09/better-price-performance-aws-lambda-functions-aws-graviton2-processor/
+  retrieved: 2026-12-25
+  quote: are designed to deliver up to 19% better performance at 20% lower cost for a variety of Serverless
+    workloads
+- key: lambda_arm
+  url: https://docs.aws.amazon.com/lambda/latest/dg/foundation-arch.html
+  retrieved: 2026-12-25
+  quote: If the function code includes third-party dependencies, each library or package provides an arm64
+    version.
+confidence_rules:
+- cap: medium
+  when: 'True'
+steps:
+- List the function's layers, extensions and native dependencies and check each has an arm64 build.
+- Publish an arm64 version and send a small share of traffic to it with alias routing.
+- Compare duration and errors with the x86 version, then move all traffic.
+iac:
+- format: cloudformation
+  template: |
+    Function:
+      Type: AWS::Lambda::Function
+      Properties:
+        Architectures:
+          - arm64
+rollback: Point the alias back at the x86 version.
+safe_without_answers: 'no'
+claims:
+- text: Graviton2 functions are designed to deliver up to 19% better performance at 20% lower cost.
+  source: lambda_2021
+verified_at: 2026-12-25

@@ -1,0 +1,139 @@
+{
+  "assumptions": [
+    "The removed gateways' traffic crosses zones to the one kept and is charged twice, going out of one zone and coming into the other (AWS's billing guide charges transfer between zones in both directions); to be checked on a real bill. Its volume is their data processing on the bill."
+  ],
+  "confidence": "medium",
+  "counted": true,
+  "formula": "The NAT gateways removed times the NAT gateway hourly price times the hours in a month, minus the data transfer between Availability Zones the remaining one adds, charged in both directions (an estimate).",
+  "iac": "PrivateRouteZoneB:\n  Type: AWS::EC2::Route\n  Properties:\n    RouteTableId: !Ref PrivateRouteTableZoneB\n    DestinationCidrBlock: 0.0.0.0/0\n    NatGatewayId: !Ref KeptNatGateway\n",
+  "money": {
+    "basis": "bill_and_price_list",
+    "direction": "saves",
+    "highShown": {
+      "amount": "33.46",
+      "basis": null,
+      "currency": "USD",
+      "estimated": false,
+      "kind": "latest",
+      "noRate": false,
+      "rate": null,
+      "rateDate": null
+    },
+    "highUsd": "33.46",
+    "lowShown": {
+      "amount": "33.46",
+      "basis": null,
+      "currency": "USD",
+      "estimated": false,
+      "kind": "latest",
+      "noRate": false,
+      "rate": null,
+      "rateDate": null
+    },
+    "lowUsd": "33.46"
+  },
+  "moveId": "M7",
+  "notes": [
+    "Security: this changes how traffic leaves or crosses the network, and the application holds personal or payment or health data. Check the new path with whoever approves security changes before you make it."
+  ],
+  "pillars": [
+    {
+      "effect": "same",
+      "pillar": "Operational excellence",
+      "reason": "Fewer gateways and routes to keep."
+    },
+    {
+      "effect": "same",
+      "pillar": "Security",
+      "reason": "No change for this pillar."
+    },
+    {
+      "effect": "worse",
+      "pillar": "Reliability",
+      "reason": "If the remaining gateway's zone fails, the other zones lose internet access."
+    },
+    {
+      "effect": "same",
+      "pillar": "Performance efficiency",
+      "reason": "No change for this pillar."
+    },
+    {
+      "effect": "better",
+      "pillar": "Cost optimisation",
+      "reason": "The removed gateways' hourly charges stop; some traffic now crosses zones."
+    },
+    {
+      "effect": "better",
+      "pillar": "Sustainability",
+      "reason": "Fewer always-on gateways."
+    }
+  ],
+  "prices": [
+    {
+      "name": "NAT gateway hour",
+      "priceUsd": "0.0500000000",
+      "publicationDate": "2026-12-16T09:00:00Z",
+      "sku": "D8BXG95NJW6MV3B3",
+      "unit": "Hrs",
+      "version": "20261222000154"
+    },
+    {
+      "name": "NAT gateway GB processed",
+      "priceUsd": "0.0500000000",
+      "publicationDate": "2026-12-16T09:00:00Z",
+      "sku": "ZECE57EY4F96YNAQ",
+      "unit": "GB",
+      "version": "20261222000154"
+    },
+    {
+      "name": "Data transfer between zones, GB",
+      "priceUsd": "0.0100000000",
+      "publicationDate": "2026-12-16T09:00:00Z",
+      "sku": "AZWZGVDMDUNKBDTF",
+      "unit": "GB",
+      "version": "20261216201215"
+    }
+  ],
+  "reason": null,
+  "recommendationId": null,
+  "rollback": "Create a NAT gateway in each zone's public subnet again and point each zone's default route at its own.",
+  "ruleId": null,
+  "sources": [
+    {
+      "readOn": "2026-12-25",
+      "title": "if the NAT gateway's Availability Zone is down, resources in the other Availability Zones lose internet access.",
+      "url": "https://docs.aws.amazon.com/vpc/latest/userguide/nat-gateway-basics.html"
+    },
+    {
+      "readOn": "2026-12-25",
+      "title": "you are charged for each hour that your NAT gateway is available and each gigabyte of data that it processes",
+      "url": "https://docs.aws.amazon.com/vpc/latest/userguide/nat-gateway-pricing.html"
+    },
+    {
+      "readOn": "2026-12-25",
+      "title": "if you route traffic from the private NAT gateway to the internet gateway, the internet gateway drops the traffic",
+      "url": "https://docs.aws.amazon.com/vpc/latest/userguide/vpc-nat-gateway.html"
+    }
+  ],
+  "status": "recommended",
+  "steps": [
+    "Keep the NAT gateway that processes the most traffic.",
+    "Point the default route of the other zones' private route tables at it.",
+    "Delete the other NAT gateways and release their Elastic IP addresses."
+  ],
+  "subject": [
+    {
+      "kind": "nat_gateway",
+      "label": "shop-nat-b",
+      "nodeId": "111122223333:us-east-1:nat-0a3t00000000000b"
+    }
+  ],
+  "title": "One NAT gateway instead of one per Availability Zone",
+  "waIds": [
+    {
+      "id": "COST08-BP03",
+      "title": "Deploy resources dynamically",
+      "url": "https://docs.aws.amazon.com/wellarchitected/latest/framework/cost08-bp03.html"
+    }
+  ]
+}

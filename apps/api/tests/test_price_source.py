@@ -129,6 +129,24 @@ def test_api_filters_follow_the_filter_types() -> None:
     assert {"Type": "TERM_MATCH", "Field": "regionCode", "Value": "eu-west-2"} in filters
 
 
+def test_data_transfer_is_fetched_by_the_region_it_leaves() -> None:
+    """AWSDataTransfer rows carry ``fromRegionCode`` / ``toRegionCode`` and no ``regionCode``
+    (public bulk file for eu-west-2, read 25 Dec 2026; ``fixtures/pricing/README.md``): a
+    ``regionCode`` filter would match none of them."""
+    rows = json.loads((FIXTURES / "price_list_eu_west_2_arch.json").read_text(encoding="utf-8"))
+    transfer = [d["product"]["attributes"] for d in rows if d["serviceCode"] == "AWSDataTransfer"]
+    assert transfer and all("regionCode" not in a and a["fromRegionCode"] for a in transfer)
+    ref = PriceRef(service="AWSDataTransfer", filters={"transferType": "IntraRegion"})
+    assert price_source.api_filters(ref, "eu-west-2") == [
+        {"Type": "TERM_MATCH", "Field": "transferType", "Value": "IntraRegion"},
+        {"Type": "TERM_MATCH", "Field": "fromRegionCode", "Value": "eu-west-2"},
+    ]
+    pinned = PriceRef(service="AWSDataTransfer", filters={"fromRegionCode": "us-east-1"})
+    assert price_source.api_filters(pinned, "us-east-1") == [
+        {"Type": "TERM_MATCH", "Field": "fromRegionCode", "Value": "us-east-1"},
+    ]
+
+
 FARGATE_VCPU = PriceRef(
     service="AmazonECS",
     by_variant={

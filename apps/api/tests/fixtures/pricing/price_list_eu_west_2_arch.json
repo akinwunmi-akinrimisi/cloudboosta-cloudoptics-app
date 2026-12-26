@@ -1,0 +1,4555 @@
+[
+ {
+  "product": {
+   "sku": "26EAD3WJCBET4W2W",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "db.m5.large",
+    "currentGeneration": "Yes",
+    "instanceFamily": "General purpose",
+    "vcpu": "2",
+    "physicalProcessor": "Intel Xeon Platinum 8175",
+    "clockSpeed": "2.5 GHz",
+    "memory": "8 GiB",
+    "storage": "EBS Only",
+    "networkPerformance": "Up to 10 Gigabit",
+    "processorArchitecture": "64-bit",
+    "engineCode": "2",
+    "databaseEngine": "MySQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Single-AZ",
+    "usagetype": "EUW2-InstanceUsage:db.m5.large",
+    "operation": "CreateDBInstance:0002",
+    "dedicatedEbsThroughput": "Up to 2120 Mbps",
+    "enhancedNetworkingSupported": "Yes",
+    "instanceTypeFamily": "M5",
+    "normalizationSizeFactor": "4",
+    "processorFeatures": "Intel AVX, Intel AVX2, Intel AVX512, Intel Turbo",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service",
+    "unbundledLicensing": "FALSE"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "26EAD3WJCBET4W2W.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "26EAD3WJCBET4W2W",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "26EAD3WJCBET4W2W.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "26EAD3WJCBET4W2W.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.198 per RDS db.m5.large Single-AZ instance hour (or partial hour) running MySQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.1980000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "3DM5A47HXRCGDFEY",
+   "productFamily": "Database Storage",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "storageMedia": "SSD",
+    "volumeType": "General Purpose",
+    "minVolumeSize": "5 GB",
+    "maxVolumeSize": "16 TB",
+    "engineCode": "0",
+    "databaseEngine": "Any",
+    "deploymentOption": "Multi-AZ",
+    "usagetype": "EUW2-RDS:Multi-AZ-GP2-Storage",
+    "operation": "CreateDBInstance",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "3DM5A47HXRCGDFEY.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "3DM5A47HXRCGDFEY",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "3DM5A47HXRCGDFEY.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "3DM5A47HXRCGDFEY.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.266 per GB-month of provisioned GP2 storage for Multi-AZ deployments",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "GB-Mo",
+       "pricePerUnit": {
+        "USD": "0.2660000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "4K34HSJTY6BT22AC",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "db.m5.large",
+    "instanceFamily": "General purpose",
+    "vcpu": "2",
+    "physicalProcessor": "Intel Xeon Platinum 8175",
+    "clockSpeed": "2.5 GHz",
+    "memory": "8 GiB",
+    "processorArchitecture": "64-bit",
+    "engineCode": "2",
+    "databaseEngine": "MySQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Single-AZ",
+    "group": "On-demand capacity reservation",
+    "usagetype": "EUW2-UnusedBox:db.m5.large",
+    "operation": "CreateDBInstance:0002",
+    "dedicatedEbsThroughput": "Up to 2120 Mbps",
+    "enhancedNetworkingSupported": "Yes",
+    "instanceTypeFamily": "M5",
+    "normalizationSizeFactor": "4",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "4K34HSJTY6BT22AC.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "4K34HSJTY6BT22AC",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "4K34HSJTY6BT22AC.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "4K34HSJTY6BT22AC.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.198 per RDS db.m5.large Single-AZ unused capacity reservation hour (or partial hour) for MySQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.1980000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "4WJTEVXWW4UY93VQ",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "db.r7g.large",
+    "currentGeneration": "Yes",
+    "instanceFamily": "Memory optimized",
+    "vcpu": "2",
+    "physicalProcessor": "AWS Graviton3",
+    "memory": "16 GiB",
+    "storage": "EBS Only",
+    "networkPerformance": "Up to 12.5 Gigabit",
+    "processorArchitecture": "64-bit",
+    "engineCode": "2",
+    "databaseEngine": "MySQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Single-AZ",
+    "usagetype": "EUW2-InstanceUsage:db.r7g.large",
+    "operation": "CreateDBInstance:0002",
+    "instanceTypeFamily": "R7G",
+    "normalizationSizeFactor": "4",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service",
+    "unbundledLicensing": "FALSE"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "4WJTEVXWW4UY93VQ.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "4WJTEVXWW4UY93VQ",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "4WJTEVXWW4UY93VQ.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "4WJTEVXWW4UY93VQ.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$ 0.2805 per RDS db.r7g.large Single-AZ instance hour (or partial hour) running MySQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.2805000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "5K8EPN9H8NMV22RR",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "db.m6g.large",
+    "currentGeneration": "Yes",
+    "instanceFamily": "General purpose",
+    "vcpu": "2",
+    "physicalProcessor": "AWS Graviton2",
+    "memory": "8 GiB",
+    "storage": "EBS Only",
+    "networkPerformance": "Up to 10 Gigabit",
+    "processorArchitecture": "64-bit",
+    "engineCode": "2",
+    "databaseEngine": "MySQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Single-AZ",
+    "usagetype": "EUW2-InstanceUsage:db.m6g.large",
+    "operation": "CreateDBInstance:0002",
+    "instanceTypeFamily": "M6G",
+    "normalizationSizeFactor": "4",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service",
+    "unbundledLicensing": "FALSE"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "5K8EPN9H8NMV22RR.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "5K8EPN9H8NMV22RR",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "5K8EPN9H8NMV22RR.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "5K8EPN9H8NMV22RR.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$ 0.176 per RDS db.m6g.large Single-AZ instance hour (or partial hour) running MySQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.1760000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "5KMCBP2FEHVVCWMQ",
+   "productFamily": "Database Storage",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "storageMedia": "SSD",
+    "volumeType": "General Purpose-GP3",
+    "minVolumeSize": "5 GB",
+    "maxVolumeSize": "16 TB",
+    "engineCode": "2",
+    "databaseEngine": "MySQL",
+    "deploymentOption": "Single-AZ",
+    "usagetype": "EUW2-RDS:GP3-Storage",
+    "operation": "CreateDBInstance:0002",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "5KMCBP2FEHVVCWMQ.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "5KMCBP2FEHVVCWMQ",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "5KMCBP2FEHVVCWMQ.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "5KMCBP2FEHVVCWMQ.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.133 per GB-month of provisioned GP3 storage running MySQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "GB-Mo",
+       "pricePerUnit": {
+        "USD": "0.1330000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "5SZJ8P6EZQGB4Y63",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "db.t3.micro",
+    "currentGeneration": "Yes",
+    "instanceFamily": "General purpose",
+    "vcpu": "2",
+    "physicalProcessor": "Intel Skylake E5 2686 v5 (2.5 GHz)",
+    "memory": "1 GiB",
+    "storage": "EBS Only",
+    "networkPerformance": "Low to Moderate",
+    "processorArchitecture": "64-bit",
+    "engineCode": "14",
+    "databaseEngine": "PostgreSQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Multi-AZ",
+    "usagetype": "EUW2-Multi-AZUsage:db.t3.micro",
+    "operation": "CreateDBInstance:0014",
+    "instanceTypeFamily": "T3",
+    "normalizationSizeFactor": "1",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service",
+    "unbundledLicensing": "FALSE"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "5SZJ8P6EZQGB4Y63.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "5SZJ8P6EZQGB4Y63",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "5SZJ8P6EZQGB4Y63.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "5SZJ8P6EZQGB4Y63.JRTCKXETXF.6YS6EN2CT7",
+       "description": "USD 0.041 per db.t3.micro Multi-AZ instance hour (or partial hour) running PostgreSQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.0410000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "5YHF8G76XG9K867F",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "db.m5.large",
+    "currentGeneration": "Yes",
+    "instanceFamily": "General purpose",
+    "vcpu": "2",
+    "physicalProcessor": "Intel Xeon Platinum 8175",
+    "clockSpeed": "2.5 GHz",
+    "memory": "8 GiB",
+    "storage": "EBS Only",
+    "networkPerformance": "Up to 10 Gigabit",
+    "processorArchitecture": "64-bit",
+    "engineCode": "14",
+    "databaseEngine": "PostgreSQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Multi-AZ",
+    "usagetype": "EUW2-Multi-AZUsage:db.m5.large",
+    "operation": "CreateDBInstance:0014",
+    "dedicatedEbsThroughput": "Up to 2120 Mbps",
+    "enhancedNetworkingSupported": "Yes",
+    "instanceTypeFamily": "M5",
+    "normalizationSizeFactor": "8",
+    "processorFeatures": "Intel AVX, Intel AVX2, Intel AVX512, Intel Turbo",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service",
+    "unbundledLicensing": "FALSE"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "5YHF8G76XG9K867F.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "5YHF8G76XG9K867F",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "5YHF8G76XG9K867F.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "5YHF8G76XG9K867F.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.412 per RDS db.m5.large Multi-AZ instance hour (or partial hour) running PostgreSQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.4120000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "63N7QRVANJXA63HV",
+   "productFamily": "Database Storage",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "storageMedia": "SSD",
+    "volumeType": "General Purpose-GP3",
+    "minVolumeSize": "5 GB",
+    "maxVolumeSize": "16 TB",
+    "engineCode": "0",
+    "databaseEngine": "Any",
+    "deploymentOption": "Multi-AZ",
+    "usagetype": "EUW2-RDS:Multi-AZ-GP3-Storage",
+    "operation": "CreateDBInstance",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "63N7QRVANJXA63HV.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "63N7QRVANJXA63HV",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "63N7QRVANJXA63HV.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "63N7QRVANJXA63HV.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.266 per GB-month of provisioned GP3 storage for Multi-AZ deployments",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "GB-Mo",
+       "pricePerUnit": {
+        "USD": "0.2660000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "6HF7KFPVFEAGXYR3",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "db.t4g.micro",
+    "currentGeneration": "Yes",
+    "instanceFamily": "General purpose",
+    "vcpu": "2",
+    "physicalProcessor": "AWS Graviton2",
+    "memory": "1 GiB",
+    "storage": "EBS Only",
+    "networkPerformance": "Up to 5 Gigabit",
+    "processorArchitecture": "64-bit",
+    "engineCode": "2",
+    "databaseEngine": "MySQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Single-AZ",
+    "usagetype": "EUW2-InstanceUsage:db.t4g.micro",
+    "operation": "CreateDBInstance:0002",
+    "instanceTypeFamily": "T4G",
+    "normalizationSizeFactor": "0.5",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service",
+    "unbundledLicensing": "FALSE"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "6HF7KFPVFEAGXYR3.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "6HF7KFPVFEAGXYR3",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "6HF7KFPVFEAGXYR3.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "6HF7KFPVFEAGXYR3.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$ 0.018 per RDS db.t4g.micro Single-AZ instance hour (or partial hour) running MySQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.0180000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "7279GKGH7MDMH8JZ",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "db.t4g.micro",
+    "instanceFamily": "General purpose",
+    "vcpu": "2",
+    "physicalProcessor": "AWS Graviton2",
+    "memory": "1 GiB",
+    "processorArchitecture": "64-bit",
+    "engineCode": "14",
+    "databaseEngine": "PostgreSQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Single-AZ",
+    "group": "On-demand capacity reservation",
+    "usagetype": "EUW2-UnusedBox:db.t4g.micro",
+    "operation": "CreateDBInstance:0014",
+    "instanceTypeFamily": "T4G",
+    "normalizationSizeFactor": "0.5",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "7279GKGH7MDMH8JZ.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "7279GKGH7MDMH8JZ",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "7279GKGH7MDMH8JZ.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "7279GKGH7MDMH8JZ.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$ 0.018 per RDS db.t4g.micro Single-AZ unused capacity reservation hour (or partial hour) for PostgreSQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.0180000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "747F46G54XFQ6WSR",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "db.r5.large",
+    "currentGeneration": "Yes",
+    "instanceFamily": "Memory optimized",
+    "vcpu": "2",
+    "physicalProcessor": "Intel Xeon Platinum 8175",
+    "clockSpeed": "Up to 3.1 GHz",
+    "memory": "16 GiB",
+    "storage": "EBS Only",
+    "networkPerformance": "Up to 10 Gigabit",
+    "processorArchitecture": "64-bit",
+    "engineCode": "14",
+    "databaseEngine": "PostgreSQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Multi-AZ",
+    "usagetype": "EUW2-Multi-AZUsage:db.r5.large",
+    "operation": "CreateDBInstance:0014",
+    "dedicatedEbsThroughput": "Up to 3500 Mbps",
+    "enhancedNetworkingSupported": "Yes",
+    "instanceTypeFamily": "R5",
+    "normalizationSizeFactor": "8",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service",
+    "unbundledLicensing": "FALSE"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "747F46G54XFQ6WSR.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "747F46G54XFQ6WSR",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "747F46G54XFQ6WSR.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "747F46G54XFQ6WSR.JRTCKXETXF.6YS6EN2CT7",
+       "description": "USD 0.588 per RDS db.r5.large Multi-AZ instance hour (or partial hour) running PostgreSQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.5880000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "7ACKDPK947Q8EBR4",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "db.r7g.large",
+    "currentGeneration": "Yes",
+    "instanceFamily": "Memory optimized",
+    "vcpu": "2",
+    "physicalProcessor": "AWS Graviton3",
+    "memory": "16 GiB",
+    "storage": "EBS Only",
+    "networkPerformance": "Up to 12.5 Gigabit",
+    "processorArchitecture": "64-bit",
+    "engineCode": "14",
+    "databaseEngine": "PostgreSQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Single-AZ",
+    "usagetype": "EUW2-InstanceUsage:db.r7g.large",
+    "operation": "CreateDBInstance:0014",
+    "instanceTypeFamily": "R7G",
+    "normalizationSizeFactor": "4",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service",
+    "unbundledLicensing": "FALSE"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "7ACKDPK947Q8EBR4.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "7ACKDPK947Q8EBR4",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "7ACKDPK947Q8EBR4.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "7ACKDPK947Q8EBR4.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$ 0.2805 per RDS db.r7g.large Single-AZ instance hour (or partial hour) running PostgreSQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.2805000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "8K2BMX8QNA6BX4XU",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "db.r6g.large",
+    "currentGeneration": "Yes",
+    "instanceFamily": "Memory optimized",
+    "vcpu": "2",
+    "physicalProcessor": "AWS Graviton2",
+    "memory": "16 GiB",
+    "storage": "EBS Only",
+    "networkPerformance": "Up to 10 Gigabit",
+    "processorArchitecture": "64-bit",
+    "engineCode": "2",
+    "databaseEngine": "MySQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Single-AZ",
+    "usagetype": "EUW2-InstanceUsage:db.r6g.large",
+    "operation": "CreateDBInstance:0002",
+    "instanceTypeFamily": "R6G",
+    "normalizationSizeFactor": "4",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service",
+    "unbundledLicensing": "FALSE"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "8K2BMX8QNA6BX4XU.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "8K2BMX8QNA6BX4XU",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "8K2BMX8QNA6BX4XU.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "8K2BMX8QNA6BX4XU.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$ 0.251 per RDS db.r6g.large Single-AZ instance hour (or partial hour) running MySQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.2510000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "9A6Y3ETGQ6KQ722E",
+   "productFamily": "Database Storage",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "storageMedia": "SSD",
+    "volumeType": "General Purpose-GP3",
+    "minVolumeSize": "5 GB",
+    "maxVolumeSize": "16 TB",
+    "engineCode": "0",
+    "databaseEngine": "Any",
+    "deploymentOption": "Single-AZ",
+    "usagetype": "EUW2-RDS:GP3-Storage",
+    "operation": "CreateDBInstance",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "9A6Y3ETGQ6KQ722E.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "9A6Y3ETGQ6KQ722E",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "9A6Y3ETGQ6KQ722E.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "9A6Y3ETGQ6KQ722E.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.133 per GB-month of provisioned GP3 storage",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "GB-Mo",
+       "pricePerUnit": {
+        "USD": "0.1330000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "9BBD75SZGEDHDFAF",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "db.r6g.large",
+    "instanceFamily": "Memory optimized",
+    "vcpu": "2",
+    "physicalProcessor": "AWS Graviton2",
+    "memory": "16 GiB",
+    "processorArchitecture": "64-bit",
+    "engineCode": "14",
+    "databaseEngine": "PostgreSQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Single-AZ",
+    "group": "On-demand capacity reservation",
+    "usagetype": "EUW2-UnusedBox:db.r6g.large",
+    "operation": "CreateDBInstance:0014",
+    "instanceTypeFamily": "R6G",
+    "normalizationSizeFactor": "4",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "9BBD75SZGEDHDFAF.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "9BBD75SZGEDHDFAF",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "9BBD75SZGEDHDFAF.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "9BBD75SZGEDHDFAF.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$ 0.264 per RDS db.r6g.large Single-AZ unused capacity reservation hour (or partial hour) for PostgreSQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.2640000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "ATYF9R3XTURNBSMZ",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "db.t4g.micro",
+    "currentGeneration": "Yes",
+    "instanceFamily": "General purpose",
+    "vcpu": "2",
+    "physicalProcessor": "AWS Graviton2",
+    "memory": "1 GiB",
+    "storage": "EBS Only",
+    "networkPerformance": "Up to 5 Gigabit",
+    "processorArchitecture": "64-bit",
+    "engineCode": "14",
+    "databaseEngine": "PostgreSQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Single-AZ",
+    "usagetype": "EUW2-InstanceUsage:db.t4g.micro",
+    "operation": "CreateDBInstance:0014",
+    "instanceTypeFamily": "T4G",
+    "normalizationSizeFactor": "0.5",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service",
+    "unbundledLicensing": "FALSE"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "ATYF9R3XTURNBSMZ.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "ATYF9R3XTURNBSMZ",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "ATYF9R3XTURNBSMZ.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "ATYF9R3XTURNBSMZ.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$ 0.018 per RDS db.t4g.micro Single-AZ instance hour (or partial hour) running PostgreSQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.0180000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "C6VR2PXB9GFUBPMU",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "db.m7g.large",
+    "currentGeneration": "Yes",
+    "instanceFamily": "General purpose",
+    "vcpu": "2",
+    "physicalProcessor": "AWS Graviton3",
+    "memory": "8 GiB",
+    "storage": "EBS Only",
+    "networkPerformance": "Up to 12.5 Gigabit",
+    "processorArchitecture": "64-bit",
+    "engineCode": "2",
+    "databaseEngine": "MySQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Multi-AZ",
+    "usagetype": "EUW2-Multi-AZUsage:db.m7g.large",
+    "operation": "CreateDBInstance:0002",
+    "instanceTypeFamily": "M7G",
+    "normalizationSizeFactor": "8",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service",
+    "unbundledLicensing": "FALSE"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "C6VR2PXB9GFUBPMU.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "C6VR2PXB9GFUBPMU",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "C6VR2PXB9GFUBPMU.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "C6VR2PXB9GFUBPMU.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$ 0.3904 per RDS db.m7g.large Multi-AZ instance hour (or partial hour) running MySQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.3904000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "C7PDKSG49SGJ6N3J",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "db.m6g.large",
+    "currentGeneration": "Yes",
+    "instanceFamily": "General purpose",
+    "vcpu": "2",
+    "physicalProcessor": "AWS Graviton2",
+    "memory": "8 GiB",
+    "storage": "EBS Only",
+    "networkPerformance": "Up to 10 Gigabit",
+    "processorArchitecture": "64-bit",
+    "engineCode": "2",
+    "databaseEngine": "MySQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Multi-AZ",
+    "usagetype": "EUW2-Multi-AZUsage:db.m6g.large",
+    "operation": "CreateDBInstance:0002",
+    "instanceTypeFamily": "M6G",
+    "normalizationSizeFactor": "8",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service",
+    "unbundledLicensing": "FALSE"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "C7PDKSG49SGJ6N3J.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "C7PDKSG49SGJ6N3J",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "C7PDKSG49SGJ6N3J.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "C7PDKSG49SGJ6N3J.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$ 0.352 per RDS db.m6g.large Multi-AZ instance hour (or partial hour) running MySQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.3520000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "CWS6UEKPWNXDS2EE",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "db.t3.micro",
+    "instanceFamily": "General purpose",
+    "vcpu": "2",
+    "physicalProcessor": "Intel Skylake E5 2686 v5 (2.5 GHz)",
+    "memory": "1 GiB",
+    "processorArchitecture": "64-bit",
+    "engineCode": "14",
+    "databaseEngine": "PostgreSQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Single-AZ",
+    "group": "On-demand capacity reservation",
+    "usagetype": "EUW2-UnusedBox:db.t3.micro",
+    "operation": "CreateDBInstance:0014",
+    "instanceTypeFamily": "T3",
+    "normalizationSizeFactor": "0.5",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "CWS6UEKPWNXDS2EE.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "CWS6UEKPWNXDS2EE",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "CWS6UEKPWNXDS2EE.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "CWS6UEKPWNXDS2EE.JRTCKXETXF.6YS6EN2CT7",
+       "description": "USD 0.021 per db.t3.micro Single-AZ unused capacity reservation hour (or partial hour) for PostgreSQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.0210000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "D4PD3WMETNDAM8KK",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "db.t4g.micro",
+    "currentGeneration": "Yes",
+    "instanceFamily": "General purpose",
+    "vcpu": "2",
+    "physicalProcessor": "AWS Graviton2",
+    "memory": "1 GiB",
+    "storage": "EBS Only",
+    "networkPerformance": "Up to 5 Gigabit",
+    "processorArchitecture": "64-bit",
+    "engineCode": "14",
+    "databaseEngine": "PostgreSQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Multi-AZ",
+    "usagetype": "EUW2-Multi-AZUsage:db.t4g.micro",
+    "operation": "CreateDBInstance:0014",
+    "instanceTypeFamily": "T4G",
+    "normalizationSizeFactor": "1",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service",
+    "unbundledLicensing": "FALSE"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "D4PD3WMETNDAM8KK.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "D4PD3WMETNDAM8KK",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "D4PD3WMETNDAM8KK.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "D4PD3WMETNDAM8KK.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$ 0.036 per RDS db.t4g.micro Multi-AZ instance hour (or partial hour) running PostgreSQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.0360000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "DGTTK9TA52UV5VMK",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "db.r7g.large",
+    "instanceFamily": "Memory optimized",
+    "vcpu": "2",
+    "physicalProcessor": "AWS Graviton3",
+    "memory": "16 GiB",
+    "processorArchitecture": "64-bit",
+    "engineCode": "14",
+    "databaseEngine": "PostgreSQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Single-AZ",
+    "group": "On-demand capacity reservation",
+    "usagetype": "EUW2-UnusedBox:db.r7g.large",
+    "operation": "CreateDBInstance:0014",
+    "instanceTypeFamily": "R7G",
+    "normalizationSizeFactor": "4",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "DGTTK9TA52UV5VMK.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "DGTTK9TA52UV5VMK",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "DGTTK9TA52UV5VMK.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "DGTTK9TA52UV5VMK.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$ 0.2805 per RDS db.r7g.large Single-AZ unused capacity reservation hour (or partial hour) for PostgreSQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.2805000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "E3UWJEJE8PVZEFCR",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "db.m6g.large",
+    "currentGeneration": "Yes",
+    "instanceFamily": "General purpose",
+    "vcpu": "2",
+    "physicalProcessor": "AWS Graviton2",
+    "memory": "8 GiB",
+    "storage": "EBS Only",
+    "networkPerformance": "Up to 10 Gigabit",
+    "processorArchitecture": "64-bit",
+    "engineCode": "14",
+    "databaseEngine": "PostgreSQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Multi-AZ",
+    "usagetype": "EUW2-Multi-AZUsage:db.m6g.large",
+    "operation": "CreateDBInstance:0014",
+    "instanceTypeFamily": "M6G",
+    "normalizationSizeFactor": "8",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service",
+    "unbundledLicensing": "FALSE"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "E3UWJEJE8PVZEFCR.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "E3UWJEJE8PVZEFCR",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "E3UWJEJE8PVZEFCR.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "E3UWJEJE8PVZEFCR.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$ 0.368 per RDS db.m6g.large Multi-AZ instance hour (or partial hour) running PostgreSQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.3680000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "ECPS5U76GJSW7NQB",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "db.t3.micro",
+    "instanceFamily": "General purpose",
+    "vcpu": "2",
+    "physicalProcessor": "Intel Skylake E5 2686 v5 (2.5 GHz)",
+    "memory": "1 GiB",
+    "processorArchitecture": "64-bit",
+    "engineCode": "2",
+    "databaseEngine": "MySQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Single-AZ",
+    "group": "On-demand capacity reservation",
+    "usagetype": "EUW2-UnusedBox:db.t3.micro",
+    "operation": "CreateDBInstance:0002",
+    "instanceTypeFamily": "T3",
+    "normalizationSizeFactor": "0.5",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "ECPS5U76GJSW7NQB.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "ECPS5U76GJSW7NQB",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "ECPS5U76GJSW7NQB.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "ECPS5U76GJSW7NQB.JRTCKXETXF.6YS6EN2CT7",
+       "description": "USD 0.019 per db.t3.micro Single-AZ unused capacity reservation hour (or partial hour) for MySQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.0190000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "F6VC6CJNFKSKWG9T",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "db.t3.micro",
+    "currentGeneration": "Yes",
+    "instanceFamily": "General purpose",
+    "vcpu": "2",
+    "physicalProcessor": "Intel Skylake E5 2686 v5 (2.5 GHz)",
+    "memory": "1 GiB",
+    "storage": "EBS Only",
+    "networkPerformance": "Low to Moderate",
+    "processorArchitecture": "64-bit",
+    "engineCode": "14",
+    "databaseEngine": "PostgreSQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Single-AZ",
+    "usagetype": "EUW2-InstanceUsage:db.t3.micro",
+    "operation": "CreateDBInstance:0014",
+    "instanceTypeFamily": "T3",
+    "normalizationSizeFactor": "0.5",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service",
+    "unbundledLicensing": "FALSE"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "F6VC6CJNFKSKWG9T.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "F6VC6CJNFKSKWG9T",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "F6VC6CJNFKSKWG9T.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "F6VC6CJNFKSKWG9T.JRTCKXETXF.6YS6EN2CT7",
+       "description": "USD 0.021 per db.t3.micro Single-AZ instance hour (or partial hour) running PostgreSQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.0210000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "GEUW8K3P2WYZXCUA",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "db.m7g.large",
+    "instanceFamily": "General purpose",
+    "vcpu": "2",
+    "physicalProcessor": "AWS Graviton3",
+    "memory": "8 GiB",
+    "processorArchitecture": "64-bit",
+    "engineCode": "14",
+    "databaseEngine": "PostgreSQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Single-AZ",
+    "group": "On-demand capacity reservation",
+    "usagetype": "EUW2-UnusedBox:db.m7g.large",
+    "operation": "CreateDBInstance:0014",
+    "instanceTypeFamily": "M7G",
+    "normalizationSizeFactor": "4",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "GEUW8K3P2WYZXCUA.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "GEUW8K3P2WYZXCUA",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "GEUW8K3P2WYZXCUA.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "GEUW8K3P2WYZXCUA.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$ 0.1952 per RDS db.m7g.large Single-AZ unused capacity reservation hour (or partial hour) for PostgreSQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.1952000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "GSPER49HB8KZCR7E",
+   "productFamily": "Database Storage",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "storageMedia": "SSD",
+    "volumeType": "General Purpose-GP3",
+    "minVolumeSize": "5 GB",
+    "maxVolumeSize": "16 TB",
+    "engineCode": "14",
+    "databaseEngine": "PostgreSQL",
+    "deploymentOption": "Single-AZ",
+    "usagetype": "EUW2-RDS:GP3-Storage",
+    "operation": "CreateDBInstance:0014",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "GSPER49HB8KZCR7E.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "GSPER49HB8KZCR7E",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "GSPER49HB8KZCR7E.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "GSPER49HB8KZCR7E.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.133 per GB-month of provisioned GP3 storage running PostgreSQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "GB-Mo",
+       "pricePerUnit": {
+        "USD": "0.1330000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "H2YNAR4CUHES8ZSA",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "db.r5.large",
+    "instanceFamily": "Memory optimized",
+    "vcpu": "2",
+    "physicalProcessor": "Intel Xeon Platinum 8175",
+    "clockSpeed": "Up to 3.1 GHz",
+    "memory": "16 GiB",
+    "processorArchitecture": "64-bit",
+    "engineCode": "14",
+    "databaseEngine": "PostgreSQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Single-AZ",
+    "group": "On-demand capacity reservation",
+    "usagetype": "EUW2-UnusedBox:db.r5.large",
+    "operation": "CreateDBInstance:0014",
+    "dedicatedEbsThroughput": "Up to 3500 Mbps",
+    "enhancedNetworkingSupported": "Yes",
+    "instanceTypeFamily": "R5",
+    "normalizationSizeFactor": "4",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "H2YNAR4CUHES8ZSA.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "H2YNAR4CUHES8ZSA",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "H2YNAR4CUHES8ZSA.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "H2YNAR4CUHES8ZSA.JRTCKXETXF.6YS6EN2CT7",
+       "description": "USD 0.294 per RDS db.r5.large Single-AZ unused capacity reservation hour (or partial hour) for PostgreSQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.2940000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "HC5UDJHTKPATEE7F",
+   "productFamily": "Database Storage",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "storageMedia": "SSD",
+    "volumeType": "General Purpose",
+    "minVolumeSize": "5 GB",
+    "maxVolumeSize": "16 TB",
+    "engineCode": "0",
+    "databaseEngine": "Any",
+    "deploymentOption": "Single-AZ",
+    "usagetype": "EUW2-RDS:GP2-Storage",
+    "operation": "CreateDBInstance",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "HC5UDJHTKPATEE7F.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "HC5UDJHTKPATEE7F",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "HC5UDJHTKPATEE7F.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "HC5UDJHTKPATEE7F.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.133 per GB-month of provisioned GP2 storage",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "GB-Mo",
+       "pricePerUnit": {
+        "USD": "0.1330000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "HCZGWZXHPKYATC26",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "db.r5.large",
+    "currentGeneration": "Yes",
+    "instanceFamily": "Memory optimized",
+    "vcpu": "2",
+    "physicalProcessor": "Intel Xeon Platinum 8175",
+    "clockSpeed": "Up to 3.1 GHz",
+    "memory": "16 GiB",
+    "storage": "EBS Only",
+    "networkPerformance": "Up to 10 Gigabit",
+    "processorArchitecture": "64-bit",
+    "engineCode": "2",
+    "databaseEngine": "MySQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Single-AZ",
+    "usagetype": "EUW2-InstanceUsage:db.r5.large",
+    "operation": "CreateDBInstance:0002",
+    "dedicatedEbsThroughput": "Up to 3500 Mbps",
+    "enhancedNetworkingSupported": "Yes",
+    "instanceTypeFamily": "R5",
+    "normalizationSizeFactor": "4",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service",
+    "unbundledLicensing": "FALSE"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "HCZGWZXHPKYATC26.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "HCZGWZXHPKYATC26",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "HCZGWZXHPKYATC26.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "HCZGWZXHPKYATC26.JRTCKXETXF.6YS6EN2CT7",
+       "description": "USD 0.28 per RDS db.r5.large Single-AZ instance hour (or partial hour) running MySQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.2800000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "HN6Z26FVQESWR8AJ",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "db.m7g.large",
+    "currentGeneration": "Yes",
+    "instanceFamily": "General purpose",
+    "vcpu": "2",
+    "physicalProcessor": "AWS Graviton3",
+    "memory": "8 GiB",
+    "storage": "EBS Only",
+    "networkPerformance": "Up to 12.5 Gigabit",
+    "processorArchitecture": "64-bit",
+    "engineCode": "2",
+    "databaseEngine": "MySQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Single-AZ",
+    "usagetype": "EUW2-InstanceUsage:db.m7g.large",
+    "operation": "CreateDBInstance:0002",
+    "instanceTypeFamily": "M7G",
+    "normalizationSizeFactor": "4",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service",
+    "unbundledLicensing": "FALSE"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "HN6Z26FVQESWR8AJ.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "HN6Z26FVQESWR8AJ",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "HN6Z26FVQESWR8AJ.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "HN6Z26FVQESWR8AJ.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$ 0.1952 per RDS db.m7g.large Single-AZ instance hour (or partial hour) running MySQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.1952000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "JKF6SCSUZJ4NBXRZ",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "db.r7g.large",
+    "currentGeneration": "Yes",
+    "instanceFamily": "Memory optimized",
+    "vcpu": "2",
+    "physicalProcessor": "AWS Graviton3",
+    "memory": "16 GiB",
+    "storage": "EBS Only",
+    "networkPerformance": "Up to 12.5 Gigabit",
+    "processorArchitecture": "64-bit",
+    "engineCode": "14",
+    "databaseEngine": "PostgreSQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Multi-AZ",
+    "usagetype": "EUW2-Multi-AZUsage:db.r7g.large",
+    "operation": "CreateDBInstance:0014",
+    "instanceTypeFamily": "R7G",
+    "normalizationSizeFactor": "8",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service",
+    "unbundledLicensing": "FALSE"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "JKF6SCSUZJ4NBXRZ.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "JKF6SCSUZJ4NBXRZ",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "JKF6SCSUZJ4NBXRZ.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "JKF6SCSUZJ4NBXRZ.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$ 0.561 per RDS db.r7g.large Multi-AZ instance hour (or partial hour) running PostgreSQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.5610000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "JP8GP9PUVNYGE8UC",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "db.m6g.large",
+    "currentGeneration": "Yes",
+    "instanceFamily": "General purpose",
+    "vcpu": "2",
+    "physicalProcessor": "AWS Graviton2",
+    "memory": "8 GiB",
+    "storage": "EBS Only",
+    "networkPerformance": "Up to 10 Gigabit",
+    "processorArchitecture": "64-bit",
+    "engineCode": "14",
+    "databaseEngine": "PostgreSQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Single-AZ",
+    "usagetype": "EUW2-InstanceUsage:db.m6g.large",
+    "operation": "CreateDBInstance:0014",
+    "instanceTypeFamily": "M6G",
+    "normalizationSizeFactor": "4",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service",
+    "unbundledLicensing": "FALSE"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "JP8GP9PUVNYGE8UC.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "JP8GP9PUVNYGE8UC",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "JP8GP9PUVNYGE8UC.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "JP8GP9PUVNYGE8UC.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$ 0.184 per RDS db.m6g.large Single-AZ instance hour (or partial hour) running PostgreSQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.1840000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "KT858AH8YSY8H45R",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "db.r5.large",
+    "currentGeneration": "Yes",
+    "instanceFamily": "Memory optimized",
+    "vcpu": "2",
+    "physicalProcessor": "Intel Xeon Platinum 8175",
+    "clockSpeed": "Up to 3.1 GHz",
+    "memory": "16 GiB",
+    "storage": "EBS Only",
+    "networkPerformance": "Up to 10 Gigabit",
+    "processorArchitecture": "64-bit",
+    "engineCode": "2",
+    "databaseEngine": "MySQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Multi-AZ",
+    "usagetype": "EUW2-Multi-AZUsage:db.r5.large",
+    "operation": "CreateDBInstance:0002",
+    "dedicatedEbsThroughput": "Up to 3500 Mbps",
+    "enhancedNetworkingSupported": "Yes",
+    "instanceTypeFamily": "R5",
+    "normalizationSizeFactor": "8",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service",
+    "unbundledLicensing": "FALSE"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "KT858AH8YSY8H45R.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "KT858AH8YSY8H45R",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "KT858AH8YSY8H45R.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "KT858AH8YSY8H45R.JRTCKXETXF.6YS6EN2CT7",
+       "description": "USD 0.56 per RDS db.r5.large Multi-AZ instance hour (or partial hour) running MySQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.5600000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "N88PGASTNXFMA6W9",
+   "productFamily": "Database Storage",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "storageMedia": "SSD",
+    "volumeType": "General Purpose",
+    "minVolumeSize": "5 GB",
+    "maxVolumeSize": "16 TB",
+    "engineCode": "2",
+    "databaseEngine": "MySQL",
+    "deploymentOption": "Multi-AZ",
+    "usagetype": "EUW2-RDS:Multi-AZ-GP2-Storage",
+    "operation": "CreateDBInstance:0002",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "N88PGASTNXFMA6W9.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "N88PGASTNXFMA6W9",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "N88PGASTNXFMA6W9.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "N88PGASTNXFMA6W9.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.266 per GB-month of provisioned gp2 storage for Multi-AZ deployments running MySQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "GB-Mo",
+       "pricePerUnit": {
+        "USD": "0.2660000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "NBZCHFYGBKE9X4MZ",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "db.m5.large",
+    "currentGeneration": "Yes",
+    "instanceFamily": "General purpose",
+    "vcpu": "2",
+    "physicalProcessor": "Intel Xeon Platinum 8175",
+    "clockSpeed": "2.5 GHz",
+    "memory": "8 GiB",
+    "storage": "EBS Only",
+    "networkPerformance": "Up to 10 Gigabit",
+    "processorArchitecture": "64-bit",
+    "engineCode": "14",
+    "databaseEngine": "PostgreSQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Single-AZ",
+    "usagetype": "EUW2-InstanceUsage:db.m5.large",
+    "operation": "CreateDBInstance:0014",
+    "dedicatedEbsThroughput": "Up to 2120 Mbps",
+    "enhancedNetworkingSupported": "Yes",
+    "instanceTypeFamily": "M5",
+    "normalizationSizeFactor": "4",
+    "processorFeatures": "Intel AVX, Intel AVX2, Intel AVX512, Intel Turbo",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service",
+    "unbundledLicensing": "FALSE"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "NBZCHFYGBKE9X4MZ.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "NBZCHFYGBKE9X4MZ",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "NBZCHFYGBKE9X4MZ.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "NBZCHFYGBKE9X4MZ.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.206 per RDS db.m5.large Single-AZ instance hour (or partial hour) running PostgreSQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.2060000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "NG5U8NFEWSCB3ZSC",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "db.r5.large",
+    "currentGeneration": "Yes",
+    "instanceFamily": "Memory optimized",
+    "vcpu": "2",
+    "physicalProcessor": "Intel Xeon Platinum 8175",
+    "clockSpeed": "Up to 3.1 GHz",
+    "memory": "16 GiB",
+    "storage": "EBS Only",
+    "networkPerformance": "Up to 10 Gigabit",
+    "processorArchitecture": "64-bit",
+    "engineCode": "14",
+    "databaseEngine": "PostgreSQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Single-AZ",
+    "usagetype": "EUW2-InstanceUsage:db.r5.large",
+    "operation": "CreateDBInstance:0014",
+    "dedicatedEbsThroughput": "Up to 3500 Mbps",
+    "enhancedNetworkingSupported": "Yes",
+    "instanceTypeFamily": "R5",
+    "normalizationSizeFactor": "4",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service",
+    "unbundledLicensing": "FALSE"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "NG5U8NFEWSCB3ZSC.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "NG5U8NFEWSCB3ZSC",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "NG5U8NFEWSCB3ZSC.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "NG5U8NFEWSCB3ZSC.JRTCKXETXF.6YS6EN2CT7",
+       "description": "USD 0.294 per RDS db.r5.large Single-AZ instance hour (or partial hour) running PostgreSQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.2940000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "NMZ8UQYQMQS24ZU4",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "db.m6g.large",
+    "instanceFamily": "General purpose",
+    "vcpu": "2",
+    "physicalProcessor": "AWS Graviton2",
+    "memory": "8 GiB",
+    "processorArchitecture": "64-bit",
+    "engineCode": "2",
+    "databaseEngine": "MySQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Single-AZ",
+    "group": "On-demand capacity reservation",
+    "usagetype": "EUW2-UnusedBox:db.m6g.large",
+    "operation": "CreateDBInstance:0002",
+    "instanceTypeFamily": "M6G",
+    "normalizationSizeFactor": "4",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "NMZ8UQYQMQS24ZU4.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "NMZ8UQYQMQS24ZU4",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "NMZ8UQYQMQS24ZU4.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "NMZ8UQYQMQS24ZU4.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$ 0.176 per RDS db.m6g.large Single-AZ unused capacity reservation hour (or partial hour) for MySQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.1760000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "P4BR9MYSTR2MBPJP",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "db.t4g.micro",
+    "currentGeneration": "Yes",
+    "instanceFamily": "General purpose",
+    "vcpu": "2",
+    "physicalProcessor": "AWS Graviton2",
+    "memory": "1 GiB",
+    "storage": "EBS Only",
+    "networkPerformance": "Up to 5 Gigabit",
+    "processorArchitecture": "64-bit",
+    "engineCode": "2",
+    "databaseEngine": "MySQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Multi-AZ",
+    "usagetype": "EUW2-Multi-AZUsage:db.t4g.micro",
+    "operation": "CreateDBInstance:0002",
+    "instanceTypeFamily": "T4G",
+    "normalizationSizeFactor": "1",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service",
+    "unbundledLicensing": "FALSE"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "P4BR9MYSTR2MBPJP.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "P4BR9MYSTR2MBPJP",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "P4BR9MYSTR2MBPJP.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "P4BR9MYSTR2MBPJP.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$ 0.036 per RDS db.t4g.micro Multi-AZ instance hour (or partial hour) running MySQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.0360000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "PGSZRN9Z2M92KPHC",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "db.r6g.large",
+    "instanceFamily": "Memory optimized",
+    "vcpu": "2",
+    "physicalProcessor": "AWS Graviton2",
+    "memory": "16 GiB",
+    "processorArchitecture": "64-bit",
+    "engineCode": "2",
+    "databaseEngine": "MySQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Single-AZ",
+    "group": "On-demand capacity reservation",
+    "usagetype": "EUW2-UnusedBox:db.r6g.large",
+    "operation": "CreateDBInstance:0002",
+    "instanceTypeFamily": "R6G",
+    "normalizationSizeFactor": "4",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "PGSZRN9Z2M92KPHC.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "PGSZRN9Z2M92KPHC",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "PGSZRN9Z2M92KPHC.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "PGSZRN9Z2M92KPHC.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$ 0.251 per RDS db.r6g.large Single-AZ unused capacity reservation hour (or partial hour) for MySQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.2510000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "PV9HH7RZTCY78JCA",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "db.m6g.large",
+    "instanceFamily": "General purpose",
+    "vcpu": "2",
+    "physicalProcessor": "AWS Graviton2",
+    "memory": "8 GiB",
+    "processorArchitecture": "64-bit",
+    "engineCode": "14",
+    "databaseEngine": "PostgreSQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Single-AZ",
+    "group": "On-demand capacity reservation",
+    "usagetype": "EUW2-UnusedBox:db.m6g.large",
+    "operation": "CreateDBInstance:0014",
+    "instanceTypeFamily": "M6G",
+    "normalizationSizeFactor": "4",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "PV9HH7RZTCY78JCA.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "PV9HH7RZTCY78JCA",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "PV9HH7RZTCY78JCA.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "PV9HH7RZTCY78JCA.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$ 0.184 per RDS db.m6g.large Single-AZ unused capacity reservation hour (or partial hour) for PostgreSQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.1840000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "PZVP4J3D7PPCQTFM",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "db.r6g.large",
+    "currentGeneration": "Yes",
+    "instanceFamily": "Memory optimized",
+    "vcpu": "2",
+    "physicalProcessor": "AWS Graviton2",
+    "memory": "16 GiB",
+    "storage": "EBS Only",
+    "networkPerformance": "Up to 10 Gigabit",
+    "processorArchitecture": "64-bit",
+    "engineCode": "14",
+    "databaseEngine": "PostgreSQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Multi-AZ",
+    "usagetype": "EUW2-Multi-AZUsage:db.r6g.large",
+    "operation": "CreateDBInstance:0014",
+    "instanceTypeFamily": "R6G",
+    "normalizationSizeFactor": "8",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service",
+    "unbundledLicensing": "FALSE"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "PZVP4J3D7PPCQTFM.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "PZVP4J3D7PPCQTFM",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "PZVP4J3D7PPCQTFM.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "PZVP4J3D7PPCQTFM.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$ 0.529 per RDS db.r6g.large Multi-AZ instance hour (or partial hour) running PostgreSQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.5290000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "QGZBZXKM4MYJ92TR",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "db.r7g.large",
+    "instanceFamily": "Memory optimized",
+    "vcpu": "2",
+    "physicalProcessor": "AWS Graviton3",
+    "memory": "16 GiB",
+    "processorArchitecture": "64-bit",
+    "engineCode": "2",
+    "databaseEngine": "MySQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Single-AZ",
+    "group": "On-demand capacity reservation",
+    "usagetype": "EUW2-UnusedBox:db.r7g.large",
+    "operation": "CreateDBInstance:0002",
+    "instanceTypeFamily": "R7G",
+    "normalizationSizeFactor": "4",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "QGZBZXKM4MYJ92TR.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "QGZBZXKM4MYJ92TR",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "QGZBZXKM4MYJ92TR.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "QGZBZXKM4MYJ92TR.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$ 0.2805 per RDS db.r7g.large Single-AZ unused capacity reservation hour (or partial hour) for MySQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.2805000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "QKPB395YS55V9XCT",
+   "productFamily": "Database Storage",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "storageMedia": "SSD",
+    "volumeType": "General Purpose",
+    "minVolumeSize": "5 GB",
+    "maxVolumeSize": "16 TB",
+    "engineCode": "2",
+    "databaseEngine": "MySQL",
+    "deploymentOption": "Single-AZ",
+    "usagetype": "EUW2-RDS:GP2-Storage",
+    "operation": "CreateDBInstance:0002",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "QKPB395YS55V9XCT.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "QKPB395YS55V9XCT",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "QKPB395YS55V9XCT.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "QKPB395YS55V9XCT.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.133 per GB-month of provisioned gp2 storage running MySQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "GB-Mo",
+       "pricePerUnit": {
+        "USD": "0.1330000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "QXNBA63WR3YBVUYX",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "db.m5.large",
+    "currentGeneration": "Yes",
+    "instanceFamily": "General purpose",
+    "vcpu": "2",
+    "physicalProcessor": "Intel Xeon Platinum 8175",
+    "clockSpeed": "2.5 GHz",
+    "memory": "8 GiB",
+    "storage": "EBS Only",
+    "networkPerformance": "Up to 10 Gigabit",
+    "processorArchitecture": "64-bit",
+    "engineCode": "2",
+    "databaseEngine": "MySQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Multi-AZ",
+    "usagetype": "EUW2-Multi-AZUsage:db.m5.large",
+    "operation": "CreateDBInstance:0002",
+    "dedicatedEbsThroughput": "Up to 2120 Mbps",
+    "enhancedNetworkingSupported": "Yes",
+    "instanceTypeFamily": "M5",
+    "normalizationSizeFactor": "8",
+    "processorFeatures": "Intel AVX, Intel AVX2, Intel AVX512, Intel Turbo",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service",
+    "unbundledLicensing": "FALSE"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "QXNBA63WR3YBVUYX.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "QXNBA63WR3YBVUYX",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "QXNBA63WR3YBVUYX.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "QXNBA63WR3YBVUYX.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.396 per RDS db.m5.large Multi-AZ instance hour (or partial hour) running MySQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.3960000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "SHM5T6QEYF3MMFX6",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "db.t3.micro",
+    "currentGeneration": "Yes",
+    "instanceFamily": "General purpose",
+    "vcpu": "2",
+    "physicalProcessor": "Intel Skylake E5 2686 v5 (2.5 GHz)",
+    "memory": "1 GiB",
+    "storage": "EBS Only",
+    "networkPerformance": "Low to Moderate",
+    "processorArchitecture": "64-bit",
+    "engineCode": "2",
+    "databaseEngine": "MySQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Single-AZ",
+    "usagetype": "EUW2-InstanceUsage:db.t3.micro",
+    "operation": "CreateDBInstance:0002",
+    "instanceTypeFamily": "T3",
+    "normalizationSizeFactor": "0.5",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service",
+    "unbundledLicensing": "FALSE"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "SHM5T6QEYF3MMFX6.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "SHM5T6QEYF3MMFX6",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "SHM5T6QEYF3MMFX6.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "SHM5T6QEYF3MMFX6.JRTCKXETXF.6YS6EN2CT7",
+       "description": "USD 0.019 per db.t3.micro Single-AZ instance hour (or partial hour) running MySQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.0190000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "TUF3H9GGSBC4EE4J",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "db.r6g.large",
+    "currentGeneration": "Yes",
+    "instanceFamily": "Memory optimized",
+    "vcpu": "2",
+    "physicalProcessor": "AWS Graviton2",
+    "memory": "16 GiB",
+    "storage": "EBS Only",
+    "networkPerformance": "Up to 10 Gigabit",
+    "processorArchitecture": "64-bit",
+    "engineCode": "2",
+    "databaseEngine": "MySQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Multi-AZ",
+    "usagetype": "EUW2-Multi-AZUsage:db.r6g.large",
+    "operation": "CreateDBInstance:0002",
+    "instanceTypeFamily": "R6G",
+    "normalizationSizeFactor": "8",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service",
+    "unbundledLicensing": "FALSE"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "TUF3H9GGSBC4EE4J.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "TUF3H9GGSBC4EE4J",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "TUF3H9GGSBC4EE4J.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "TUF3H9GGSBC4EE4J.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$ 0.501 per RDS db.r6g.large Multi-AZ instance hour (or partial hour) running MySQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.5010000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "TZ3NMVQHVWKUR3Y4",
+   "productFamily": "Database Storage",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "storageMedia": "SSD",
+    "volumeType": "General Purpose",
+    "minVolumeSize": "5 GB",
+    "maxVolumeSize": "16 TB",
+    "engineCode": "14",
+    "databaseEngine": "PostgreSQL",
+    "deploymentOption": "Single-AZ",
+    "usagetype": "EUW2-RDS:GP2-Storage",
+    "operation": "CreateDBInstance:0014",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "TZ3NMVQHVWKUR3Y4.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "TZ3NMVQHVWKUR3Y4",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "TZ3NMVQHVWKUR3Y4.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "TZ3NMVQHVWKUR3Y4.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.133 per GB-month of provisioned gp2 storage running PostgreSQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "GB-Mo",
+       "pricePerUnit": {
+        "USD": "0.1330000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "U9YHTETH6M22AR8H",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "db.r5.large",
+    "instanceFamily": "Memory optimized",
+    "vcpu": "2",
+    "physicalProcessor": "Intel Xeon Platinum 8175",
+    "clockSpeed": "Up to 3.1 GHz",
+    "memory": "16 GiB",
+    "processorArchitecture": "64-bit",
+    "engineCode": "2",
+    "databaseEngine": "MySQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Single-AZ",
+    "group": "On-demand capacity reservation",
+    "usagetype": "EUW2-UnusedBox:db.r5.large",
+    "operation": "CreateDBInstance:0002",
+    "dedicatedEbsThroughput": "Up to 3500 Mbps",
+    "enhancedNetworkingSupported": "Yes",
+    "instanceTypeFamily": "R5",
+    "normalizationSizeFactor": "4",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "U9YHTETH6M22AR8H.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "U9YHTETH6M22AR8H",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "U9YHTETH6M22AR8H.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "U9YHTETH6M22AR8H.JRTCKXETXF.6YS6EN2CT7",
+       "description": "USD 0.28 per RDS db.r5.large Single-AZ unused capacity reservation hour (or partial hour) for MySQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.2800000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "UC2XYY4PBKE54ZJY",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "db.t3.micro",
+    "currentGeneration": "Yes",
+    "instanceFamily": "General purpose",
+    "vcpu": "2",
+    "physicalProcessor": "Intel Skylake E5 2686 v5 (2.5 GHz)",
+    "memory": "1 GiB",
+    "storage": "EBS Only",
+    "networkPerformance": "Low to Moderate",
+    "processorArchitecture": "64-bit",
+    "engineCode": "2",
+    "databaseEngine": "MySQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Multi-AZ",
+    "usagetype": "EUW2-Multi-AZUsage:db.t3.micro",
+    "operation": "CreateDBInstance:0002",
+    "instanceTypeFamily": "T3",
+    "normalizationSizeFactor": "1",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service",
+    "unbundledLicensing": "FALSE"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "UC2XYY4PBKE54ZJY.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "UC2XYY4PBKE54ZJY",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "UC2XYY4PBKE54ZJY.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "UC2XYY4PBKE54ZJY.JRTCKXETXF.6YS6EN2CT7",
+       "description": "USD 0.038 per db.t3.micro Multi-AZ instance hour (or partial hour) running MySQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.0380000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "UKT3Q63AVGATHJ9Q",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "db.m7g.large",
+    "instanceFamily": "General purpose",
+    "vcpu": "2",
+    "physicalProcessor": "AWS Graviton3",
+    "memory": "8 GiB",
+    "processorArchitecture": "64-bit",
+    "engineCode": "2",
+    "databaseEngine": "MySQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Single-AZ",
+    "group": "On-demand capacity reservation",
+    "usagetype": "EUW2-UnusedBox:db.m7g.large",
+    "operation": "CreateDBInstance:0002",
+    "instanceTypeFamily": "M7G",
+    "normalizationSizeFactor": "4",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "UKT3Q63AVGATHJ9Q.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "UKT3Q63AVGATHJ9Q",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "UKT3Q63AVGATHJ9Q.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "UKT3Q63AVGATHJ9Q.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$ 0.1952 per RDS db.m7g.large Single-AZ unused capacity reservation hour (or partial hour) for MySQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.1952000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "UQH6HKXMH75J2EYA",
+   "productFamily": "Database Storage",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "storageMedia": "SSD",
+    "volumeType": "General Purpose-GP3",
+    "minVolumeSize": "5 GB",
+    "maxVolumeSize": "16 TB",
+    "engineCode": "2",
+    "databaseEngine": "MySQL",
+    "deploymentOption": "Multi-AZ",
+    "usagetype": "EUW2-RDS:Multi-AZ-GP3-Storage",
+    "operation": "CreateDBInstance:0002",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "UQH6HKXMH75J2EYA.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "UQH6HKXMH75J2EYA",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "UQH6HKXMH75J2EYA.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "UQH6HKXMH75J2EYA.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.266 per GB-month of provisioned GP3 storage for Multi-AZ deployments running MySQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "GB-Mo",
+       "pricePerUnit": {
+        "USD": "0.2660000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "VF4N946AQ7VDQSE6",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "db.m7g.large",
+    "currentGeneration": "Yes",
+    "instanceFamily": "General purpose",
+    "vcpu": "2",
+    "physicalProcessor": "AWS Graviton3",
+    "memory": "8 GiB",
+    "storage": "EBS Only",
+    "networkPerformance": "Up to 12.5 Gigabit",
+    "processorArchitecture": "64-bit",
+    "engineCode": "14",
+    "databaseEngine": "PostgreSQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Single-AZ",
+    "usagetype": "EUW2-InstanceUsage:db.m7g.large",
+    "operation": "CreateDBInstance:0014",
+    "instanceTypeFamily": "M7G",
+    "normalizationSizeFactor": "4",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service",
+    "unbundledLicensing": "FALSE"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "VF4N946AQ7VDQSE6.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "VF4N946AQ7VDQSE6",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "VF4N946AQ7VDQSE6.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "VF4N946AQ7VDQSE6.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$ 0.1952 per RDS db.m7g.large Single-AZ instance hour (or partial hour) running PostgreSQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.1952000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "VUG2HGVQQDQW5MT6",
+   "productFamily": "Database Storage",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "storageMedia": "SSD",
+    "volumeType": "General Purpose",
+    "minVolumeSize": "5 GB",
+    "maxVolumeSize": "16 TB",
+    "engineCode": "14",
+    "databaseEngine": "PostgreSQL",
+    "deploymentOption": "Multi-AZ",
+    "usagetype": "EUW2-RDS:Multi-AZ-GP2-Storage",
+    "operation": "CreateDBInstance:0014",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "VUG2HGVQQDQW5MT6.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "VUG2HGVQQDQW5MT6",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "VUG2HGVQQDQW5MT6.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "VUG2HGVQQDQW5MT6.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.266 per GB-month of provisioned gp2 storage for Multi-AZ deployments running PostgreSQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "GB-Mo",
+       "pricePerUnit": {
+        "USD": "0.2660000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "W77TJC2U3HZVFB82",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "db.m7g.large",
+    "currentGeneration": "Yes",
+    "instanceFamily": "General purpose",
+    "vcpu": "2",
+    "physicalProcessor": "AWS Graviton3",
+    "memory": "8 GiB",
+    "storage": "EBS Only",
+    "networkPerformance": "Up to 12.5 Gigabit",
+    "processorArchitecture": "64-bit",
+    "engineCode": "14",
+    "databaseEngine": "PostgreSQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Multi-AZ",
+    "usagetype": "EUW2-Multi-AZUsage:db.m7g.large",
+    "operation": "CreateDBInstance:0014",
+    "instanceTypeFamily": "M7G",
+    "normalizationSizeFactor": "8",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service",
+    "unbundledLicensing": "FALSE"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "W77TJC2U3HZVFB82.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "W77TJC2U3HZVFB82",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "W77TJC2U3HZVFB82.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "W77TJC2U3HZVFB82.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$ 0.3904 per RDS db.m7g.large Multi-AZ instance hour (or partial hour) running PostgreSQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.3904000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "W97UKG6D36R4UDJV",
+   "productFamily": "Database Storage",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "storageMedia": "SSD",
+    "volumeType": "General Purpose-GP3",
+    "minVolumeSize": "5 GB",
+    "maxVolumeSize": "16 TB",
+    "engineCode": "14",
+    "databaseEngine": "PostgreSQL",
+    "deploymentOption": "Multi-AZ",
+    "usagetype": "EUW2-RDS:Multi-AZ-GP3-Storage",
+    "operation": "CreateDBInstance:0014",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "W97UKG6D36R4UDJV.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "W97UKG6D36R4UDJV",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "W97UKG6D36R4UDJV.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "W97UKG6D36R4UDJV.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.266 per GB-month of provisioned GP3 storage for Multi-AZ deployments running PostgreSQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "GB-Mo",
+       "pricePerUnit": {
+        "USD": "0.2660000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "WF5ADVW48ZAQYT3G",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "db.m5.large",
+    "instanceFamily": "General purpose",
+    "vcpu": "2",
+    "physicalProcessor": "Intel Xeon Platinum 8175",
+    "clockSpeed": "2.5 GHz",
+    "memory": "8 GiB",
+    "processorArchitecture": "64-bit",
+    "engineCode": "14",
+    "databaseEngine": "PostgreSQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Single-AZ",
+    "group": "On-demand capacity reservation",
+    "usagetype": "EUW2-UnusedBox:db.m5.large",
+    "operation": "CreateDBInstance:0014",
+    "dedicatedEbsThroughput": "Up to 2120 Mbps",
+    "enhancedNetworkingSupported": "Yes",
+    "instanceTypeFamily": "M5",
+    "normalizationSizeFactor": "4",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "WF5ADVW48ZAQYT3G.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "WF5ADVW48ZAQYT3G",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "WF5ADVW48ZAQYT3G.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "WF5ADVW48ZAQYT3G.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.206 per RDS db.m5.large Single-AZ unused capacity reservation hour (or partial hour) for PostgreSQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.2060000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "XV63W5KHSDZKP65J",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "db.t4g.micro",
+    "instanceFamily": "General purpose",
+    "vcpu": "2",
+    "physicalProcessor": "AWS Graviton2",
+    "memory": "1 GiB",
+    "processorArchitecture": "64-bit",
+    "engineCode": "2",
+    "databaseEngine": "MySQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Single-AZ",
+    "group": "On-demand capacity reservation",
+    "usagetype": "EUW2-UnusedBox:db.t4g.micro",
+    "operation": "CreateDBInstance:0002",
+    "instanceTypeFamily": "T4G",
+    "normalizationSizeFactor": "0.5",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "XV63W5KHSDZKP65J.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "XV63W5KHSDZKP65J",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "XV63W5KHSDZKP65J.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "XV63W5KHSDZKP65J.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$ 0.018 per RDS db.t4g.micro Single-AZ unused capacity reservation hour (or partial hour) for MySQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.0180000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "ZE24YKEEYDU6R6TG",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "db.r6g.large",
+    "currentGeneration": "Yes",
+    "instanceFamily": "Memory optimized",
+    "vcpu": "2",
+    "physicalProcessor": "AWS Graviton2",
+    "memory": "16 GiB",
+    "storage": "EBS Only",
+    "networkPerformance": "Up to 10 Gigabit",
+    "processorArchitecture": "64-bit",
+    "engineCode": "14",
+    "databaseEngine": "PostgreSQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Single-AZ",
+    "usagetype": "EUW2-InstanceUsage:db.r6g.large",
+    "operation": "CreateDBInstance:0014",
+    "instanceTypeFamily": "R6G",
+    "normalizationSizeFactor": "4",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service",
+    "unbundledLicensing": "FALSE"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "ZE24YKEEYDU6R6TG.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "ZE24YKEEYDU6R6TG",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "ZE24YKEEYDU6R6TG.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "ZE24YKEEYDU6R6TG.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$ 0.264 per RDS db.r6g.large Single-AZ instance hour (or partial hour) running PostgreSQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.2640000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "ZNCYXFJNUMFNKMDA",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "db.r7g.large",
+    "currentGeneration": "Yes",
+    "instanceFamily": "Memory optimized",
+    "vcpu": "2",
+    "physicalProcessor": "AWS Graviton3",
+    "memory": "16 GiB",
+    "storage": "EBS Only",
+    "networkPerformance": "Up to 12.5 Gigabit",
+    "processorArchitecture": "64-bit",
+    "engineCode": "2",
+    "databaseEngine": "MySQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Multi-AZ",
+    "usagetype": "EUW2-Multi-AZUsage:db.r7g.large",
+    "operation": "CreateDBInstance:0002",
+    "instanceTypeFamily": "R7G",
+    "normalizationSizeFactor": "8",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service",
+    "unbundledLicensing": "FALSE"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "ZNCYXFJNUMFNKMDA.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "ZNCYXFJNUMFNKMDA",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "ZNCYXFJNUMFNKMDA.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "ZNCYXFJNUMFNKMDA.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$ 0.561 per RDS db.r7g.large Multi-AZ instance hour (or partial hour) running MySQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.5610000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "24VV8FH5PUZ99KQM",
+   "productFamily": "Cache Instance",
+   "attributes": {
+    "servicecode": "AmazonElastiCache",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "cache.t4g.micro",
+    "cacheEngine": "Redis",
+    "usagetype": "EUW2-ExtendedSupportYr3-NodeUsage:cache.t4g.micro",
+    "operation": "CreateCacheCluster:0002",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon ElastiCache",
+    "year_number": "Yr3"
+   }
+  },
+  "serviceCode": "AmazonElastiCache",
+  "terms": {
+   "OnDemand": {
+    "24VV8FH5PUZ99KQM.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "24VV8FH5PUZ99KQM",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "24VV8FH5PUZ99KQM.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "24VV8FH5PUZ99KQM.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.029 per Hr for ExtendedSupportYr3-NodeUsage:cache.t4g.micro in EU (London)",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.0290000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261224221232",
+  "publicationDate": "2026-12-24T22:12:32Z"
+ },
+ {
+  "product": {
+   "sku": "2VSMFYDHTHQXZY8H",
+   "productFamily": "Cache Instance",
+   "attributes": {
+    "servicecode": "AmazonElastiCache",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "cache.t3.micro",
+    "currentGeneration": "Yes",
+    "instanceFamily": "Standard",
+    "vcpu": "2",
+    "memory": "0.5 GiB",
+    "networkPerformance": "Up to 5 Gigabit",
+    "cacheEngine": "Valkey",
+    "usagetype": "EUW2-NodeUsage:cache.t3.micro",
+    "operation": "CreateCacheCluster:Valkey",
+    "normalizationSizeFactor": "0.4",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon ElastiCache"
+   }
+  },
+  "serviceCode": "AmazonElastiCache",
+  "terms": {
+   "OnDemand": {
+    "2VSMFYDHTHQXZY8H.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "2VSMFYDHTHQXZY8H",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "2VSMFYDHTHQXZY8H.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "2VSMFYDHTHQXZY8H.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.0152 per T3 Micro Cache node-hour (or partial hour) running Valkey",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.0152000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261224221232",
+  "publicationDate": "2026-12-24T22:12:32Z"
+ },
+ {
+  "product": {
+   "sku": "3HP4HPS7BW4JPMSR",
+   "productFamily": "Cache Instance",
+   "attributes": {
+    "servicecode": "AmazonElastiCache",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "cache.r5.large",
+    "cacheEngine": "Redis",
+    "usagetype": "EUW2-ExtendedSupportYr3-NodeUsage:cache.r5.large",
+    "operation": "CreateCacheCluster:0002",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon ElastiCache",
+    "year_number": "Yr3"
+   }
+  },
+  "serviceCode": "AmazonElastiCache",
+  "terms": {
+   "OnDemand": {
+    "3HP4HPS7BW4JPMSR.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "3HP4HPS7BW4JPMSR",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "3HP4HPS7BW4JPMSR.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "3HP4HPS7BW4JPMSR.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.405 per Hr for ExtendedSupportYr3-NodeUsage:cache.r5.large in EU (London)",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.4050000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261224221232",
+  "publicationDate": "2026-12-24T22:12:32Z"
+ },
+ {
+  "product": {
+   "sku": "62T97MYTK8NURTGF",
+   "productFamily": "Cache Instance",
+   "attributes": {
+    "servicecode": "AmazonElastiCache",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "cache.r6g.large",
+    "cacheEngine": "Redis",
+    "usagetype": "EUW2-ExtendedSupportYr1_Yr2-NodeUsage:cache.r6g.large",
+    "operation": "CreateCacheCluster:0002",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon ElastiCache",
+    "year_number": "Yr1_Yr2"
+   }
+  },
+  "serviceCode": "AmazonElastiCache",
+  "terms": {
+   "OnDemand": {
+    "62T97MYTK8NURTGF.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "62T97MYTK8NURTGF",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "62T97MYTK8NURTGF.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "62T97MYTK8NURTGF.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.192 per Hr for ExtendedSupportYr1_Yr2-NodeUsage:cache.r6g.large in EU (London)",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.1920000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261224221232",
+  "publicationDate": "2026-12-24T22:12:32Z"
+ },
+ {
+  "product": {
+   "sku": "AB2C3TZTZR5WDA7N",
+   "productFamily": "Cache Instance",
+   "attributes": {
+    "servicecode": "AmazonElastiCache",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "cache.t4g.micro",
+    "currentGeneration": "Yes",
+    "instanceFamily": "Standard",
+    "vcpu": "2",
+    "memory": "0.5 GiB",
+    "networkPerformance": "Up to 5 Gigabit",
+    "cacheEngine": "Valkey",
+    "usagetype": "EUW2-NodeUsage:cache.t4g.micro",
+    "operation": "CreateCacheCluster:Valkey",
+    "normalizationSizeFactor": "0.4",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon ElastiCache"
+   }
+  },
+  "serviceCode": "AmazonElastiCache",
+  "terms": {
+   "OnDemand": {
+    "AB2C3TZTZR5WDA7N.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "AB2C3TZTZR5WDA7N",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "AB2C3TZTZR5WDA7N.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "AB2C3TZTZR5WDA7N.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.0144 per T4G Micro Cache node-hour (or partial hour) running Valkey",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.0144000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261224221232",
+  "publicationDate": "2026-12-24T22:12:32Z"
+ },
+ {
+  "product": {
+   "sku": "ACBQ3M4QSS563W5A",
+   "productFamily": "Cache Instance",
+   "attributes": {
+    "servicecode": "AmazonElastiCache",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "cache.r6g.large",
+    "currentGeneration": "Yes",
+    "instanceFamily": "Memory optimized",
+    "vcpu": "2",
+    "memory": "13.07 GiB",
+    "networkPerformance": "Up to 10 Gigabit",
+    "cacheEngine": "Redis",
+    "usagetype": "EUW2-NodeUsage:cache.r6g.large",
+    "operation": "CreateCacheCluster:0002",
+    "normalizationSizeFactor": "4",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon ElastiCache"
+   }
+  },
+  "serviceCode": "AmazonElastiCache",
+  "terms": {
+   "OnDemand": {
+    "ACBQ3M4QSS563W5A.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "ACBQ3M4QSS563W5A",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "ACBQ3M4QSS563W5A.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "ACBQ3M4QSS563W5A.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.240 per Memory optimized r6g.large node hour running Redis",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.2400000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261224221232",
+  "publicationDate": "2026-12-24T22:12:32Z"
+ },
+ {
+  "product": {
+   "sku": "ANPNQ5MZ8PMRCUMA",
+   "productFamily": "Cache Instance",
+   "attributes": {
+    "servicecode": "AmazonElastiCache",
+    "location": "EU (London)",
+    "locationType": "AWS Outposts",
+    "instanceType": "cache.r5.large",
+    "currentGeneration": "Yes",
+    "instanceFamily": "Memory optimized",
+    "vcpu": "2",
+    "memory": "13.07 GiB",
+    "networkPerformance": "Up to 10 Gigabit",
+    "cacheEngine": "Redis",
+    "usagetype": "EUW2-Outpost-NodeUsage:cache.r5.large",
+    "operation": "CreateCacheCluster:0002",
+    "normalizationSizeFactor": "4",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon ElastiCache"
+   }
+  },
+  "serviceCode": "AmazonElastiCache",
+  "terms": {
+   "OnDemand": {
+    "ANPNQ5MZ8PMRCUMA.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "ANPNQ5MZ8PMRCUMA",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "ANPNQ5MZ8PMRCUMA.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "ANPNQ5MZ8PMRCUMA.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.105 per r5.large Cache node-hour (or partial hour) Running Redis on Outposts",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.1050000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261224221232",
+  "publicationDate": "2026-12-24T22:12:32Z"
+ },
+ {
+  "product": {
+   "sku": "BKYAPCV9QZBA3K54",
+   "productFamily": "Cache Instance",
+   "attributes": {
+    "servicecode": "AmazonElastiCache",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "cache.t4g.micro",
+    "cacheEngine": "Redis",
+    "usagetype": "EUW2-ExtendedSupportYr1_Yr2-NodeUsage:cache.t4g.micro",
+    "operation": "CreateCacheCluster:0002",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon ElastiCache",
+    "year_number": "Yr1_Yr2"
+   }
+  },
+  "serviceCode": "AmazonElastiCache",
+  "terms": {
+   "OnDemand": {
+    "BKYAPCV9QZBA3K54.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "BKYAPCV9QZBA3K54",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "BKYAPCV9QZBA3K54.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "BKYAPCV9QZBA3K54.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.014 per Hr for ExtendedSupportYr1_Yr2-NodeUsage:cache.t4g.micro in EU (London)",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.0140000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261224221232",
+  "publicationDate": "2026-12-24T22:12:32Z"
+ },
+ {
+  "product": {
+   "sku": "BZ7NM2NVTD2BV4NU",
+   "productFamily": "Cache Instance",
+   "attributes": {
+    "servicecode": "AmazonElastiCache",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "cache.r6g.large",
+    "cacheEngine": "Redis",
+    "usagetype": "EUW2-ExtendedSupportYr3-NodeUsage:cache.r6g.large",
+    "operation": "CreateCacheCluster:0002",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon ElastiCache",
+    "year_number": "Yr3"
+   }
+  },
+  "serviceCode": "AmazonElastiCache",
+  "terms": {
+   "OnDemand": {
+    "BZ7NM2NVTD2BV4NU.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "BZ7NM2NVTD2BV4NU",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "BZ7NM2NVTD2BV4NU.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "BZ7NM2NVTD2BV4NU.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.384 per Hr for ExtendedSupportYr3-NodeUsage:cache.r6g.large in EU (London)",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.3840000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261224221232",
+  "publicationDate": "2026-12-24T22:12:32Z"
+ },
+ {
+  "product": {
+   "sku": "D35PP2AT5EW8MRAS",
+   "productFamily": "Cache Instance",
+   "attributes": {
+    "servicecode": "AmazonElastiCache",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "cache.t3.micro",
+    "cacheEngine": "Redis",
+    "usagetype": "EUW2-ExtendedSupportYr1_Yr2-NodeUsage:cache.t3.micro",
+    "operation": "CreateCacheCluster:0002",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon ElastiCache",
+    "year_number": "Yr1_Yr2"
+   }
+  },
+  "serviceCode": "AmazonElastiCache",
+  "terms": {
+   "OnDemand": {
+    "D35PP2AT5EW8MRAS.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "D35PP2AT5EW8MRAS",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "D35PP2AT5EW8MRAS.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "D35PP2AT5EW8MRAS.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.015 per Hr for ExtendedSupportYr1_Yr2-NodeUsage:cache.t3.micro in EU (London)",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.0150000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261224221232",
+  "publicationDate": "2026-12-24T22:12:32Z"
+ },
+ {
+  "product": {
+   "sku": "GKSVXVA9RYCSMPEF",
+   "productFamily": "Cache Instance",
+   "attributes": {
+    "servicecode": "AmazonElastiCache",
+    "location": "EU (London)",
+    "locationType": "AWS Outposts",
+    "instanceType": "cache.r5.large",
+    "currentGeneration": "Yes",
+    "instanceFamily": "Memory optimized",
+    "vcpu": "2",
+    "memory": "13.07 GiB",
+    "networkPerformance": "Up to 10 Gigabit",
+    "cacheEngine": "Valkey",
+    "usagetype": "EUW2-Outpost-NodeUsage:cache.r5.large",
+    "operation": "CreateCacheCluster:Valkey",
+    "normalizationSizeFactor": "3.2",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon ElastiCache"
+   }
+  },
+  "serviceCode": "AmazonElastiCache",
+  "terms": {
+   "OnDemand": {
+    "GKSVXVA9RYCSMPEF.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "GKSVXVA9RYCSMPEF",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "GKSVXVA9RYCSMPEF.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "GKSVXVA9RYCSMPEF.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.084 per r5.large Cache node-hour (or partial hour) Running Valkey on Outposts",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.0840000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261224221232",
+  "publicationDate": "2026-12-24T22:12:32Z"
+ },
+ {
+  "product": {
+   "sku": "H2RNJEMWGWURWZ6W",
+   "productFamily": "Cache Instance",
+   "attributes": {
+    "servicecode": "AmazonElastiCache",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "cache.r7g.large",
+    "cacheEngine": "Valkey",
+    "usagetype": "EUW2-SyncDurability-NodeUsage:cache.r7g.large",
+    "operation": "CreateCacheCluster:Valkey",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon ElastiCache"
+   }
+  },
+  "serviceCode": "AmazonElastiCache",
+  "terms": {
+   "OnDemand": {
+    "H2RNJEMWGWURWZ6W.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "H2RNJEMWGWURWZ6W",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "H2RNJEMWGWURWZ6W.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "H2RNJEMWGWURWZ6W.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.0369 per Hr for SyncDurability-NodeUsage:cache.r7g.large in EU (London)",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.0369000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261224221232",
+  "publicationDate": "2026-12-24T22:12:32Z"
+ },
+ {
+  "product": {
+   "sku": "H5UUXBUHK3NF6M2A",
+   "productFamily": "Cache Instance",
+   "attributes": {
+    "servicecode": "AmazonElastiCache",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "cache.r5.large",
+    "currentGeneration": "Yes",
+    "instanceFamily": "Memory optimized",
+    "vcpu": "2",
+    "memory": "13.07 GiB",
+    "networkPerformance": "Up to 10 Gigabit",
+    "cacheEngine": "Valkey",
+    "usagetype": "EUW2-NodeUsage:cache.r5.large",
+    "operation": "CreateCacheCluster:Valkey",
+    "normalizationSizeFactor": "3.2",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon ElastiCache"
+   }
+  },
+  "serviceCode": "AmazonElastiCache",
+  "terms": {
+   "OnDemand": {
+    "H5UUXBUHK3NF6M2A.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "H5UUXBUHK3NF6M2A",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "H5UUXBUHK3NF6M2A.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "H5UUXBUHK3NF6M2A.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.2024 per Enhanced High memory R5.large node hour running Valkey",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.2024000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261224221232",
+  "publicationDate": "2026-12-24T22:12:32Z"
+ },
+ {
+  "product": {
+   "sku": "J787D3QXAJKW47ZW",
+   "productFamily": "Cache Instance",
+   "attributes": {
+    "servicecode": "AmazonElastiCache",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "cache.r5.large",
+    "currentGeneration": "Yes",
+    "instanceFamily": "Memory optimized",
+    "vcpu": "2",
+    "memory": "13.07 GiB",
+    "networkPerformance": "Up to 10 Gigabit",
+    "cacheEngine": "Redis",
+    "usagetype": "EUW2-NodeUsage:cache.r5.large",
+    "operation": "CreateCacheCluster:0002",
+    "normalizationSizeFactor": "4",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon ElastiCache"
+   }
+  },
+  "serviceCode": "AmazonElastiCache",
+  "terms": {
+   "OnDemand": {
+    "J787D3QXAJKW47ZW.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "J787D3QXAJKW47ZW",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "J787D3QXAJKW47ZW.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "J787D3QXAJKW47ZW.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.253 per Enhanced High memory R5.large node hour running Redis",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.2530000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261224221232",
+  "publicationDate": "2026-12-24T22:12:32Z"
+ },
+ {
+  "product": {
+   "sku": "JBYFTYHFEWT53H5U",
+   "productFamily": "Cache Instance",
+   "attributes": {
+    "servicecode": "AmazonElastiCache",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "cache.r7g.large",
+    "currentGeneration": "Yes",
+    "instanceFamily": "Memory optimized",
+    "vcpu": "2",
+    "memory": "13.07 GiB",
+    "networkPerformance": "Up to 12.5 Gigabit",
+    "cacheEngine": "Redis",
+    "usagetype": "EUW2-NodeUsage:cache.r7g.large",
+    "operation": "CreateCacheCluster:0002",
+    "normalizationSizeFactor": "4",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon ElastiCache"
+   }
+  },
+  "serviceCode": "AmazonElastiCache",
+  "terms": {
+   "OnDemand": {
+    "JBYFTYHFEWT53H5U.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "JBYFTYHFEWT53H5U",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "JBYFTYHFEWT53H5U.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "JBYFTYHFEWT53H5U.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.256 per Memory optimized r7g.large node hour running  Redis",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.2560000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261224221232",
+  "publicationDate": "2026-12-24T22:12:32Z"
+ },
+ {
+  "product": {
+   "sku": "JT85R69535YECW6Q",
+   "productFamily": "Cache Instance",
+   "attributes": {
+    "servicecode": "AmazonElastiCache",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "cache.r7g.large",
+    "cacheEngine": "Redis",
+    "usagetype": "EUW2-ExtendedSupportYr3-NodeUsage:cache.r7g.large",
+    "operation": "CreateCacheCluster:0002",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon ElastiCache",
+    "year_number": "Yr3"
+   }
+  },
+  "serviceCode": "AmazonElastiCache",
+  "terms": {
+   "OnDemand": {
+    "JT85R69535YECW6Q.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "JT85R69535YECW6Q",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "JT85R69535YECW6Q.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "JT85R69535YECW6Q.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.41 per Hr for ExtendedSupportYr3-NodeUsage:cache.r7g.large in EU (London)",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.4100000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261224221232",
+  "publicationDate": "2026-12-24T22:12:32Z"
+ },
+ {
+  "product": {
+   "sku": "KNFTH5NYDFX8FZRM",
+   "productFamily": "Cache Instance",
+   "attributes": {
+    "servicecode": "AmazonElastiCache",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "cache.t3.micro",
+    "cacheEngine": "Redis",
+    "usagetype": "EUW2-ExtendedSupportYr3-NodeUsage:cache.t3.micro",
+    "operation": "CreateCacheCluster:0002",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon ElastiCache",
+    "year_number": "Yr3"
+   }
+  },
+  "serviceCode": "AmazonElastiCache",
+  "terms": {
+   "OnDemand": {
+    "KNFTH5NYDFX8FZRM.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "KNFTH5NYDFX8FZRM",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "KNFTH5NYDFX8FZRM.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "KNFTH5NYDFX8FZRM.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.03 per Hr for ExtendedSupportYr3-NodeUsage:cache.t3.micro in EU (London)",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.0300000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261224221232",
+  "publicationDate": "2026-12-24T22:12:32Z"
+ },
+ {
+  "product": {
+   "sku": "MYUDEE6J8SC8DAAR",
+   "productFamily": "Cache Instance",
+   "attributes": {
+    "servicecode": "AmazonElastiCache",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "cache.r7g.large",
+    "currentGeneration": "Yes",
+    "instanceFamily": "Memory optimized",
+    "vcpu": "2",
+    "memory": "13.07 GiB",
+    "networkPerformance": "Up to 12.5 Gigabit",
+    "cacheEngine": "Valkey",
+    "usagetype": "EUW2-NodeUsage:cache.r7g.large",
+    "operation": "CreateCacheCluster:Valkey",
+    "normalizationSizeFactor": "3.2",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon ElastiCache"
+   }
+  },
+  "serviceCode": "AmazonElastiCache",
+  "terms": {
+   "OnDemand": {
+    "MYUDEE6J8SC8DAAR.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "MYUDEE6J8SC8DAAR",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "MYUDEE6J8SC8DAAR.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "MYUDEE6J8SC8DAAR.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.2048 per Memory optimized r7g.large node hour running  Valkey",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.2048000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261224221232",
+  "publicationDate": "2026-12-24T22:12:32Z"
+ },
+ {
+  "product": {
+   "sku": "QADK2BJJH6Q4W6WP",
+   "productFamily": "Cache Instance",
+   "attributes": {
+    "servicecode": "AmazonElastiCache",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "cache.r5.large",
+    "cacheEngine": "Redis",
+    "usagetype": "EUW2-ExtendedSupportYr1_Yr2-NodeUsage:cache.r5.large",
+    "operation": "CreateCacheCluster:0002",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon ElastiCache",
+    "year_number": "Yr1_Yr2"
+   }
+  },
+  "serviceCode": "AmazonElastiCache",
+  "terms": {
+   "OnDemand": {
+    "QADK2BJJH6Q4W6WP.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "QADK2BJJH6Q4W6WP",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "QADK2BJJH6Q4W6WP.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "QADK2BJJH6Q4W6WP.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.202 per Hr for ExtendedSupportYr1_Yr2-NodeUsage:cache.r5.large in EU (London)",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.2020000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261224221232",
+  "publicationDate": "2026-12-24T22:12:32Z"
+ },
+ {
+  "product": {
+   "sku": "TUZRJNW48JV7RXCA",
+   "productFamily": "Cache Instance",
+   "attributes": {
+    "servicecode": "AmazonElastiCache",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "cache.r6g.large",
+    "cacheEngine": "Valkey",
+    "usagetype": "EUW2-SyncDurability-NodeUsage:cache.r6g.large",
+    "operation": "CreateCacheCluster:Valkey",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon ElastiCache"
+   }
+  },
+  "serviceCode": "AmazonElastiCache",
+  "terms": {
+   "OnDemand": {
+    "TUZRJNW48JV7RXCA.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "TUZRJNW48JV7RXCA",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "TUZRJNW48JV7RXCA.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "TUZRJNW48JV7RXCA.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.0346 per Hr for SyncDurability-NodeUsage:cache.r6g.large in EU (London)",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.0346000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261224221232",
+  "publicationDate": "2026-12-24T22:12:32Z"
+ },
+ {
+  "product": {
+   "sku": "V5Y3EBJRU6567QUK",
+   "productFamily": "Cache Instance",
+   "attributes": {
+    "servicecode": "AmazonElastiCache",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "cache.t3.micro",
+    "currentGeneration": "Yes",
+    "instanceFamily": "Standard",
+    "vcpu": "2",
+    "memory": "0.5 GiB",
+    "networkPerformance": "Up to 5 Gigabit",
+    "cacheEngine": "Redis",
+    "usagetype": "EUW2-NodeUsage:cache.t3.micro",
+    "operation": "CreateCacheCluster:0002",
+    "normalizationSizeFactor": "0.5",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon ElastiCache"
+   }
+  },
+  "serviceCode": "AmazonElastiCache",
+  "terms": {
+   "OnDemand": {
+    "V5Y3EBJRU6567QUK.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "V5Y3EBJRU6567QUK",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "V5Y3EBJRU6567QUK.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "V5Y3EBJRU6567QUK.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.019 per T3 Micro Cache node-hour (or partial hour) running Redis",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.0190000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261224221232",
+  "publicationDate": "2026-12-24T22:12:32Z"
+ },
+ {
+  "product": {
+   "sku": "VYC98G9RNMYWYM9D",
+   "productFamily": "Cache Instance",
+   "attributes": {
+    "servicecode": "AmazonElastiCache",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "cache.t4g.micro",
+    "currentGeneration": "Yes",
+    "instanceFamily": "Standard",
+    "vcpu": "2",
+    "memory": "0.5 GiB",
+    "networkPerformance": "Up to 5 Gigabit",
+    "cacheEngine": "Redis",
+    "usagetype": "EUW2-NodeUsage:cache.t4g.micro",
+    "operation": "CreateCacheCluster:0002",
+    "normalizationSizeFactor": "0.5",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon ElastiCache"
+   }
+  },
+  "serviceCode": "AmazonElastiCache",
+  "terms": {
+   "OnDemand": {
+    "VYC98G9RNMYWYM9D.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "VYC98G9RNMYWYM9D",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "VYC98G9RNMYWYM9D.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "VYC98G9RNMYWYM9D.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.018 per T4G Micro Cache node-hour (or partial hour) running Redis",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.0180000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261224221232",
+  "publicationDate": "2026-12-24T22:12:32Z"
+ },
+ {
+  "product": {
+   "sku": "W9E4HZEGAVBC5R4A",
+   "productFamily": "Cache Instance",
+   "attributes": {
+    "servicecode": "AmazonElastiCache",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "cache.r6g.large",
+    "currentGeneration": "Yes",
+    "instanceFamily": "Memory optimized",
+    "vcpu": "2",
+    "memory": "13.07 GiB",
+    "networkPerformance": "Up to 10 Gigabit",
+    "cacheEngine": "Valkey",
+    "usagetype": "EUW2-NodeUsage:cache.r6g.large",
+    "operation": "CreateCacheCluster:Valkey",
+    "normalizationSizeFactor": "3.2",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon ElastiCache"
+   }
+  },
+  "serviceCode": "AmazonElastiCache",
+  "terms": {
+   "OnDemand": {
+    "W9E4HZEGAVBC5R4A.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "W9E4HZEGAVBC5R4A",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "W9E4HZEGAVBC5R4A.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "W9E4HZEGAVBC5R4A.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.192 per Memory optimized r6g.large node hour running Valkey",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.1920000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261224221232",
+  "publicationDate": "2026-12-24T22:12:32Z"
+ },
+ {
+  "product": {
+   "sku": "YNAS26KHNTD4XMKB",
+   "productFamily": "Cache Instance",
+   "attributes": {
+    "servicecode": "AmazonElastiCache",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "cache.r7g.large",
+    "cacheEngine": "Redis",
+    "usagetype": "EUW2-ExtendedSupportYr1_Yr2-NodeUsage:cache.r7g.large",
+    "operation": "CreateCacheCluster:0002",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon ElastiCache",
+    "year_number": "Yr1_Yr2"
+   }
+  },
+  "serviceCode": "AmazonElastiCache",
+  "terms": {
+   "OnDemand": {
+    "YNAS26KHNTD4XMKB.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "YNAS26KHNTD4XMKB",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "YNAS26KHNTD4XMKB.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "YNAS26KHNTD4XMKB.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.205 per Hr for ExtendedSupportYr1_Yr2-NodeUsage:cache.r7g.large in EU (London)",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.2050000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261224221232",
+  "publicationDate": "2026-12-24T22:12:32Z"
+ },
+ {
+  "product": {
+   "sku": "6VMMMYUXJN87WBSX",
+   "productFamily": "Data Transfer",
+   "attributes": {
+    "servicecode": "AWSDataTransfer",
+    "transferType": "IntraRegion-xAZ-Out",
+    "fromLocation": "EU (London)",
+    "fromLocationType": "AWS Region",
+    "toLocation": "EU (London)",
+    "toLocationType": "AWS Region",
+    "usagetype": "EUW2-DataTransfer-xAZ-Out-Bytes",
+    "operation": "",
+    "fromRegionCode": "eu-west-2",
+    "servicename": "AWS Data Transfer",
+    "toRegionCode": "eu-west-2"
+   }
+  },
+  "serviceCode": "AWSDataTransfer",
+  "terms": {
+   "OnDemand": {
+    "6VMMMYUXJN87WBSX.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "6VMMMYUXJN87WBSX",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "6VMMMYUXJN87WBSX.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "6VMMMYUXJN87WBSX.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.00 per GB - regional data transfer - in/out/between EC2 Azs or using elastic IPs or ELB",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0000000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261216201215",
+  "publicationDate": "2026-12-16T20:12:15Z"
+ },
+ {
+  "product": {
+   "sku": "AZWZGVDMDUNKBDTF",
+   "productFamily": "Data Transfer",
+   "attributes": {
+    "servicecode": "AWSDataTransfer",
+    "transferType": "IntraRegion",
+    "fromLocation": "EU (London)",
+    "fromLocationType": "AWS Region",
+    "toLocation": "EU (London)",
+    "toLocationType": "AWS Region",
+    "usagetype": "EUW2-DataTransfer-Regional-Bytes",
+    "operation": "",
+    "fromRegionCode": "eu-west-2",
+    "servicename": "AWS Data Transfer",
+    "toRegionCode": "eu-west-2"
+   }
+  },
+  "serviceCode": "AWSDataTransfer",
+  "terms": {
+   "OnDemand": {
+    "AZWZGVDMDUNKBDTF.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "AZWZGVDMDUNKBDTF",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "AZWZGVDMDUNKBDTF.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "AZWZGVDMDUNKBDTF.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.010 per GB - regional data transfer - in/out/between EC2 AZs or using elastic IPs or ELB",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0100000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261216201215",
+  "publicationDate": "2026-12-16T20:12:15Z"
+ },
+ {
+  "product": {
+   "sku": "CK2F7PZV3GT3WGYY",
+   "productFamily": "Data Transfer",
+   "attributes": {
+    "servicecode": "AWSDataTransfer",
+    "transferType": "IntraRegion-xAZ-In",
+    "fromLocation": "EU (London)",
+    "fromLocationType": "AWS Region",
+    "toLocation": "EU (London)",
+    "toLocationType": "AWS Region",
+    "usagetype": "EUW2-DataTransfer-xAZ-In-Bytes",
+    "operation": "",
+    "fromRegionCode": "eu-west-2",
+    "servicename": "AWS Data Transfer",
+    "toRegionCode": "eu-west-2"
+   }
+  },
+  "serviceCode": "AWSDataTransfer",
+  "terms": {
+   "OnDemand": {
+    "CK2F7PZV3GT3WGYY.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "CK2F7PZV3GT3WGYY",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "CK2F7PZV3GT3WGYY.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "CK2F7PZV3GT3WGYY.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.00 per GB - regional data transfer - in/out/between EC2 Azs or using elastic IPs or ELB",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0000000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261216201215",
+  "publicationDate": "2026-12-16T20:12:15Z"
+ }
+]

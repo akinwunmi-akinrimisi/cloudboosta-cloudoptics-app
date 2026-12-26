@@ -301,6 +301,7 @@ def test_facts_yaml_namespaces() -> None:
     assert prefixes <= {
         "profile", "calib", "node", "workload", "bill", "answers", "scaling", "price",
         "k", "variant",
+        "arch",  # ADR-023 §6 architecture moves M1-M12 (5b-MOVES; moves/arch_facts.yaml)
     }  # fmt: skip
     for name in ("calib.a", "calib.b", "calib.r2", "calib.se_b", "k", "variant"):
         assert name in facts

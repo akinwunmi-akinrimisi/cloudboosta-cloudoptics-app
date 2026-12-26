@@ -44,6 +44,9 @@ from typing import Any, Final
 import yaml
 
 FACTS_FILE = Path(__file__).with_name("facts.yaml")
+#: The architecture moves' ``arch.*`` facts (ADR-023 §6), kept out of facts.yaml so S5b's options
+#: version, which hashes that file, never changes with them (#233 review I3).
+ARCH_FACTS_FILE = Path(__file__).parents[1] / "moves" / "arch_facts.yaml"
 
 #: Longest expression accepted, and the deepest nesting (brackets before parsing, nodes after).
 MAX_SOURCE = 1000
@@ -409,15 +412,17 @@ def _eval(node: Node, facts: Mapping[str, object]) -> object:
 
 @lru_cache
 def fact_specs() -> dict[str, dict[str, Any]]:
-    """facts.yaml: every fact name with its type, source and (for strings) allowed values."""
-    data = yaml.safe_load(FACTS_FILE.read_text(encoding="utf-8"))
+    """facts.yaml and the architecture moves' arch_facts.yaml: every fact name with its type,
+    source and (for strings) allowed values."""
     specs: dict[str, dict[str, Any]] = {}
-    for namespace, entries in data["facts"].items():
-        for short, spec in entries.items():
-            name = short if namespace == "context" else f"{namespace}.{short}"
-            if name in specs:
-                raise ExprError(f"fact {name} declared twice")
-            specs[name] = dict(spec)
+    for path in (FACTS_FILE, ARCH_FACTS_FILE):
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        for namespace, entries in data["facts"].items():
+            for short, spec in entries.items():
+                name = short if namespace == "context" else f"{namespace}.{short}"
+                if name in specs:
+                    raise ExprError(f"fact {name} declared twice")
+                specs[name] = dict(spec)
     return specs
 
 

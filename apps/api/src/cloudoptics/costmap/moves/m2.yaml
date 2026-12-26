@@ -1,0 +1,61 @@
+# Move M2 (ADR-023 §6). Written from the ADR and live reads of 25 Dec 2026.
+# Linked to the analysis rule R3_gp2_gp3 (controller decision, 25 Dec 2026): its open
+# recommendation is the detection and its saving is the move's saving, never worked out again.
+id: M2
+title: Change gp2 volumes to gp3
+kind: architecture
+detect: arch.rule_open
+requires: []
+conflicts_with: []
+target_options: []
+saving: The saving of the open gp2 to gp3 recommendation on the volume, as that rule works it out.
+pillars:
+- pillar: operational_excellence
+  score: 0
+  reason: One volume modification, no downtime.
+- pillar: security
+  score: 0
+  reason: No change for this pillar.
+- pillar: reliability
+  score: 0
+  reason: No change for this pillar.
+- pillar: performance_efficiency
+  score: 1
+  reason: gp3 gives a 3,000 IOPS baseline whatever the size, with no burst credits.
+- pillar: cost_optimisation
+  score: 1
+  reason: gp3 storage costs less per GiB than gp2.
+- pillar: sustainability
+  score: 0
+  reason: No change for this pillar.
+wa_bp:
+- COST06-BP02
+sources:
+- key: gp3_price
+  url: https://docs.aws.amazon.com/ebs/latest/userguide/general-purpose.html
+  retrieved: 2026-12-25
+  quote: Additionally, gp3 volumes offer a 20 percent lower price per GiB than General Purpose SSD (gp2)
+    volumes.
+- key: elastic_volumes
+  url: https://docs.aws.amazon.com/ebs/latest/userguide/general-purpose.html
+  retrieved: 2026-12-25
+  quote: modify the volume type, IOPS, and throughput of your existing volumes without interrupting your
+    Amazon EC2 instances.
+confidence_rules: []
+steps:
+- Open the recommendation for the volume and check the IOPS and throughput it proposes.
+- In the EC2 console, modify the volume to gp3 with those values.
+- Wait for the modification to reach the optimizing or completed state.
+iac:
+- format: cloudformation
+  template: |
+    Volume:
+      Type: AWS::EC2::Volume
+      Properties:
+        VolumeType: gp3
+rollback: Modify the volume back to gp2 with Elastic Volumes.
+safe_without_answers: 'yes'
+linked_rules:
+- R3_gp2_gp3
+claims: []
+verified_at: 2026-12-25

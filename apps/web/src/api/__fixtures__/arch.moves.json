@@ -1,0 +1,395 @@
+{
+  "archVersion": "ada6a35cb7f27",
+  "cards": [
+    {
+      "assumptions": [],
+      "confidence": "medium",
+      "counted": false,
+      "formula": "The NAT gateways removed times the NAT gateway hourly price times the hours in a month, minus the data transfer between Availability Zones the remaining one adds, charged in both directions (an estimate).",
+      "iac": "PrivateRouteZoneB:\n  Type: AWS::EC2::Route\n  Properties:\n    RouteTableId: !Ref PrivateRouteTableZoneB\n    DestinationCidrBlock: 0.0.0.0/0\n    NatGatewayId: !Ref KeptNatGateway\n",
+      "money": null,
+      "moveId": "M7",
+      "notes": [
+        "Security: this changes how traffic leaves or crosses the network, and the application holds personal or payment or health data. Check the new path with whoever approves security changes before you make it."
+      ],
+      "pillars": [
+        {
+          "effect": "same",
+          "pillar": "Operational excellence",
+          "reason": "Fewer gateways and routes to keep."
+        },
+        {
+          "effect": "same",
+          "pillar": "Security",
+          "reason": "No change for this pillar."
+        },
+        {
+          "effect": "worse",
+          "pillar": "Reliability",
+          "reason": "If the remaining gateway's zone fails, the other zones lose internet access."
+        },
+        {
+          "effect": "same",
+          "pillar": "Performance efficiency",
+          "reason": "No change for this pillar."
+        },
+        {
+          "effect": "better",
+          "pillar": "Cost optimisation",
+          "reason": "The removed gateways' hourly charges stop; some traffic now crosses zones."
+        },
+        {
+          "effect": "better",
+          "pillar": "Sustainability",
+          "reason": "Fewer always-on gateways."
+        }
+      ],
+      "prices": [],
+      "reason": "The price isn't in our copy of the AWS Price List yet; we're fetching it.",
+      "recommendationId": null,
+      "rollback": "Create a NAT gateway in each zone's public subnet again and point each zone's default route at its own.",
+      "ruleId": null,
+      "sources": [
+        {
+          "readOn": "2026-12-25",
+          "title": "if the NAT gateway's Availability Zone is down, resources in the other Availability Zones lose internet access.",
+          "url": "https://docs.aws.amazon.com/vpc/latest/userguide/nat-gateway-basics.html"
+        },
+        {
+          "readOn": "2026-12-25",
+          "title": "you are charged for each hour that your NAT gateway is available and each gigabyte of data that it processes",
+          "url": "https://docs.aws.amazon.com/vpc/latest/userguide/nat-gateway-pricing.html"
+        },
+        {
+          "readOn": "2026-12-25",
+          "title": "if you route traffic from the private NAT gateway to the internet gateway, the internet gateway drops the traffic",
+          "url": "https://docs.aws.amazon.com/vpc/latest/userguide/vpc-nat-gateway.html"
+        }
+      ],
+      "status": "couldnt_check",
+      "steps": [
+        "Keep the NAT gateway that processes the most traffic.",
+        "Point the default route of the other zones' private route tables at it.",
+        "Delete the other NAT gateways and release their Elastic IP addresses."
+      ],
+      "subject": [
+        {
+          "kind": "nat_gateway",
+          "label": "shop-nat-b",
+          "nodeId": "111122223333:us-east-1:nat-0a3t00000000000b"
+        }
+      ],
+      "title": "One NAT gateway instead of one per Availability Zone",
+      "waIds": [
+        {
+          "id": "COST08-BP03",
+          "title": "Deploy resources dynamically",
+          "url": "https://docs.aws.amazon.com/wellarchitected/latest/framework/cost08-bp03.html"
+        }
+      ]
+    },
+    {
+      "assumptions": [],
+      "confidence": "medium",
+      "counted": true,
+      "formula": "The saving of the open Graviton recommendation on the instance, as that rule works it out.",
+      "iac": "Instance:\n  Type: AWS::EC2::Instance\n  Properties:\n    InstanceType: !Ref GravitonInstanceType\n    ImageId: !Ref Arm64ImageId\n",
+      "money": {
+        "basis": "recommendation",
+        "direction": "saves",
+        "highShown": {
+          "amount": "6.08",
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "kind": "latest",
+          "noRate": false,
+          "rate": null,
+          "rateDate": null
+        },
+        "highUsd": "6.08",
+        "lowShown": {
+          "amount": "6.08",
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "kind": "latest",
+          "noRate": false,
+          "rate": null,
+          "rateDate": null
+        },
+        "lowUsd": "6.08"
+      },
+      "moveId": "M3",
+      "notes": [],
+      "pillars": [
+        {
+          "effect": "worse",
+          "pillar": "Operational excellence",
+          "reason": "The image and its dependencies must be rebuilt and tested for Arm."
+        },
+        {
+          "effect": "same",
+          "pillar": "Security",
+          "reason": "No change for this pillar."
+        },
+        {
+          "effect": "same",
+          "pillar": "Reliability",
+          "reason": "No change for this pillar."
+        },
+        {
+          "effect": "same",
+          "pillar": "Performance efficiency",
+          "reason": "0, or +1 where the workload runs faster on Arm (the ADR's '0/+1')."
+        },
+        {
+          "effect": "better",
+          "pillar": "Cost optimisation",
+          "reason": "The Graviton type of the same size has a lower on-demand rate."
+        },
+        {
+          "effect": "better",
+          "pillar": "Sustainability",
+          "reason": "Graviton uses less energy for the same work."
+        }
+      ],
+      "prices": [],
+      "reason": null,
+      "recommendationId": "00000000-0000-4000-8000-000000000001",
+      "rollback": "Move traffic back to the x86 instance, which stays stopped, not terminated, until the Graviton one has run for a week.",
+      "ruleId": "R6_graviton",
+      "sources": [
+        {
+          "readOn": "2026-12-25",
+          "title": "AWS Graviton-based instances cost up to 20% less than comparable x86-based Amazon EC2 instances.",
+          "url": "https://aws.amazon.com/ec2/graviton/"
+        },
+        {
+          "readOn": "2026-12-25",
+          "title": "AWS Graviton-based instances use up to 60% less energy than comparable EC2 instances.",
+          "url": "https://aws.amazon.com/ec2/graviton/"
+        }
+      ],
+      "status": "recommended",
+      "steps": [
+        "Build the application and its dependencies for arm64 and run its tests on a Graviton instance.",
+        "Launch the Graviton type the recommendation names beside the present instance.",
+        "Move traffic over, watch errors and latency for a day, then stop the x86 instance."
+      ],
+      "subject": [
+        {
+          "kind": "ec2_instance",
+          "label": "shop-web-1",
+          "nodeId": "111122223333:us-east-1:i-0a3tweb00000000001"
+        }
+      ],
+      "title": "Graviton for EC2 instances",
+      "waIds": [
+        {
+          "id": "COST06-BP02",
+          "title": "Select resource type, size, and number based on data",
+          "url": "https://docs.aws.amazon.com/wellarchitected/latest/framework/cost06-bp02.html"
+        },
+        {
+          "id": "SUS03-BP04",
+          "title": "Use purpose-built, energy efficient hardware tailored to your workload",
+          "url": "https://docs.aws.amazon.com/wellarchitected/latest/framework/sus03-bp04.html"
+        },
+        {
+          "id": "PERF02-BP03",
+          "title": "Configure and right-size compute resources",
+          "url": "https://docs.aws.amazon.com/wellarchitected/latest/framework/perf02-bp03.html"
+        }
+      ]
+    },
+    {
+      "assumptions": [
+        "Services without a gateway endpoint: s3.",
+        "Without flow logs, the part of the NAT gateway's data processing that goes to S3 or DynamoDB is unknown: from none of it to all of it."
+      ],
+      "confidence": "low",
+      "counted": true,
+      "formula": "Up to the NAT gateway data processing cost on the bill that this application carries; the S3 and DynamoDB part of it is unknown without flow logs, so the saving is a range from zero.",
+      "iac": "S3GatewayEndpoint:\n  Type: AWS::EC2::VPCEndpoint\n  Properties:\n    VpcEndpointType: Gateway\n    VpcId: !Ref VpcId\n    ServiceName: !Join ['', [com.amazonaws., !Ref 'AWS::Region', .s3]]\n    RouteTableIds: !Ref PrivateRouteTableIds\n",
+      "money": {
+        "basis": "bill",
+        "direction": "saves",
+        "highShown": {
+          "amount": "22.81",
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "kind": "latest",
+          "noRate": false,
+          "rate": null,
+          "rateDate": null
+        },
+        "highUsd": "22.81",
+        "lowShown": {
+          "amount": "0.00",
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "kind": "latest",
+          "noRate": false,
+          "rate": null,
+          "rateDate": null
+        },
+        "lowUsd": "0.00"
+      },
+      "moveId": "M1",
+      "notes": [
+        "Security: this changes how traffic leaves or crosses the network, and the application holds personal or payment or health data. Check the new path with whoever approves security changes before you make it."
+      ],
+      "pillars": [
+        {
+          "effect": "same",
+          "pillar": "Operational excellence",
+          "reason": "One route per route table; nothing new to run."
+        },
+        {
+          "effect": "better",
+          "pillar": "Security",
+          "reason": "S3 and DynamoDB traffic stays on the AWS network and an endpoint policy can limit it."
+        },
+        {
+          "effect": "same",
+          "pillar": "Reliability",
+          "reason": "No change for this pillar."
+        },
+        {
+          "effect": "same",
+          "pillar": "Performance efficiency",
+          "reason": "No change for this pillar."
+        },
+        {
+          "effect": "better",
+          "pillar": "Cost optimisation",
+          "reason": "Gateway endpoints are free, so that traffic stops paying NAT data processing."
+        },
+        {
+          "effect": "better",
+          "pillar": "Sustainability",
+          "reason": "Fewer bytes go through the NAT gateway."
+        }
+      ],
+      "prices": [],
+      "reason": null,
+      "recommendationId": null,
+      "rollback": "Delete the gateway endpoint; its routes go with it and traffic returns to the NAT gateway.",
+      "ruleId": null,
+      "sources": [
+        {
+          "readOn": "2026-12-25",
+          "title": "There is no additional charge for using gateway endpoints.",
+          "url": "https://docs.aws.amazon.com/vpc/latest/privatelink/gateway-endpoints.html"
+        },
+        {
+          "readOn": "2026-12-25",
+          "title": "you are charged for each hour that your NAT gateway is available and each gigabyte of data that it processes",
+          "url": "https://docs.aws.amazon.com/vpc/latest/userguide/nat-gateway-pricing.html"
+        }
+      ],
+      "status": "recommended",
+      "steps": [
+        "In the VPC console, create an endpoint of type Gateway (not Interface) for S3, and one for DynamoDB if the application uses it, in the VPC. Gateway endpoints have no charge.",
+        "Associate it with every route table of the application's private subnets; AWS adds the prefix list route.",
+        "Check bucket policies that allow only the NAT gateway's public address; traffic now arrives from the VPC endpoint instead.",
+        "Watch the NAT gateway's processed bytes fall over the next week."
+      ],
+      "subject": [
+        {
+          "kind": "nat_gateway",
+          "label": "shop-nat-a",
+          "nodeId": "111122223333:us-east-1:nat-0a3t00000000000a"
+        },
+        {
+          "kind": "nat_gateway",
+          "label": "shop-nat-b",
+          "nodeId": "111122223333:us-east-1:nat-0a3t00000000000b"
+        },
+        {
+          "kind": "route_table",
+          "label": "shop-private-a",
+          "nodeId": "111122223333:us-east-1:rtb-0a3tprva000000001"
+        },
+        {
+          "kind": "route_table",
+          "label": "shop-private-b",
+          "nodeId": "111122223333:us-east-1:rtb-0a3tprvb000000001"
+        }
+      ],
+      "title": "Add a free S3 or DynamoDB gateway endpoint in place of NAT gateway data processing",
+      "waIds": [
+        {
+          "id": "COST04-BP03",
+          "title": "Optimize services to reduce data transfer costs",
+          "url": "https://docs.aws.amazon.com/wellarchitected/latest/framework/cost04-bp03.html"
+        },
+        {
+          "id": "SEC05-BP02",
+          "title": "Control traffic flow within your network layers",
+          "url": "https://docs.aws.amazon.com/wellarchitected/latest/framework/sec05-bp02.html"
+        }
+      ]
+    }
+  ],
+  "deferred": [
+    "M9"
+  ],
+  "groupId": "00000000-0000-4000-8000-000000000002",
+  "notes": [],
+  "order": [
+    "M11",
+    "M12",
+    "M6",
+    "M10",
+    "M7",
+    "M8",
+    "M2",
+    "M3",
+    "M4",
+    "M5",
+    "M1"
+  ],
+  "periodDays": 29,
+  "pricesPending": true,
+  "snapshotId": "00000000-0000-4000-8000-000000000003",
+  "state": "ready",
+  "totals": {
+    "costsMoreShown": {
+      "amount": "0.00",
+      "basis": null,
+      "currency": "USD",
+      "estimated": false,
+      "kind": "latest",
+      "noRate": false,
+      "rate": null,
+      "rateDate": null
+    },
+    "costsMoreUsd": "0.00",
+    "savesHighShown": {
+      "amount": "28.89",
+      "basis": null,
+      "currency": "USD",
+      "estimated": false,
+      "kind": "latest",
+      "noRate": false,
+      "rate": null,
+      "rateDate": null
+    },
+    "savesHighUsd": "28.89",
+    "savesLowShown": {
+      "amount": "6.08",
+      "basis": null,
+      "currency": "USD",
+      "estimated": false,
+      "kind": "latest",
+      "noRate": false,
+      "rate": null,
+      "rateDate": null
+    },
+    "savesLowUsd": "6.08"
+  }
+}

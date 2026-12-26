@@ -956,6 +956,125 @@ ADR-024 stage S5b (deployment-model recommendations) moved into the January 2027
 - **Stays in S6.** The current and optimised diagrams in the report (§10.6 items 2 and 3), the target graph and diff, the PDF "with both diagrams", and ADR-024's "re-platform move drawn in the optimised diagram as a graph transform". Until then the report links to the S4 diagram page.
 - **§10.1 prices — PROPOSED (ADR-024 X3, X12).** "Price List from our account" needs the IAM Roles Anywhere broker role to gain three Price List reads and `ec2:DescribeSpotPriceHistory` (FQ9, **pending**). Prices are cached in new global tables `aws_price_rate` and `aws_spot_price`, which carry the Price List version and dates, not in the existing `price_catalog`.
 
+## Amendments for S5 moves (25 Dec 2026)
+
+5b-MOVES PR A builds §6's moves M1 to M8 and M10 to M12 and the move cards (S5), behind a
+setting that stays off. The rest of §6, §9 and §10.3 holds; these are the changes and the
+choices the ADR left open. M9 needs CloudWatch (`ConsumedLCUs`) and comes in PR A2.
+
+- **Setting.** `CLOUDOPTICS_COSTMAP_MOVES` (default false) and `CLOUDOPTICS_COSTMAP_MOVES_WORKSPACES`
+  (workspace ids). Off, or on for other workspaces, the route answers S5b's exact
+  `404 {"detail": "Not available for this workspace."}`. S5b's own setting does not turn it on.
+- **Route.** `GET /v1/tenants/{t}/map/applications/{g}/architecture-moves`, viewers and up,
+  through `require_role` and in the route-table test. §9 named it `…/moves`; ADR-024's
+  deployment-model moves came first, so these are "architecture moves". It reads only: there is
+  no apply or write route, and it builds no AWS client (AC8). Money comes in the reader's
+  currency next to USD (`*_shown`), as on every S5b screen.
+- **Moves that are also recommendation rules (controller decision, 25 Dec 2026).** M2 is R3
+  (`R3_gp2_gp3`), M3 is R6 (`R6_graviton`), M6 is R10 (`R10_idle_nat`), M8 is R7
+  (`R7_schedule_ec2`, `R7_schedule_rds`) and M10 is R2 (`R2_idle_lb`). There is no second
+  detector or saving formula: the move is found when the application holds a resource with an
+  open (new, assigned or in progress), primary recommendation of that rule, the saving is the
+  recommendation's own (to the cent), and the card carries the recommendation id. A
+  recommendation adds to the total once, whichever move links it. It is about the node by ARN
+  when both have one, else by the id the inventory keeps (EC2, EBS and NAT gateway ids; an RDS
+  instance's identifier, which is its name); a Name tag is never an id. R2 matches by ARN only:
+  the inventory keeps a Classic Load Balancer by its name with no ARN, and an ALB may have the
+  same name (#233 review I1). R2's idle means active with no healthy targets; Trusted Advisor's
+  idle check covers Classic Load Balancers only and is not what R2 reads.
+- **The application's own nodes.** Its memberships with a share above 0. A share of 0 is a
+  "possible" use the allocation did not count (rule `excluded_low_confidence`): no move reads it
+  as the application's (#233 review B1). So §6's detection and formulas for these five are the
+  rules' (`analysis/`), not the table's: for example R10 finds an idle NAT gateway from zero
+  billed `NatGateway-Bytes`, not from CloudWatch `BytesOutToDestination`, and R7 from the hourly
+  CPU values, not from "95% of hours on the bill".
+- **Moves with their own formula** (M1, M4, M5, M7, M11, M12) work from the costed snapshot, the
+  answers and the Price List copy (`aws_price_rate`), never from CloudWatch:
+  - M1: a range from 0 to the NAT `data_processing` cost this application carries (its
+    membership share of each routed NAT), confidence low. Without the share or the bill it says
+    "couldn't check".
+  - M4: RDS (MySQL, PostgreSQL, MariaDB; not Aurora or clusters) and ElastiCache (per
+    replication group, times its nodes). The cheapest Graviton class of the same size that is
+    cheaper wins; a dearer one is no move (Redis `cache.r7g.large` costs more than
+    `cache.r5.large` in eu-west-2). Memcached says "couldn't check", as the node count is not
+    collected.
+  - M5: the x86 GB-second cost × (1 − arm64 price / x86 price), first tier of each.
+    The GB-seconds are the function's x86 bill lines summed per resource
+    (`cost_resource_daily`, joined to the map by resource ID; it keeps no line type). A
+    Savings Plan's SavingsPlanNegation line never reaches that sum: the CUR guide shows it
+    with negative usage (-1.5 against 1 + 0.5 covered), grouped by Savings Plan, operation,
+    usage type and zone, so with no resource ID (cur-sp.html, read 26 Dec 2026), and the
+    per-resource sums keep only lines with a resource ID. A test pins it on AWS's shape. The
+    CUR fixture writes negations positive on the covered line's resource ID, which would
+    double the sum; FIXTURE-SP fixes the fixture, and #227's mapping cur2-focus-2 gives a
+    negation no usage either way.
+  - M7: keep the busiest NAT; (n − 1) × NAT hourly × 730 − the removed NATs' bytes × the
+    inter-AZ price × 2. The × 2 is an assumption the card states: the CUR guide charges
+    `DataTransfer-Regional-Bytes` "for both inbound and outbound traffic"; a real bill (T7/T9)
+    is to confirm the direction for NAT traffic.
+  - M11: a NAT gateway for each of the application's zones that routes to a gateway in another
+    zone and has no available one of its own: added that count × NAT hourly × 730. Where each
+    such zone already has one, only the routes change: the card says so and carries no money.
+    A NAT gateway whose zone isn't read (its own or its subnet's) says "couldn't check".
+  - M7 and M11 count public NAT gateways only (`ConnectivityType`, public by default). A
+    private one reaches other VPCs and on-premises networks, not the internet ("the internet
+    gateway drops the traffic"), so it is neither folded into one by M7 nor a zone's own
+    gateway for M11 (#233 verify P10).
+  - M4 with no price for the x86 class in the Region says "couldn't check" with M12's
+    reason ("AWS lists no price for this in the Region"), not nothing.
+  - M12: added Multi-AZ − Single-AZ instance price × 730, plus the storage bill × (Multi-AZ
+    storage price / Single-AZ − 1); storage other than gp2 or gp3 says "couldn't check".
+  - The application's subnets include an ECS service's and an EKS managed node group's
+    (`subnets`). A node group whose subnets weren't read or aren't in the snapshot makes M1, M7
+    and M11 "couldn't check" for it, never silent.
+  - An UNKNOWN detection names what wasn't read (MultiAZ, another application's answers, a NAT
+    gateway's zone, node group subnets, a price being fetched), never "the bill lines".
+  - The IaC shown is the move's templates for the card's subject: ElastiCache's for an
+    ElastiCache M4, RDS's for RDS; M1 shows the S3 and DynamoDB gateway endpoints it adds.
+- **Prices.** A request never calls AWS. A price not in our copy makes the card say "couldn't
+  check" ("The price isn't in our copy of the AWS Price List yet; we're fetching it.") and,
+  after the commit, queues `costmap.arch_prices` (queue `costmap`, one run at a time, at most
+  40 references, the services EC2, RDS, ElastiCache, Data Transfer and Lambda). The job uses the
+  broker's existing `pricing:GetProducts` with no transaction open, and records what AWS does
+  not list for 7 days; a price AWS does not list is "no twin", not a question. A failed fetch is
+  queued again after 15 minutes, an hour and four hours, then left; the waiting retry holds the
+  payload's queueing lock, so page reads meanwhile queue nothing. While a cheaper Graviton
+  class is still being fetched, M4 shows the saving it has and says the other may be cheaper
+  still. Data Transfer
+  rows have no `regionCode`, so that service is filtered by `fromRegionCode`; the inter-AZ
+  price is `DataTransfer-Regional-Bytes` (the `xAZ-In`/`xAZ-Out` rows are listed at 0.00).
+- **Gates, as built.** A move with Reliability < 0 is dropped for a live application with down
+  time "minutes" or "hours"; a move with Cost < 0 (M11, M12) is dropped when the application
+  answered it is not live, and asks for the answers while "live" is unanswered (unknown is not
+  a no: a design choice listed for the founder); a move that is not `safe_without_answers` (M3,
+  M4, M5, M7, M11, M12) asks for the missing answers instead of a saving. M7 also needs every
+  application on those NAT gateways to tolerate it; the system "Shared" group is not an
+  application (it never answers), and another application that hasn't answered makes M7
+  "couldn't check" with its own reason (#233 review I2). Personal or payment/health data adds a Security note to the moves that change
+  network paths (M1, M6, M7, M10, M11).
+- **Order.** §10.3's order without M9: M11, M12, M6, M10, M7, M8, M2, M3, M4, M5, M1. A kept
+  move changes the graph the later ones read (M7 removes NAT gateways and reroutes, M12 sets
+  Multi-AZ, M8 scales the hours), and a later move that conflicts with a shown one on the same
+  resource is not shown. Same inputs give the same bytes (`plan_bytes`, canonical JSON), with a
+  property test over shuffled inputs.
+- **Versions (#233 review I3).** The architecture moves have their own version,
+  `arch_version` ("a" + 12 hex digits over `wa_ids.yaml`, `arch_wa_ids.yaml`,
+  `arch_facts.yaml` and m1 to m12). S5b's `moves_version` and `options_version` are computed
+  over exactly the inputs they had before (no architecture move, `options/facts.yaml` without
+  `arch.*`), so they keep main's values and S5b's approvals, tied to them through
+  `decision_key`, are never asked again because of this work. A test pins both values and
+  checks that editing an architecture move, its facts or its WA ids changes only
+  `arch_version`.
+- **Cut lists.** Past 5,000 members (or network nodes) the moves cover the first 5,000 and the
+  view's `notes` says so. Each total shown is the sum of the counted cards as shown, so the
+  cards add up to it in every currency.
+- **Real-account tests.** T5 and T7 are still to run on the staging account; T6 (NAT
+  CloudWatch namespace) moves to PR A2 with M9.
+- **Not in the catalogue.** Single-AZ for a database whose application is not live (removing a
+  Multi-AZ standby) is covered by neither M8 nor M12. It is a candidate for a later catalogue
+  move. M1 adds a free *gateway* endpoint; it is not the 4c rule R15, which removes idle
+  *interface* endpoints.
+
 ## Open questions for the founder (as raised)
 
 - **Q1.** PRD AC1 says billing-only stays the default, but `cloudoptics-access` already creates the resource role for everyone. Make the resource role optional too, or accept it as the default?
@@ -1101,3 +1220,20 @@ All accessed 15 Dec 2026.
 - Structured outputs (`output_config.format`, check the stop reason before parsing): https://platform.claude.com/docs/en/build-with-claude/structured-outputs
 - Server-side fallback (`fallbacks: "default"`, beta `server-side-fallback-2026-07-01`; with a schema a refusal can stand with no fallback attempt; the top-level `model` names the model that answered): https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback/server-side-fallback , https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback/server-side-fallback/responses
 - Python SDK `anthropic` 2.25.0, released 22 Dec 2026 (API version 2026-10-21; `Requires-Dist: httpx2<3,>=2.0.0`): https://pypi.org/project/anthropic/2.25.0/
+
+**S5 moves (read 25 Dec 2026; 5b-MOVES PR A)**
+- Price List GetProducts and Filter: https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/API_pricing_GetProducts.html , https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/API_pricing_Filter.html
+- Price List bulk files (AmazonRDS 20261218175724, AmazonElastiCache 20261224221232, AWSDataTransfer 20261216201215, eu-west-2): https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonRDS/current/eu-west-2/index.json , https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonElastiCache/current/eu-west-2/index.json , https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AWSDataTransfer/current/eu-west-2/index.json
+- CUR data transfer charges (inter-AZ charged in and out): https://docs.aws.amazon.com/cur/latest/userguide/cur-data-transfers-charges.html
+- ElastiCache supported node types: https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/CacheNodes.SupportedTypes.html
+- Gateway endpoints; NAT gateway pricing and basics: https://docs.aws.amazon.com/vpc/latest/privatelink/gateway-endpoints.html , https://docs.aws.amazon.com/vpc/latest/userguide/nat-gateway-pricing.html , https://docs.aws.amazon.com/vpc/latest/userguide/nat-gateway-basics.html
+- NAT gateways, public and private connectivity (public is the default; a private NAT gateway's traffic routed to an internet gateway is dropped), read 25 Dec 2026: https://docs.aws.amazon.com/vpc/latest/userguide/vpc-nat-gateway.html
+- RDS Multi-AZ; stopping an RDS instance: https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Concepts.MultiAZ.html , https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_StopInstance.html
+- Well-Architected REL10-BP01: https://docs.aws.amazon.com/wellarchitected/latest/framework/rel10-bp01.html
+- ALB target group health checks (requests go "only to the healthy targets"; with only unhealthy targets the load balancer fails open): https://docs.aws.amazon.com/elasticloadbalancing/latest/application/target-group-health-checks.html
+- Trusted Advisor's Idle Load Balancers check ("only checks for Classic Load Balancer type"; context for M10, not R2's test), read again 25 Dec 2026: https://docs.aws.amazon.com/awssupport/latest/user/cost-optimization-checks.html
+
+**Where the documents disagree (S5 moves, 25 Dec 2026)**
+- Idle load balancer: R2 (and M10) call a load balancer idle when it is active with no healthy targets; Trusted Advisor calls one idle on no back-end instances or under 100 requests a day for 7 days, and checks Classic Load Balancers only. The ALB health check page says a target group with only unhealthy targets still gets requests (fail-open), so M10's steps check `RequestCount` before deleting.
+- Inter-AZ transfer: the CUR guide charges `DataTransfer-Regional-Bytes` "for both inbound and outbound traffic", while the Price List lists the `xAZ-In`/`xAZ-Out` rows at 0.00. M7's × 2 follows the CUR guide and is stated on the card as an assumption until a real bill (T7/T9) shows the NAT traffic's lines.
+- ElastiCache Graviton: the supported node types page lists `cache.m7g`, `m6g`, `r7g`, `r6g` and `t4g` in its tables but names only T4g in a sentence; the features page's Graviton sentence is about R6gd data tiering, which M4 does not offer. M4 cites the node types page.

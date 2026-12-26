@@ -1,0 +1,62 @@
+# Move M12 (ADR-023 §6). Written from the ADR and live reads of 25 Dec 2026.
+# Costs more: the card shows the added monthly cost. No money here (S42).
+id: M12
+title: Multi-AZ for a single-AZ production database
+kind: architecture
+detect: answers.live == 'live' and answers.downtime in ('minutes', 'hours') and not arch.multi_az
+requires:
+- answers.live
+- answers.downtime
+conflicts_with: []
+target_options: []
+saving: Added cost, not a saving - the Multi-AZ minus the Single-AZ on-demand price of the class times
+  the hours in a month, plus the storage on the bill times the Multi-AZ to Single-AZ storage price
+  ratio minus one (Price List deployment option).
+pillars:
+- pillar: operational_excellence
+  score: 1
+  reason: Failover to the standby is automatic; nobody has to rebuild the database by hand.
+- pillar: security
+  score: 0
+  reason: No change for this pillar.
+- pillar: reliability
+  score: 2
+  reason: A standby in another zone takes over when the primary's zone fails.
+- pillar: performance_efficiency
+  score: 0
+  reason: 0 in the ADR; AWS notes write and commit latency can be higher than Single-AZ.
+- pillar: cost_optimisation
+  score: -1
+  reason: The standby is charged like a second instance and its storage.
+- pillar: sustainability
+  score: -1
+  reason: A second instance runs all the time.
+wa_bp:
+- REL10-BP01
+- REL09-BP01
+sources:
+- key: multi_az_standby
+  url: https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Concepts.MultiAZ.html
+  retrieved: 2026-12-25
+  quote: A Multi-AZ DB instance deployment has one standby DB instance that provides failover support,
+    but doesn't serve read traffic.
+- key: two_locations
+  url: https://docs.aws.amazon.com/wellarchitected/latest/framework/rel10-bp01.html
+  retrieved: 2026-12-25
+  quote: Your production workloads run in at least two isolated locations
+confidence_rules: []
+steps:
+- Take a snapshot first.
+- Modify the DB instance to Multi-AZ, applied in the next maintenance window.
+- Test a reboot with failover in a quiet hour.
+iac:
+- format: cloudformation
+  template: |
+    Database:
+      Type: AWS::RDS::DBInstance
+      Properties:
+        MultiAZ: true
+rollback: Modify the DB instance back to Single-AZ; the standby is removed.
+safe_without_answers: 'no'
+claims: []
+verified_at: 2026-12-25

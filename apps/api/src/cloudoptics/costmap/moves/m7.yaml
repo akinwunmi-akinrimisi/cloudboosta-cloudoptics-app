@@ -1,0 +1,74 @@
+# Move M7 (ADR-023 §6). Written from the ADR and live reads of 25 Dec 2026.
+# No money here: `saving` names the formula; prices come from the Price List at run time (S42).
+id: M7
+title: One NAT gateway instead of one per Availability Zone
+kind: architecture
+detect: arch.nat_count >= 2 and arch.all_users_tolerant
+requires:
+- answers.live
+- answers.downtime
+conflicts_with:
+- M11
+target_options: []
+saving: The NAT gateways removed times the NAT gateway hourly price times the hours in a month, minus
+  the data transfer between Availability Zones the remaining one adds, charged in both directions (an
+  estimate).
+pillars:
+- pillar: operational_excellence
+  score: 0
+  reason: Fewer gateways and routes to keep.
+- pillar: security
+  score: 0
+  reason: No change for this pillar.
+- pillar: reliability
+  score: -1
+  reason: If the remaining gateway's zone fails, the other zones lose internet access.
+- pillar: performance_efficiency
+  score: 0
+  reason: No change for this pillar.
+- pillar: cost_optimisation
+  score: 1
+  reason: The removed gateways' hourly charges stop; some traffic now crosses zones.
+- pillar: sustainability
+  score: 1
+  reason: Fewer always-on gateways.
+wa_bp:
+- COST08-BP03
+sources:
+- key: nat_zone_down
+  url: https://docs.aws.amazon.com/vpc/latest/userguide/nat-gateway-basics.html
+  retrieved: 2026-12-25
+  quote: if the NAT gateway's Availability Zone is down, resources in the other Availability Zones lose
+    internet access.
+- key: nat_charges
+  url: https://docs.aws.amazon.com/vpc/latest/userguide/nat-gateway-pricing.html
+  retrieved: 2026-12-25
+  quote: you are charged for each hour that your NAT gateway is available and each gigabyte of data that
+    it processes
+- key: private_nat_no_internet
+  url: https://docs.aws.amazon.com/vpc/latest/userguide/vpc-nat-gateway.html
+  retrieved: 2026-12-25
+  quote: if you route traffic from the private NAT gateway to the internet gateway, the internet gateway
+    drops the traffic
+confidence_rules:
+- cap: medium
+  when: 'True'
+steps:
+- Keep the NAT gateway that processes the most traffic.
+- Point the default route of the other zones' private route tables at it.
+- Delete the other NAT gateways and release their Elastic IP addresses.
+iac:
+- format: cloudformation
+  template: |
+    PrivateRouteZoneB:
+      Type: AWS::EC2::Route
+      Properties:
+        RouteTableId: !Ref PrivateRouteTableZoneB
+        DestinationCidrBlock: 0.0.0.0/0
+        NatGatewayId: !Ref KeptNatGateway
+rollback: Create a NAT gateway in each zone's public subnet again and point each zone's default route
+  at its own.
+safe_without_answers: 'no'
+changes_network: true
+claims: []
+verified_at: 2026-12-25

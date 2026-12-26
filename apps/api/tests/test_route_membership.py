@@ -35,6 +35,8 @@ MINIMUM_ROLE: dict[tuple[str, str], str] = {
     ("GET", "/v1/tenants/{tenant_id}/map/applications/{group_id}/drift"): "viewer",
     # S5b.8 (plan Task 28): asking Cloudboosta to build an item is for members and admins.
     ("POST", "/v1/tenants/{tenant_id}/map/applications/{group_id}/build-requests"): "member",
+    # 5b-MOVES (ADR-023 §9): the architecture moves are read by every member, viewers too.
+    ("GET", "/v1/tenants/{tenant_id}/map/applications/{group_id}/architecture-moves"): "viewer",
     # X11: the team day rate is set on the workspace, by an admin.
     ("PATCH", "/v1/tenants/{tenant_id}"): "admin",
     # PRD v2 FXT AC2: the rate the workspace paid is entered (and removed) by an admin.

@@ -1,0 +1,60 @@
+# Move M6 (ADR-023 §6). Written from the ADR and live reads of 25 Dec 2026.
+# Linked to the analysis rule R10_idle_nat (controller decision, 25 Dec 2026): its open
+# recommendation is the detection and its saving is the move's saving, never worked out again.
+id: M6
+title: Remove an inactive NAT gateway
+kind: architecture
+detect: arch.rule_open
+requires: []
+conflicts_with: []
+target_options: []
+saving: The saving of the open inactive NAT gateway recommendation, as that rule works it out.
+pillars:
+- pillar: operational_excellence
+  score: 0
+  reason: One resource fewer; nothing new to run.
+- pillar: security
+  score: 1
+  reason: An unused way out to the internet is closed.
+- pillar: reliability
+  score: 0
+  reason: No change for this pillar.
+- pillar: performance_efficiency
+  score: 0
+  reason: No change for this pillar.
+- pillar: cost_optimisation
+  score: 2
+  reason: The NAT gateway's hourly charge stops.
+- pillar: sustainability
+  score: 1
+  reason: Idle capacity is released.
+wa_bp:
+- COST03-BP02
+sources:
+- key: ta_inactive_nat
+  url: https://docs.aws.amazon.com/awssupport/latest/user/cost-optimization-checks.html
+  retrieved: 2026-12-25
+  quote: The NAT Gateway processed 0 bytes in the last 30 days
+- key: nat_charges
+  url: https://docs.aws.amazon.com/vpc/latest/userguide/nat-gateway-pricing.html
+  retrieved: 2026-12-25
+  quote: you are charged for each hour that your NAT gateway is available and each gigabyte of data that
+    it processes
+confidence_rules: []
+steps:
+- Check that no route table still sends traffic to the NAT gateway, or point those routes elsewhere
+  first.
+- Delete the NAT gateway in the VPC console.
+- Release its Elastic IP address if nothing else uses it.
+iac:
+- format: cloudformation
+  template: |
+    # Remove the AWS::EC2::NatGateway resource and every AWS::EC2::Route whose
+    # NatGatewayId refers to it, then update the stack.
+rollback: Create a NAT gateway in the same public subnet and restore the routes to it.
+safe_without_answers: 'yes'
+linked_rules:
+- R10_idle_nat
+changes_network: true
+claims: []
+verified_at: 2026-12-25
