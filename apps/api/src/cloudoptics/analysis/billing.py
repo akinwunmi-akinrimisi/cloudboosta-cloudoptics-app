@@ -19,8 +19,9 @@ They read the per-resource CUR lines in ``cost_resource_daily`` rather than the 
   Availability Zone). Fails closed when no ``VpcEndpoint-Bytes`` line on the bill carries an
   endpoint's resource ID: then traffic cannot be told apart from no traffic.
 
-The window is the 30 days up to the newest day on the bill (CUR arrives a day or two late),
-not up to today. Savings are at the tenant's own rate (``effective_rate``).
+The window is the 30 days up to the newest day on the account's own bill (CUR arrives a day
+or two late, and one account's bill can be days behind another's), not up to today. Savings
+are at the tenant's own rate (``effective_rate``).
 """
 
 from __future__ import annotations
@@ -100,31 +101,59 @@ _RDS_ENGINES = {
 }
 
 
-async def load_billing(session: AsyncSession) -> list[BilledUsage]:
-    """The last 30 days of per-resource lines (HISTORY_DAYS for S3 Intelligent-Tiering),
-    inside a tenant-scoped transaction, in a fixed order.
+# Each account's newest bill day: the newest day of any of its lines, whatever the service.
+# The rules' windows and the days the verification reads both count from it (review of
+# #224, round 3: B2).
+NEWEST_BILL_DAYS = text(
+    "SELECT provider_account_id, max(usage_date) FROM cost_resource_daily "
+    "WHERE provider = :p GROUP BY provider_account_id"
+)
+# The lines the rules read: each account's last WINDOW_DAYS up to its own newest day
+# (HISTORY_DAYS for S3 Intelligent-Tiering).
+LOAD_BILLING = text(
+    "SELECT c.usage_date, c.provider_account_id, c.region_id, c.service_code, c.usage_type, "
+    "c.resource_id, c.effective_cost_usd, c.usage_quantity, t.tags "
+    "FROM cost_resource_daily c "
+    "JOIN unnest(CAST(:accounts AS text[]), CAST(:ends AS date[])) AS last(account, d) "
+    "ON last.account = btrim(c.provider_account_id) "
+    "JOIN cloud_connection k ON k.id = c.connection_id "
+    "LEFT JOIN tag_set t ON t.hash = c.tag_set_hash "
+    "WHERE c.provider = 'aws' AND k.status <> 'disconnected' "
+    "AND ((c.usage_date > last.d - :days AND (c.usage_type ~* :usage_types "
+    "OR (c.service_code = 'AmazonS3' AND c.usage_type ~* :s3_usage_types))) "
+    "OR (c.usage_date > last.d - :history_days AND c.service_code = 'AmazonS3' "
+    "AND c.usage_type ~* :s3_int_usage_types)) "
+    "ORDER BY c.usage_date, c.provider_account_id, c.region_id, c.resource_id, c.usage_type"
+)
+
+
+async def newest_bill_days(session: AsyncSession, provider: str = "aws") -> dict[str, date]:
+    """Each account's newest bill day in ``cost_resource_daily``, over all of its lines (any
+    service, any connection), inside a tenant-scoped transaction. A resource's charges are
+    read against its own account's newest day: accounts can be days apart (another
+    connection, exports that arrive sooner), and a newer day of another account says nothing
+    about this one. The engine (for the rules) and the verification both call it."""
+    rows = await session.execute(NEWEST_BILL_DAYS, {"p": provider})
+    return {str(account).strip(): day for account, day in rows}
+
+
+async def load_billing(
+    session: AsyncSession, ends: dict[str, date] | None = None
+) -> list[BilledUsage]:
+    """Each account's last 30 days of per-resource lines up to its own newest bill day
+    (``ends``, from ``newest_bill_days``; HISTORY_DAYS for S3 Intelligent-Tiering), inside a
+    tenant-scoped transaction, in a fixed order.
 
     Lines from disconnected connections are left out: their recommendations expired.
     """
+    if ends is None:
+        ends = await newest_bill_days(session)
+    accounts = sorted(ends)
     rows = await session.execute(
-        text(
-            "WITH last AS (SELECT max(usage_date) AS d FROM cost_resource_daily "
-            "WHERE provider = 'aws') "
-            "SELECT c.usage_date, c.provider_account_id, c.region_id, c.service_code, "
-            "c.usage_type, "
-            "c.resource_id, c.effective_cost_usd, c.usage_quantity, t.tags "
-            "FROM cost_resource_daily c CROSS JOIN last "
-            "JOIN cloud_connection k ON k.id = c.connection_id "
-            "LEFT JOIN tag_set t ON t.hash = c.tag_set_hash "
-            "WHERE c.provider = 'aws' AND k.status <> 'disconnected' "
-            "AND ((c.usage_date > last.d - :days AND (c.usage_type ~* :usage_types "
-            "OR (c.service_code = 'AmazonS3' AND c.usage_type ~* :s3_usage_types))) "
-            "OR (c.usage_date > last.d - :history_days AND c.service_code = 'AmazonS3' "
-            "AND c.usage_type ~* :s3_int_usage_types)) "
-            "ORDER BY c.usage_date, c.provider_account_id, c.region_id, c.resource_id, "
-            "c.usage_type"
-        ),
+        LOAD_BILLING,
         {
+            "accounts": accounts,
+            "ends": [ends[account] for account in accounts],
             "days": WINDOW_DAYS,
             "history_days": HISTORY_DAYS,
             "usage_types": BILLED_USAGE_TYPES,
@@ -178,21 +207,37 @@ class _Billed:
             self.days.add(line.day)
 
 
-def _window(ctx: Context) -> tuple[date, list[BilledUsage]] | None:
-    """The newest bill day and the lines of the 30 days up to it."""
+def newest_days(ctx: Context) -> dict[str, date]:
+    """Each account's newest bill day: ``ctx.bill_ends`` (over all of its lines, from
+    ``newest_bill_days``), or the newest of its lines here when that is newer (a bill loaded
+    between the two reads, or lines given without ``bill_ends``). One account's newest day
+    never moves another's window (review of #224, round 3: B2)."""
+    ends = dict(ctx.bill_ends)
+    for line in ctx.billing:
+        if line.account_id not in ends or line.day > ends[line.account_id]:
+            ends[line.account_id] = line.day
+    return ends
+
+
+def _window(ctx: Context) -> tuple[dict[str, date], list[BilledUsage]] | None:
+    """Each account's newest bill day, and each account's lines of the 30 days up to it."""
     if not ctx.billing:
         return None
-    end = max(line.day for line in ctx.billing)
-    start = end - timedelta(days=WINDOW_DAYS - 1)
-    return end, [line for line in ctx.billing if line.day >= start]
+    ends = newest_days(ctx)
+    return ends, [
+        line
+        for line in ctx.billing
+        if line.day >= ends[line.account_id] - timedelta(days=WINDOW_DAYS - 1)
+    ]
 
 
 def complete_day(end: date) -> date:
-    """The newest COMPLETE bill day: the day before the newest. CUR refreshes during the day,
-    so the newest day is still filling (as ``costmap/costs.py`` ``cost_period`` says), and a
-    quantity read from it can be a fraction of the real one. Every "now" quantity a rule
-    shows or acts on (GB, objects, IOPS, a rollback value) comes from this day (review of
-    #224, round 2: B1)."""
+    """The newest COMPLETE bill day of an account whose newest bill day is ``end``: the day
+    before. CUR refreshes during the day, so the newest day is still filling (as
+    ``costmap/costs.py`` ``cost_period`` says), and a quantity read from it can be a fraction
+    of the real one. Every "now" quantity a rule shows or acts on (GB, objects, IOPS, a
+    rollback value) comes from this day (review of #224, round 2: B1), and the verification
+    reads it and the day before it."""
     return end - timedelta(days=1)
 
 
@@ -385,7 +430,7 @@ def extended_support(ctx: Context, resources: list[Resource]) -> Iterator[Candid
     found = _window(ctx)
     if found is None:
         return
-    end, lines = found
+    ends, lines = found
     billed: dict[tuple[str, str, str, str], _Billed] = {}
     for line in lines:
         if "extendedsupport" not in line.usage_type.lower():
@@ -393,6 +438,7 @@ def extended_support(ctx: Context, resources: list[Resource]) -> Iterator[Candid
         key = (line.account_id, line.region_id, line.service_code, line.resource_id)
         billed.setdefault(key, _Billed(*key[:2], line.resource_id)).add(line)
     for (_, _, service_code, _), b in sorted(billed.items()):
+        end = ends[b.account_id]
         if b.cost <= 0.01 or not b.days or max(b.days) < end - timedelta(STILL_BILLED_DAYS):
             continue
         support = _support(b, service_code)
@@ -558,7 +604,7 @@ def idle_nat_gateways(ctx: Context, resources: list[Resource]) -> Iterator[Candi
     found = _window(ctx)
     if found is None:
         return
-    end, lines = found
+    ends, lines = found
     hours: dict[tuple[str, str, str], _Billed] = {}
     traffic: dict[tuple[str, str, str], float] = defaultdict(float)
     for line in lines:
@@ -568,6 +614,7 @@ def idle_nat_gateways(ctx: Context, resources: list[Resource]) -> Iterator[Candi
         elif line.usage_type.endswith("NatGateway-Bytes"):
             traffic[key] += line.quantity
     for key, b in sorted(hours.items()):
+        end = ends[key[0]]
         if traffic.get(key, 0.0) > 0 or b.quantity <= 0 or b.cost <= 0 or not b.days:
             continue
         if max(b.days) < end - timedelta(STILL_BILLED_DAYS):
@@ -744,7 +791,7 @@ def idle_vpc_endpoints(ctx: Context, resources: list[Resource]) -> Iterator[Cand
     found = _window(ctx)
     if found is None:
         return
-    end, lines = found
+    ends, lines = found
     hours: dict[tuple[str, str, str], _Billed] = {}
     traffic: dict[tuple[str, str, str], float] = defaultdict(float)
     attributed = False
@@ -759,6 +806,7 @@ def idle_vpc_endpoints(ctx: Context, resources: list[Resource]) -> Iterator[Cand
     if not attributed:
         return  # the bill never names an endpoint for its traffic: idle cannot be told
     for key, b in sorted(hours.items()):
+        end = ends[key[0]]
         if traffic.get(key, 0.0) > 0 or b.quantity <= 0 or b.cost <= 0 or not b.days:
             continue
         if max(b.days) < end - timedelta(STILL_BILLED_DAYS):

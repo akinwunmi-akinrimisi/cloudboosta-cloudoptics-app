@@ -372,6 +372,9 @@ def test_s3_data_read_too_often_for_standard_ia() -> None:
         "averageGb": pytest.approx(2040),
         "retrievalUsd": pytest.approx(90.0),
         "earlyDeleteUsd": 0,
+        # The bucket's own S3 Standard GB on the complete day (none here): the verification
+        # checks that it grew by what moved (review round 3: S2).
+        "standardGb": 0,
     }
     e = evidence(c)
     assert e["storageClass"] == "S3 Standard-IA"
@@ -422,10 +425,12 @@ def test_s3_data_read_too_often_for_standard_ia() -> None:
     }
     assert job["--report"]["ReportScope"] == "FailedTasksOnly"
     assert job["--confirmation-required"] is True and "--no-confirmation-required" not in job
+    # Review round 3 N1: a job made by a manifest generator reports the object list it
+    # wrote in GeneratedManifestDescriptor, not in Manifest (JobDescriptor, read 26 Dec 2026).
     assert c.fix["steps"][-2] == (
         f"aws s3control describe-job --account-id {PROD[0]} --job-id '<job-id>' --query "
-        "'Job.[Status,ProgressSummary.TotalNumberOfTasks,Manifest.Location.ObjectArn]' "
-        "--region eu-west-1"
+        "'Job.[Status,ProgressSummary.TotalNumberOfTasks,"
+        "GeneratedManifestDescriptor.Location.ObjectArn]' --region eu-west-1"
     )
     assert c.fix["steps"][-1] == (
         f"aws s3control update-job-status --account-id {PROD[0]} --job-id '<job-id>' "
@@ -1229,14 +1234,26 @@ def test_idle_resources_need_an_unbroken_window() -> None:
 
 
 def billed_item(rule_id: str, billed: dict[str, float] | None, *, stale: bool = True,
-                current: dict[str, Any] | None = None) -> verification.Item:  # fmt: skip
-    """An open bill-only recommendation, with its resource's bill on 1 Oct (complete)."""
+                current: dict[str, Any] | None = None, previous: dict[str, float] | None = None,
+                filling: dict[str, float] | None = None, known: tuple[bool, bool, bool] = (
+                    True, True, True)) -> verification.Item:  # fmt: skip
+    """An open bill-only recommendation with its resource's bill on the two newest complete
+    days, 30 Sep and 1 Oct (``billed`` on both, unless ``previous`` gives 30 Sep's), and on
+    2 Oct, still filling (``filling``). ``known``: the account has bill lines in the Region
+    on each of the three days. ``billed`` None: the account has no bill at all."""
+    days = None
+    if billed is not None:
+        days = (
+            verification.BillDay(date(2026, 9, 30), known[0],
+                                 billed if previous is None else previous),
+            verification.BillDay(date(2026, 10, 1), known[1], billed),
+            verification.BillDay(date(2026, 10, 2), known[2], filling or {}),
+        )  # fmt: skip
     return verification.Item(
         id=uuid.uuid4(), rule_id=rule_id, status="new", account_id=PROD[0], resource_id="x",
         current_config=current or {}, recommended_config={}, cost_now_usd_month=10.0,
         estimate_usd_month=10.0, fix={}, done_at=None, stale=stale, suppressed=False,
-        resource=None, bill_only=True, region_id="eu-west-1", billed=billed,
-        billed_day=date(2026, 10, 1),
+        resource=None, bill_only=True, region_id="eu-west-1", bill=days,
     )  # fmt: skip
 
 
@@ -1279,10 +1296,13 @@ def test_the_bill_shows_whether_the_charge_stopped() -> None:
 
 
 def test_the_bill_shows_whether_the_bucket_moved() -> None:
-    """R14: the data the rule saw (averageGb) is in S3 Standard now; up to a tenth of it may
-    stay in the old class (objects over 5 GB, Intelligent-Tiering objects under 128 KiB)."""
-    ia = {"storageClass": "S3 Standard-IA", "averageGb": 2040}
-    std = {"TimedStorage-ByteHrs": 1800 / 31}  # 1 Oct: a GB-month is 31 days of GB-days
+    """R14: the data the rule saw (averageGb) is in S3 Standard now. Up to a tenth of it may
+    stay in the old class (objects over 5 GB, Intelligent-Tiering objects under 128 KiB),
+    and the bucket's S3 Standard data must have grown by the rest since the rule found it
+    (standardGb), on both complete days: moved, not deleted (review round 3: S2). The same
+    daily quantity is 30 days of GB-days on 30 Sep and 31 on 1 Oct."""
+    ia = {"storageClass": "S3 Standard-IA", "averageGb": 2040, "standardGb": 0}
+    std = {"TimedStorage-ByteHrs": 2000 / 30}  # 2,000 GB on 30 Sep, 2,067 GB on 1 Oct
     moved = ("implemented", "s3_class_not_billed", "verified")
     assert outcome(billed_item(IA, {"TimedStorage-SIA-ByteHrs": 2040 / 31, **std}, current=ia)
                    ) == EXPIRED  # fmt: skip
@@ -1296,18 +1316,24 @@ def test_the_bill_shows_whether_the_bucket_moved() -> None:
                    ) == moved  # fmt: skip
     # Nothing in Standard (the bucket emptied or deleted), or the GB the rule saw unknown.
     assert outcome(billed_item(IA, {}, current=ia)) == EXPIRED
-    assert outcome(billed_item(IA, std, current={"storageClass": "S3 Standard-IA"})) == EXPIRED
-    assert outcome(billed_item(IA, std, current={"averageGb": 2040})) == EXPIRED
-    two = {"storageClass": "S3 Glacier Instant Retrieval, S3 Standard-IA", "averageGb": 3040}
-    assert outcome(billed_item(IA, {"TimedStorage-GIR-ByteHrs": 400 / 31, **std}, current=two)
-                   ) == EXPIRED  # fmt: skip
-    it = {"storageClass": "INTELLIGENT_TIERING", "averageGb": 5000}
-    assert outcome(billed_item(INT, {"TimedStorage-INT-FA-ByteHrs": 5000 / 31, **std},
+    assert outcome(billed_item(IA, std, current={"storageClass": "S3 Standard-IA",
+                                                 "standardGb": 0})) == EXPIRED  # fmt: skip
+    assert outcome(billed_item(IA, std, current={"averageGb": 2040, "standardGb": 0})) == EXPIRED
+    two = {"storageClass": "S3 Glacier Instant Retrieval, S3 Standard-IA", "averageGb": 3040,
+           "standardGb": 0}  # fmt: skip
+    std_two = {"TimedStorage-ByteHrs": 3000 / 30}  # grew by more than 90% of 3,040 GB
+    assert outcome(billed_item(IA, {"TimedStorage-GIR-ByteHrs": 400 / 31, **std_two},
+                               current=two)) == EXPIRED  # fmt: skip
+    assert outcome(billed_item(IA, {"TimedStorage-GIR-ByteHrs": 300 / 31, **std_two},
+                               current=two)) == moved  # fmt: skip
+    it = {"storageClass": "INTELLIGENT_TIERING", "averageGb": 5000, "standardGb": 0}
+    std_it = {"TimedStorage-ByteHrs": 4600 / 30}
+    assert outcome(billed_item(INT, {"TimedStorage-INT-FA-ByteHrs": 5000 / 31, **std_it},
                                current=it)) == EXPIRED  # fmt: skip
     assert outcome(billed_item(INT, {"TimedStorage-INT-FA-ByteHrs": 300 / 31,
-                                    "TimedStorage-INT-IA-ByteHrs": 200 / 31, **std},
+                                    "TimedStorage-INT-IA-ByteHrs": 200 / 31, **std_it},
                                current=it)) == moved  # fmt: skip
-    assert outcome(billed_item(INT, {"TimedStorage-INT-AA-ByteHrs": 600 / 31, **std},
+    assert outcome(billed_item(INT, {"TimedStorage-INT-AA-ByteHrs": 600 / 31, **std_it},
                                current=it)) == EXPIRED  # fmt: skip
     assert verification.LEFT_BEHIND_SHARE == 0.1
 
@@ -1406,6 +1432,303 @@ async def test_a_rule_that_stops_finding_it_is_not_a_fix(
         tenant,
     )
     assert credited == [(0,)]
+
+
+# --- review round 3 ------------------------------------------------------------------------
+
+
+def dev_bill_to(last: int) -> list[rules.BilledUsage]:
+    """DEV's own S3 Standard bill from 1 Oct to ``last`` Oct: an account whose bill is ahead
+    of PROD's (another connection, or exports that arrive sooner)."""
+    return [x for x in bill(standard(bucket="dev-assets", account=DEV), period=OCT)
+            if x.day.day <= last]  # fmt: skip
+
+
+def idle_nat(rid: str = "nat-0idle00000000007", account: tuple[str, str] = PROD) -> Line:
+    return Line(rid, account, "us-east-1", "", "AmazonEC2", "USE1-NatGateway-Hours",
+                "NatGateway", rid, "Hrs", 0.045, 24)  # fmt: skip
+
+
+def scale_day(lines: list[rules.BilledUsage], day: date, share: float) -> list[rules.BilledUsage]:
+    """One day billed for part of the day (``share`` of its hours)."""
+    return [dataclasses.replace(x, quantity=x.quantity * share, cost=x.cost * share)
+            if x.day == day else x for x in lines]  # fmt: skip
+
+
+def test_each_account_reads_its_own_newest_and_complete_day() -> None:
+    """Review round 3 B2 (probe Q9). PROD's bill reaches 30 Sep, still filling; DEV's reaches
+    1 Oct. Each account's window ends on its own newest bill day and its "now" comes from
+    the day before: PROD's database has 3,000 IOPS (29 Sep), not the 375 of its partial
+    30 Sep, and the Standard-IA move that pays back in 6.4 months stays nothing."""
+    dev = dev_bill_to(1)
+    c = one(run(partial_newest(bill(io1())) + dev), PIOPS)
+    assert c.current_config["iops"] == 3000 and c.current_config["allocatedStorageGiB"] == 200
+    assert "--iops 3000 " in c.fix["rollback"][0]
+    assert evidence(c)["billedThrough"] == "2026-09-30"
+    assert found(run(slow_reads(200) + dev), IA) == []
+    assert found(run(partial_newest(slow_reads(200)) + dev), IA) == []
+    c = one(run(partial_newest(aug_sep(int_bucket())) + dev), INT)
+    assert evidence(c)["monitoredObjects"] == 8_000_000
+    assert evidence(c)["billedThrough"] == "2026-09-30"
+    # R6b, R10 and R15: charged to PROD's own newest day, 30 Sep, three days behind DEV's
+    # 3 Oct. That is not "stopped two days before the end", and PROD's window is 1-30 Sep.
+    support = Line("es", PROD, "eu-west-1", "", "AmazonRDS",
+                   "EU-ExtendedSupport:Yr1-Yr2:PostgreSQL11", "CreateDBInstance",
+                   f"arn:aws:rds:eu-west-1:{PROD[0]}:db:legacy", "vCPU-Hours", 0.1, 48)  # fmt: skip
+    lines = bill(idle_nat(), endpoints(), support) + dev_bill_to(3)
+    expected = {"R6b_extended_support", "R10_idle_nat", VPCE_RULE}
+    assert expected <= {s.candidate.rule_id for s in run(lines)}
+    # An account's newest day is that of any of its bill lines (ctx.bill_ends, from
+    # newest_bill_days), not only of the lines the rules read: PROD billed to 3 Oct for
+    # other services means these charges stopped on 30 Sep.
+    ctx = rules.Context(now=NOW, prices=PriceBook(list_prices=LIST),
+                        bill_ends={PROD[0]: date(2026, 10, 3)})  # fmt: skip
+    assert not expected & {s.candidate.rule_id for s in run(lines, ctx=ctx)}
+    assert billing.newest_days(ctx) == {PROD[0]: date(2026, 10, 3), DEV[0]: date(2026, 10, 3)}
+    # A line newer than the loaded day (a bill that came in between the two reads) counts.
+    ctx.bill_ends = {PROD[0]: date(2026, 9, 20)}
+    assert billing.newest_days(ctx)[PROD[0]] == date(2026, 9, 30)
+
+
+def test_rds_setting_must_be_steady_on_the_complete_day() -> None:
+    """Review round 3 S1 (probes Q10a, Q10b). The complete day's IOPS and GB must equal the
+    day before's: a database made, or its IOPS or storage changed, during the complete day
+    is billed for a blend of two settings that it never had."""
+    day29 = date(2026, 9, 29)
+    # Q10a: made with 10,000 IOPS at 18:00 on 29 Sep. 29 Sep reads 2,500, under gp3's 3,000.
+    made = since(bill(io1(iops=10000)), day29)
+    assert found(run(partial_newest(scale_day(made, day29, 6 / 24))), PIOPS) == []
+    # Q10b: 1,000 IOPS all month, raised to 10,000 at 21:00 on 29 Sep: 29 Sep blends to 2,125.
+    low, high = bill(io1(iops=1000)), bill(io1(iops=10000))
+
+    def iops_on(lines: list[rules.BilledUsage], day: date) -> rules.BilledUsage:
+        [x] = [x for x in lines if x.day == day and x.usage_type.endswith("RDS:PIOPS")]
+        return x
+
+    raised = [x for x in low if x.day < day29 or not x.usage_type.endswith("RDS:PIOPS")]
+    before, after = iops_on(low, day29), iops_on(high, day29)
+    raised += [
+        dataclasses.replace(before, quantity=before.quantity * 21 / 24 + after.quantity * 3 / 24,
+                            cost=before.cost * 21 / 24 + after.cost * 3 / 24),
+        iops_on(high, date(2026, 9, 30)),
+    ]  # fmt: skip
+    assert found(run(raised), PIOPS) == []
+    assert found(run(partial_newest(raised)), PIOPS) == []
+    # The storage alone grown at noon on 29 Sep (200 to 300 GiB, storage autoscaling).
+    small, big = bill(io1()), bill(io1(gb=300))
+
+    def storage_on(lines: list[rules.BilledUsage], day: date) -> rules.BilledUsage:
+        [x] = [x for x in lines if x.day == day and x.usage_type.endswith("PIOPS-Storage")]
+        return x
+
+    grown = [x for x in small if x.day < day29 or not x.usage_type.endswith("PIOPS-Storage")]
+    half, full = storage_on(small, day29), storage_on(big, day29)
+    grown += [
+        dataclasses.replace(half, quantity=(half.quantity + full.quantity) / 2,
+                            cost=(half.cost + full.cost) / 2),
+        storage_on(big, date(2026, 9, 30)),
+    ]  # fmt: skip
+    assert found(run(grown), PIOPS) == []
+    # A day later both complete days have the one setting: found, at the new size.
+    steady = [x for x in small if not x.usage_type.endswith("PIOPS-Storage")]
+    steady += [x for x in big if x.usage_type.endswith("PIOPS-Storage")]
+    assert one(run(steady), PIOPS).current_config["allocatedStorageGiB"] == 300
+    # Made at midnight on 28 Sep: 28 and 29 Sep are whole days with one setting.
+    c = one(run(since(bill(io1()), date(2026, 9, 28))), PIOPS)
+    assert c.current_config["iops"] == 3000 and c.confidence == "low"
+    assert found(run(since(bill(io1()), day29)), PIOPS) == []  # no day before the complete day
+
+
+def test_a_missing_or_partial_bill_day_is_not_a_stop() -> None:
+    """Review round 3 B1. "The charge is gone" needs the two newest complete days known (the
+    account has bill lines in the row's Region that day) with the charge absent on each, and
+    no hours on the newest day, still filling: a missing day is a late bill, not a stop."""
+    nat, hours = "R10_idle_nat", {"NatGateway-Hours": 24.0}
+    stopped = ("implemented", "nat_gateway_not_billed", "verified")
+    assert outcome(billed_item(nat, {})) == stopped
+    # Probe Q11: no bill lines in the Region on the complete day, or on the day before.
+    assert outcome(billed_item(nat, {}, known=(True, False, True))) == EXPIRED
+    assert outcome(billed_item(nat, {}, known=(False, True, True))) == EXPIRED
+    # The newest day is still filling: no lines there yet says nothing; hours there say it
+    # still runs.
+    assert outcome(billed_item(nat, {}, known=(True, True, False))) == stopped
+    assert outcome(billed_item(nat, {}, filling={"NatGateway-Hours": 3.0})) == EXPIRED
+    # Gone on one complete day only, billed on the other: wait for a second day.
+    assert outcome(billed_item(nat, {}, previous=hours)) == EXPIRED
+    assert outcome(billed_item(nat, hours, previous={})) == EXPIRED
+    # The same for every check that reads the bill.
+    endpoint = {"VpcEndpoint-Hours": 48.0}
+    assert outcome(billed_item(VPCE_RULE, {}))[2] == "verified"
+    assert outcome(billed_item(VPCE_RULE, {}, known=(True, False, True))) == EXPIRED
+    assert outcome(billed_item(VPCE_RULE, {}, previous=endpoint)) == EXPIRED
+    assert outcome(billed_item(VPCE_RULE, {}, filling=endpoint)) == EXPIRED
+    gp3 = {"RDS:GP3-Storage": 6.7}
+    assert outcome(billed_item(PIOPS, gp3))[2] == "verified"
+    assert outcome(billed_item(PIOPS, gp3, known=(False, True, True))) == EXPIRED
+    assert outcome(billed_item(PIOPS, gp3, previous={"RDS:PIOPS": 100.0, **gp3})) == EXPIRED
+    assert outcome(billed_item(PIOPS, gp3, filling={"RDS:IO2-PIOPS": 12.5})) == EXPIRED
+    ia = {"storageClass": "S3 Standard-IA", "averageGb": 2040, "standardGb": 0}
+    std = {"TimedStorage-ByteHrs": 2000 / 30}
+    assert outcome(billed_item(IA, std, current=ia))[2] == "verified"
+    assert outcome(billed_item(IA, std, current=ia, known=(True, False, True))) == EXPIRED
+    it = {"storageClass": "INTELLIGENT_TIERING", "averageGb": 2040, "standardGb": 0}
+    assert outcome(billed_item(INT, std, current=it, known=(False, True, True))) == EXPIRED
+
+
+def test_deleted_data_is_not_moved_data() -> None:
+    """Review round 3 S2 (probe Q12). A bucket with 2,000 GB in Standard-IA and 1,000 GB in
+    S3 Standard. The customer deletes the Standard-IA data instead of moving it: S3 Standard
+    did not grow, so it is not the fix. Moved means Standard grew by at least 90% of the GB
+    the rule saw (1,800 GB) on each of the two complete days."""
+    mixed = {"storageClass": "S3 Standard-IA", "averageGb": 2000.0, "standardGb": 1000.0}
+    stayed = {"TimedStorage-ByteHrs": 1000 / 30}
+    moved = ("implemented", "s3_class_not_billed", "verified")
+    assert outcome(billed_item(IA, stayed, current=mixed)) == EXPIRED
+    assert outcome(billed_item(IA, {"TimedStorage-ByteHrs": 3000 / 30}, current=mixed)) == moved
+    enough = {"TimedStorage-ByteHrs": 2801 / 30}
+    assert outcome(billed_item(IA, {"TimedStorage-ByteHrs": 2801 / 31}, previous=enough,
+                               current=mixed)) == moved  # fmt: skip
+    assert outcome(billed_item(IA, {"TimedStorage-ByteHrs": 2799 / 31}, previous=enough,
+                               current=mixed)) == EXPIRED  # fmt: skip
+    # Moved on 1 Oct only: wait a day.
+    assert outcome(billed_item(IA, {"TimedStorage-ByteHrs": 3000 / 31}, previous=stayed,
+                               current=mixed)) == EXPIRED  # fmt: skip
+    # The Standard GB when the rule found it unknown: not verified.
+    unknown = {"storageClass": "S3 Standard-IA", "averageGb": 2000.0}
+    assert outcome(billed_item(IA, {"TimedStorage-ByteHrs": 3000 / 30}, current=unknown)
+                   ) == EXPIRED  # fmt: skip
+    # The rules store the bucket's S3 Standard GB of the complete day (not of the newest).
+    lines = bill(standard(), ia_bucket(), standard(bucket=BUCKET, gb=1000))
+    assert one(run(partial_newest(lines)), IA).current_config["standardGb"] == pytest.approx(1000)
+    lines = aug_sep(standard(), int_bucket()) + bill(standard(bucket="app-uploads", gb=700))
+    assert one(run(partial_newest(lines)), INT).current_config["standardGb"] == pytest.approx(700)
+
+
+def insert_lines(
+    owner_sql: Any, tenant: str, connection: str, lines: list[rules.BilledUsage]
+) -> None:
+    for x in lines:
+        owner_sql(INSERT, tenant, connection, x.day, x.day.replace(day=1), x.account_id,
+                  x.service_code, x.region_id, x.usage_type, x.resource_id, x.cost,
+                  x.quantity)  # fmt: skip
+
+
+async def without_r8(client: AsyncClient, login: Any, owner_sql: Any) -> tuple[str, str]:
+    tenant, connection, headers = await connected(client, login, owner_sql)
+    r = await client.put(f"/v1/tenants/{tenant}/rule-settings",
+                         json={"disabledRules": ["R8_savings_plan"]}, headers=headers)  # fmt: skip
+    assert r.status_code == 200, r.text
+    return tenant, connection
+
+
+async def daily_verify(tenant: str, now: datetime) -> None:
+    """The daily job's check, outside an analysis run."""
+    async with get_sessionmaker()() as session, session.begin():
+        await scope(session, tenant_id=uuid.UUID(tenant))
+        await verification.verify(session, uuid.UUID(tenant), now)
+
+
+@pytest.mark.parametrize("path", ["analysis", "daily_job"])
+@pytest.mark.parametrize("case", ["billed_around_the_gap", "deleted"])
+async def test_a_bill_day_missing_in_the_region_is_not_a_stop(
+    client: AsyncClient, login: Any, owner_sql: Any, path: str, case: str
+) -> None:
+    """Review round 3 B1 (probe Q11). September: an idle NAT gateway and an idle endpoint in
+    us-east-1, found by R10 and R15. October, the newest bill day is 3 Oct, so 2 Oct is the
+    newest complete day. Q11: both still billed on 1 and 3 Oct, and the account has no bill
+    lines at all on 2 Oct. Deleted: neither billed in October, and on 2 Oct the account has
+    lines in eu-west-1 only. Either way a day of the Region's bill is missing: nothing is
+    verified, whether an analysis or the daily job checks. The analysis no longer finds them
+    (no unbroken window, or not billed since 30 Sep), so they expire; the daily job leaves
+    them open."""
+    tenant, connection = await without_r8(client, login, owner_sql)
+    nat, vpces, other = bill(idle_nat("nat-0idle00000000001")), bill(endpoints()), bill(standard())
+    insert_lines(owner_sql, tenant, connection, nat + vpces + other)
+    await engine.run_analysis(uuid.UUID(tenant), now=datetime(2026, 10, 1, 6, tzinfo=UTC))
+    query = ("SELECT rule_id, status, verification->>'check' FROM recommendation "
+             "WHERE tenant_id = %s AND rule_id IN ('R10_idle_nat', %s)")  # fmt: skip
+    assert set(owner_sql(query, tenant, VPCE_RULE)) == {
+        ("R10_idle_nat", "new", None), (VPCE_RULE, "new", None)}  # fmt: skip
+    if case == "billed_around_the_gap":
+        more = later(nat + vpces + other, (1, 3))
+    else:
+        busy = [x for x in vpces if "busy" in x.resource_id]
+        more = later(busy, (1, 3)) + later(other, (1, 2, 3))
+    insert_lines(owner_sql, tenant, connection, more)
+    now = datetime(2026, 10, 3, 12, tzinfo=UTC)
+    if path == "analysis":
+        await engine.run_analysis(uuid.UUID(tenant), now=now)
+        expected = ("expired", "unchanged")
+    else:
+        await daily_verify(tenant, now)
+        expected = ("new", None)
+    assert set(owner_sql(query, tenant, VPCE_RULE)) == {
+        ("R10_idle_nat", *expected), (VPCE_RULE, *expected)}  # fmt: skip
+
+
+async def test_each_account_s_bill_ends_on_its_own_day(
+    client: AsyncClient, login: Any, owner_sql: Any
+) -> None:
+    """Review round 3 B2 in the database. PROD's bill reaches 30 Sep and DEV's 5 Oct, each
+    with EC2 instance hours too, which the rules do not read. newest_bill_days gives each
+    account's newest day over all its lines; load_billing reads each account's 30 days up to
+    it; R10 finds PROD's idle NAT gateway (billed to its account's last day) and not DEV's
+    (DEV's bill went on to 5 Oct without it). Then PROD's bill reaches 3 Oct without the
+    gateway: the daily job reads PROD's own 1 and 2 Oct, not 3 and 4 Oct (DEV's complete
+    days, when PROD's 4 Oct is not in), and verifies it."""
+    tenant, connection = await without_r8(client, login, owner_sql)
+
+    def box(account: tuple[str, str], rid: str) -> Line:
+        return Line(rid, account, "us-east-1", "us-east-1a", "AmazonEC2",
+                    "USE1-BoxUsage:t3.micro", "RunInstances", rid, "Hrs", 0.0104, 24)  # fmt: skip
+
+    prod_box, dev_box = bill(box(PROD, "i-0prod000000000001")), bill(box(DEV, "i-0dev00000000002"))
+    lines = bill(idle_nat("nat-0prod00000000001"), idle_nat("nat-0dev000000000002", DEV))
+    insert_lines(owner_sql, tenant, connection,
+                 lines + prod_box + dev_box + later(dev_box, (1, 2, 3, 4, 5)))  # fmt: skip
+    async with get_sessionmaker()() as session, session.begin():
+        await scope(session, tenant_id=uuid.UUID(tenant))
+        ends = await billing.newest_bill_days(session)
+        loaded = await billing.load_billing(session)
+    assert ends == {PROD[0]: date(2026, 9, 30), DEV[0]: date(2026, 10, 5)}
+    assert min(x.day for x in loaded if x.account_id == PROD[0]) == date(2026, 9, 1)
+    assert min(x.day for x in loaded if x.account_id == DEV[0]) == date(2026, 9, 6)
+    assert not [x for x in loaded if "BoxUsage" in x.usage_type]
+    await engine.run_analysis(uuid.UUID(tenant), now=datetime(2026, 10, 6, 6, tzinfo=UTC))
+    query = ("SELECT resource_id, status, verification->>'check' FROM recommendation "
+             "WHERE tenant_id = %s AND rule_id = 'R10_idle_nat'")  # fmt: skip
+    assert owner_sql(query, tenant) == [("nat-0prod00000000001", "new", None)]
+    insert_lines(owner_sql, tenant, connection, later(prod_box, (1, 2, 3)))
+    await daily_verify(tenant, datetime(2026, 10, 6, 12, tzinfo=UTC))
+    assert owner_sql(query, tenant) == [
+        ("nat-0prod00000000001", "verified", "nat_gateway_not_billed")]  # fmt: skip
+
+
+@pytest.mark.parametrize("log_group", [False, True])
+async def test_a_deleted_bucket_is_not_moved_whatever_is_named_like_it(
+    client: AsyncClient, login: Any, owner_sql: Any, log_group: bool
+) -> None:
+    """Review round 3 S2 (probe Q15). September: R14_s3_ia_reads finds media-archive.
+    October: its lines are gone (the bucket deleted, nothing moved). In one case a
+    CloudWatch Logs log group whose ID ends in /media-archive bills 3,000 GB of
+    TimedStorage-ByteHrs, the usage type of S3 Standard storage. The bill check reads the
+    rule's own service only (AmazonS3): the row expires either way."""
+    tenant, connection = await without_r8(client, login, owner_sql)
+    bucket, std = bill(ia_bucket()), bill(standard())
+    insert_lines(owner_sql, tenant, connection, bucket + std)
+    await engine.run_analysis(uuid.UUID(tenant), now=datetime(2026, 10, 1, 6, tzinfo=UTC))
+    query = ("SELECT status, verification->>'check' FROM recommendation "
+             "WHERE tenant_id = %s AND rule_id = %s")  # fmt: skip
+    assert owner_sql(query, tenant, IA) == [("new", None)]
+    more = later(std, (1, 2, 3))
+    if log_group:
+        logs = Line("logs", PROD, "eu-west-1", "", "AmazonCloudWatch", "EU-TimedStorage-ByteHrs",
+                    "", f"arn:aws:logs:eu-west-1:{PROD[0]}:log-group:/aws/s3/{BUCKET}", "GB-Mo",
+                    0.03, 3000 * GB_MONTH)  # fmt: skip
+        more += later(bill(logs), (1, 2, 3))
+    insert_lines(owner_sql, tenant, connection, more)
+    await engine.run_analysis(uuid.UUID(tenant), now=datetime(2026, 10, 3, 12, tzinfo=UTC))
+    assert owner_sql(query, tenant, IA) == [("expired", "unchanged")]
 
 
 # --- every new rule ------------------------------------------------------------------------

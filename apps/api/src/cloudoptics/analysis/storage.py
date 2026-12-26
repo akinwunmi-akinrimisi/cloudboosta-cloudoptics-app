@@ -11,12 +11,13 @@ loads them) and nothing else, so they work before any inventory scan:
   inside what gp3 includes at no charge.
 
 Savings are at the tenant's own rate (``effective_rate``) over the 30 days up to the newest
-bill day, and each rule fails closed: when the bill cannot support the conclusion, nothing
-is recommended. What a resource has now (GB, objects, IOPS, the value a rollback puts
-back) is read from the newest complete bill day (``complete_day``): the newest day is still
-filling. The S3 rules also count the one-off cost of moving the objects already in
-the class and recommend only when the saving pays it back within MAX_PAYBACK_MONTHS. Money
-is not rounded here: the store rounds it once, and the page formats it. Formulas,
+bill day of the resource's own account, and each rule fails closed: when the bill cannot
+support the conclusion, nothing is recommended. What a resource has now (GB, objects, IOPS,
+the value a rollback puts back) is read from its account's newest complete bill day
+(``complete_day``): the newest day is still filling. The S3 rules also count the one-off
+cost of moving the objects already in the class and recommend only when the saving pays it
+back within MAX_PAYBACK_MONTHS. Money is not rounded here: the store rounds it once, and
+the page formats it. Formulas,
 assumptions and sources: docs/adr/031-more-savings-rules-from-the-bill.md.
 """
 
@@ -42,6 +43,7 @@ from cloudoptics.analysis.billing import (
     _window,
     bare_usage_type,
     complete_day,
+    newest_days,
     short_id,
 )
 from cloudoptics.analysis.registry import RuleSpec
@@ -133,12 +135,12 @@ def _buckets(lines: list[BilledUsage]) -> dict[tuple[str, str, str], _Bucket]:
     return buckets
 
 
-def _s3(ctx: Context) -> tuple[date, dict[tuple[str, str, str], _Bucket]] | None:
+def _s3(ctx: Context) -> tuple[dict[str, date], dict[tuple[str, str, str], _Bucket]] | None:
     found = _window(ctx)
     if found is None:
         return None
-    end, lines = found
-    return end, _buckets(lines)
+    ends, lines = found
+    return ends, _buckets(lines)
 
 
 def _standard_rates(buckets: dict[tuple[str, str, str], _Bucket]) -> dict[tuple[str, str], float]:
@@ -172,6 +174,14 @@ def _average_gb(lines: list[BilledUsage]) -> float:
     for line in lines:
         by_day[line.day] += _gb(line)
     return sum(by_day.values()) / len(by_day) if by_day else 0.0
+
+
+def _standard_gb(bucket: _Bucket, complete: date) -> float:
+    """The bucket's own S3 Standard GB on the complete day. Stored with the recommendation
+    (``standardGb``): the verification counts the bucket moved only when its Standard data
+    grew by what left the class, so data deleted instead is not a fix (review of #224,
+    round 3: S2)."""
+    return sum(_gb(line) for line in bucket.of(_STANDARD) if line.day == complete)
 
 
 # The object list the copy job generates is written here, in the bucket itself, so it can
@@ -234,8 +244,8 @@ def _s3_fix(r: Resource, from_class: str, copy: str, rule_id: str) -> dict[str, 
                  "--lifecycle-configuration", f"file://{new}"),
             copy,
             _cli("aws", "s3control", "describe-job", *job, "--query",
-                 "Job.[Status,ProgressSummary.TotalNumberOfTasks,Manifest.Location.ObjectArn]",
-                 *region),
+                 "Job.[Status,ProgressSummary.TotalNumberOfTasks,"
+                 "GeneratedManifestDescriptor.Location.ObjectArn]", *region),
             _cli("aws", "s3control", "update-job-status", *job, "--requested-job-status",
                  "Ready", *region),
         ],
@@ -351,15 +361,18 @@ def s3_infrequent_reads(ctx: Context, resources: list[Resource]) -> Iterator[Can
     a Batch Operations object, plus one job, with the GB of the newest complete bill day.
     Recommended only when the saving pays it back within MAX_PAYBACK_MONTHS.
     The bill does not show bucket versioning: the fix checks it first and stops for a
-    versioned bucket (the evidence says it is unknown).
+    versioned bucket (the evidence says it is unknown). The bucket's own S3 Standard GB of
+    the complete day is stored (``standardGb``): the verification counts the data moved only
+    when Standard grows by it.
     """
     found = _s3(ctx)
     if found is None:
         return
-    end, buckets = found
-    start, complete = end - timedelta(days=WINDOW_DAYS - 1), complete_day(end)
+    ends, buckets = found
     rates = _standard_rates(buckets)
     for key, bucket in sorted(buckets.items()):
+        end = ends[key[0]]
+        start, complete = end - timedelta(days=WINDOW_DAYS - 1), complete_day(end)
         rate = rates.get(key[:2])
         if rate is None:
             continue  # no S3 Standard in this account and Region: the move cannot be priced
@@ -405,7 +418,8 @@ def s3_infrequent_reads(ctx: Context, resources: list[Resource]) -> Iterator[Can
             title=f"Move bucket {key[2]} back to S3 Standard: reading it in {names} costs more "
             "than the storage saves",
             current_config={"storageClass": names, "averageGb": _average_gb(stored),
-                            "retrievalUsd": retrieval, "earlyDeleteUsd": early},
+                            "retrievalUsd": retrieval, "earlyDeleteUsd": early,
+                            "standardGb": _standard_gb(bucket, complete)},
             recommended_config={"storageClass": "STANDARD"},
             cost_now=cost_now,
             cost_after=cost_after,
@@ -471,14 +485,16 @@ def s3_intelligent_tiering_frequent(ctx: Context, resources: list[Resource]) -> 
     (objects of 128 KiB or more; the monitoring quantity of the newest complete day counts
     them), plus one job; the fee must pay it back within MAX_PAYBACK_MONTHS.
     The bill does not show bucket versioning: the fix checks it first and stops for a
-    versioned bucket.
+    versioned bucket. The bucket's own S3 Standard GB of the complete day is stored
+    (``standardGb``), as for R14_s3_ia_reads.
     """
     if not ctx.billing:
         return
-    end = max(line.day for line in ctx.billing)
-    start, complete = end - timedelta(days=WINDOW_DAYS - 1), complete_day(end)
-    anchor = end - timedelta(days=WINDOW_DAYS + STILL_BILLED_DAYS)
+    ends = newest_days(ctx)
     for key, bucket in sorted(_buckets(ctx.billing).items()):
+        end = ends[key[0]]
+        start, complete = end - timedelta(days=WINDOW_DAYS - 1), complete_day(end)
+        anchor = end - timedelta(days=WINDOW_DAYS + STILL_BILLED_DAYS)
         frequent = [line for line in bucket.of(_INT_FREQUENT) if line.quantity > 0]
         fees = [line for line in bucket.of(_INT_MONITORING) if line.day >= start]
         if not frequent or not fees:
@@ -523,7 +539,8 @@ def s3_intelligent_tiering_frequent(ctx: Context, resources: list[Resource]) -> 
             title=f"Move bucket {name} from S3 Intelligent-Tiering to S3 Standard: none of its "
             f"data moved to a cheaper tier in {(end - anchor).days} days",
             current_config={"storageClass": "INTELLIGENT_TIERING", "monitoringUsd": fee,
-                            "averageGb": _average_gb(in_window)},
+                            "averageGb": _average_gb(in_window),
+                            "standardGb": _standard_gb(bucket, complete)},
             recommended_config={"storageClass": "STANDARD"},
             cost_now=storage_cost + fee,
             cost_after=storage_cost,
@@ -613,6 +630,18 @@ def _per_day(lines: list[BilledUsage]) -> dict[date, float]:
     return out
 
 
+# IOPS and GiB are whole numbers: a complete day whose quantity differs from the day before's
+# by half a unit or more was billed for two settings (made that day, or changed during it),
+# and reads as a blend the database never had (review of #224, round 3: S1).
+STEADY_WITHIN = 0.5
+
+
+def _steady(by_day: dict[date, float], day: date) -> bool:
+    """The day's IOPS (or GB) equal the day before's: one setting all day."""
+    before = by_day.get(day - timedelta(days=1))
+    return before is not None and abs(by_day[day] - before) < STEADY_WITHIN
+
+
 def _rate(lines: list[BilledUsage]) -> float:
     qty = sum(line.quantity for line in lines)
     return sum(line.cost for line in lines) / qty if qty > 0 else 0.0
@@ -639,7 +668,10 @@ def rds_piops_to_gp3(ctx: Context, resources: list[Resource]) -> Iterator[Candid
     Without the inventory the engine is unknown and the baseline is 3,000 IOPS, which every
     engine and size gets. Multi-AZ DB clusters and SQL Server mirroring are not read.
     IOPS now and GB now are those of the newest complete bill day (the newest is still
-    filling); with nothing billed that day, nothing is recommended. The rates are the
+    filling); with nothing billed that day, nothing is recommended. They must equal the day
+    before's (STEADY_WITHIN): a database made, or its IOPS or storage changed, on the
+    complete day is billed a blend of two settings, so nothing is recommended until a
+    whole day shows one. The rates are the
     window's, so a database whose volume type or deployment changed in the window (io1 to
     io2, Multi-AZ to Single-AZ) is left alone: its rates would be partly ones it no longer
     pays.
@@ -647,14 +679,15 @@ def rds_piops_to_gp3(ctx: Context, resources: list[Resource]) -> Iterator[Candid
     found = _window(ctx)
     if found is None:
         return
-    end, lines = found
-    complete = complete_day(end)
+    ends, lines = found
     dbs: dict[tuple[str, str, str], list[tuple[str, BilledUsage]]] = defaultdict(list)
     for line in lines:
         kind = bare_usage_type(line.usage_type)
         if (kind in _RDS_IOPS or kind in _RDS_STORAGE) and ":cluster:" not in line.resource_id:
             dbs[(line.account_id, line.region_id, line.resource_id)].append((kind, line))
     for key, items in sorted(dbs.items()):
+        end = ends[key[0]]
+        complete = complete_day(end)
         iops_lines = [line for kind, line in items if kind in _RDS_IOPS]
         gb_lines = [line for kind, line in items if kind in _RDS_STORAGE]
         b = _billed(iops_lines, key)
@@ -667,6 +700,8 @@ def rds_piops_to_gp3(ctx: Context, resources: list[Resource]) -> Iterator[Candid
         iops, gbs = _per_day(iops_lines), _per_day(gb_lines)
         if complete not in iops or complete not in gbs:
             continue  # what the database has now is not known
+        if not (_steady(iops, complete) and _steady(gbs, complete)):
+            continue  # made, or its IOPS or storage changed, on the complete day: a blend
         peak, now_iops, gib = round(max(iops.values())), round(iops[complete]), gbs[complete]
         arn = key[2] if key[2].startswith("arn:") else None
         r = _billed_resource(ctx, b, "rds_instance", short_id(key[2]), arn)
