@@ -1,0 +1,710 @@
+[
+ {
+  "product": {
+   "sku": "BSKNS9ERBM7JPTQY",
+   "productFamily": "Data Transfer",
+   "attributes": {
+    "servicecode": "AWSDataTransfer",
+    "transferType": "IntraRegion",
+    "fromLocation": "Africa (Cape Town)",
+    "fromLocationType": "AWS Region",
+    "toLocation": "Africa (Cape Town)",
+    "toLocationType": "AWS Region",
+    "usagetype": "AFS1-DataTransfer-Regional-Bytes",
+    "operation": "",
+    "fromRegionCode": "af-south-1",
+    "servicename": "AWS Data Transfer",
+    "toRegionCode": "af-south-1"
+   }
+  },
+  "serviceCode": "AWSDataTransfer",
+  "terms": {
+   "OnDemand": {
+    "BSKNS9ERBM7JPTQY.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "BSKNS9ERBM7JPTQY",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "BSKNS9ERBM7JPTQY.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "BSKNS9ERBM7JPTQY.JRTCKXETXF.6YS6EN2CT7",
+       "description": "USD0.01 per GB for DataTransfer-Regional-Bytes in Africa (Cape Town)",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0100000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261216201215",
+  "publicationDate": "2026-12-16T20:12:15Z"
+ },
+ {
+  "product": {
+   "sku": "2AK4V67EZ8RUS8FH",
+   "productFamily": "Data Transfer",
+   "attributes": {
+    "servicecode": "AWSDataTransfer",
+    "transferType": "IntraRegion-xAZ-In",
+    "fromLocation": "Africa (Cape Town)",
+    "fromLocationType": "AWS Region",
+    "toLocation": "Africa (Cape Town)",
+    "toLocationType": "AWS Region",
+    "usagetype": "AFS1-DataTransfer-xAZ-In-Bytes",
+    "operation": "",
+    "fromRegionCode": "af-south-1",
+    "servicename": "AWS Data Transfer",
+    "toRegionCode": "af-south-1"
+   }
+  },
+  "serviceCode": "AWSDataTransfer",
+  "terms": {
+   "OnDemand": {
+    "2AK4V67EZ8RUS8FH.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "2AK4V67EZ8RUS8FH",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "2AK4V67EZ8RUS8FH.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "2AK4V67EZ8RUS8FH.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.00 per GB - regional data transfer - in/out/between EC2 Azs or using elastic IPs or ELB",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0000000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261216201215",
+  "publicationDate": "2026-12-16T20:12:15Z"
+ },
+ {
+  "product": {
+   "sku": "6QXNXNPAKAQNV5MF",
+   "productFamily": "Data Transfer",
+   "attributes": {
+    "servicecode": "AWSDataTransfer",
+    "transferType": "IntraRegion-xAZ-Out",
+    "fromLocation": "Africa (Cape Town)",
+    "fromLocationType": "AWS Region",
+    "toLocation": "Africa (Cape Town)",
+    "toLocationType": "AWS Region",
+    "usagetype": "AFS1-DataTransfer-xAZ-Out-Bytes",
+    "operation": "",
+    "fromRegionCode": "af-south-1",
+    "servicename": "AWS Data Transfer",
+    "toRegionCode": "af-south-1"
+   }
+  },
+  "serviceCode": "AWSDataTransfer",
+  "terms": {
+   "OnDemand": {
+    "6QXNXNPAKAQNV5MF.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "6QXNXNPAKAQNV5MF",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "6QXNXNPAKAQNV5MF.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "6QXNXNPAKAQNV5MF.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.00 per GB - regional data transfer - in/out/between EC2 Azs or using elastic IPs or ELB",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0000000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261216201215",
+  "publicationDate": "2026-12-16T20:12:15Z"
+ },
+ {
+  "product": {
+   "sku": "F8E5RBBTWDY6X6HP",
+   "productFamily": "Data Transfer",
+   "attributes": {
+    "servicecode": "AWSDataTransfer",
+    "transferType": "IntraRegion",
+    "fromLocation": "EU (Ireland)",
+    "fromLocationType": "AWS Region",
+    "toLocation": "EU (Ireland)",
+    "toLocationType": "AWS Region",
+    "usagetype": "EU-DataTransfer-Regional-Bytes",
+    "operation": "",
+    "fromRegionCode": "eu-west-1",
+    "servicename": "AWS Data Transfer",
+    "toRegionCode": "eu-west-1"
+   }
+  },
+  "serviceCode": "AWSDataTransfer",
+  "terms": {
+   "OnDemand": {
+    "F8E5RBBTWDY6X6HP.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "F8E5RBBTWDY6X6HP",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "F8E5RBBTWDY6X6HP.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "F8E5RBBTWDY6X6HP.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.010 per GB - regional data transfer - in/out/between EC2 AZs or using elastic IPs or ELB",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0100000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261216201215",
+  "publicationDate": "2026-12-16T20:12:15Z"
+ },
+ {
+  "product": {
+   "sku": "THC669PZDTAKXKJP",
+   "productFamily": "Data Transfer",
+   "attributes": {
+    "servicecode": "AWSDataTransfer",
+    "transferType": "IntraRegion-xAZ-In",
+    "fromLocation": "EU (Ireland)",
+    "fromLocationType": "AWS Region",
+    "toLocation": "EU (Ireland)",
+    "toLocationType": "AWS Region",
+    "usagetype": "EU-DataTransfer-xAZ-In-Bytes",
+    "operation": "",
+    "fromRegionCode": "eu-west-1",
+    "servicename": "AWS Data Transfer",
+    "toRegionCode": "eu-west-1"
+   }
+  },
+  "serviceCode": "AWSDataTransfer",
+  "terms": {
+   "OnDemand": {
+    "THC669PZDTAKXKJP.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "THC669PZDTAKXKJP",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "THC669PZDTAKXKJP.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "THC669PZDTAKXKJP.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.00 per GB - regional data transfer - in/out/between EC2 Azs or using elastic IPs or ELB",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0000000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261216201215",
+  "publicationDate": "2026-12-16T20:12:15Z"
+ },
+ {
+  "product": {
+   "sku": "38G493FNKRWR3YG8",
+   "productFamily": "Data Transfer",
+   "attributes": {
+    "servicecode": "AWSDataTransfer",
+    "transferType": "IntraRegion-xAZ-Out",
+    "fromLocation": "EU (Ireland)",
+    "fromLocationType": "AWS Region",
+    "toLocation": "EU (Ireland)",
+    "toLocationType": "AWS Region",
+    "usagetype": "EU-DataTransfer-xAZ-Out-Bytes",
+    "operation": "",
+    "fromRegionCode": "eu-west-1",
+    "servicename": "AWS Data Transfer",
+    "toRegionCode": "eu-west-1"
+   }
+  },
+  "serviceCode": "AWSDataTransfer",
+  "terms": {
+   "OnDemand": {
+    "38G493FNKRWR3YG8.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "38G493FNKRWR3YG8",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "38G493FNKRWR3YG8.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "38G493FNKRWR3YG8.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.00 per GB - regional data transfer - in/out/between EC2 Azs or using elastic IPs or ELB",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0000000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261216201215",
+  "publicationDate": "2026-12-16T20:12:15Z"
+ },
+ {
+  "product": {
+   "sku": "QZ73H5RGR5JYYB4D",
+   "productFamily": "Data Transfer",
+   "attributes": {
+    "servicecode": "AWSDataTransfer",
+    "transferType": "AWS Outbound",
+    "fromLocation": "EU (London)",
+    "fromLocationType": "AWS Region",
+    "toLocation": "External",
+    "toLocationType": "Other",
+    "usagetype": "EUW2-DataTransfer-Out-Bytes",
+    "operation": "",
+    "fromRegionCode": "eu-west-2",
+    "servicename": "AWS Data Transfer",
+    "toRegionCode": ""
+   }
+  },
+  "serviceCode": "AWSDataTransfer",
+  "terms": {
+   "OnDemand": {
+    "QZ73H5RGR5JYYB4D.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "QZ73H5RGR5JYYB4D",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "QZ73H5RGR5JYYB4D.JRTCKXETXF.Q3Z75P77EN": {
+       "rateCode": "QZ73H5RGR5JYYB4D.JRTCKXETXF.Q3Z75P77EN",
+       "description": "$0.090 per GB - first 10 TB / month data transfer out beyond the global free tier",
+       "beginRange": "0",
+       "endRange": "10240",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0900000000"
+       },
+       "appliesTo": []
+      },
+      "QZ73H5RGR5JYYB4D.JRTCKXETXF.VF6T3GAUKQ": {
+       "rateCode": "QZ73H5RGR5JYYB4D.JRTCKXETXF.VF6T3GAUKQ",
+       "description": "$0.085 per GB - next 40 TB / month data transfer out",
+       "beginRange": "10240",
+       "endRange": "51200",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0850000000"
+       },
+       "appliesTo": []
+      },
+      "QZ73H5RGR5JYYB4D.JRTCKXETXF.N9EW5UVVPA": {
+       "rateCode": "QZ73H5RGR5JYYB4D.JRTCKXETXF.N9EW5UVVPA",
+       "description": "$0.070 per GB - next 100 TB / month data transfer out",
+       "beginRange": "51200",
+       "endRange": "153600",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0700000000"
+       },
+       "appliesTo": []
+      },
+      "QZ73H5RGR5JYYB4D.JRTCKXETXF.GPHXDESFBB": {
+       "rateCode": "QZ73H5RGR5JYYB4D.JRTCKXETXF.GPHXDESFBB",
+       "description": "$0.050 per GB - greater than 150 TB / month data transfer out",
+       "beginRange": "153600",
+       "endRange": "Inf",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0500000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261216201215",
+  "publicationDate": "2026-12-16T20:12:15Z"
+ },
+ {
+  "product": {
+   "sku": "AZWZGVDMDUNKBDTF",
+   "productFamily": "Data Transfer",
+   "attributes": {
+    "servicecode": "AWSDataTransfer",
+    "transferType": "IntraRegion",
+    "fromLocation": "EU (London)",
+    "fromLocationType": "AWS Region",
+    "toLocation": "EU (London)",
+    "toLocationType": "AWS Region",
+    "usagetype": "EUW2-DataTransfer-Regional-Bytes",
+    "operation": "",
+    "fromRegionCode": "eu-west-2",
+    "servicename": "AWS Data Transfer",
+    "toRegionCode": "eu-west-2"
+   }
+  },
+  "serviceCode": "AWSDataTransfer",
+  "terms": {
+   "OnDemand": {
+    "AZWZGVDMDUNKBDTF.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "AZWZGVDMDUNKBDTF",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "AZWZGVDMDUNKBDTF.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "AZWZGVDMDUNKBDTF.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.010 per GB - regional data transfer - in/out/between EC2 AZs or using elastic IPs or ELB",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0100000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261216201215",
+  "publicationDate": "2026-12-16T20:12:15Z"
+ },
+ {
+  "product": {
+   "sku": "CK2F7PZV3GT3WGYY",
+   "productFamily": "Data Transfer",
+   "attributes": {
+    "servicecode": "AWSDataTransfer",
+    "transferType": "IntraRegion-xAZ-In",
+    "fromLocation": "EU (London)",
+    "fromLocationType": "AWS Region",
+    "toLocation": "EU (London)",
+    "toLocationType": "AWS Region",
+    "usagetype": "EUW2-DataTransfer-xAZ-In-Bytes",
+    "operation": "",
+    "fromRegionCode": "eu-west-2",
+    "servicename": "AWS Data Transfer",
+    "toRegionCode": "eu-west-2"
+   }
+  },
+  "serviceCode": "AWSDataTransfer",
+  "terms": {
+   "OnDemand": {
+    "CK2F7PZV3GT3WGYY.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "CK2F7PZV3GT3WGYY",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "CK2F7PZV3GT3WGYY.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "CK2F7PZV3GT3WGYY.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.00 per GB - regional data transfer - in/out/between EC2 Azs or using elastic IPs or ELB",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0000000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261216201215",
+  "publicationDate": "2026-12-16T20:12:15Z"
+ },
+ {
+  "product": {
+   "sku": "6VMMMYUXJN87WBSX",
+   "productFamily": "Data Transfer",
+   "attributes": {
+    "servicecode": "AWSDataTransfer",
+    "transferType": "IntraRegion-xAZ-Out",
+    "fromLocation": "EU (London)",
+    "fromLocationType": "AWS Region",
+    "toLocation": "EU (London)",
+    "toLocationType": "AWS Region",
+    "usagetype": "EUW2-DataTransfer-xAZ-Out-Bytes",
+    "operation": "",
+    "fromRegionCode": "eu-west-2",
+    "servicename": "AWS Data Transfer",
+    "toRegionCode": "eu-west-2"
+   }
+  },
+  "serviceCode": "AWSDataTransfer",
+  "terms": {
+   "OnDemand": {
+    "6VMMMYUXJN87WBSX.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "6VMMMYUXJN87WBSX",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "6VMMMYUXJN87WBSX.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "6VMMMYUXJN87WBSX.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.00 per GB - regional data transfer - in/out/between EC2 Azs or using elastic IPs or ELB",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0000000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261216201215",
+  "publicationDate": "2026-12-16T20:12:15Z"
+ },
+ {
+  "product": {
+   "sku": "C6KT2PYHVWG3BSNN",
+   "productFamily": "Data Transfer",
+   "attributes": {
+    "servicecode": "AWSDataTransfer",
+    "transferType": "InterRegion Inbound",
+    "fromLocation": "EU (London)",
+    "fromLocationType": "AWS Region",
+    "toLocation": "EU (Ireland)",
+    "toLocationType": "AWS Region",
+    "usagetype": "EUW2-EU-AWS-In-Bytes",
+    "operation": "",
+    "fromRegionCode": "eu-west-2",
+    "servicename": "AWS Data Transfer",
+    "toRegionCode": "eu-west-1"
+   }
+  },
+  "serviceCode": "AWSDataTransfer",
+  "terms": {
+   "OnDemand": {
+    "C6KT2PYHVWG3BSNN.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "C6KT2PYHVWG3BSNN",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "C6KT2PYHVWG3BSNN.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "C6KT2PYHVWG3BSNN.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.00 per GB - EU (London) data transfer from EU (Ireland)",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0000000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261216201215",
+  "publicationDate": "2026-12-16T20:12:15Z"
+ },
+ {
+  "product": {
+   "sku": "TZSWRRM2EWTHHHRZ",
+   "productFamily": "Data Transfer",
+   "attributes": {
+    "servicecode": "AWSDataTransfer",
+    "transferType": "InterRegion Outbound",
+    "fromLocation": "EU (London)",
+    "fromLocationType": "AWS Region",
+    "toLocation": "EU (Ireland)",
+    "toLocationType": "AWS Region",
+    "usagetype": "EUW2-EU-AWS-Out-Bytes",
+    "operation": "",
+    "fromRegionCode": "eu-west-2",
+    "servicename": "AWS Data Transfer",
+    "toRegionCode": "eu-west-1"
+   }
+  },
+  "serviceCode": "AWSDataTransfer",
+  "terms": {
+   "OnDemand": {
+    "TZSWRRM2EWTHHHRZ.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "TZSWRRM2EWTHHHRZ",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "TZSWRRM2EWTHHHRZ.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "TZSWRRM2EWTHHHRZ.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.02 per GB - EU (London) data transfer to EU (Ireland)",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0200000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261216201215",
+  "publicationDate": "2026-12-16T20:12:15Z"
+ },
+ {
+  "product": {
+   "sku": "PNUBVW4CPC8XA46W",
+   "productFamily": "Data Transfer",
+   "attributes": {
+    "servicecode": "AWSDataTransfer",
+    "transferType": "IntraRegion",
+    "fromLocation": "US East (N. Virginia)",
+    "fromLocationType": "AWS Region",
+    "toLocation": "US East (N. Virginia)",
+    "toLocationType": "AWS Region",
+    "usagetype": "DataTransfer-Regional-Bytes",
+    "operation": "",
+    "fromRegionCode": "us-east-1",
+    "servicename": "AWS Data Transfer",
+    "toRegionCode": "us-east-1"
+   }
+  },
+  "serviceCode": "AWSDataTransfer",
+  "terms": {
+   "OnDemand": {
+    "PNUBVW4CPC8XA46W.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "PNUBVW4CPC8XA46W",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "PNUBVW4CPC8XA46W.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "PNUBVW4CPC8XA46W.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.010 per GB - regional data transfer - in/out/between EC2 AZs or using elastic IPs or ELB",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0100000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261216201215",
+  "publicationDate": "2026-12-16T20:12:15Z"
+ },
+ {
+  "product": {
+   "sku": "22AJRQH2RDJKRGKF",
+   "productFamily": "Data Transfer",
+   "attributes": {
+    "servicecode": "AWSDataTransfer",
+    "transferType": "IntraRegion-xAZ-In",
+    "fromLocation": "US East (N. Virginia)",
+    "fromLocationType": "AWS Region",
+    "toLocation": "US East (N. Virginia)",
+    "toLocationType": "AWS Region",
+    "usagetype": "USE1-DataTransfer-xAZ-In-Bytes",
+    "operation": "",
+    "fromRegionCode": "us-east-1",
+    "servicename": "AWS Data Transfer",
+    "toRegionCode": "us-east-1"
+   }
+  },
+  "serviceCode": "AWSDataTransfer",
+  "terms": {
+   "OnDemand": {
+    "22AJRQH2RDJKRGKF.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "22AJRQH2RDJKRGKF",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "22AJRQH2RDJKRGKF.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "22AJRQH2RDJKRGKF.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.00 per GB - regional data transfer - in/out/between EC2 Azs or using elastic IPs or ELB",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0000000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261216201215",
+  "publicationDate": "2026-12-16T20:12:15Z"
+ },
+ {
+  "product": {
+   "sku": "ZAABTWMCFZUXNRMA",
+   "productFamily": "Data Transfer",
+   "attributes": {
+    "servicecode": "AWSDataTransfer",
+    "transferType": "IntraRegion-xAZ-Out",
+    "fromLocation": "US East (N. Virginia)",
+    "fromLocationType": "AWS Region",
+    "toLocation": "US East (N. Virginia)",
+    "toLocationType": "AWS Region",
+    "usagetype": "USE1-DataTransfer-xAZ-Out-Bytes",
+    "operation": "",
+    "fromRegionCode": "us-east-1",
+    "servicename": "AWS Data Transfer",
+    "toRegionCode": "us-east-1"
+   }
+  },
+  "serviceCode": "AWSDataTransfer",
+  "terms": {
+   "OnDemand": {
+    "ZAABTWMCFZUXNRMA.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "ZAABTWMCFZUXNRMA",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "ZAABTWMCFZUXNRMA.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "ZAABTWMCFZUXNRMA.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.00 per GB - regional data transfer - in/out/between EC2 Azs or using elastic IPs or ELB",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0000000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261216201215",
+  "publicationDate": "2026-12-16T20:12:15Z"
+ }
+]

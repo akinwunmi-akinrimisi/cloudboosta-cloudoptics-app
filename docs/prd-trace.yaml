@@ -897,6 +897,7 @@ items:
       - "apps/api/tests/test_location.py::test_6a_2_defer_once_says_whether_it_queued"
       - "apps/api/tests/test_location.py::test_6a_2_savings_plan_negation_lines_are_not_usage"
       - "apps/api/tests/test_price_source.py::test_two_writers_of_one_group_never_deadlock"
+      - "apps/api/tests/test_price_source.py::test_price_group_s5b_arch_and_location_share_one_version"
       - "apps/web/src/pages/location/Location.test.tsx::6a-2: the planner lays out the API's figures as sent"
     note: "Africa (Cape Town), the Lagos Local Zone and Europe (Ireland) at list price from the shared Price List cache, service availability per location, couldn't price never 0, money rounded once in the reader's currency. Built but off (ADR-035): the setting data_location (CLOUDOPTICS_DATA_LOCATION) defaults to off and no deployment sets it; the routes answer 404 and the page and its link are hidden until design partners confirm the need (LOC-AC1, design-partner question 5)."
   - id: 6a-gate
@@ -1589,6 +1590,7 @@ items:
       - "apps/api/tests/test_moves_catalogue.py::test_sources_short_dated_and_in_adr"
       - "apps/api/tests/test_options_catalogue.py::test_every_entry_loads_and_is_fresh"
       - "apps/api/tests/test_options_catalogue.py::test_no_numeric_price_anywhere"
+      - "apps/api/tests/test_catalogue_price_list.py::test_t17_cross_az_terms_name_the_regional_bytes_product"
     note: "M30, M33 and M34 are absent on purpose (see test_all_moves_load)."
   - id: ARC-AC2
     text: "Each recommendation shows the saving as a range (P10 to P90), effort in engineer-days (our estimate), payback, the traffic at which it stops paying, the effect on each Well-Architected pillar, confidence, checks before moving, rollback and migration steps. Payback appears only once the team's day rate is entered; there is no default rate (ADR-024 Q11)."

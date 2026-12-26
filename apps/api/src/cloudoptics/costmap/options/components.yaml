@@ -1,11 +1,17 @@
 # Components priced inside alternatives (ADR-024 §3.3): NAT, VPC endpoints, public IPv4 and
 # cross-AZ transfer. Each is an option of family "component" that only prices (role present).
 #
-# DC21 (read 20 Dec 2026), cross-AZ transfer: the EC2 On-Demand page's "Data Transfer within the
-# same AWS Region" section has no text in the fetched page; the RDS pricing page states that
-# cross-AZ traffic follows "the standard EC2 regional data transfer charges ($0.01 per GB
-# in/out)". Changed: cited from the RDS page; the rate itself comes from the Price List, charged
-# on both sides (two drivers). Until T17 pins the usage type, the term is capped at medium.
+# DC21 and T17 (settled 26 Dec 2026), cross-AZ transfer. The EC2 On-Demand page's "Data Transfer
+# within the same AWS Region" section (in the page's HTML; a plain fetch of the rendered page
+# shows no text there) charges data "in" to and "out" from EC2, RDS, Redshift, DAX, ElastiCache
+# and network interfaces across zones "at $0.01/GB in each direction". The CUR guide names the
+# usage type, <Region>-DataTransfer-Regional-Bytes, and bills both sides: two line items for each
+# transfer. The AWSDataTransfer offer (version 20261216201215; eu-west-2, eu-west-1, us-east-1,
+# af-south-1) lists one charged product per Region for it: transferType "IntraRegion", 0.01 USD
+# per GB, with fromRegionCode, not regionCode. Its xAZ-In and xAZ-Out rows are 0.00 and are not
+# what the bill charges. Both drivers price from that one product: a GB that crosses is one GB out
+# of its zone (the sender's line) and one GB into the other (the receiver's line), never more.
+# The old filters (transferType "IntraRegion Outbound" / "Inbound") matched no product at all.
 entries:
   - id: nat_gateway
     title: NAT gateway
@@ -78,15 +84,20 @@ entries:
       - {name: gb_into_az, unit: GB}
     cost:
       - driver: gb_out_of_az
-        price_ref: {service: AWSDataTransfer, filters: {transferType: IntraRegion Outbound}}  # T17
+        price_ref: {service: AWSDataTransfer, filters: {transferType: IntraRegion, usagetype__bare: "DataTransfer-Regional-Bytes"}}  # T17: pinned 26 Dec 2026
       - driver: gb_into_az
-        price_ref: {service: AWSDataTransfer, filters: {transferType: IntraRegion Inbound}}  # T17
+        price_ref: {service: AWSDataTransfer, filters: {transferType: IntraRegion, usagetype__bare: "DataTransfer-Regional-Bytes"}}  # T17: pinned 26 Dec 2026
     billing_rules:
       - {rule: charged_in_and_out, source: cross_az}
+      - {rule: one_line_per_side, source: cur_both_sides}
+      - {rule: usage_type_regional_bytes, source: cur_usage_type}
+      - {rule: one_listed_product, source: price_list}
     idle_cost: {kind: zero, note: "Nothing is charged with no traffic"}
-    confidence_rules:
-      - {cap: medium, when: "True"}  # DC21 unsettled until T17 pins the usage type
     regions: {rule: price_list_presence}
     sources:
-      - {key: cross_az, url: "https://aws.amazon.com/rds/pricing/", retrieved: 2026-12-20, quote: "These data transfer charges follow the standard EC2 regional data transfer charges ($0.01 per GB in/out)"}
-    verified_at: 2026-12-20
+      - {key: cross_az, url: "https://aws.amazon.com/ec2/pricing/on-demand/", retrieved: 2026-12-26, quote: "across Availability Zones in the same AWS Region is charged at $0.01/GB in each direction."}
+      - {key: cur_both_sides, url: "https://docs.aws.amazon.com/cur/latest/userguide/cur-data-transfers-charges.html", retrieved: 2026-12-26, quote: "you'll see two `DataTransfer-Regional-Bytes` line items for each data transfer."}
+      - {key: cur_usage_type, url: "https://docs.aws.amazon.com/cur/latest/userguide/cur-data-transfers-charges.html", retrieved: 2026-12-26, quote: "Data transfer between Availability Zones in the same AWS Region have a UsageType of `{Region}-DataTransfer-Regional-Bytes`."}
+      - {key: price_list, url: "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AWSDataTransfer/current/eu-west-2/index.json", retrieved: 2026-12-26, quote: "$0.010 per GB - regional data transfer - in/out/between EC2 AZs or using elastic IPs or ELB"}
+      - {key: rds, url: "https://aws.amazon.com/rds/pricing/", retrieved: 2026-12-20, quote: "These data transfer charges follow the standard EC2 regional data transfer charges ($0.01 per GB in/out)"}
+    verified_at: 2026-12-26
