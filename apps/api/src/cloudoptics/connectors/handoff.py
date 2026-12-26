@@ -26,7 +26,8 @@ Invite routes (``/v1/connect-invite``, not signed in, limited per client address
 
 A link stops working when it expires (7 days), is revoked, its sender is no longer an admin
 of the workspace, or it has connected an account ("single use"). After connecting, the
-session can still read its result and run Check access again, nothing else.
+session can still read its result and run Check access again, nothing else, until the invite
+expires or is revoked: either ends the session, connected or not. The connection stays.
 """
 
 from __future__ import annotations
@@ -147,7 +148,7 @@ INSERT = text(
 MARK_SENT = text("UPDATE connect_invite SET email_sent = :sent WHERE id = :id")
 REVOKE = text(
     "UPDATE connect_invite SET revoked_at = now(), session_hash = NULL WHERE id = :id "
-    "AND tenant_id = :t AND connected_at IS NULL AND revoked_at IS NULL RETURNING email::text"
+    "AND tenant_id = :t AND revoked_at IS NULL RETURNING email::text"
 )
 EXISTS_IN_TENANT = text("SELECT connected_at FROM connect_invite WHERE id = :id AND tenant_id = :t")
 OPEN_SESSION = text(
@@ -558,11 +559,6 @@ async def revoke_invite(
         ).one_or_none()
         if found is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Request not found")
-        if found.connected_at is not None:
-            raise HTTPException(
-                status.HTTP_409_CONFLICT,
-                "This request already connected an account. Disconnect the connection instead.",
-            )
         return Response(status_code=status.HTTP_204_NO_CONTENT)  # already revoked
     await audit.record(
         session,
@@ -599,7 +595,7 @@ def _session_required() -> HTTPException:
 def _refusal(row: Any) -> ApiProblem | None:
     if row.revoked_at is not None:
         return ApiProblem(status.HTTP_410_GONE, "invite_revoked", REVOKED)
-    if row.connected_at is None and row.expired:
+    if row.expired:
         return ApiProblem(status.HTTP_410_GONE, "invite_expired", EXPIRED)
     if not row.sender_is_admin:
         return ApiProblem(status.HTTP_403_FORBIDDEN, "invite_sender_not_admin", SENDER_GONE)
