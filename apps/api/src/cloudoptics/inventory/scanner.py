@@ -80,6 +80,9 @@ class AccountScan:
     regions_ok: list[str] = field(default_factory=list)
     resources: dict[str, list[ResourceRecord]] = field(default_factory=dict)
     errors: list[str] = field(default_factory=list)
+    #: AWS gave no answer about this account's role ("not now"): nothing of it is stored, so
+    #: it keeps its access and resources from the last scan.
+    unchecked: bool = False
 
 
 class ScanProgress:
@@ -504,13 +507,20 @@ async def scan_connection(tenant_id: uuid.UUID, connection_id: uuid.UUID) -> Sca
                 session_name(tenant_id, "inventory"),
             )
         except ClientError as exc:
-            if about_us(exc) or not_now(exc):
-                # Our own credentials failed (a refused broker renewal, ``aws.about_us``) or AWS
-                # said "not now" (``aws.not_now``): no answer about any account. The run is
-                # recorded as failed and retried, and every account keeps its stored access,
-                # never "no access" (#221 review, ADR-029 §8).
+            if about_us(exc):
+                # Our own credentials failed (a refused broker renewal, ``aws.about_us``): no
+                # answer about any account. The run is recorded as failed and retried, and
+                # every account keeps its stored access, never "no access" (#221 review).
                 raise
             progress.account_regions(0)
+            if not_now(exc):
+                # AWS said "not now" to this account (``aws.not_now``): nothing is learnt about
+                # its role, so nothing of it is stored and it keeps its access and resources.
+                # The run names it and is partial; the other accounts are stored as usual
+                # (ADR-029 §8, #236 review M2).
+                return AccountScan(
+                    account_id, access=False, errors=[f"assume: {_code(exc)}"], unchecked=True
+                )
             scan = AccountScan(account_id, access=False)
             if _code(exc) not in NO_ACCESS:
                 scan.errors.append(f"assume: {_code(exc)}")
@@ -533,12 +543,14 @@ async def scan_connection(tenant_id: uuid.UUID, connection_id: uuid.UUID) -> Sca
     async with maker() as session, session.begin():
         await scope(session, tenant_id=tenant_id)
         for scan in scans:
-            await _store(session, tenant_id, connection_id, scan, started)
+            if not scan.unchecked:
+                await _store(session, tenant_id, connection_id, scan, started)
         records = sum(len(r) for s in scans for r in s.resources.values())
         errors = [f"{s.account_id} {e}" for s in scans for e in s.errors]
+        # No access anywhere is "skipped"; an account AWS did not answer for is not a "no".
         status: ScanStatus = (
             "skipped"
-            if not any(s.access for s in scans)
+            if not any(s.access or s.unchecked for s in scans)
             else ("partial" if errors else "succeeded")
         )
         await session.execute(

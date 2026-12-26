@@ -451,36 +451,59 @@ async def test_3a_3_our_own_credentials_failing_never_store_no_access(
 
 
 @pytest.mark.parametrize(("code", "http"), [("Throttling", 400), ("ServiceUnavailable", 503)])
-async def test_3a_3_aws_saying_not_now_never_stores_no_access(
+async def test_3a_3_aws_saying_not_now_to_one_account_skips_only_that_account(
     client: AsyncClient, login, owner_sql, world, code: str, http: int
 ) -> None:
-    """AWS answering "not now" to an account's AssumeRole (throttled, a server error) says
-    nothing about the account's role either: the scan is recorded as failed and retried by
-    the queue, and every account keeps the access it had (ADR-029 §8)."""
+    """AWS answering "not now" to one account's AssumeRole (throttled, a server error) says
+    nothing about that account's role: it keeps its stored access and resources, the run
+    names it and is partial, and every other account's scan is stored as usual (ADR-029 §8;
+    the #236 review's M2: before, the whole run failed and no account's results were kept)."""
     from botocore.exceptions import ClientError
 
     tenant, connection, account, headers = await setup(client, login, owner_sql)
     tid, cid = uuid.UUID(tenant), uuid.UUID(connection)
     assert await scanner.scan_connection(tid, cid) == "succeeded"
-    stored = (
+    access = (
         "SELECT provider_account_id, resource_access FROM cloud_account WHERE connection_id = %s"
     )
-    assert dict(owner_sql(stored, connection)) == {account: True, "555555555555": True}
+    held = (
+        "SELECT provider_account_id, count(*) FROM resource WHERE connection_id = %s "
+        "AND deleted_at IS NULL GROUP BY 1"
+    )
+    assert dict(owner_sql(access, connection)) == {account: True, "555555555555": True}
+    before = dict(owner_sql(held, connection))
+    assert before.get(account, 0) > 0
+    # The answered account's resources must come from this run, not be left from the last.
+    owner_sql(
+        "DELETE FROM resource WHERE connection_id = %s AND provider_account_id = %s",
+        connection,
+        account,
+    )
+    factory = connectors.get_session_factory()
+    real = factory.assume
 
-    class NotNow:
-        def assume(self, *_: Any, **__: Any) -> Any:
+    throttled = {"555555555555"}
+
+    def assume(role_arn: str, *args: Any, **kwargs: Any) -> Any:
+        if role_arn.split(":")[4] in throttled:
             raise ClientError(
                 {"Error": {"Code": code}, "ResponseMetadata": {"HTTPStatusCode": http}},
                 "AssumeRole",
             )
+        return real(role_arn, *args, **kwargs)
 
-    connectors.set_session_factory(NotNow())
-    with pytest.raises(ClientError):
-        await scanner.scan_connection(tid, cid)
-    assert dict(owner_sql(stored, connection)) == {account: True, "555555555555": True}
+    factory.assume = assume
+    assert await scanner.scan_connection(tid, cid) == "partial"
+    assert dict(owner_sql(access, connection)) == {account: True, "555555555555": True}
+    assert dict(owner_sql(held, connection)) == before
     summary = (await client.get(f"/v1/tenants/{tenant}/resources/summary", headers=headers)).json()
     [last] = summary["scans"]
-    assert last["status"] == "failed"
+    assert last["status"] == "partial"
+    assert f"555555555555 assume: {code}" in last["errors"]
+    # Every account unanswered: still partial, never "skipped" (no access anywhere).
+    throttled.add(account)
+    assert await scanner.scan_connection(tid, cid) == "partial"
+    assert dict(owner_sql(access, connection)) == {account: True, "555555555555": True}
 
 
 async def test_no_access_anywhere_is_skipped(client: AsyncClient, login, owner_sql, world) -> None:
