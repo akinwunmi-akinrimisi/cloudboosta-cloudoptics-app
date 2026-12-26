@@ -1,0 +1,723 @@
+"""A mapping change reloads the months already loaded (MAP-RELOAD), on real PostgreSQL.
+
+#227 changed the CUR mapping to ``cur2-focus-2``: a ``SavingsPlanNegation`` line carries no
+usage and no list cost. Months loaded under ``cur2-focus-1`` kept the old quantities, because
+"Reload bills" compared only costs and row counts (review #227 round 3's probe: "unchanged" for
+the fixture's negation shape and for AWS's). Now:
+
+1. the latest batch's mapping version, and the usage sums, make a period "not the same";
+2. the 6-hourly poll queues a reload of the months loaded under an older mapping (bounded:
+   once an hour per connection, months still in the bucket, within ``LOOKBACK_DAYS``);
+3. a reload, asked for or automatic, chains every follow-up an ingestion chains;
+4. ``DailyAggregator.finish()`` can be called twice.
+
+The bills come from an in-memory bucket with the keys S3 writes, through the real discovery and
+``load_export`` (the export-folder fixture writes the platform's path separator into its
+manifest, so the folder tests fail on Windows). Two negation shapes (AWS CUR 2.0 "Understanding
+Savings Plans", https://docs.aws.amazon.com/cur/latest/userguide/cur-sp.html, read 26 Dec 2026):
+"SavingsPlanNegation line items offset the unblended cost of SavingsPlanCoveredUsage, and
+grouped at the hourly level by SavingsPlanARN, Operation, Usage Type, and Availability Zone", and
+its example's negation has ``lineItem/UsageAmount`` -1.5 for 1 + 0.5 covered hours; our CUR
+fixture generator repeats the covered amount positive and keeps the resource ID (FIXTURE-SP will
+change the generator; this file builds AWS's shape itself).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import uuid
+from datetime import date
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import pyarrow as pa
+import pyarrow.compute as pc
+import pyarrow.parquet as pq
+import pytest
+from httpx import AsyncClient
+from sqlalchemy import text
+from test_ingestion import connected
+
+from cloudoptics.ingestion import focus, jobs, pipeline, reload, service
+from cloudoptics.ingestion.aggregate import DailyAggregator
+from cloudoptics.platform.db import get_sessionmaker, scope
+from cur_fixture import BillingPeriod, generate
+
+Sql = Any
+OLD = "cur2-focus-1"
+NEW = focus.MAPPING_VERSION
+SEPT = BillingPeriod(2026, 9)
+AUG = BillingPeriod(2026, 8)
+MARCH = BillingPeriod(2026, 3)
+WEB = "i-0prodweb000000001"  # the fixture's Savings-Plan-covered m5.xlarge in Cape Town
+PREFIX = "cloudoptics"
+EXPORT = "cloudoptics-cur2"
+
+
+# --- the bills ------------------------------------------------------------------------------
+
+
+def cur2_focus_1(batch: pa.RecordBatch) -> pa.Table:
+    """``focus.normalise`` as mapping ``cur2-focus-1`` had it (main before b5f0bda5): a negation
+    line's usage amount and list cost read as written. The only change of ``cur2-focus-2``
+    (checked against #227's ``focus_old.py`` on the fixture, plain, restated and split)."""
+    table = focus.normalise(batch)
+    for name, column in (
+        ("ConsumedQuantity", "line_item_usage_amount"),
+        ("ListCost", "pricing_public_on_demand_cost"),
+    ):
+        i = table.schema.get_field_index(name)
+        table = table.set_column(i, table.schema.field(i), focus._col(batch, column, pa.float64()))
+    return table
+
+
+def aws_shape(table: pa.Table) -> pa.Table:
+    """AWS's documented negation (cur-sp.html): the covered usage amount negated, and no
+    resource ID (negations are grouped by Savings Plan, operation, usage type and AZ)."""
+    neg = pc.equal(table["line_item_line_item_type"], "SavingsPlanNegation")
+    amount = table["line_item_usage_amount"]
+    table = table.set_column(
+        table.schema.get_field_index("line_item_usage_amount"),
+        "line_item_usage_amount",
+        pc.if_else(neg, pc.negate(amount), amount),
+    )
+    rid = table["line_item_resource_id"]
+    return table.set_column(
+        table.schema.get_field_index("line_item_resource_id"),
+        "line_item_resource_id",
+        pc.if_else(neg, pa.scalar(None, rid.type), rid),
+    )
+
+
+class MemoryBucket:
+    """An export bucket in memory, with the keys S3 holds (``/`` on every platform)."""
+
+    bucket = None
+
+    def __init__(self) -> None:
+        self.objects: dict[str, bytes] = {}
+
+    def put(self, period: BillingPeriod, table: pa.Table, version: str = "v1") -> None:
+        part = f"BILLING_PERIOD={period.label}"
+        rel = f"{EXPORT}/data/{part}/{EXPORT}-00001.snappy.parquet"
+        buf = io.BytesIO()
+        pq.write_table(table, buf, compression="snappy")
+        self.objects[f"{PREFIX}/{rel}"] = buf.getvalue()
+        manifest = {
+            "executionId": f"{period.label}-{version}",
+            "dataFiles": [rel],
+            "numRows": table.num_rows,
+        }
+        key = f"{PREFIX}/{EXPORT}/metadata/{part}/{EXPORT}-Manifest.json"
+        self.objects[key] = json.dumps(manifest).encode()
+
+    def remove(self, period: BillingPeriod) -> None:
+        part = f"BILLING_PERIOD={period.label}"
+        for key in [k for k in self.objects if f"/{part}/" in k]:
+            del self.objects[key]
+
+    def list_keys(self, prefix: str) -> list[str]:
+        return sorted(k for k in self.objects if k.startswith(prefix))
+
+    def read_text(self, key: str) -> str:
+        return self.objects[key].decode()
+
+    def download(self, key: str, dest: Path, max_bytes: int | None = None) -> tuple[str, int]:
+        if key not in self.objects:
+            raise FileNotFoundError(key)
+        data = self.objects[key]
+        dest.write_bytes(data)
+        return hashlib.sha256(data).hexdigest(), len(data)
+
+
+@pytest.fixture
+def s3():  # type: ignore[no-untyped-def]
+    bucket = MemoryBucket()
+    service.set_source_factory(lambda conn, tenant_id: bucket)
+    yield bucket
+    service.set_source_factory(None)
+
+
+async def load_under_cur2_focus_1(tenant: str, conn: str, monkeypatch: Any) -> None:
+    """The poll's ordinary ingest, as it ran before #227 (mapping ``cur2-focus-1``)."""
+    real = service.load_export
+
+    def old(*args: Any, **kwargs: Any) -> Any:
+        loaded = real(*args, **kwargs)
+        loaded.mapping_version = OLD
+        return loaded
+
+    with monkeypatch.context() as m:
+        m.setattr(pipeline, "normalise", cur2_focus_1)
+        m.setattr(service, "load_export", old)
+        result = await service.ingest_connection(uuid.UUID(tenant), uuid.UUID(conn))
+    assert result.status == "succeeded", result
+
+
+def state(owner_sql: Sql, conn: str, period: BillingPeriod = SEPT) -> dict[str, Any]:
+    p = period.start.date()
+    [row] = owner_sql(
+        "SELECT (SELECT sum(usage_quantity) FROM cost_resource_daily WHERE connection_id = %s "
+        "AND billing_period = %s AND resource_id = %s), "
+        "(SELECT sum(usage_quantity) FROM cost_daily WHERE connection_id = %s "
+        "AND billing_period = %s AND usage_type LIKE '%%BoxUsage:m5.xlarge' "
+        "AND charge_category = 'Usage'), "
+        "(SELECT sum(list_cost_usd) FROM cost_daily WHERE connection_id = %s "
+        "AND billing_period = %s AND usage_type LIKE '%%BoxUsage:m5.xlarge' "
+        "AND charge_category = 'Usage'), "
+        "(SELECT mapping_version FROM ingest_batch WHERE connection_id = %s "
+        "AND billing_period = %s AND status = 'succeeded'), "
+        "(SELECT count(*) FROM ingest_batch WHERE connection_id = %s AND billing_period = %s), "
+        "(SELECT sum(billed_cost_usd) FROM cost_daily WHERE connection_id = %s "
+        "AND billing_period = %s), "
+        "(SELECT sum(effective_cost_usd) FROM cost_daily WHERE connection_id = %s "
+        "AND billing_period = %s), "
+        "(SELECT sum(effective_cost_usd) FROM cost_resource_daily WHERE connection_id = %s "
+        "AND billing_period = %s), "
+        "(SELECT sum(effective_cost_usd) FROM cost_daily WHERE connection_id = %s "
+        "AND billing_period = %s AND service_code = 'ComputeSavingsPlans')",
+        conn, p, WEB, conn, p, conn, p, conn, p, conn, p, conn, p, conn, p, conn, p, conn, p,
+    )  # fmt: skip
+    keys = ("web_hours", "m5xl_hours", "m5xl_list", "mapping", "batches", "billed", "effective",
+            "resource_effective", "sp_fee")  # fmt: skip
+    return dict(zip(keys, row, strict=True))
+
+
+def costs(s: dict[str, Any]) -> tuple[Any, ...]:
+    return s["billed"], s["effective"], s["resource_effective"], s["sp_fee"]
+
+
+# --- 1. the mapping version and the usage sums make a period "not the same" ------------------
+
+
+@pytest.mark.parametrize(
+    ("shape", "hours_before"),
+    [
+        # The fixture: a negation repeats the covered 720 hours, positive, with the resource ID.
+        ("fixture", {"web_hours": Decimal("1440.000000"), "m5xl_hours": Decimal("1440.000000")}),
+        # AWS: -720 hours and no resource ID, so the daily sum read 0 hours run.
+        ("aws", {"web_hours": Decimal("720.000000"), "m5xl_hours": Decimal("0.000000")}),
+    ],
+)
+async def test_reload_bills_rewrites_a_month_loaded_under_the_old_mapping(
+    client: AsyncClient, login, owner_sql, s3, monkeypatch, shape: str, hours_before: dict
+) -> None:  # type: ignore[no-untyped-def]
+    tenant, conn, _ = await connected(client, login, owner_sql)
+    table = generate(SEPT).table
+    s3.put(SEPT, aws_shape(table) if shape == "aws" else table)
+    await load_under_cur2_focus_1(tenant, conn, monkeypatch)
+    before = state(owner_sql, conn)
+    assert {k: before[k] for k in hours_before} == hours_before
+    assert before["mapping"] == OLD and before["batches"] == 1
+    assert before["sp_fee"] > 0  # the unused commitment, amortised once
+
+    # Same version, same costs: only the mapping and the quantities differ (#227 r3: "unchanged").
+    result = await reload.reload_connection(uuid.UUID(tenant), uuid.UUID(conn), SEPT.start.date())
+    assert [(p.outcome, p.version) for p in result.periods] == [("reloaded", "2026-09-v1")]
+    after = state(owner_sql, conn)
+    assert after["web_hours"] == after["m5xl_hours"] == Decimal("720.000000")
+    assert after["m5xl_list"] == before["m5xl_list"]
+    assert after["mapping"] == NEW and after["batches"] == 2
+    # Every cost is the same under both mappings, and the reload wrote no zeroed fee.
+    assert costs(after) == costs(before)
+    assert owner_sql(
+        "SELECT mapping_version, status, reload FROM ingest_batch WHERE connection_id = %s "
+        "ORDER BY created_at",
+        conn,
+    ) == [(OLD, "superseded", False), (NEW, "succeeded", True)]
+
+    # The same version with the same mapping still says "unchanged" and writes nothing.
+    again = await reload.reload_connection(uuid.UUID(tenant), uuid.UUID(conn), SEPT.start.date())
+    assert [p.outcome for p in again.periods] == ["unchanged"]
+    assert state(owner_sql, conn) == after
+
+
+MORE_USAGE = {
+    "cost_daily": "UPDATE cost_daily SET usage_quantity = usage_quantity + 1 "
+    "WHERE connection_id = %s AND usage_type LIKE '%%BoxUsage:m5.xlarge' "
+    "AND usage_date = '2026-09-03'",
+    "cost_resource_daily": "UPDATE cost_resource_daily SET usage_quantity = usage_quantity + 1 "
+    "WHERE connection_id = %s AND usage_type LIKE '%%BoxUsage:m5.xlarge' "
+    "AND usage_date = '2026-09-03'",
+}
+
+
+@pytest.mark.parametrize("table", sorted(MORE_USAGE), ids=["daily usage", "resource usage"])
+async def test_the_usage_sums_alone_make_a_month_differ(
+    client: AsyncClient, login, owner_sql, s3, table: str
+) -> None:  # type: ignore[no-untyped-def]
+    """Extra safety: the mapping version matches, every cost matches, one quantity does not."""
+    tenant, conn, _ = await connected(client, login, owner_sql)
+    s3.put(SEPT, generate(SEPT).table)
+    assert (await service.ingest_connection(uuid.UUID(tenant), uuid.UUID(conn))).status == (
+        "succeeded"
+    )
+    good = state(owner_sql, conn)
+    owner_sql(MORE_USAGE[table], conn)
+    assert state(owner_sql, conn) != good
+    result = await reload.reload_connection(uuid.UUID(tenant), uuid.UUID(conn), SEPT.start.date())
+    assert [p.outcome for p in result.periods] == ["reloaded"]
+    assert {k: v for k, v in state(owner_sql, conn).items() if k != "batches"} == {
+        k: v for k, v in good.items() if k != "batches"
+    }
+
+
+def figures(**changes: Any) -> reload._Figures:
+    base: dict[str, Any] = {
+        "version": "v1",
+        "rows": 3,
+        "effective": Decimal("10"),
+        "billed": Decimal("12"),
+        "resource_rows": 2,
+        "resource_effective": Decimal("8"),
+        "mapping": NEW,
+        "usage": Decimal("48"),
+        "resource_usage": Decimal("24"),
+    }
+    return reload._Figures(**(base | changes))
+
+
+def test_figures_compare_the_mapping_and_the_usage() -> None:
+    same = figures()
+    assert same.same_as(figures())
+    assert not same.same_as(figures(mapping=OLD))
+    assert not same.same_as(figures(usage=Decimal("72")))
+    assert not same.same_as(figures(usage=None))
+    assert not same.same_as(figures(resource_usage=Decimal("48")))
+    assert same.same_as(figures(usage=Decimal("48.004")))  # within SAME
+
+
+# --- 4. finish() twice ---------------------------------------------------------------------
+
+
+def test_finish_can_be_called_twice() -> None:
+    """The unused Savings Plan fee is amortised into a copy: a second ``finish()`` (or a
+    reload's figures) never takes the used commitment off again (#227 r3: it zeroed it)."""
+    agg = DailyAggregator()
+    for batch in generate(SEPT).table.to_batches(max_chunksize=1000):
+        agg.update(focus.normalise(batch))
+    first, second = agg.finish(), agg.finish()
+    assert first == second
+    fee = [r for r in first if r.service_code == "ComputeSavingsPlans"]
+    assert fee and all(r.effective_cost > 0 for r in fee)
+    assert all(r.effective_cost < r.billed_cost for r in fee)  # the used part was taken off
+
+
+# --- 2. the automatic reload after a mapping change -----------------------------------------
+
+
+@pytest.fixture
+def deferred(monkeypatch):  # type: ignore[no-untyped-def]
+    """Queue mode, with every job the reload paths queue recorded instead of queued."""
+    import cloudoptics.platform.jobs as platform_jobs
+    from cloudoptics.analysis import jobs as analysis_jobs
+    from cloudoptics.anomalies import jobs as anomaly_jobs
+    from cloudoptics.budgets import jobs as budget_jobs
+    from cloudoptics.costmap import jobs as costmap_jobs
+    from cloudoptics.platform.settings import get_settings
+
+    seen: list[dict[str, Any]] = []
+
+    async def fake_defer(app, name, lock, run_lock=None, **kwargs):  # type: ignore[no-untyped-def]
+        seen.append({"name": name, "lock": lock, "run_lock": run_lock, **kwargs})
+        return True
+
+    for module in (jobs, budget_jobs, anomaly_jobs, analysis_jobs, costmap_jobs, platform_jobs):
+        monkeypatch.setattr(module, "defer_once", fake_defer)
+    monkeypatch.setattr(platform_jobs, "get_job_app", lambda: None)
+    monkeypatch.setattr(get_settings(), "jobs_mode", "queue")
+    return seen
+
+
+def months(*periods: BillingPeriod) -> list[date]:
+    return [p.start.date() for p in periods]
+
+
+def tried(owner_sql: Sql, conn: str) -> list[tuple[Any, ...]]:
+    return owner_sql(
+        "SELECT status, scope->>'reason', scope->>'mapping', scope->'periods' FROM sync_run "
+        "WHERE connection_id = %s AND job_type = 'cur.reload' ORDER BY started_at",
+        conn,
+    )
+
+
+def earlier(owner_sql: Sql, conn: str, hours: int = 2) -> None:
+    """Move the connection's reloads back past the hourly limit (and the retry wait)."""
+    owner_sql(
+        "UPDATE sync_run SET started_at = started_at - make_interval(hours => %s) "
+        "WHERE connection_id = %s AND job_type = 'cur.reload'",
+        hours,
+        conn,
+    )
+
+
+async def stale(tenant: str, conn: str) -> list[date]:
+    async with get_sessionmaker()() as session, session.begin():
+        await scope(session, tenant_id=uuid.UUID(tenant))
+        return await reload.stale_periods(session, uuid.UUID(conn), date(2026, 12, 26))
+
+
+def test_lookback_is_the_longest_reader() -> None:
+    """``LOOKBACK_DAYS`` is the longest window any job reads bills over, so every reader of the
+    bills reads reloaded months. Lengthen a reader and this fails until the lookback follows."""
+    from cloudoptics.analysis import billing as rule_billing
+    from cloudoptics.anomalies import service as anomalies
+    from cloudoptics.commitments import advisor
+    from cloudoptics.costmap import costs as map_costs
+    from cloudoptics.costmap import discovery
+    from cloudoptics.credits import service as credits
+    from cloudoptics.location import datamap, planner
+    from cloudoptics.recommendations import verification
+
+    readers = {
+        # Verified recommendations are measured for 90 days after the change, from 30 days
+        # before it (recommendations/verification.py MEASURE_FOR, WINDOW_DAYS).
+        "verification": verification.MEASURE_FOR.days + verification.WINDOW_DAYS,
+        "commitment advice": advisor.BASELINE_DAYS,
+        "anomalies": anomalies.RECHECK_DAYS + 7 * anomalies.WEEKS,
+        "map discovery": discovery.COST_DAYS,
+        "map costs and the S5b price check": map_costs.PERIOD_DAYS + 1,
+        "region planner": planner.WINDOW_DAYS,
+        "data map": datamap.WINDOW_DAYS,
+        "billing rules": rule_billing.WINDOW_DAYS,
+        "credits burn": credits.BURN_DAYS,
+    }
+    assert reload.LOOKBACK_DAYS == max(readers.values()) == readers["verification"] == 120
+
+
+def test_lookback_start() -> None:
+    # From the connection's last bill day (readers count back from it), whole months.
+    assert reload.lookback_start(date(2026, 9, 30), date(2026, 12, 26)) == date(2026, 6, 1)
+    assert reload.lookback_start(date(2026, 12, 25), date(2026, 12, 26)) == date(2026, 8, 1)
+    assert reload.lookback_start(None, date(2026, 12, 26)) == date(2026, 8, 1)
+    assert reload.lookback_start(date(2027, 1, 5), date(2026, 12, 26)) == date(2026, 8, 1)
+
+
+async def test_mapping_reload_end_to_end(
+    client: AsyncClient, login, owner_sql, s3, monkeypatch, deferred
+) -> None:  # type: ignore[no-untyped-def]
+    tenant, conn, headers = await connected(client, login, owner_sql)
+    owner_sql("UPDATE cloud_connection SET map_access = 'on' WHERE id = %s", conn)
+    for period in (MARCH, AUG, SEPT):
+        s3.put(period, generate(period).table)
+    await load_under_cur2_focus_1(tenant, conn, monkeypatch)
+    # July: loaded under the old mapping, and gone from the bucket since.
+    owner_sql(
+        "INSERT INTO ingest_batch (id, tenant_id, connection_id, billing_period, export_version, "
+        "manifest_key, mapping_version, status) VALUES (%s, %s, %s, '2026-07-01', '2026-07-v1', "
+        "'gone', %s, 'succeeded')",
+        str(uuid.uuid4()), tenant, conn, OLD,
+    )  # fmt: skip
+    # March is before the lookback (Sept 30, the last bill day, less 120 days: June).
+    assert await stale(tenant, conn) == months(BillingPeriod(2026, 7), AUG, SEPT)
+
+    # The poll queues an ingest of each connection, then the automatic reload of this one.
+    monkeypatch.setattr(jobs, "_connections", _only(tenant, conn))
+    assert await jobs.poll(0) == 1
+    assert [(d["name"], d["lock"], d["run_lock"], d.get("reason")) for d in deferred] == [
+        (jobs.INGEST_TASK, f"ingest:{conn}", f"bills:{conn}", None),
+        # Never at the same time as a load of the connection: the bills run lock.
+        (jobs.RELOAD_TASK, f"reload:{conn}", f"bills:{conn}", reload.MAPPING_CHANGE),
+    ]
+    assert deferred[1]["period"] == ""
+    assert tried(owner_sql, conn) == [("running", "mapping_change", NEW, None)]
+    # The status shows it as an automatic reload, and the hourly limit counts it.
+    base = f"/v1/tenants/{tenant}/connections/{conn}/reload"
+    status = (await client.get(base, headers=headers)).json()
+    assert (status["status"], status["reason"]) == ("running", "mapping_change")
+    assert status["nextAllowedAt"] is not None
+    # Queued once: the next poll within the hour queues the ingest only.
+    deferred.clear()
+    assert await jobs.poll(0) == 1
+    assert [d["name"] for d in deferred] == [jobs.INGEST_TASK]
+
+    # The worker runs it: the stale months still in the bucket, then every follow-up.
+    deferred.clear()
+    assert await jobs.reload(tenant, conn, "", reason=reload.MAPPING_CHANGE) == "succeeded"
+    [(status_, reason, mapping, periods)] = tried(owner_sql, conn)
+    assert (status_, reason, mapping) == ("succeeded", "mapping_change", NEW)
+    assert [(p["period"], p["outcome"]) for p in periods] == [
+        ("2026-07", "not_in_bucket"),
+        ("2026-08", "reloaded"),
+        ("2026-09", "reloaded"),
+    ]
+    for period in (AUG, SEPT):
+        s = state(owner_sql, conn, period)
+        assert (s["mapping"], s["web_hours"]) == (NEW, Decimal(period.days * 24))
+    assert state(owner_sql, conn, MARCH)["mapping"] == OLD  # outside the lookback: kept
+    assert follow_ups(deferred) == [
+        (jobs.RECONCILE_TASK, "2026-08-01"),
+        (jobs.RECONCILE_TASK, "2026-09-01"),
+        ("budgets", None),
+        ("anomalies", None),
+        ("costmap.cost", None),
+        ("analysis", None),
+    ]
+
+    # July is not in the bucket: not tried again for this mapping, so nothing is queued.
+    earlier(owner_sql, conn, hours=48)
+    assert await stale(tenant, conn) == []
+    deferred.clear()
+    assert await jobs.poll(0) == 1
+    assert [d["name"] for d in deferred] == [jobs.INGEST_TASK]
+
+
+def follow_ups(seen: list[dict[str, Any]]) -> list[tuple[str, str | None]]:
+    """The jobs queued after a reload, by kind."""
+    out: list[tuple[str, str | None]] = []
+    for d in seen:
+        name = d["name"]
+        if name == jobs.RECONCILE_TASK:
+            out.append((name, d["billing_period"]))
+        elif "budget" in name:
+            out.append(("budgets", None))
+        elif "anomal" in name:
+            out.append(("anomalies", None))
+        elif name.endswith("costmap.cost"):
+            out.append(("costmap.cost", None))
+        elif name.endswith("costmap.report"):
+            out.append(("costmap.report", d["group_id"]))
+        elif "analysis" in name:
+            out.append(("analysis", None))
+        else:
+            out.append((name, None))
+    return out
+
+
+def _only(*keep: str) -> Any:
+    real = jobs._connections
+
+    async def mine(with_export: bool) -> list[tuple[str, str]]:
+        return [r for r in await real(with_export) if r[0] in keep or r[1] in keep]
+
+    return mine
+
+
+async def test_the_poll_leaves_up_to_date_recent_locked_and_other_cloud_connections(
+    client: AsyncClient, login, owner_sql, s3, monkeypatch, deferred
+) -> None:  # type: ignore[no-untyped-def]
+    s3.put(SEPT, generate(SEPT).table)
+    current, current_conn, _ = await connected(client, login, owner_sql)
+    await service.ingest_connection(uuid.UUID(current), uuid.UUID(current_conn))
+    # Another cloud's months carry its own mapping version, never the CUR one: not stale.
+    other, other_conn, _ = await connected(client, login, owner_sql)
+    await load_under_cur2_focus_1(other, other_conn, monkeypatch)
+    owner_sql("UPDATE cloud_connection SET provider = 'azure' WHERE id = %s", other_conn)
+    async with get_sessionmaker()() as session, session.begin():
+        await scope(session, tenant_id=uuid.UUID(other))
+        assert await reload.stale_periods(session, uuid.UUID(other_conn)) == []
+    recent, recent_conn, _ = await connected(client, login, owner_sql)
+    await load_under_cur2_focus_1(recent, recent_conn, monkeypatch)
+    # An admin reloaded one month 20 minutes ago: the hourly limit holds the automatic one.
+    owner_sql(
+        "INSERT INTO sync_run (id, tenant_id, connection_id, job_type, scope, status, started_at, "
+        "finished_at) VALUES (%s, %s, %s, 'cur.reload', %s, 'succeeded', "
+        "now() - interval '20 minutes', now())",
+        str(uuid.uuid4()), recent, recent_conn,
+        json.dumps({"period": "2026-08",
+                    "periods": [{"period": "2026-08", "outcome": "unchanged"}]}),
+    )  # fmt: skip
+    locked, locked_conn, _ = await connected(client, login, owner_sql)
+    await load_under_cur2_focus_1(locked, locked_conn, monkeypatch)
+    monkeypatch.setattr(jobs, "_connections", _only(current, recent, locked, other))
+
+    async with get_sessionmaker()() as session, session.begin():
+        # A manual reload request holds the connection's reload lock meanwhile.
+        await session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"),
+            {"k": f"reload:{locked_conn}"},
+        )
+        assert await jobs.poll(0) == 4
+    assert sorted(d["name"] for d in deferred) == [jobs.INGEST_TASK] * 4
+    assert tried(owner_sql, locked_conn) == []
+    # The lock gone, the next poll queues it; the recent one waits for its hour.
+    deferred.clear()
+    assert await jobs.poll(0) == 4
+    queued = [d["connection_id"] for d in deferred if d["name"] == jobs.RELOAD_TASK]
+    assert queued == [locked_conn]
+
+
+async def test_a_month_that_failed_is_tried_again_a_day_later_three_times(
+    client: AsyncClient, login, owner_sql, s3, monkeypatch, deferred
+) -> None:  # type: ignore[no-untyped-def]
+    tenant, conn, _ = await connected(client, login, owner_sql)
+    s3.put(SEPT, generate(SEPT).table)
+    await load_under_cur2_focus_1(tenant, conn, monkeypatch)
+    # The delivery now lacks a row: it fails the completeness check every time it is read.
+    manifest = next(k for k in s3.objects if k.endswith("Manifest.json"))
+    body = json.loads(s3.objects[manifest])
+    body["numRows"] += 1
+    s3.objects[manifest] = json.dumps(body).encode()
+    for attempt in range(1, reload.MAX_TRIES + 1):
+        assert await stale(tenant, conn) == months(SEPT), attempt
+        assert await reload.queue_mapping_reload(uuid.UUID(tenant), uuid.UUID(conn))
+        assert await jobs.reload(tenant, conn, "", reason=reload.MAPPING_CHANGE) == "failed"
+        assert state(owner_sql, conn)["mapping"] == OLD  # the loaded month stays
+        # Within the day: not again.
+        earlier(owner_sql, conn, hours=2)
+        assert await stale(tenant, conn) == []
+        earlier(owner_sql, conn, hours=24)
+    assert await stale(tenant, conn) == []  # three tries: left for an admin's reload
+    assert len(tried(owner_sql, conn)) == reload.MAX_TRIES
+    # A failed automatic reload read a bill: it counts towards the hourly limit (#lead 15).
+    assert all(row[0] == "failed" for row in tried(owner_sql, conn))
+
+
+async def test_nothing_left_when_the_worker_starts(
+    client: AsyncClient, login, owner_sql, s3, monkeypatch, deferred
+) -> None:  # type: ignore[no-untyped-def]
+    """The ingest queued before it loaded a new version of the month under the new mapping:
+    the reload reads nothing, and does not hold the hourly limit."""
+    tenant, conn, headers = await connected(client, login, owner_sql)
+    s3.put(SEPT, generate(SEPT).table)
+    await load_under_cur2_focus_1(tenant, conn, monkeypatch)
+    assert await reload.queue_mapping_reload(uuid.UUID(tenant), uuid.UUID(conn))
+    s3.put(SEPT, generate(SEPT).table, version="v2")
+    assert (await service.ingest_connection(uuid.UUID(tenant), uuid.UUID(conn))).loaded == [
+        "2026-09@2026-09-v2"
+    ]
+    deferred.clear()
+    assert await jobs.reload(tenant, conn, "", reason=reload.MAPPING_CHANGE) == "succeeded"
+    assert deferred == []
+    assert tried(owner_sql, conn) == [("succeeded", "mapping_change", NEW, [])]
+    status = (
+        await client.get(f"/v1/tenants/{tenant}/connections/{conn}/reload", headers=headers)
+    ).json()
+    assert (status["status"], status["periods"], status["nextAllowedAt"]) == (
+        "succeeded", [], None
+    )  # fmt: skip
+
+
+async def test_a_mapping_reload_of_another_cloud_is_skipped(
+    client: AsyncClient, login, owner_sql
+) -> None:  # type: ignore[no-untyped-def]
+    tenant, conn, _ = await connected(client, login, owner_sql)
+    owner_sql("UPDATE cloud_connection SET provider = 'azure' WHERE id = %s", conn)
+    result = await reload.reload_connection(
+        uuid.UUID(tenant), uuid.UUID(conn), reason=reload.MAPPING_CHANGE
+    )
+    assert result.status == "skipped"
+
+
+# --- 3. every follow-up, on both paths ----------------------------------------------------
+
+
+async def test_a_requested_reload_chains_the_same_follow_ups(
+    client: AsyncClient, login, owner_sql, s3, monkeypatch, deferred
+) -> None:  # type: ignore[no-untyped-def]
+    tenant, conn, _ = await connected(client, login, owner_sql)
+    owner_sql("UPDATE cloud_connection SET map_access = 'on' WHERE id = %s", conn)
+    s3.put(SEPT, generate(SEPT).table)
+    await load_under_cur2_focus_1(tenant, conn, monkeypatch)
+    assert await jobs.reload(tenant, conn, "2026-09") == "succeeded"
+    assert follow_ups(deferred) == [
+        (jobs.RECONCILE_TASK, "2026-09-01"),
+        ("budgets", None),
+        ("anomalies", None),
+        ("costmap.cost", None),
+        ("analysis", None),
+    ]
+    assert tried(owner_sql, conn)[0][1] == "requested"
+
+
+async def test_the_cost_run_a_reload_queues_queues_the_s5b_reports(monkeypatch, deferred) -> None:  # type: ignore[no-untyped-def]
+    """Queued: the cost run (``costmap.cost``) queues each confirmed application's report."""
+    from cloudoptics.costmap import costs as map_costs
+    from cloudoptics.costmap import deploy_jobs, split_data
+    from cloudoptics.costmap import jobs as costmap_jobs
+
+    reports: list[tuple[uuid.UUID, uuid.UUID]] = []
+
+    async def costed(*_: Any, **__: Any) -> str:
+        return "costed"
+
+    async def nothing(*_: Any, **__: Any) -> None:
+        return None
+
+    async def defer_reports(tenant_id: uuid.UUID, connection_id: uuid.UUID) -> int:
+        reports.append((tenant_id, connection_id))
+        return 1
+
+    monkeypatch.setattr(map_costs, "compute_costs", costed)
+    monkeypatch.setattr(split_data, "daily_check", nothing)
+    monkeypatch.setattr(deploy_jobs, "defer_reports", defer_reports)
+    t, c = uuid.uuid4(), uuid.uuid4()
+    assert await costmap_jobs.cost_run(str(t), str(c)) == "costed"
+    assert reports == [(t, c)]
+
+
+async def test_the_inline_reload_also_queues_the_s5b_reports(app, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    """Inline (``after_reload_inline``, the manual route): reconciliation of each month,
+    budgets, anomalies, the map's costs, the S5b reports, then the analysis, in that order."""
+    import cloudoptics.analysis.engine as engine
+    import cloudoptics.anomalies.service as anomalies
+    import cloudoptics.budgets.service as budgets
+    import cloudoptics.providers as providers
+    from cloudoptics.costmap import costs as map_costs
+    from cloudoptics.costmap import deploy_jobs
+    from cloudoptics.costmap import jobs as costmap_jobs
+
+    calls: list[str] = []
+
+    class Check:
+        async def reconcile(self, tenant_id: Any, connection_id: Any, period: date) -> str:
+            calls.append(f"reconcile {period:%Y-%m}")
+            return "ok"
+
+    async def capability(*_: Any) -> Check:
+        return Check()
+
+    def record(name: str, result: Any = None) -> Any:
+        async def run(*_: Any, **__: Any) -> Any:
+            calls.append(name)
+            return result
+
+        return run
+
+    async def on(*_: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(providers, "capability_for", capability)
+    monkeypatch.setattr(budgets, "alert_budgets", record("budgets"))
+    monkeypatch.setattr(anomalies, "detect_and_alert", record("anomalies"))
+    monkeypatch.setattr(costmap_jobs, "_map_on", on)
+    monkeypatch.setattr(map_costs, "compute_costs", record("costs", "costed"))
+    monkeypatch.setattr(deploy_jobs, "defer_reports", record("reports", 1))
+    monkeypatch.setattr(engine, "run_analysis", record("analysis"))
+    await reload.after_reload_inline(uuid.uuid4(), uuid.uuid4(), months(SEPT, AUG))
+    assert calls == [
+        "reconcile 2026-08", "reconcile 2026-09", "budgets", "anomalies", "costs", "reports",
+        "analysis",
+    ]  # fmt: skip
+
+    # Not costed (no map yet, no bills): no report.
+    calls.clear()
+    monkeypatch.setattr(map_costs, "compute_costs", record("costs", "no_map"))
+    await reload.after_reload_inline(uuid.uuid4(), uuid.uuid4(), months(SEPT))
+    assert "reports" not in calls
+
+
+async def test_a_failed_report_queue_does_not_stop_the_inline_reload(monkeypatch, caplog) -> None:  # type: ignore[no-untyped-def]
+    from cloudoptics.costmap import costs as map_costs
+    from cloudoptics.costmap import deploy_jobs
+    from cloudoptics.costmap import jobs as costmap_jobs
+
+    async def on(*_: Any) -> bool:
+        return True
+
+    async def costed(*_: Any, **__: Any) -> str:
+        return "costed"
+
+    async def boom(*_: Any) -> int:
+        raise RuntimeError("secret-customer-detail")
+
+    monkeypatch.setattr(costmap_jobs, "_map_on", on)
+    monkeypatch.setattr(map_costs, "compute_costs", costed)
+    monkeypatch.setattr(deploy_jobs, "defer_reports", boom)
+    connection = uuid.uuid4()
+    assert await costmap_jobs.cost_after_reload_inline(uuid.uuid4(), connection) == "costed"
+    assert str(connection) in caplog.text and "RuntimeError" in caplog.text
+    assert "secret-customer-detail" not in caplog.text

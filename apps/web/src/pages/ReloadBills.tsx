@@ -174,8 +174,12 @@ export function ReloadBills({ connection: c, tenantId }: { connection: Connectio
   )
 }
 
+/** An automatic reload: the months read before Cloudoptics changed how it reads bills. */
+const AUTOMATIC = 'the months Cloudoptics read before it changed how it reads bills'
+
 function ReloadResult({ status: s, aws }: { status: ReloadStatus; aws: boolean }) {
-  const what = s.period ? monthName(s.period) : 'all months in the export'
+  const automatic = s.reason === 'mapping_change'
+  const what = s.period ? monthName(s.period) : automatic ? AUTOMATIC : 'all months in the export'
   if (running(s)) {
     return (
       <p role="status" className="text-secondary">
@@ -197,6 +201,13 @@ function ReloadResult({ status: s, aws }: { status: ReloadStatus; aws: boolean }
         {title}: {what}
         {s.finishedAt && `, ${new Date(s.finishedAt).toLocaleString()}`}.
       </p>
+      {automatic && (
+        <p>
+          {s.periods.length > 0
+            ? 'Cloudoptics did this on its own. There is nothing for you to do.'
+            : 'Nothing was left to reload: newer bills had already replaced those months.'}
+        </p>
+      )}
       {s.error && <p>{s.error}</p>}
       {s.periods.length > 0 && (
         <ul className="mt-1 flex flex-col gap-0.5">

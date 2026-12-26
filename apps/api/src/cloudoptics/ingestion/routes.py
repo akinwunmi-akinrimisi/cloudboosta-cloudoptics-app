@@ -9,7 +9,6 @@ from typing import Annotated, Any, Literal, cast
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, Field
-from sqlalchemy import text
 
 from cloudoptics import providers
 from cloudoptics.audit import log as audit
@@ -335,7 +334,9 @@ class PeriodReload(ApiModel):
 
 class ReloadStatus(ApiModel):
     """A connection's latest reload. ``status`` ``queued``: the worker starts it shortly;
-    ``none``: never reloaded. ``nextAllowedAt``: when another reload may start."""
+    ``none``: never reloaded. ``nextAllowedAt``: when another reload may start. ``reason``
+    ``mapping_change``: Cloudoptics reloaded, on its own, the months it had read before a
+    change in how it reads bills (``period`` is then null and ``periods`` lists those months)."""
 
     connection_id: uuid.UUID
     status: Literal["none", "queued", "running", "skipped", "succeeded", "partial", "failed"]
@@ -345,6 +346,7 @@ class ReloadStatus(ApiModel):
     periods: list[PeriodReload] = Field(default_factory=list)
     error: str | None = None
     next_allowed_at: datetime | None = None
+    reason: Literal["requested", "mapping_change"] = "requested"
 
 
 async def _connection(session: Any, connection_id: uuid.UUID) -> Any:
@@ -377,6 +379,7 @@ async def reload_status(
         periods=[PeriodReload.model_validate(p) for p in run.periods],
         error=run.error,
         next_allowed_at=next_at,
+        reason=run.reason,
     )
 
 
@@ -411,13 +414,9 @@ async def reload_bills(
         )
     month = body.period if body else None
     period = reload.parse_month(month) if month else None
-    # One reload per connection at a time: held until this request's transaction ends.
-    free = (
-        await session.execute(
-            text("SELECT pg_try_advisory_xact_lock(hashtextextended(:k, 0))"),
-            {"k": f"reload:{connection_id}"},
-        )
-    ).scalar_one()
+    # One reload per connection at a time: held until this request's transaction ends (the
+    # poll takes it too while it queues an automatic reload after a mapping change).
+    free = await reload.try_lock(session, connection_id)
     next_at = _upcoming(reload.next_allowed(await reload.last_request(session, connection_id)))
     if not free or next_at is not None:
         wait = 60 if next_at is None else int((next_at - datetime.now(UTC)).total_seconds()) + 1
