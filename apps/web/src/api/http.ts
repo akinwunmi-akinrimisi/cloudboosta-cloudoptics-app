@@ -140,7 +140,8 @@ function isJiraPath(path: string): boolean {
   if ([...path].some((c) => c === '\\' || c <= ' ' || c === '\u007f')) return false
   let url: URL
   try {
-    url = new URL(path, 'http://x')
+    // Any http(s) base parses a path the same way (and localhost names no outside service).
+    url = new URL(path, 'http://localhost')
   } catch {
     return false
   }
