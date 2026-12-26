@@ -7,8 +7,14 @@ counter row is locked only for that statement. A fixed window lets a client send
 the limit across a window boundary; that is acceptable for abuse protection and keeps a hit
 to a single indexed write (a sliding window needs the previous window's count too).
 
-If the counter cannot be written (the database is unreachable), the request is let through:
-it will fail on its own database work anyway, and the limiter must not be the outage.
+If the shared counter cannot be written (PostgreSQL is down, or the side pool's one
+connection stays busy past ``db_side_pool_timeout``), this process counts the request itself,
+at the same limit and in the same one-minute window (``_LocalCounts``), and logs ``rate limit
+not checked``. More than ``UNCHECKED_ALERT_PER_MINUTE`` of those in one window is logged once
+at ERROR: the line an alert matches. The local counts are per process and in memory, so with
+several API instances a client may make up to that many times the limit, and a restart
+forgets them; they hold at most ``LOCAL_BUCKETS_MAX`` buckets a window and let the rest
+through. The limiter must not be the outage, and no limit guards a secret (ADR-029 §4).
 """
 
 from __future__ import annotations
@@ -18,7 +24,9 @@ import ipaddress
 import logging
 import math
 import random
+import time
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
 
 from fastapi import Request, status
 from sqlalchemy import text
@@ -46,6 +54,34 @@ CLEANUP = text(
     "DELETE FROM rate_limit_counter WHERE window_start < now() - CAST(:keep AS interval)"
 )
 
+# The per-process stand-in for the shared counter (module docstring).
+UNCHECKED_ALERT_PER_MINUTE = 20
+LOCAL_BUCKETS_MAX = 50_000
+
+
+def _clock() -> float:
+    return time.time()
+
+
+@dataclass
+class _LocalCounts:
+    """This process's counts in the current window, kept while the shared counter fails."""
+
+    hits: dict[str, int] = field(default_factory=dict)
+    unchecked: int = 0  # requests the shared counter missed in this window
+    window: int = -1
+    alerted: bool = False
+
+    def start(self, window: int) -> None:
+        if window != self.window:
+            self.hits.clear()
+            self.unchecked = 0
+            self.window = window
+            self.alerted = False
+
+
+_local = _LocalCounts()
+
 
 def rate_limited_problem(scope: str, limit: int, retry_after: int) -> ApiProblem:
     """429 in the problem format, with ``Retry-After`` and the IETF RateLimit headers."""
@@ -72,10 +108,39 @@ async def hit(bucket: str, limit: int, scope: str) -> None:
                 await conn.execute(CLEANUP, {"keep": _KEEP})
             await conn.commit()
     except (SQLAlchemyError, OSError) as exc:
-        log.warning("rate limit not checked for %s: %s", scope, exc)
+        # The exception's type only: its text can carry the statement and its parameters.
+        log.warning(
+            "rate limit not checked for %s (%s); counted in this process",
+            scope,
+            type(exc).__name__,
+        )
+        _count_here(bucket, limit, scope)
         return
     if row.hits > limit:
         retry_after = max(1, math.ceil(float(row.remaining)))
+        raise rate_limited_problem(scope, limit, retry_after)
+
+
+def _count_here(bucket: str, limit: int, scope: str) -> None:
+    """Count one request in this process (the shared counter failed); 429 over ``limit``."""
+    now = _clock()
+    window = int(now // WINDOW_SECONDS)
+    _local.start(window)
+    _local.unchecked += 1
+    if _local.unchecked > UNCHECKED_ALERT_PER_MINUTE and not _local.alerted:
+        _local.alerted = True
+        log.error(
+            "rate limit not checked %d times this minute in this process (alert over %d)",
+            _local.unchecked,
+            UNCHECKED_ALERT_PER_MINUTE,
+        )
+    hits = _local.hits.get(bucket)
+    if hits is None and len(_local.hits) >= LOCAL_BUCKETS_MAX:
+        return
+    hits = (hits or 0) + 1
+    _local.hits[bucket] = hits
+    if hits > limit:
+        retry_after = max(1, math.ceil((window + 1) * WINDOW_SECONDS - now))
         raise rate_limited_problem(scope, limit, retry_after)
 
 
