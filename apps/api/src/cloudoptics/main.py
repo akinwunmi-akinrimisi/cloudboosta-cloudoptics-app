@@ -1,6 +1,7 @@
 """API process entry point."""
 
 import asyncio
+import json
 import logging
 import os
 import re
@@ -141,16 +142,20 @@ class ServerTiming:
 
 #: What every API response carries unless it sets the header itself (OWASP Secure Headers
 #: Project; ASVS 4.0.3 14.4). The API serves JSON, so its policy allows no content and no
-#: framing. ``private, no-cache`` lets a browser keep a response but revalidate it each time
-#: (the ETags, platform/conditional.py); routes that must not be kept set ``no-store``.
+#: framing.
 SECURITY_HEADERS: tuple[tuple[bytes, bytes], ...] = (
     (b"x-content-type-options", b"nosniff"),
     (b"strict-transport-security", b"max-age=63072000; includeSubDomains"),
     (b"content-security-policy", b"default-src 'none'; frame-ancestors 'none'"),
     (b"x-frame-options", b"DENY"),
     (b"referrer-policy", b"no-referrer"),
-    (b"cache-control", b"private, no-cache"),
 )
+#: ``Cache-Control`` when a response sets none: one with an ETag may be kept and revalidated
+#: each time (platform/conditional.py sends the same); any other is not stored at all (OWASP
+#: Secure Headers Project recommends ``no-store, max-age=0``).
+REVALIDATE = b"private, no-cache"
+NO_STORE = b"no-store, max-age=0"
+UNHANDLED_TITLE = DATABASE_ERROR_TITLE
 #: Where the API's own documentation is served: local, test and demo only (ASVS 14.3.2).
 DOCS_ENVIRONMENTS = frozenset({"local", "test", "demo"})
 
@@ -165,12 +170,27 @@ def docs_urls(environment: str) -> dict[str, str | None]:
     }
 
 
+def with_security_headers(
+    headers: list[tuple[bytes, bytes]], *, docs: bool = False
+) -> list[tuple[bytes, bytes]]:
+    """``headers`` plus each of ``SECURITY_HEADERS`` and a ``Cache-Control`` they lack."""
+    present = {name.lower() for name, _ in headers}
+    added = [
+        (name, value)
+        for name, value in SECURITY_HEADERS
+        if name not in present and not (docs and name == b"content-security-policy")
+    ]
+    if b"cache-control" not in present:
+        added.append((b"cache-control", REVALIDATE if b"etag" in present else NO_STORE))
+    return [*headers, *added]
+
+
 class SecurityHeaders:
-    """Adds ``SECURITY_HEADERS`` to every HTTP response, errors and 304s included, each only
-    when the response does not set it: a route's own ``Cache-Control`` or
-    ``Content-Security-Policy`` stands. The documentation pages (``html_paths``, local, test
-    and demo only) load Swagger UI and ReDoc from a CDN, so they get no
-    ``Content-Security-Policy``."""
+    """Adds ``SECURITY_HEADERS`` and a ``Cache-Control`` to every HTTP response, errors and
+    304s included, each only when the response does not set it: a route's own
+    ``Cache-Control`` or ``Content-Security-Policy`` stands. The documentation pages
+    (``html_paths``, local, test and demo only) load Swagger UI and ReDoc from a CDN, so they
+    get no ``Content-Security-Policy``."""
 
     def __init__(self, app: ASGIApp, html_paths: frozenset[str] = frozenset()) -> None:
         self.app = app
@@ -184,16 +204,74 @@ class SecurityHeaders:
 
         async def send_with_headers(message: Message) -> None:
             if message["type"] == "http.response.start":
-                headers = list(message.get("headers", []))
-                present = {name.lower() for name, _ in headers}
-                for name, value in SECURITY_HEADERS:
-                    if name in present or (docs and name == b"content-security-policy"):
-                        continue
-                    headers.append((name, value))
+                headers = with_security_headers(list(message.get("headers", [])), docs=docs)
                 message = {**message, "headers": headers}
             await send(message)
 
         await self.app(scope, receive, send_with_headers)
+
+
+class ResponseAbortedError(Exception):
+    """A response failed after it had begun; the server closes the connection."""
+
+
+class UnhandledErrors:
+    """The outermost middleware: an exception that no handler took becomes the generic 500
+    problem (``code: internal_error``) with the security headers, never Starlette's plain
+    text 500 and the server's traceback. The log line has the exception's types, the code
+    line and the route's template only: an exception's text, and a traceback's, can hold
+    values. A response that had already begun cannot be replaced: it is cut off
+    (``ResponseAbortedError``, with no cause attached)."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        started = False
+
+        async def send_tracking(message: Message) -> None:
+            nonlocal started
+            started = started or message["type"] == "http.response.start"
+            await send(message)
+
+        try:
+            await self.app(scope, receive, send_tracking)
+        except Exception as exc:
+            cause = exc.__cause__
+            log.error(
+                "unhandled error %s (%s) at %s on %s %s",
+                type(exc).__name__,
+                type(cause).__name__ if cause is not None else "no cause",
+                _our_frame(exc),
+                scope.get("method", "?"),
+                getattr(scope.get("route"), "path", "unknown"),
+            )
+            if started:
+                raise ResponseAbortedError("the response failed after it had begun") from None
+            body = json.dumps(
+                {
+                    "type": "about:blank",
+                    "title": UNHANDLED_TITLE,
+                    "status": 500,
+                    "instance": scope.get("path", ""),
+                    "code": "internal_error",
+                }
+            ).encode()
+            headers = [
+                (b"content-type", PROBLEM_JSON.encode()),
+                (b"content-length", str(len(body)).encode()),
+            ]
+            await send(
+                {
+                    "type": "http.response.start",
+                    "status": 500,
+                    "headers": with_security_headers(headers),
+                }
+            )
+            await send({"type": "http.response.body", "body": body})
 
 
 def _our_frame(exc: BaseException) -> str:
@@ -244,11 +322,13 @@ def create_app() -> FastAPI:
         expose_headers=["etag", "retry-after", "ratelimit", "ratelimit-policy", "server-timing"],
     )
     app.add_middleware(ServerTiming)
-    # Outermost, so CORS preflights and every error response get the headers too.
+    # Outside CORS, so preflights and every error response get the headers too.
     html = {docs["docs_url"], docs["redoc_url"], app.swagger_ui_oauth2_redirect_url}
     app.add_middleware(
         SecurityHeaders, html_paths=frozenset(p for p in html if p and docs["docs_url"])
     )
+    # Outermost: whatever no handler took becomes the generic 500 (it adds the headers).
+    app.add_middleware(UnhandledErrors)
 
     @app.exception_handler(NotModified)
     async def not_modified(request: Request, exc: NotModified) -> Response:

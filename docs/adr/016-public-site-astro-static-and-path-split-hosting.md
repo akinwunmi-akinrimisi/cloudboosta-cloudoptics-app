@@ -22,6 +22,7 @@ The site and the app share decisions that must not drift: the design tokens, and
 - Marketing copy changes are pull requests reviewed by engineers. If the founder wants marketing to edit pages without engineers (docs/14 §11 Q2), revisit this ADR.
 - If paid ads, tracking pixels or a consent manager ever become necessary, move to a subdomain split (H2) first, or keep those tags on cloudboosta.com. They never run on this origin.
 - App Platform static sites have limited control over response headers; the CSP is a meta tag until Cloudflare (ADR-012 "later") or App Platform can send headers such as HSTS and `frame-ancestors`.
+- A meta CSP cannot carry `frame-ancestors` (CSP Level 3, §3.3). Until the app is served with that header, its entry module does not start inside a frame and shows a short notice with a link that opens it in its own window (`apps/web/src/app/framed.ts`, 26 Dec 2026). The script runs only once the page has loaded, so the header from a front end that can send it remains the owner's item (launch checklist A12).
 
 ## Alternatives
 

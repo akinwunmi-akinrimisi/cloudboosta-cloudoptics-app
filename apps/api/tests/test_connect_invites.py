@@ -312,6 +312,10 @@ async def test_aws_hand_off_follows_the_stack(
     for method, path in (("GET", "/session"), ("POST", "/session/check")):
         r = await client.request(method, f"{PREFIX}{path}", headers=session)
         assert r.status_code == 401, path  # the session token was cleared with the revoke
+    # The sender's list still shows what it connected: only its session ended.
+    [listed] = (await client.get(f"/v1/tenants/{tenant}/connect-invites", headers=owner)).json()
+    assert listed["status"] == "connected" and listed["revokedAt"] is not None
+    assert listed["connectionId"] == view["connection"]["id"]
     connection = view["connection"]["id"]
     r = await client.get(f"/v1/tenants/{tenant}/connections/{connection}", headers=owner)
     assert r.status_code == 200 and r.json()["awsAccountId"] == acct

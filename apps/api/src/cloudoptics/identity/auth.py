@@ -294,7 +294,7 @@ class WorkOSVerifier:
                     await client.aclose()
         if res.status_code != 200:
             raise ProviderError(f"WorkOS discovery document returned {res.status_code}")
-        issuer = res.json().get("issuer")
+        issuer = _json_object(res, "discovery document").get("issuer")
         if not isinstance(issuer, str) or not issuer.startswith("https://"):
             raise ProviderError("WorkOS discovery document names no https issuer")
         self._issuer_known = (time.monotonic(), issuer)
@@ -318,9 +318,11 @@ class WorkOSVerifier:
             if res.status_code != 200:
                 # 401/403 here means the API key is wrong for this client's environment.
                 raise ProviderError(f"WorkOS user lookup returned {res.status_code}")
-            user = res.json()
+            user = _json_object(res, "user lookup")
+            if not isinstance(user.get("email"), str):
+                raise ProviderError("WorkOS user lookup returned no email")
             name = " ".join(p for p in (user.get("first_name"), user.get("last_name")) if p)
-            profile = (str(user["email"]), name or None, user.get("email_verified") is True)
+            profile = (user["email"], name or None, user.get("email_verified") is True)
             if not profile[2]:
                 return profile  # read again next time: the person may confirm it meanwhile
             self._profiles[user_id] = profile
@@ -392,7 +394,7 @@ class WorkOSVerifier:
             raise ProviderCredentialError(f"WorkOS auth factor lookup returned {res.status_code}")
         if res.status_code != 200:
             raise ProviderError(f"WorkOS auth factor lookup returned {res.status_code}")
-        enrolled = bool(res.json().get("data"))
+        enrolled = bool(_json_object(res, "auth factor lookup").get("data"))
         self._factors[user_id] = (time.monotonic() + FACTOR_TTL_SECONDS, enrolled)
         return enrolled
 
@@ -469,7 +471,7 @@ class WorkOSVerifier:
             raise ProviderCredentialError(f"WorkOS {what} lookup returned {res.status_code}")
         if res.status_code != 200:
             raise ProviderError(f"WorkOS {what} lookup returned {res.status_code}")
-        data = res.json().get("data")
+        data = _json_object(res, f"{what} lookup").get("data")
         if not isinstance(data, list) or not all(isinstance(d, dict) for d in data):
             raise ProviderError(f"WorkOS {what} lookup returned no list")
         return data
@@ -489,6 +491,17 @@ class WorkOSVerifier:
             mfa=amr_has_mfa(payload) if "amr" in payload else None,
             session_id=str(payload["sid"]) if payload.get("sid") else None,
         )
+
+
+def _json_object(res: httpx.Response, what: str) -> dict[str, Any]:
+    """A WorkOS answer's JSON object; any other body is a ``ProviderError`` (503)."""
+    try:
+        body = res.json()
+    except ValueError as exc:
+        raise ProviderError(f"WorkOS {what} returned no JSON") from exc
+    if not isinstance(body, dict):
+        raise ProviderError(f"WorkOS {what} returned no JSON object")
+    return body
 
 
 def _session_may_have_used_mfa(session: dict[str, Any]) -> bool:

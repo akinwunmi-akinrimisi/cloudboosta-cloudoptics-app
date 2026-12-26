@@ -87,12 +87,21 @@ async def test_too_many_unchecked_in_a_minute_is_logged_once_at_error(
 async def test_the_local_counter_holds_a_bounded_number_of_buckets(
     shared_counter_down: dict[str, float], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Past ``LOCAL_BUCKETS_MAX`` every new bucket of a scope shares one overflow count, at
+    the same limit; another scope's overflow is counted apart."""
     monkeypatch.setattr(ratelimit, "LOCAL_BUCKETS_MAX", 3)
-    for key in ("a", "b", "c", "d", "e"):
-        await ratelimit.hit(f"ip:r:{key}", 1, "ip-r")
-    assert sorted(ratelimit._local.hits) == ["ip:r:a", "ip:r:b", "ip:r:c"]
+    for key in ("a", "b", "c", "d"):
+        await ratelimit.hit(f"ip:r:{key}", 2, "ip-r")
+    assert sorted(ratelimit._local.hits) == ["ip:r:a", "ip:r:b", "ip:r:c", "overflow:ip-r"]
+    await ratelimit.hit("ip:r:e", 2, "ip-r")  # d and e share the overflow count: 2 of 2
+    with pytest.raises(ApiProblem) as limited:
+        await ratelimit.hit("ip:r:f", 2, "ip-r")
+    assert limited.value.status_code == 429
+    await ratelimit.hit("user:u", 2, "user")  # its own scope's overflow
+    assert ratelimit._local.hits["overflow:user"] == 1
+    await ratelimit.hit("ip:r:a", 2, "ip-r")  # those it holds keep their own counts
     with pytest.raises(ApiProblem):
-        await ratelimit.hit("ip:r:a", 1, "ip-r")  # those it holds are still limited
+        await ratelimit.hit("ip:r:a", 2, "ip-r")
 
 
 async def test_the_shared_counter_when_it_works_leaves_the_local_one_alone(

@@ -184,10 +184,12 @@ def token_hash(token: str) -> bytes:
 
 
 def invite_status(row: Any) -> InviteStatus:
-    if row.revoked_at is not None:
-        return "revoked"
+    """An invite that connected stays "connected" when it is revoked later: the revoke only
+    ends its session, and its connection stays."""
     if row.connected_at is not None:
         return "connected"
+    if row.revoked_at is not None:
+        return "revoked"
     if row.expired:
         return "expired"
     if row.opened_at is not None:

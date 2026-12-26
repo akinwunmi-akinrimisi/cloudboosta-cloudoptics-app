@@ -195,9 +195,10 @@ async def test_a_network_error_or_a_malformed_answer_is_a_provider_error() -> No
         await workos_verifier(refused).session_used_mfa(USER, SID)
     with pytest.raises(ProviderError):
         await checker([session(created_at="not a time")]).session_used_mfa(USER, SID)
-    garbled = workos_verifier(lambda _r: httpx.Response(200, json={"data": "x"}))
-    with pytest.raises(ProviderError):
-        await garbled.session_used_mfa(USER, SID)
+    for body in ({"data": "x"}, [], "x", None):
+        garbled = workos_verifier(lambda _r, body=body: httpx.Response(200, json=body))
+        with pytest.raises(ProviderError):
+            await garbled.session_used_mfa(USER, SID)
 
 
 @pytest.mark.timing

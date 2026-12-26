@@ -219,6 +219,9 @@ async def test_a_configured_issuer_is_compared_instead_of_the_published_one() ->
         pytest.param(lambda _r: httpx.Response(200, json={"jwks_uri": "x"}), id="no-issuer"),
         pytest.param(lambda _r: discovery("http://api.workos.com"), id="not-https"),
         pytest.param(lambda _r: httpx.Response(200, text="<html>"), id="not-json"),
+        pytest.param(lambda _r: httpx.Response(200, json=[ISSUER]), id="list"),
+        pytest.param(lambda _r: httpx.Response(200, json=ISSUER), id="string"),
+        pytest.param(lambda _r: httpx.Response(200, json=None), id="null"),
     ],
 )
 async def test_without_a_published_issuer_sign_in_fails_closed(answer: Any) -> None:
@@ -261,6 +264,13 @@ async def test_one_discovery_read_at_a_time() -> None:
 async def test_unknown_user_is_rejected() -> None:
     v = verifier(lambda _r: httpx.Response(404, json={"message": "not found"}))
     with pytest.raises(jwt.InvalidTokenError):
+        await v.verify(token())
+
+
+@pytest.mark.parametrize("body", [[], "user", None, {"id": "user_01ABC"}])
+async def test_a_user_answer_without_an_email_is_a_provider_error(body: Any) -> None:
+    v = verifier(lambda _r: httpx.Response(200, json=body))
+    with pytest.raises(ProviderError):
         await v.verify(token())
 
 

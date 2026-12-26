@@ -20,7 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from cloudoptics.fx import shown as fx_shown
 from cloudoptics.fx import view as fx_view
 from cloudoptics.fx.view import Wording, as_view_currency, wording
-from cloudoptics.notifications.email import Email, EmailError, get_mailer
+from cloudoptics.notifications.email import Email, EmailError, failure, get_mailer
 from cloudoptics.platform.ids import uuid7
 from cloudoptics.platform.settings import get_settings
 from cloudoptics.providers.naming import where
@@ -133,7 +133,7 @@ async def send_assignment_email(
         )
     except EmailError as exc:
         status, error = "failed", str(exc)
-        log.warning("assignment email not sent: %s", exc)
+        log.warning("assignment email not sent: %s", failure(exc))
     await session.execute(
         text(
             "INSERT INTO notification (id, tenant_id, kind, dedupe_key, recipients, subject, "

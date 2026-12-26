@@ -3,8 +3,10 @@
 
 ``main.SecurityHeaders`` adds each header a response does not set itself: a route that
 chooses its own ``Cache-Control`` (``no-store`` on exports and staff pages) or its own
-``Content-Security-Policy`` (the Azure consent page) keeps it, and the ETag revalidation
-(``platform/conditional.py``: ``private, no-cache``, then ``304``) works as before.
+``Content-Security-Policy`` (the Azure consent page) keeps it. A response without a
+``Cache-Control`` of its own gets ``no-store, max-age=0`` (OWASP Secure Headers Project), or
+``private, no-cache`` when it has an ETag, so the ETag revalidation (``platform/conditional.py``:
+``private, no-cache``, then ``304``) works as before.
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ import re
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from starlette.types import Message, Receive, Scope, Send
 from test_conditional import workspace
 from test_settings_guard import deployed
 
@@ -27,7 +30,7 @@ EXPECTED = {
     "content-security-policy": "default-src 'none'; frame-ancestors 'none'",
     "x-frame-options": "DENY",
     "referrer-policy": "no-referrer",
-    "cache-control": "private, no-cache",
+    "cache-control": "no-store, max-age=0",
 }
 
 
@@ -54,7 +57,7 @@ async def test_a_cors_preflight_carries_them_too(client: AsyncClient) -> None:
         "/v1/me",
         headers={"Origin": "http://localhost:5173", "Access-Control-Request-Method": "GET"},
     )
-    assert has_headers(r.headers, skip=("cache-control",)) == {}
+    assert has_headers(r.headers) == {}
 
 
 async def test_etag_revalidation_keeps_working(client: AsyncClient, login, owner_sql) -> None:  # type: ignore[no-untyped-def]
@@ -62,11 +65,46 @@ async def test_etag_revalidation_keeps_working(client: AsyncClient, login, owner
     path = f"/v1/tenants/{tenant['id']}/costs/summary"
     r = await client.get(path, headers=headers)
     assert r.status_code == 200, r.text
-    assert has_headers(r.headers) == {}
+    assert has_headers(r.headers, skip=("cache-control",)) == {}
+    assert r.headers["cache-control"] == "private, no-cache"
     again = await client.get(path, headers={**headers, "if-none-match": r.headers["etag"]})
     assert again.status_code == 304
-    assert has_headers(again.headers) == {}
+    assert has_headers(again.headers, skip=("cache-control",)) == {}
+    assert again.headers["cache-control"] == "private, no-cache"
     assert again.headers["etag"] == r.headers["etag"]
+
+
+def _answering(headers: list[tuple[bytes, bytes]]) -> main.SecurityHeaders:
+    async def app(scope: Scope, receive: Receive, send: Send) -> None:
+        await send({"type": "http.response.start", "status": 200, "headers": headers})
+        await send({"type": "http.response.body", "body": b"{}"})
+
+    return main.SecurityHeaders(app)
+
+
+@pytest.mark.parametrize(
+    ("own", "expected"),
+    [
+        ([], "no-store, max-age=0"),
+        ([(b"etag", b'W/"1"')], "private, no-cache"),
+        ([(b"ETag", b'W/"1"')], "private, no-cache"),
+        ([(b"etag", b'W/"1"'), (b"cache-control", b"no-store")], "no-store"),
+        ([(b"Cache-Control", b"max-age=60")], "max-age=60"),
+    ],
+    ids=["none", "etag", "etag-case", "etag-own", "own"],
+)
+async def test_the_cache_control_a_response_gets(
+    own: list[tuple[bytes, bytes]], expected: str
+) -> None:
+    sent: list[Message] = []
+
+    async def send(message: Message) -> None:
+        sent.append(message)
+
+    scope: Scope = {"type": "http", "path": "/x", "method": "GET", "headers": []}
+    await _answering(own)(scope, lambda: None, send)  # type: ignore[arg-type]
+    values = [v.decode() for k, v in sent[0]["headers"] if k.lower() == b"cache-control"]
+    assert values == [expected]
 
 
 async def test_a_route_that_sets_its_own_header_keeps_it(client: AsyncClient) -> None:

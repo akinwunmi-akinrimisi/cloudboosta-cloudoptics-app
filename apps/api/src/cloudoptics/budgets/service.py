@@ -28,7 +28,7 @@ from cloudoptics.fx import book
 from cloudoptics.fx import shown as fx_shown
 from cloudoptics.fx import view as fx_view
 from cloudoptics.ingestion.queries import month_spend
-from cloudoptics.notifications.email import Email, EmailError, get_mailer
+from cloudoptics.notifications.email import Email, EmailError, failure, get_mailer
 from cloudoptics.platform.ids import uuid7
 from cloudoptics.platform.settings import get_settings
 
@@ -384,7 +384,7 @@ async def alert_budgets(session: AsyncSession, tenant_id: uuid.UUID, today: date
             except EmailError as exc:
                 # Recorded as failed, so the next evaluation tries again.
                 status, error = "failed", str(exc)
-                log.warning("budget alert %s not sent: %s", budget.id, exc)
+                log.warning("budget alert %s not sent: %s", budget.id, failure(exc))
         for t in due:
             await session.execute(
                 text(

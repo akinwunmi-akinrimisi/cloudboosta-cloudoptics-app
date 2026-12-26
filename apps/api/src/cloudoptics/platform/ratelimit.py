@@ -13,8 +13,9 @@ at the same limit and in the same one-minute window (``_LocalCounts``), and logs
 not checked``. More than ``UNCHECKED_ALERT_PER_MINUTE`` of those in one window is logged once
 at ERROR: the line an alert matches. The local counts are per process and in memory, so with
 several API instances a client may make up to that many times the limit, and a restart
-forgets them; they hold at most ``LOCAL_BUCKETS_MAX`` buckets a window and let the rest
-through. The limiter must not be the outage, and no limit guards a secret (ADR-029 §4).
+forgets them; they hold at most ``LOCAL_BUCKETS_MAX`` buckets a window, and every further
+bucket counts in one overflow bucket per scope (``overflow:<scope>``), at the same limit. The
+limiter must not be the outage, and no limit guards a secret (ADR-029 §4).
 """
 
 from __future__ import annotations
@@ -134,10 +135,9 @@ def _count_here(bucket: str, limit: int, scope: str) -> None:
             _local.unchecked,
             UNCHECKED_ALERT_PER_MINUTE,
         )
-    hits = _local.hits.get(bucket)
-    if hits is None and len(_local.hits) >= LOCAL_BUCKETS_MAX:
-        return
-    hits = (hits or 0) + 1
+    if bucket not in _local.hits and len(_local.hits) >= LOCAL_BUCKETS_MAX:
+        bucket = f"overflow:{scope}"  # one per scope: the dict stays bounded
+    hits = _local.hits.get(bucket, 0) + 1
     _local.hits[bucket] = hits
     if hits > limit:
         retry_after = max(1, math.ceil((window + 1) * WINDOW_SECONDS - now))
