@@ -292,7 +292,7 @@ async def test_rules_run_off_the_event_loop(monkeypatch) -> None:  # type: ignor
     monkeypatch.setattr(engine, "get_sessionmaker", lambda: _NoDatabase)
     monkeypatch.setattr(engine, "scope", _no_scope)
     monkeypatch.setattr(engine, "_load", _no_resources)
-    for loader in ("load_price_book", "load_usage", "load_billing"):
+    for loader in ("load_price_book", "load_usage", "load_billing", "newest_bill_days"):
         monkeypatch.setattr(engine, loader, _nothing)
     with pytest.raises(RuntimeError, match="stop here"):
         await engine.run_analysis(uuid4(), settings=RuleSettings())

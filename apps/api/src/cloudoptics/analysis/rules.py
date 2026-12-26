@@ -88,6 +88,9 @@ class Context:
     scheduler_quick_create_template_url: str | None = None
     # Per-resource CUR lines the billing-only rules read (R6b, R10).
     billing: list[BilledUsage] = field(default_factory=list)
+    # Account -> its newest bill day over all of its lines, not only those in ``billing``
+    # (``billing.newest_bill_days``): each account's window ends on its own day.
+    bill_ends: dict[str, date] = field(default_factory=dict)
     # (account, region, resource type, resource id or ARN) -> Resource, for matching the bill.
     inventory: dict[tuple[str, str, str, str], Resource] = field(default_factory=dict)
 

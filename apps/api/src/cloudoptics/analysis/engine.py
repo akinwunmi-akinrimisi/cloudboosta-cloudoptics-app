@@ -28,7 +28,7 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from cloudoptics.analysis.billing import load_billing
+from cloudoptics.analysis.billing import load_billing, newest_bill_days
 from cloudoptics.analysis.pricing import load_price_book
 from cloudoptics.analysis.registry import engine_rules
 from cloudoptics.analysis.rules import (
@@ -272,11 +272,14 @@ async def run_analysis(
             text("SELECT time_zone FROM tenant WHERE id = :t"), {"t": tenant_id}
         )
         app = get_settings()
+        # Each account's newest bill day: the window of every rule from the bill ends there.
+        bill_ends = await newest_bill_days(session)
         ctx = Context(
             now=now or datetime.now(UTC),
             prices=await load_price_book(session),
             usage=await load_usage(session),
-            billing=await load_billing(session),
+            billing=await load_billing(session, bill_ends),
+            bill_ends=bill_ends,
             settings=settings or await load_rule_settings(session),
             time_zone=tz.scalar_one_or_none() or "UTC",
             # The scheduler stack R7 offers: a download, and quick-create once it is in S3.

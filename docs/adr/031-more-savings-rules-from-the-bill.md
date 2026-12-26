@@ -85,6 +85,16 @@ the rule recommends nothing.
   its saving is still ≥ USD 1.00 without its costliest fee day. A yearly export that reads
   12,000 GB on one day is not a monthly cost (tested: reviewer scenario S2), nor is a backfill
   over six days in a row or a burst over four (tested: round 2, probes P2b and P2c).
+- The weeks move with the window (decided, review round 3, N2): they are counted from the
+  window's first day, which moves forward one day with each new bill day. A burst of nine or
+  more days in a row can therefore fall in three weeks on some days and in two on others
+  (days 14-22 of the window span weeks 2, 3 and 4: probe Q8), so the same burst can be found
+  one day and not the next. Kept, because fixed calendar weeks would only move the edge (a
+  burst across two calendar week boundaries passes the same way) and a burst that long is
+  read on most days of the window's third of a month; the saving must still hold without the
+  costliest day and pay back the move within six months, so what passes is a real, if
+  uneven, monthly cost. A row found on one day and not the next expires (it is not
+  verified: the bill check needs the data in S3 Standard) and is reopened when found again.
 - One-off cost of moving the objects already there, an upper bound per flagged class, from
   the GB of the newest complete bill day: each GB read once (`RETRIEVAL_USD_GB`: 0.01 for Standard-IA and One
   Zone-IA, 0.03 for Glacier IR, the highest in any Region); the whole minimum storage
@@ -197,6 +207,12 @@ the rule recommends nothing.
   and GB now (the cost, the current configuration and the rollback's `--iops`) are those of
   the newest complete bill day: a partial newest day would put back 375 IOPS where the
   database has 3,000, under RDS io1's minimum of 1,000 (tested: round 2, probe P4).
+- One setting on the complete day (review round 3, S1): the complete day's IOPS and GB must
+  equal the day before's, within half a unit (`STEADY_WITHIN`; IOPS and GiB are whole
+  numbers). A database made, or whose IOPS or storage changed, during the complete day is
+  billed a blend of two settings it never had: 10,000 IOPS made at 18:00 reads as 2,500,
+  and 1,000 raised to 10,000 at 21:00 reads as 2,125, both under gp3's 3,000 (probes Q10a,
+  Q10b). Nothing is recommended until two whole days show one setting.
 - One volume type and deployment over the window: the rates are the window's, so a database
   that changed from io1 to io2, or from Multi-AZ to Single-AZ, in the window would be priced
   partly at rates it no longer pays. It is left alone, whatever order the lines arrive in
@@ -212,7 +228,7 @@ the rule recommends nothing.
   ap-northeast-2); the margin is 3%.
 - Fails closed: highest IOPS above the baseline; IOPS no longer billed in the last 2 days;
   the volume type or deployment changed in the window; nothing billed on the newest complete
-  day.
+  day, or a different IOPS or GB on the day before it.
 - Confidence: from the days billed; note `throughput_not_on_bill`.
 - Risk: environment + `throughput_unchecked` (15: io1/io2 can give more than 125 MiB/s) +
   `latency_less_steady` (5, io1: gp3 is single-digit ms 99% of the time, io1 99.9%) or
@@ -338,6 +354,51 @@ reopens it if the rule finds it again (`engine.UPSERT`). An open row whose charg
   and the other as its alternative, so the totals count only one of two savings that could
   both be taken. That under-counts, the safe direction.
 
+## Review of PR #224, round 3 (26 Dec 2026)
+
+The third review asked for changes; each fix has a test that failed on the reviewed code
+(RED) and passes now. `verified` is final (`engine.UPSERT` reopens only `expired` and
+`resolved_externally`), so a check from the bill must never say done on a bill that is late
+or incomplete.
+
+| Finding | Fix | Tests |
+|---|---|---|
+| B1: a bill day missing for the account read as "the charge stopped" | A day counts only when the account has bill lines in the row's Region that day; the check must hold on the two newest complete days; hours (R10, R15) or IOPS (R3b) on the newest day, still filling, mean it still runs | `test_a_missing_or_partial_bill_day_is_not_a_stop`, `test_a_bill_day_missing_in_the_region_is_not_a_stop` (probe Q11, analysis and daily job) |
+| B2: one newest day for the whole workspace | `billing.newest_bill_days`: each account's newest day over all of its lines. The engine gives it to the rules (`Context.bill_ends`) and the loader (each account's 30 days); the verification calls it too | `test_each_account_reads_its_own_newest_and_complete_day` (probe Q9), `test_each_account_s_bill_ends_on_its_own_day` (mutant V13) |
+| S1: R3b read a blend of two settings | The complete day's IOPS and GB must equal the day before's | `test_rds_setting_must_be_steady_on_the_complete_day` (probes Q10a, Q10b) |
+| S2: data deleted counted as moved; any service's line by ID suffix | `standardGb` stored by both S3 rules; moved only when S3 Standard grew by 90% of the GB the rule saw, on both days; each check reads its rule's own service (AmazonS3, AmazonEC2, AmazonVPC, AmazonRDS) | `test_deleted_data_is_not_moved_data` (probe Q12), `test_the_bill_shows_whether_the_bucket_moved`, `test_a_deleted_bucket_is_not_moved_whatever_is_named_like_it` (probe Q15, with a 3,000 GB log group) |
+| N1: `describe-job` read `Manifest.Location.ObjectArn` | A job made by a manifest generator reports its list in `GeneratedManifestDescriptor.Location.ObjectArn` (JobDescriptor, S3GeneratedManifestDescriptor) | `test_s3_data_read_too_often_for_standard_ia` |
+| N2: weeks move with the window | Kept and recorded (R14_s3_ia_reads above) | probe Q8 |
+
+### Verification from the bill, as of round 3
+
+For each row of R3b, R10, R14 or R15 the check reads three days of its account's bill
+(`billing.newest_bill_days`, the same newest day the rules use): the two newest complete
+days and the newest day, still filling.
+
+- Both complete days must be known: the account has bill lines (any service) in the row's
+  Region that day. A day without any is missing (a late export, a load not done yet), and a
+  charge absent from it says nothing. Until both are known the row stays as it is (or
+  expires, if the rule no longer finds it), and the next check looks again.
+- The check must hold on both: a charge gone on one day only may be a late line, or the
+  resource deleted that day; a day later it is decided.
+- The newest day, still filling, cannot show a stop, but it can show a start: any
+  `NatGateway-Hours` (R10), `VpcEndpoint-Hours` (R15) or io1/io2 IOPS (R3b) on it means the
+  resource still runs.
+- Only lines of the rule's own service count (product code, as on the bill and in the Price
+  List: NAT gateway hours are AmazonEC2, endpoint hours AmazonVPC): a CloudWatch Logs log
+  group named `/aws/s3/media-archive` bills `TimedStorage-ByteHrs` too.
+- R14: S3 Standard is a growth, not a presence. Both S3 rules store the bucket's own S3
+  Standard GB of the complete day when they find it (`standardGb`); moved means the moved
+  classes are at most `LEFT_BEHIND_SHARE` (10%) of the GB the rule saw and S3 Standard grew
+  by at least the other 90%, on both days. A row without `standardGb` (none exist: the field
+  comes with the rules) is not verified. The engine refreshes `current_config` each run that
+  still finds the bucket, so a move spread over several runs may never show the growth
+  against the last run's `standardGb`: the row then expires instead of being verified (the
+  safe direction, no saving credited), and is reopened if found again. Standard growing
+  from new uploads while the old class is deleted can still pass; the bill cannot tell those
+  apart.
+
 ### Copy only the flagged class, or fail closed on mixed buckets
 
 Two honest options were weighed. Failing closed when the bill shows another non-Standard
@@ -397,6 +458,9 @@ on a recorded export from the pilot tenant is still owed (founder decision 4).
 - R10 changes behaviour (whole window), so its rule version goes from 2 to 3.
 - Verification expires a bill-only row of R3b, R10, R14 or R15 that its rule no longer finds
   while the bill still shows the charge (`expired`, reopened if found again).
+- Each account's bill is read up to its own newest day (`billing.newest_bill_days`), in the
+  rules, the bill loader and the verification. `billing._window` now returns each account's
+  newest day, not one day for the workspace; R6b reads it too.
 - The PRD's "8 to 10" is not reached: after the split with the moves, four rules have a
   saving the bill alone supports. This is a founder decision (below).
 - No migration, no new table.
@@ -413,7 +477,7 @@ on a recorded export from the pilot tenant is still owed (founder decision 4).
 
 ## Sources
 
-All read 25 Dec 2026.
+All read 25 Dec 2026, except where another date is given.
 
 - Understanding your AWS billing and usage reports for Amazon S3 (usage-type table):
   https://docs.aws.amazon.com/AmazonS3/latest/userguide/aws-usage-report-understand.html
@@ -435,6 +499,13 @@ All read 25 Dec 2026.
   `ManifestPrefix`, `ExpectedManifestBucketOwner`):
   https://docs.aws.amazon.com/AmazonS3/latest/API/API_control_S3ManifestOutputLocation.html
 - CreateJob (`ConfirmationRequired`): https://docs.aws.amazon.com/AmazonS3/latest/API/API_control_CreateJob.html
+- JobDescriptor, read 26 Dec 2026 (`Manifest`: "The configuration information for the
+  specified job's manifest object"; `GeneratedManifestDescriptor`: "details about the job's
+  generated manifest"): https://docs.aws.amazon.com/AmazonS3/latest/API/API_control_JobDescriptor.html
+- S3GeneratedManifestDescriptor, read 26 Dec 2026 ("Batch Operations jobs created with a
+  ManifestGenerator populate details of this descriptor after execution of the
+  ManifestGenerator"; `Format`, and `Location`, a JobManifestLocation with `ObjectArn`):
+  https://docs.aws.amazon.com/AmazonS3/latest/API/API_control_S3GeneratedManifestDescriptor.html
 - S3 Batch Operations job statuses ("the job remains in a suspended state until you confirm
   the job by setting its status to `Ready`"; `update-job-status --requested-job-status
   Ready`; a job Suspended for over 30 days fails):
@@ -465,6 +536,10 @@ All read 25 Dec 2026.
   https://docs.aws.amazon.com/global-infrastructure/latest/regions/aws-region-billing-codes.html
 - CUR 2.0 line item columns (`line_item_resource_id`, `line_item_line_item_type`,
   `line_item_usage_amount`): https://docs.aws.amazon.com/cur/latest/userguide/table-dictionary-cur2-line-item.html
+- AWS Price List, AmazonEC2 offer for eu-west-2, version 20261222000154 (recorded in
+  `tests/fixtures/pricing/price_list_eu_west_2_other.json`): NAT gateway usage types
+  (`NatGateway-Bytes`, product family NAT Gateway) have service code AmazonEC2, the product
+  code the verification reads NAT gateway hours under.
 - AWS Price List bulk API offers (`offers/v1.0/aws/<offer>/current/<region>/index.csv`), every
   Region: AmazonS3 version 20261214230727 (published 2026-12-14T23:07:27Z; storage,
   retrieval, requests and Batch Operations), AmazonRDS version
