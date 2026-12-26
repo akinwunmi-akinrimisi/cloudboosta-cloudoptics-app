@@ -84,6 +84,9 @@ class Settings(BaseSettings):
     workos_client_id: str = ""
     workos_api_key: str = ""
     workos_api_base: str = "https://api.workos.com"
+    # Optional: the exact token issuer, for a WorkOS environment whose tokens use an issuer
+    # mode other than the one its discovery document publishes. Empty: the published one.
+    workos_issuer: str = ""
     dev_auth_secret: str = DEV_AUTH_SECRET
 
     # Base64 32-byte key for the local encryptor (connectors/crypto.py): local, test and demo
