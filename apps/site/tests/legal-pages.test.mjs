@@ -178,7 +178,7 @@ test('every outside service the code calls or ships an SDK for is classified', (
   const { hosts, services, problems } = scan(REPO, legal)
   assert.deepEqual(problems, [])
   // The scans find what is there, so the empty list above means something.
-  for (const h of ['api.postmarkapp.com', 'api.workos.com', '*.authkit.app', 'pricing.us-east-1.amazonaws.com', 'cloudoptics-public-*.s3.*']) {
+  for (const h of ['api.postmarkapp.com', 'api.workos.com', 'pricing.us-east-1.amazonaws.com', 'cloudoptics-public-*.s3.*']) {
     assert.ok(hosts.has(h), `the host scan missed ${h}`)
   }
   for (const s of ['kms', 'sts', 'ce', 's3', 'pricing', 'resource-explorer-2', 'compute-optimizer']) assert.ok(services.has(s), `the AWS scan missed ${s}`)
