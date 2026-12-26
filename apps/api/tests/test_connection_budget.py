@@ -321,7 +321,8 @@ def test_3a_3_every_engine_is_built_with_its_pool_settings(monkeypatch: pytest.M
         assert kwargs.pop("connect_args") == APP_CONNECT_ARGS
         assert db.CONNECT_TIMEOUT_S >= 2  # libpq's least
         assert db.pool_settings("main")["pool_timeout"] > db.CONNECT_TIMEOUT_S
-        assert kwargs == {"pool_pre_ping": True, **db.pool_settings(pool)}
+        # No bound values in errors or logs (test_database_errors.py).
+        assert kwargs == {"pool_pre_ping": True, "hide_parameters": True, **db.pool_settings(pool)}
 
 
 def test_3a_3_only_the_api_opens_the_readyz_connection() -> None:
