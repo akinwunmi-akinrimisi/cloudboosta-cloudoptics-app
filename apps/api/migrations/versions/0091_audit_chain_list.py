@@ -5,9 +5,11 @@ outside the database. Row-level security shows the app role one workspace's rows
 the job needs the list of chains first:
 
 - ``audit_chain_tenants()``: the distinct ``tenant_id`` of the workspace rows of
-  ``audit_log``, and nothing else. SECURITY DEFINER with a fixed ``search_path``, owned by the
-  table owner, like ``audit_platform_head()`` (0037). The job then reads and verifies each
-  chain in that workspace's own scope.
+  ``audit_log``, and nothing else, in a transaction marked with the scheduler's scope
+  (``app_scheduler()``, 0003); in any other it returns no rows. SECURITY DEFINER with a fixed
+  ``search_path``, owned by the table owner, like ``audit_platform_head()`` (0037); only the
+  app role may call it. The job then reads and verifies each chain in that workspace's own
+  scope.
 - ``audit_chains_owner``: FORCE row-level security binds the table owner too (``doadmin`` on
   staging is not a superuser), so the owner, and the function running as it, may read every
   row. The owner can already disable RLS on its own table; this adds no power.
@@ -28,7 +30,8 @@ APP_ROLE = "cloudoptics_app"
 UPGRADE = f"""
 CREATE FUNCTION audit_chain_tenants() RETURNS SETOF uuid
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
-  SELECT DISTINCT tenant_id FROM public.audit_log WHERE tenant_id IS NOT NULL
+  SELECT DISTINCT tenant_id FROM public.audit_log
+  WHERE tenant_id IS NOT NULL AND public.app_scheduler()
 $$;
 REVOKE ALL ON FUNCTION audit_chain_tenants() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION audit_chain_tenants() TO {APP_ROLE};

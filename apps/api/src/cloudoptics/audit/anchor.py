@@ -12,9 +12,16 @@ check is logged at ERROR (``audit chain ... does not match``), and the new ancho
 chain's anchored head, not the database's, so the check fails again each day until someone
 has looked: accepting the chain as it now is takes a newer anchor written by hand (ADR-037).
 
-The job reads S3 before and after its database work, never during it (ADR-029 §8). Each
-chain is read in one read-only snapshot: a workspace's in its own scope, the platform's in
-the staff console's (``app.support_console``), the only scope that shows platform rows.
+The newest anchor is the latest object named as the job names them,
+``audit-anchors/YYYY-MM-DDTHHMMSSZ.json``, and not later than the run; any other object under
+the prefix is left out and logged. An S3 error is logged with its type and code only
+(``audit anchor not written: ...``) and fails the run.
+
+The job reads S3 before and after its database work, never during it (ADR-029 §8). The
+workspaces with a chain are listed in the scheduler's scope (``app.scheduler``, migration
+0091); each chain is read in one read-only snapshot: a workspace's in its own scope, the
+platform's in the staff console's (``app.support_console``), the only scope that shows
+platform rows.
 
 Off until ``CLOUDOPTICS_AUDIT_ANCHOR_BUCKET`` is set: without a bucket the job logs one line
 and does nothing else.
@@ -31,10 +38,11 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
+from botocore.exceptions import BotoCoreError, ClientError
 from sqlalchemy import text
 
 from cloudoptics.audit.log import verify_chain
-from cloudoptics.platform.db import get_sessionmaker, scope
+from cloudoptics.platform.db import get_sessionmaker, scheduler_scope, scope
 from cloudoptics.platform.settings import get_settings
 
 log = logging.getLogger(__name__)
@@ -43,6 +51,8 @@ PREFIX = "audit-anchors/"
 PLATFORM = "platform"
 FORMAT = 1
 _HASH = re.compile(r"[0-9a-f]{64}")
+_KEY = re.compile(r"audit-anchors/([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{6}Z)\.json")
+_KEY_TIME = "%Y-%m-%dT%H%M%SZ"
 
 CHAIN_TENANTS = text("SELECT t FROM audit_chain_tenants() AS t ORDER BY t")
 SNAPSHOT = text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
@@ -87,12 +97,22 @@ async def run(now: datetime | None = None) -> Outcome | None:
         log.info("audit anchor off: CLOUDOPTICS_AUDIT_ANCHOR_BUCKET is not set")
         return None
     now = now or datetime.now(UTC)
-    store = _store()
     try:
-        newest_key, anchored = await asyncio.to_thread(_newest, store, bucket)
+        store = await asyncio.to_thread(_store)
+        newest_key, anchored, ignored = await asyncio.to_thread(_newest, store, bucket, now)
     except AnchorError as exc:
         log.error("audit anchor not written: %s", exc)
         return Outcome()
+    except (BotoCoreError, ClientError) as exc:
+        log.error("audit anchor not written: %s", _s3_error(exc))
+        raise
+    if ignored:
+        log.error(
+            "audit anchor ignored %d objects under %s that are not anchors: %s",
+            len(ignored),
+            PREFIX,
+            ", ".join(ignored[:5]),
+        )
     outcome = Outcome()
     heads: dict[str, Head] = {}
     for chain in sorted({PLATFORM, *(await _tenant_chains()), *anchored}):
@@ -112,7 +132,7 @@ async def run(now: datetime | None = None) -> Outcome | None:
         )
         if before is not None:
             heads[chain] = before  # the last head known good, until someone has looked
-    outcome.key = f"{PREFIX}{now.astimezone(UTC):%Y-%m-%dT%H%M%SZ}.json"
+    outcome.key = f"{PREFIX}{now.astimezone(UTC).strftime(_KEY_TIME)}.json"
     outcome.chains = len(heads)
     body = json.dumps(
         {
@@ -124,7 +144,11 @@ async def run(now: datetime | None = None) -> Outcome | None:
         },
         sort_keys=True,
     ).encode()
-    await asyncio.to_thread(_put, store, bucket, outcome.key, body)
+    try:
+        await asyncio.to_thread(_put, store, bucket, outcome.key, body)
+    except (BotoCoreError, ClientError) as exc:
+        log.error("audit anchor not written: %s", _s3_error(exc))
+        raise
     log.info(
         "audit anchor %s written: %d chains, %d not matching",
         outcome.key,
@@ -136,7 +160,17 @@ async def run(now: datetime | None = None) -> Outcome | None:
 
 async def _tenant_chains() -> list[str]:
     async with get_sessionmaker()() as session, session.begin():
+        await scheduler_scope(session)  # the function lists nothing outside it (0091)
         return [str(t) for t in (await session.execute(CHAIN_TENANTS)).scalars()]
+
+
+def _s3_error(exc: BotoCoreError | ClientError) -> str:
+    """The error's type, and a ClientError's code and operation: its message can name the
+    caller's principal and the bucket, which the log does not need."""
+    if isinstance(exc, ClientError):
+        code = exc.response.get("Error", {}).get("Code", "unknown")
+        return f"{type(exc).__name__} {code} on {exc.operation_name}"
+    return type(exc).__name__
 
 
 async def _check(chain: str, anchored: Head | None) -> tuple[Head | None, bool]:
@@ -158,23 +192,43 @@ async def _check(chain: str, anchored: Head | None) -> tuple[Head | None, bool]:
     return head, matches
 
 
-def _newest(store: Any, bucket: str) -> tuple[str | None, dict[str, Head]]:
-    """The newest anchor's key and heads (keys sort by the time they were written)."""
-    newest: str | None = None
+def _written_at(key: str) -> datetime | None:
+    """The time in a key the job writes (``audit-anchors/2027-01-04T031700Z.json``), else
+    None."""
+    match = _KEY.fullmatch(key)
+    if match is None:
+        return None
+    try:
+        return datetime.strptime(match[1], _KEY_TIME).replace(tzinfo=UTC)
+    except ValueError:
+        return None
+
+
+def _newest(
+    store: Any, bucket: str, now: datetime
+) -> tuple[str | None, dict[str, Head], list[str]]:
+    """The newest anchor's key and heads, and the keys left out: only keys the job writes
+    count, and none later than ``now``."""
+    newest: tuple[datetime, str] | None = None
+    ignored: list[str] = []
     args: dict[str, Any] = {"Bucket": bucket, "Prefix": PREFIX}
     while True:
         page = store.list_objects_v2(**args)
         for item in page.get("Contents", []):
             key = item["Key"]
-            if key.endswith(".json") and (newest is None or key > newest):
-                newest = key
+            written = _written_at(key)
+            if written is None or written > now:
+                ignored.append(key)
+            elif newest is None or written > newest[0]:
+                newest = (written, key)
         if not page.get("IsTruncated"):
             break
         args["ContinuationToken"] = page["NextContinuationToken"]
     if newest is None:
-        return None, {}
-    body = store.get_object(Bucket=bucket, Key=newest)["Body"].read()
-    return newest, _heads(newest, body)
+        return None, {}, ignored
+    key = newest[1]
+    body = store.get_object(Bucket=bucket, Key=key)["Body"].read()
+    return key, _heads(key, body), ignored
 
 
 def _heads(key: str, body: bytes) -> dict[str, Head]:

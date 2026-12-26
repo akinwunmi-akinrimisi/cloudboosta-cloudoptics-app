@@ -21,12 +21,13 @@ from typing import Any
 import psycopg
 import pytest
 from alembic import command
+from botocore.exceptions import ClientError, EndpointConnectionError
 from conftest import ADMIN_URL, _with_db
 from test_drift_migration import plain_owner
 
 from cloudoptics.audit import anchor
 from cloudoptics.audit import log as audit
-from cloudoptics.platform.db import get_engine, get_sessionmaker, scope
+from cloudoptics.platform.db import get_engine, get_sessionmaker, scheduler_scope, scope
 from cloudoptics.platform.jobs import get_job_app
 from cloudoptics.platform.settings import get_settings
 
@@ -109,8 +110,8 @@ def head(owner_sql: Sql, tenant: str) -> dict[str, Any]:
 
 
 def rewrite(owner_sql: Sql, tenant: str) -> None:
-    """What a writer with the owner's credential could do: change the first row and recompute
-    every later hash, so the chain still verifies on its own."""
+    """Changes the first row and recomputes every later hash: the chain verifies on its own,
+    and only the anchor shows the change."""
     rows = owner_sql(
         "SELECT id, tenant_id, actor_type, actor_id, action, target_type, target_id, before, "
         "after, occurred_at FROM audit_log WHERE tenant_id = %s ORDER BY id",
@@ -169,9 +170,61 @@ async def test_the_first_anchor_records_every_chain_head(s3: FakeS3, owner_sql: 
     assert written["format"] == 1 and written["writtenAt"] == "2027-01-04T03:17:00+00:00"
     assert written["chains"][a] == head(owner_sql, a)
     assert written["chains"][b] == head(owner_sql, b)
-    assert "platform" in written["chains"] or not owner_sql(
-        "SELECT 1 FROM audit_log WHERE tenant_id IS NULL LIMIT 1"
+
+
+async def test_the_platform_chain_is_anchored_and_a_change_to_it_is_reported(
+    s3: FakeS3, owner_sql: Sql, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The platform chain is read in the staff console's scope, the only one that shows it."""
+    async with get_sessionmaker()() as s, s.begin():
+        await audit.record(
+            s, tenant_id=None, actor=audit.Actor(type="system"), action="test.anchor"
+        )
+    [(last_id, row_hash)] = owner_sql(
+        "SELECT id, row_hash FROM audit_log WHERE tenant_id IS NULL ORDER BY id DESC LIMIT 1"
     )
+    outcome = await anchor.run(DAY_1)
+    assert outcome is not None and "platform" not in outcome.not_matching
+    anchored = {"lastId": last_id, "rowHash": bytes(row_hash).hex()}  # type: ignore[arg-type]
+    assert s3.anchor(outcome.key or "")["chains"]["platform"] == anchored
+
+    # The anchored row is changed and its hash recomputed: the chain still verifies.
+    [r] = owner_sql(
+        "SELECT actor_type, actor_id, target_type, target_id, before, after, occurred_at, "
+        "prev_hash FROM audit_log WHERE id = %s",
+        last_id,
+    )
+    rec = {
+        "tenant_id": None,
+        "actor_type": r[0],
+        "actor_id": str(r[1]) if r[1] else None,
+        "action": "test.rewritten",
+        "target_type": r[2],
+        "target_id": r[3],
+        "before": r[4],
+        "after": r[5],
+        "occurred_at": r[6].astimezone(UTC).isoformat(),  # type: ignore[attr-defined]
+    }
+    changed = audit._row_hash(bytes(r[7]) if r[7] else None, rec)  # type: ignore[arg-type]
+    owner_sql(
+        "UPDATE audit_log SET action = 'test.rewritten', row_hash = %s WHERE id = %s",
+        changed,
+        last_id,
+    )
+    try:
+        caplog.set_level(logging.ERROR, logger="cloudoptics.audit.anchor")
+        outcome = await anchor.run(DAY_2)
+        assert outcome is not None and "platform" in outcome.not_matching
+        assert [m for m in caplog.messages if "platform" in m] == [
+            f"audit chain platform does not match: the row with id {last_id} of anchor "
+            "audit-anchors/2027-01-04T031700Z.json is changed or gone"
+        ]
+    finally:
+        owner_sql(
+            "UPDATE audit_log SET action = 'test.anchor', row_hash = %s WHERE id = %s",
+            row_hash,
+            last_id,
+        )
 
 
 async def test_a_chain_rewritten_after_its_anchor_fails_every_day_until_looked_at(
@@ -252,6 +305,42 @@ async def test_the_newest_anchor_is_found_across_pages(s3: FakeS3, owner_sql: Sq
 
 
 @pytest.mark.parametrize(
+    "key",
+    [
+        "audit-anchors/manual-accept.json",
+        "audit-anchors/9999-12-31T235959Z.json",
+        "audit-anchors/2027-01-04T031701Z.json",  # one second after the run
+        "audit-anchors/sub/2027-01-03T031800Z.json",
+        "audit-anchors/2027-01-03T031800Z.json.json",
+        "audit-anchors/2027-13-03T031800Z.json",
+        "audit-anchors/2027-01-03t031800z.json",
+        "audit-anchors/2027-01-03T031800Z.JSON",
+    ],
+    ids=["name", "year-9999", "after-now", "folder", "suffix", "month", "case", "extension"],
+)
+async def test_only_keys_in_the_jobs_own_format_count_as_the_newest_anchor(
+    s3: FakeS3, owner_sql: Sql, caplog: pytest.LogCaptureFixture, key: str
+) -> None:
+    """The newest anchor is the latest ``audit-anchors/YYYY-MM-DDTHHMMSSZ.json`` not later than
+    the run; any other object under the prefix is left out and logged once."""
+    tenant = await chain(2)
+    good = head(owner_sql, tenant)
+    for k, row_hash in (
+        ("audit-anchors/2027-01-03T031700Z.json", good["rowHash"]),
+        (key, "00" * 32),
+    ):
+        s3.objects[k] = json.dumps(
+            {"format": 1, "writtenAt": "x", "chains": {tenant: {**good, "rowHash": row_hash}}}
+        ).encode()
+    caplog.set_level(logging.WARNING, logger="cloudoptics.audit.anchor")
+    outcome = await anchor.run(DAY_1)
+    assert outcome is not None and tenant not in outcome.not_matching
+    assert [m for m in caplog.messages if m.startswith("audit anchor")] == [
+        f"audit anchor ignored 1 objects under audit-anchors/ that are not anchors: {key}"
+    ]
+
+
+@pytest.mark.parametrize(
     "body",
     [
         b"not json",
@@ -271,6 +360,65 @@ async def test_an_unreadable_newest_anchor_writes_nothing(
     assert outcome is not None and outcome.key is None and s3.puts == []
     [message] = caplog.messages
     assert message.startswith("audit anchor not written: audit-anchors/2027-01-03T031700Z.json")
+
+
+def _denied(operation: str) -> ClientError:
+    return ClientError(
+        {"Error": {"Code": "AccessDenied", "Message": "secret-ish detail"}}, operation
+    )
+
+
+@pytest.mark.parametrize(
+    ("step", "error", "line"),
+    [
+        ("list_objects_v2", _denied("ListObjectsV2"), "ClientError AccessDenied on ListObjectsV2"),
+        (
+            "list_objects_v2",
+            ClientError(
+                {"Error": {"Code": "PermanentRedirect", "Message": "secret-ish detail"}},
+                "ListObjectsV2",
+            ),
+            "ClientError PermanentRedirect on ListObjectsV2",
+        ),
+        (
+            "list_objects_v2",
+            EndpointConnectionError(endpoint_url="https://secret-ish.example"),
+            "EndpointConnectionError",
+        ),
+        ("get_object", _denied("GetObject"), "ClientError AccessDenied on GetObject"),
+        ("put_object", _denied("PutObject"), "ClientError AccessDenied on PutObject"),
+        ("store", EndpointConnectionError(endpoint_url="https://secret-ish.example"), None),
+    ],
+    ids=["denied", "region", "connection", "get", "put", "credentials"],
+)
+async def test_an_s3_failure_is_logged_and_raised(
+    s3: FakeS3,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    step: str,
+    error: Exception,
+    line: str | None,
+) -> None:
+    """The run fails, and its log line names the error's type and code, never its message."""
+    await chain(1)
+    s3.objects["audit-anchors/2027-01-03T031700Z.json"] = b'{"format": 1, "chains": {}}'
+
+    def fail(**_: Any) -> Any:
+        raise error
+
+    if step == "store":
+        monkeypatch.setattr(anchor, "_store", lambda: fail())
+    else:
+        monkeypatch.setattr(s3, step, fail)
+    caplog.set_level(logging.INFO, logger="cloudoptics.audit.anchor")
+    with pytest.raises(type(error)):
+        await anchor.run(DAY_1)
+    expected = line or "EndpointConnectionError"
+    assert [m for m in caplog.messages if m.startswith("audit anchor")] == [
+        f"audit anchor not written: {expected}"
+    ]
+    assert not any("secret-ish" in m for m in caplog.messages)
+    assert all(r.exc_info is None for r in caplog.records)
 
 
 def test_the_job_runs_daily() -> None:
@@ -295,8 +443,11 @@ def test_0091_lists_the_chains_for_a_table_owner_that_is_not_a_superuser() -> No
                     (t, secrets.token_bytes(32)),
                 )
             conn.execute("SET ROLE cloudoptics_app")
+            assert conn.execute(str(anchor.CHAIN_TENANTS)).fetchall() == []
+            conn.execute("SELECT set_config('app.scheduler', 'on', false)")
             listed = [str(r[0]) for r in conn.execute(str(anchor.CHAIN_TENANTS)).fetchall()]
             assert listed == sorted(tenants)
+            conn.execute("SELECT set_config('app.scheduler', '', false)")
             # The app role still reads no workspace's rows outside its scope.
             assert conn.execute("SELECT count(*) FROM audit_log").fetchone() == (0,)
             conn.execute("RESET ROLE")
@@ -308,11 +459,27 @@ def test_0091_lists_the_chains_for_a_table_owner_that_is_not_a_superuser() -> No
 
 
 def test_reading_the_chains_from_the_app_role(app: Any, owner_sql: Sql) -> None:
-    """The app role may call the function; its rows are workspace IDs only."""
+    """The app role may call the function, and no other role but the owner; its rows are
+    workspace IDs only."""
     rows = owner_sql(
         "SELECT p.prosecdef, pg_get_userbyid(p.proowner) = t.tableowner, "
         "has_function_privilege('cloudoptics_app', p.oid, 'EXECUTE'), "
+        "has_function_privilege('public', p.oid, 'EXECUTE'), "
         "pg_get_function_result(p.oid) FROM pg_proc p, pg_tables t "
         "WHERE p.proname = 'audit_chain_tenants' AND t.tablename = 'audit_log'"
     )
-    assert rows == [(True, True, True, "SETOF uuid")]
+    assert rows == [(True, True, True, False, "SETOF uuid")]
+
+
+async def test_the_chains_are_listed_only_in_the_schedulers_scope(app: Any) -> None:
+    """A request's session, scoped to a workspace or to none, lists no chains; the job's
+    transaction marks itself with ``scheduler_scope`` (migration 0003)."""
+    tenant = await chain(1)
+    async with get_sessionmaker()() as s, s.begin():
+        assert (await s.execute(anchor.CHAIN_TENANTS)).all() == []
+        await scope(s, tenant_id=uuid.UUID(tenant))
+        assert (await s.execute(anchor.CHAIN_TENANTS)).all() == []
+    async with get_sessionmaker()() as s, s.begin():
+        await scheduler_scope(s)
+        assert tenant in {str(t) for t in (await s.execute(anchor.CHAIN_TENANTS)).scalars()}
+    assert tenant in await anchor._tenant_chains()
