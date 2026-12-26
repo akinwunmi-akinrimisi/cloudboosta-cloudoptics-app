@@ -8,9 +8,9 @@ Caveat: the number after each item is how many tests the manifest cites, not a m
 
 ## All items
 
-done 56, gated 16, partial 36, todo 31, owner 11, phase7 12
+done 56, gated 17, partial 36, todo 30, owner 11, phase7 12
 
-Stages 3a to 6c: done 7, gated 8, partial 18, todo 22, owner 8, phase7 0
+Stages 3a to 6c: done 7, gated 9, partial 18, todo 21, owner 8, phase7 0
 
 Items proven only by samples: 9
 

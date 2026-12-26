@@ -21,7 +21,7 @@ from test_cur_migration import _hand_to_owner
 REVISION = "0086"
 #: Main's head when this migration was written (#214). A migration merged on main before this
 #: one moves 0086's down_revision and this constant together.
-PREVIOUS = "0087"
+PREVIOUS = "0088"
 
 
 @pytest.fixture
