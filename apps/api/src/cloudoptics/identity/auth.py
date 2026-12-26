@@ -7,12 +7,13 @@ runs locally and in Codespaces without a provider; settings refuse it in staging
 WorkOS AuthKit access tokens are RS256 JWTs signed with keys published at
 ``/sso/jwks/<client_id>``. They carry ``sub`` and ``client_id`` but not the email by
 default, so the verifier reads the email from the WorkOS API (cached per user) unless a JWT
-template adds it. The issuer appears as ``https://api.workos.com``,
-``https://api.workos.com/user_management/<client_id>`` or, for tokens issued through the
-hosted AuthKit domain, ``https://<name>.authkit.app``; all are accepted. The client ID in
-the issuer can be the environment's first client rather than this application's, so any
-client ID is accepted there. The keys are per WorkOS environment, so the signature and the
-``client_id`` claim are what tie a token to this application.
+template adds it. The issuer must equal, exactly, the one WorkOS publishes for this client in
+its OpenID discovery document (``/user_management/<client_id>/.well-known/openid-
+configuration``; it can name the environment's first client rather than this one), read
+before the request takes a database connection and kept for ``ISSUER_TTL_SECONDS``. An
+environment whose tokens use another issuer mode names it in ``CLOUDOPTICS_WORKOS_ISSUER``
+instead. The ``client_id`` claim must be this application's, and an ``aud`` claim (none by
+default; a JWT template can add one) must name it too.
 
 MFA (tenant policy, FR-SEC-05): OIDC and dev tokens report it in the standard ``amr`` claim
 (RFC 8176). WorkOS access tokens document no authentication-method claim (only ``sub``,
@@ -43,7 +44,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import re
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -81,7 +81,12 @@ SESSION_LOOKUP_TIMEOUT_S = 3.0
 #: A user's newest sessions read in one call (WorkOS's maximum page); the session a token
 #: names is looked for among them, and refused if it is not there.
 SESSIONS_PAGE = 100
-AUTHKIT_ISSUER = re.compile(r"https://[a-z0-9-]+\.authkit\.app")
+#: How long the issuer WorkOS publishes for this client is reused before it is read again,
+#: and how soon a failed read is tried again while the last one stands in.
+ISSUER_TTL_SECONDS = 3600
+ISSUER_RETRY_SECONDS = 60
+#: How long reading the discovery document may take.
+ISSUER_LOOKUP_TIMEOUT_S = 5.0
 
 log = logging.getLogger(__name__)
 
@@ -208,6 +213,11 @@ class WorkOSVerifier:
     api_key: str
     api_base: str = "https://api.workos.com"
     http: httpx.AsyncClient | None = None
+    #: The issuer to compare instead of the published one (``CLOUDOPTICS_WORKOS_ISSUER``).
+    expected_issuer: str = ""
+    #: (when it was read, the issuer WorkOS publishes for this client).
+    _issuer_known: tuple[float, str] | None = None
+    _issuer_lookup: asyncio.Task[str] | None = None
     _profiles: dict[str, tuple[str, str | None, bool]] = field(default_factory=dict)
     _factors: dict[str, tuple[float, bool]] = field(default_factory=dict)
     _lookups: dict[str, asyncio.Task[bool]] = field(default_factory=dict)
@@ -219,29 +229,76 @@ class WorkOSVerifier:
         self._jwks = jwt.PyJWKClient(
             f"{self.api_base}/sso/jwks/{self.client_id}", cache_keys=True, lifespan=3600
         )
-        base = self.api_base.rstrip("/")
-        self._issuers = {base, f"{base}/"}
-        self._client_issuer = re.compile(re.escape(base) + r"/user_management/client_[A-Za-z0-9]+")
 
-    def _decode(self, token: str) -> dict[str, Any]:
+    def _decode(self, token: str, issuer: str) -> dict[str, Any]:
         key = self._jwks.get_signing_key_from_jwt(token)
         payload: dict[str, Any] = jwt.decode(
             token,
             key.key,
             algorithms=["RS256"],
+            # The audience is checked below, only when the token carries one.
             options={"require": ["exp", "sub", "iss"], "verify_aud": False},
         )
         iss = payload["iss"]
-        if not (
-            iss in self._issuers
-            or self._client_issuer.fullmatch(iss)
-            or AUTHKIT_ISSUER.fullmatch(iss)
-        ):
-            raise jwt.InvalidIssuerError(f"unexpected issuer {iss!r}")
+        if iss != issuer:
+            raise jwt.InvalidIssuerError(f"issuer {iss!r} is not the one expected for this client")
+        if "aud" in payload:
+            aud = payload["aud"]
+            named = [aud] if isinstance(aud, str) else aud if isinstance(aud, list) else []
+            if self.client_id not in named:
+                raise jwt.InvalidAudienceError("token audience does not name this client")
         # Required: without the claim, any token from the same WorkOS environment would pass.
         if payload.get("client_id") != self.client_id:
             raise jwt.InvalidTokenError("token was issued to another client")
         return payload
+
+    async def issuer(self) -> str:
+        """The issuer a token must carry: ``expected_issuer`` when set, else the one WorkOS
+        publishes for this client, read once an hour (one read at a time). When a later read
+        fails, the last published issuer stands in (it names WorkOS's issuer for this client,
+        not anyone's access) and the read is tried again after ``ISSUER_RETRY_SECONDS``; with
+        none read yet, ``ProviderError`` (503)."""
+        if self.expected_issuer:
+            return self.expected_issuer
+        known = self._issuer_known
+        if known is not None and time.monotonic() - known[0] < ISSUER_TTL_SECONDS:
+            return known[1]
+        loop = asyncio.get_running_loop()
+        lookup = self._issuer_lookup
+        if lookup is None or lookup.done() or lookup.get_loop() is not loop:
+            lookup = loop.create_task(self._read_issuer())
+            lookup.add_done_callback(lambda done: done.cancelled() or done.exception())
+            self._issuer_lookup = lookup
+        try:
+            return await asyncio.shield(lookup)
+        except (ProviderError, TimeoutError, httpx.HTTPError, ValueError) as exc:
+            failed = f"WorkOS discovery document not read ({type(exc).__name__})"
+            if known is None:
+                raise ProviderError(failed) from exc
+            log.warning("%s; the issuer read before stands in", failed)
+            retry_at = time.monotonic() - ISSUER_TTL_SECONDS + ISSUER_RETRY_SECONDS
+            self._issuer_known = (retry_at, known[1])
+            return known[1]
+
+    async def _read_issuer(self) -> str:
+        url = (
+            f"{self.api_base.rstrip('/')}/user_management/{self.client_id}"
+            "/.well-known/openid-configuration"
+        )
+        async with asyncio.timeout(ISSUER_LOOKUP_TIMEOUT_S):
+            client = self.http or httpx.AsyncClient(timeout=ISSUER_LOOKUP_TIMEOUT_S)
+            try:
+                res = await client.get(url, timeout=ISSUER_LOOKUP_TIMEOUT_S)
+            finally:
+                if self.http is None:
+                    await client.aclose()
+        if res.status_code != 200:
+            raise ProviderError(f"WorkOS discovery document returned {res.status_code}")
+        issuer = res.json().get("issuer")
+        if not isinstance(issuer, str) or not issuer.startswith("https://"):
+            raise ProviderError("WorkOS discovery document names no https issuer")
+        self._issuer_known = (time.monotonic(), issuer)
+        return issuer
 
     async def _profile(self, user_id: str) -> tuple[str, str | None, bool]:
         if user_id not in self._profiles:
@@ -418,7 +475,7 @@ class WorkOSVerifier:
         return data
 
     async def verify(self, token: str) -> Claims:
-        payload = await run_in_threadpool(self._decode, token)
+        payload = await run_in_threadpool(self._decode, token, await self.issuer())
         email, name = payload.get("email"), payload.get("name")
         verified = payload.get("email_verified") is True
         if not email:
@@ -457,7 +514,10 @@ def _instant(value: Any) -> datetime:
 def build_verifier(settings: Settings) -> TokenVerifier:
     if settings.auth_mode == "oidc" and settings.workos_client_id:
         return WorkOSVerifier(
-            settings.workos_client_id, settings.workos_api_key, settings.workos_api_base
+            settings.workos_client_id,
+            settings.workos_api_key,
+            settings.workos_api_base,
+            expected_issuer=settings.workos_issuer,
         )
     if settings.auth_mode == "oidc":
         return OidcVerifier(settings.oidc_issuer, settings.oidc_audience, settings.oidc_jwks_url)
