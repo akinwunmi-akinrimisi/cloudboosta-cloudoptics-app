@@ -311,8 +311,8 @@ def test_3a_2d_the_docs_say_what_a_busy_answer_means_and_rb_24_reports_it() -> N
     s5 = adr.split("### 5. k6 scenarios and the staging runs", 1)[1].split("\n### 6.", 1)[0]
     for needle in ("`busy_answers`", "`db_wait_ms`", "ADR-029 §4", "ADR-029 §9", "RB-24"):
         assert needle in s5, needle
-    # The guard against an empty Trend, and what it does not see (PR #218's review): a wait that
-    # timed out answers busy without db-wait, so db_wait_ms leaves out the longest waits.
+    # The guard against an empty Trend, and what db-wait leaves out (PR #218's review, narrowed
+    # by 3a-HOLD-2: a busy answer carries its failed wait, except the job queue's own).
     for needle in ("`db_wait_missing`", "**Known limitation**", "3a-HOLD-2"):
         assert needle in s5, needle
     assert "checks a connection out of the API's pool" not in s5
