@@ -13,9 +13,11 @@ AssumeRole of the broker role, or the broker's AssumeRole of the customer's role
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import secrets
 import traceback
+from collections.abc import Callable
 from typing import Any, ClassVar
 
 import pytest
@@ -56,6 +58,8 @@ class Faulty(FakeSession):
 
     who: ClassVar[str] = "broker"
     fault: ClassVar[BaseException | None] = None
+    #: Runs once, while the failing AssumeRole is in flight (what an admin does meanwhile).
+    meanwhile: ClassVar[Callable[[], None] | None] = None
 
     def client(self, service: str, region_name: str | None = None, config: Any = None) -> Any:
         sts = super().client(service, region_name, config)
@@ -64,6 +68,9 @@ class Faulty(FakeSession):
         class Sts:
             def assume_role(self, **kw: Any) -> Any:
                 if Faulty.fault is not None and Faulty.who == mine:
+                    meanwhile, Faulty.meanwhile = Faulty.meanwhile, None
+                    if meanwhile is not None:
+                        meanwhile()
                     raise Faulty.fault
                 return sts.assume_role(**kw)
 
@@ -135,7 +142,7 @@ def broker():  # type: ignore[no-untyped-def]
         )
 
     yield use
-    Faulty.who, Faulty.fault = "broker", None
+    Faulty.who, Faulty.fault, Faulty.meanwhile = "broker", None, None
     service.set_session_factory(None)
 
 
@@ -394,6 +401,103 @@ async def test_3a_3_a_new_connection_whose_checks_got_no_answer_is_checked_again
     assert sorted(q for q in queued if q[2] in ours) == sorted(
         (jobs.VALIDATE_TASK, f"validate:{c}", c) for c in (stranded[1], stack_change[1])
     )
+
+
+async def test_3a_3_a_reconnected_connection_is_checked_again_only_once_its_new_stack_reports(
+    client: AsyncClient, login, owner_sql, mailer, alerts, broker, monkeypatch
+) -> None:  # type: ignore[no-untyped-def]
+    """Reconnect gives a disconnected account a new External ID and sends it back to pending.
+    The old stack's reported version is not a report from the new stack: until the customer
+    deploys it, the old role refuses the new External ID, and a check would mark the
+    connection failed. So the 6-hourly run leaves it alone. Once the new stack reports (its
+    callback), a check that got no answer is picked up like any other (the #236 verify's R1).
+    """
+    from cloudoptics.connectors import jobs
+
+    tenant, connection, headers = await healthy_connection(client, login, "reconnected@example.com")
+    owner_sql(
+        "UPDATE cloud_connection SET stack_name = 'cloudoptics-access', stack_version = '2.4.0' "
+        "WHERE id = %s",
+        connection,
+    )
+    [(acct,)] = owner_sql(
+        "SELECT provider_account_id FROM cloud_connection WHERE id = %s", connection
+    )
+    base = f"/v1/tenants/{tenant}/connections"
+    assert (await client.delete(f"{base}/{connection}", headers=headers)).status_code == 204
+    r = await client.post(base, json={"awsAccountId": acct.strip()}, headers=headers)
+    assert r.status_code == 201 and r.json()["connection"]["id"] == connection, r.text
+    setup = r.json()
+    # The setup offered is the older stack's (the version is not what decides it).
+    assert setup["connection"]["stackVersion"] is None
+    assert setup["updateAvailable"] is True and setup["updateOptional"] is False
+    owner_sql(
+        "UPDATE cloud_connection SET created_at = now() - interval '31 minutes' WHERE id = %s",
+        connection,
+    )
+    queued: list[tuple[str, str, str]] = []
+
+    async def capture(app: Any, name: str, lock: str, *_: Any, **kw: Any) -> None:
+        queued.append((name, lock, kw["connection_id"]))
+
+    monkeypatch.setattr(jobs, "defer_once", capture)
+    await jobs.health_check(0)
+    assert [q for q in queued if q[2] == connection] == []
+
+    # The customer deploys the stack with the new External ID; its first check gets no answer.
+    broker("broker", sts_error("Throttling", 400))
+    r = await client.post(
+        "/v1/cfn/callback",
+        json={
+            "requestType": "Create",
+            "ref": setup["connectionRef"],
+            "tenantId": tenant,
+            "externalId": setup["externalId"],
+            "accountId": acct.strip(),
+            "management": True,
+            "stackName": "cloudoptics-access",
+            "templateVersion": "2.4.0",
+        },
+    )
+    assert r.status_code == 200 and r.json()["status"] == "accepted", r.text
+    assert owner_sql("SELECT status, health FROM cloud_connection WHERE id = %s", connection) == [
+        ("pending", None)
+    ]
+    await jobs.health_check(0)
+    assert [q for q in queued if q[2] == connection] == [
+        (jobs.VALIDATE_TASK, f"validate:{connection}", connection)
+    ]
+    assert alerts == [] and mailer.sent == []
+
+
+async def test_3a_3_a_disconnect_during_a_check_that_got_no_answer_stays(
+    client: AsyncClient, login, owner_sql, mailer, alerts, broker
+) -> None:  # type: ignore[no-untyped-def]
+    """An admin disconnects while a queued check waits on AWS, which then gives no answer.
+    The status given back is the check's own "validating" only: the disconnect stands, and is
+    not undone to the pending a never-checked connection would get (the #236 verify's N-a)."""
+    from cloudoptics.connectors import jobs
+    from cloudoptics.connectors.validation import CouldNotCheck
+
+    tenant, connection, headers = await healthy_connection(client, login, "gone@example.com")
+    owner_sql("UPDATE cloud_connection SET status = 'validating' WHERE id = %s", connection)
+    loop = asyncio.get_running_loop()
+    answers: list[int] = []
+
+    def disconnect() -> None:  # in the thread waiting on STS; the route runs on the loop
+        url = f"/v1/tenants/{tenant}/connections/{connection}"
+        pending = asyncio.run_coroutine_threadsafe(client.delete(url, headers=headers), loop)
+        answers.append(pending.result(timeout=30).status_code)
+
+    broker("broker", sts_error("Throttling", 400))
+    Faulty.meanwhile = disconnect
+    with pytest.raises(CouldNotCheck):
+        await jobs.validate_connection(tenant, connection)
+    assert answers == [204]
+    assert owner_sql("SELECT status, health FROM cloud_connection WHERE id = %s", connection) == [
+        ("disconnected", None)
+    ]
+    assert alerts == [] and mailer.sent == []
 
 
 #: (check, service, call): every check validation makes once the role is assumed.
