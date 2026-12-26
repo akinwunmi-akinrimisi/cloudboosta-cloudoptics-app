@@ -44,6 +44,7 @@ def billing_on(**overrides: object) -> dict[str, object]:
         "billing_stripe_webhook_secret": STRIPE_HOOK,
         "billing_paystack_secret_key": PAYSTACK_KEY,
         "billing_paystack_webhook_secret": PAYSTACK_HOOK,
+        "platform_admin_emails": "billing-staff@cloudoptics.test",
     }
     values.update(overrides)
     return values
@@ -111,6 +112,17 @@ def test_deployed_billing_refuses_placeholder_prices(env: str) -> None:
 def test_deployed_billing_refuses_a_missing_secret(missing: str) -> None:
     with pytest.raises(ValidationError, match=missing.upper()):
         deployed(**billing_on(**{missing: ""}))
+
+
+@pytest.mark.parametrize("env", ["staging", "production"])
+@pytest.mark.parametrize("admins", ["", " , "])
+def test_deployed_billing_refuses_no_staff_address_for_its_alerts(env: str, admins: str) -> None:
+    """Review round 2, R3: every safety net (a late or duplicate payment, a refused amount, a
+    deleted workspace charged, a change not undone) ends in an email to staff, so billing on
+    without CLOUDOPTICS_PLATFORM_ADMIN_EMAILS is refused, as a missing secret is."""
+    with pytest.raises(ValidationError, match="CLOUDOPTICS_PLATFORM_ADMIN_EMAILS"):
+        deployed(env, **billing_on(platform_admin_emails=admins))
+    assert deployed(env, **billing_on(platform_admin_emails="ops@cloudoptics.test"))
 
 
 def test_deployed_billing_refuses_a_broken_catalogue() -> None:

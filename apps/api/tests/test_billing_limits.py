@@ -5,6 +5,7 @@ of them counts against the limit, and a reconnect is a new account in use."""
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
 from typing import Any
 
@@ -110,3 +111,32 @@ async def test_free_counts_a_digitalocean_team_and_its_reconnect(
     assert status_of(owner_sql, conn) == "disconnected"
     # A second team, never connected before, is refused too.
     assert refused(await do_connect(client, tenant, headers, fake_do.add_token()))
+
+
+async def test_five_aws_creates_at_once_on_free_make_one_connection(
+    client: AsyncClient, login: Any, owner_sql: Sql, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review round 2 (the verifier's scenario; mutant N20 survived): five AWS creates at once
+    on a Free workspace, each held between the count and its commit (at the audit write). The
+    per-workspace lock makes them count one after the other: one 201, four 403 plan_limit."""
+    from cloudoptics.audit import log as audit_log
+
+    tenant, headers = await workspace(client, login, "Race Free Ltd")
+    real = audit_log.record
+
+    async def held(session: Any, **kwargs: Any) -> Any:
+        if kwargs.get("action") == "connection.created":
+            await asyncio.sleep(0.3)  # keeps the transaction open while the others count
+        return await real(session, **kwargs)
+
+    monkeypatch.setattr(audit_log, "record", held)
+    answers = await asyncio.gather(*(aws(client, tenant, headers) for _ in range(5)))
+    codes = sorted(
+        (r.status_code, r.json().get("code") if r.status_code != 201 else None) for r in answers
+    )
+    assert codes == [(201, None)] + [(403, "plan_limit")] * 4, codes
+    rows = owner_sql(
+        "SELECT count(*) FROM cloud_connection WHERE tenant_id = %s AND status <> 'disconnected'",
+        tenant,
+    )
+    assert rows[0][0] == 1

@@ -15,13 +15,16 @@ a rolled-back change calls nothing, and a call that fails is not lost.
   reason only, never personal data, an amount or a provider's message (ASVS 5.0 16.2.5).
 
 A call worth retrying stays pending and is tried again after ``RETRY_AFTER``; the claim takes a
-lease (``not_before``), so two runners never make the same call at once. A call that cannot be
+lease (``not_before``), and each attempt must finish within ``BUDGET``, a minute less than the
+lease, so two runners never make the same call at once (an attempt out of time is a failed
+attempt, PR #228 review round 2, R1). A call that cannot be
 made is closed as failed and staff are told. One pending row per call (a partial UNIQUE index),
 so the same end or alert is never queued twice. With billing off nothing runs: the rows wait.
 """
 
 from __future__ import annotations
 
+import asyncio
 import html
 import logging
 import uuid
@@ -44,6 +47,9 @@ Kind = Literal["end_subscription", "expire_checkout", "change_plan", "alert"]
 MAX_ATTEMPTS = 8
 #: How long a claimed call is someone's before another runner may take it again.
 LEASE = timedelta(minutes=5)
+#: How long one attempt may take: under the lease, so it is over before anyone else may claim
+#: the call (a Paystack change makes up to about eleven calls of up to 30 s each).
+BUDGET = LEASE - timedelta(minutes=1)
 RETRY_AFTER = timedelta(minutes=2)
 KEEP_CLOSED = timedelta(days=90)
 #: Where a session keeps the tasks it queued, for ``take`` after its commit.
@@ -208,7 +214,18 @@ async def run_task(task_id: uuid.UUID, now: datetime) -> str:
         return "not_pending"
     final = row.attempts >= MAX_ATTEMPTS
     try:
-        status, outcome = await _perform(row, final)
+        async with asyncio.timeout(BUDGET.total_seconds()):
+            status, outcome = await _perform(row, final)
+    except TimeoutError:
+        # Out of time: what the attempt made is reused by the next one (a Paystack change finds
+        # the subscription it created), and the lease is not yet over.
+        log.warning("billing task %s %s ran out of time", task_id, row.kind)
+        if not final:
+            await _later(task_id, "timeout", now + RETRY_AFTER)
+            return "retry"
+        await _close(task_id, "failed", "timeout")
+        await _failed(row.kind, row.provider, row.ref, row.checkout_id)
+        return "failed"
     except RetryLaterError:
         await _later(task_id, "retry", now + RETRY_AFTER)
         return "retry"
@@ -273,7 +290,7 @@ async def _failed(kind: str, provider: str, ref: str, checkout_id: uuid.UUID | N
     if kind == "change_plan" and checkout_id is not None:
         from cloudoptics.billing import changes
 
-        await changes.abandon(checkout_id)
+        await changes.abandon(checkout_id, provider, ref)
     async with get_sessionmaker()() as session, session.begin():
         await alert(session, "task_failed", provider, f"{kind}:{ref}", checkout_id=checkout_id)
         queued = take(session)

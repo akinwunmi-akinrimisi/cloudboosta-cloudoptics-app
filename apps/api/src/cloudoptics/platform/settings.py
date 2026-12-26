@@ -544,6 +544,11 @@ class Settings(BaseSettings):
             )
             if not getattr(self, name).get_secret_value()
         ]
+        if not self.platform_admins:
+            # Every billing safety net ends in an email to staff (PR #228 review round 2, R3).
+            problems.append(
+                "CLOUDOPTICS_PLATFORM_ADMIN_EMAILS is not set (billing alerts go to staff there)"
+            )
         if not self.billing_catalogue_json:
             problems.append("the billing catalogue is the placeholder file (set the prices)")
         else:

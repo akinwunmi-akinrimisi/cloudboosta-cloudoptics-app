@@ -88,10 +88,10 @@ FEATURES: dict[Plan, frozenset[Feature]] = {
 FREE_CLOUD_ACCOUNTS = 1
 
 _STRIPE_PRICE = re.compile(r"price_[A-Za-z0-9_]{1,200}")
-_PAYSTACK_PLAN = re.compile(r"PLN_[A-Za-z0-9_]{1,200}")
+PAYSTACK_PLAN = re.compile(r"PLN_[A-Za-z0-9_]{1,200}")
 _REF_PATTERN: dict[ProviderName, re.Pattern[str]] = {
     "stripe": _STRIPE_PRICE,
-    "paystack": _PAYSTACK_PLAN,
+    "paystack": PAYSTACK_PLAN,
 }
 PLACEHOLDER_FILE = Path(__file__).with_name("prices_placeholder.json")
 

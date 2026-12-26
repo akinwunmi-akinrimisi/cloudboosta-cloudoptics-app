@@ -9,8 +9,10 @@ paystack.com/docs answering 403 to automated reads).
 - Who a payment belongs to: Paystack keeps one customer per email, so one payer can hold the
   subscriptions of several workspaces, and it creates the subscription after the charge. A
   verified charge therefore names its *candidates*: the payer's live subscriptions created at
-  or after the payment, oldest first; the service binds the first on the checkout's plan that
-  no other workspace holds (review round 1, B1). A charge that is not one of our checkouts (a
+  or after the payment, made with the payment's card authorization and first charging again
+  about one billing period after it (``NEXT_PAYMENT``), oldest first; the service binds the
+  first on the checkout's plan that no other workspace holds (review round 1, B1; round 2,
+  4(a)). A charge that is not one of our checkouts (a
   renewal) is not read further: the renewal arrives as the subscription's ``invoice.update``.
 - Webhooks: ``Paystack-Signature`` (or, with no signing secret configured, the legacy
   ``x-paystack-signature``) checked on the raw body (``signatures.verify_paystack``). The body
@@ -93,6 +95,16 @@ _INVOICE_STATUS: dict[str, InvoiceStatus] = {
 LIVE_SUBSCRIPTION = ("active", "non-renewing", "attention")
 #: Subscriptions Paystack will still charge (disabling one makes it non-renewing).
 CHARGING = ("active", "attention")
+#: When a subscription a payment created first charges again, after that payment: one billing
+#: period. "Billing for subscriptions with a monthly interval depends on the day of the month
+#: the subscription was created ... Subscriptions created on or between the 29th - 31st, will
+#: get billed on the 28th of every subsequent month" (docs-v2.paystack.com/docs/payments/
+#: subscriptions, read 26 Dec 2026): 28 to 31 days for a month, 365 or 366 for a year, and a
+#: day either side for the time of day it is charged (PR #228 review round 2, 4(a)).
+NEXT_PAYMENT = {
+    "month": (timedelta(days=27), timedelta(days=32)),
+    "year": (timedelta(days=364), timedelta(days=367)),
+}
 #: List Subscriptions: the documented page size, and how many pages a payer's list is read to.
 PER_PAGE = 50
 MAX_PAGES = 4
@@ -159,6 +171,23 @@ def _price(plan: object) -> catalogue.Price:
     ):
         raise RefusedReadingError("a Paystack plan whose amount or interval is not the catalogue's")
     return found
+
+
+def _authorization_code(obj: Mapping[str, Any]) -> str | None:
+    """The card authorization a transaction was paid with, or a subscription charges."""
+    found = obj.get("authorization")
+    code = found.get("authorization_code") if isinstance(found, dict) else None
+    return code if isinstance(code, str) and code else None
+
+
+def _plan_code(tx: Mapping[str, Any]) -> str | None:
+    """The plan a transaction subscribed the payer to: Verify Transaction's ``plan_object``, else
+    its ``plan`` (the documented example, a payment with no plan, shows ``{}`` and ``null``)."""
+    plan = tx.get("plan_object")
+    code = plan.get("plan_code") if isinstance(plan, dict) else None
+    if not code:
+        code = tx.get("plan")
+    return code if isinstance(code, str) and catalogue.PAYSTACK_PLAN.fullmatch(code) else None
 
 
 def _due_since(sub: Mapping[str, Any]) -> datetime | None:
@@ -263,6 +292,7 @@ def transaction_reading(tx: Mapping[str, Any]) -> tuple[CheckoutReading | None, 
             amount_minor=amount,
             customer_ref=customer_ref,
             subscription_ref=None,
+            price_ref=_plan_code(tx),
         )
     return checkout, invoice
 
@@ -359,21 +389,30 @@ class Paystack:
         return found
 
     async def _candidates(self, tx: Mapping[str, Any]) -> tuple[SubscriptionReading, ...]:
-        """The payer's live subscriptions created at or after the payment, oldest first. Only
-        ones on catalogue plans are named (another plan of the payer's is never ours)."""
+        """The payer's live subscriptions this payment may have created, oldest first: created
+        at or after it, charging the card it was paid with, and next charging about one billing
+        period after it (a subscription made with a start date, as a plan change makes, is not
+        one; review round 2, 4(a)). Only ones on catalogue plans are named (another plan of the
+        payer's is never ours)."""
         paid_at = _time(tx.get("paid_at"))
         if paid_at is None:
             return ()
+        card = _authorization_code(tx)
         now = datetime.now(UTC)
         named = []
         for sub in await self._subscriptions_of(tx.get("customer")):
             if sub.get("status") not in LIVE_SUBSCRIPTION:
                 continue
+            if card is not None and _authorization_code(sub) != card:
+                continue  # another card: another payment's subscription
             try:
                 reading = subscription_reading(sub, now)
             except RefusedReadingError:
                 continue  # not a catalogue plan, or live mode: never one of ours
-            if reading.created_at is not None and reading.created_at >= paid_at:
+            if reading.created_at is None or reading.created_at < paid_at:
+                continue
+            low, high = NEXT_PAYMENT[reading.price.interval]
+            if reading.period_end is not None and low <= reading.period_end - paid_at <= high:
                 named.append(reading)
         named.sort(key=lambda r: (r.created_at, r.subscription_ref))
         return tuple(named)
@@ -440,16 +479,19 @@ class Paystack:
         proration_date: int | None = None,
         since: datetime | None = None,
         final: bool = False,
+        starts_at: datetime | None = None,
     ) -> PlanChange:
         """Disable the current subscription, then create the new one from its next payment
-        date. Safe to run again: a subscription this change already made is reused. When
+        date (``starts_at``: the date the change kept at its first attempt, so a retry never
+        reads it from a subscription already disabled, PR #228 review round 2, R2). Safe to
+        run again: a subscription this change already made is reused. When
         creating fails for certain (a 4xx), or on the ``final`` attempt, the old one is enabled
         again (``ProviderError.undone`` says whether that worked); when the outcome is unknown
         (no answer, a 5xx) the old one stays disabled and the caller tries again, so the two
         are never both charging."""
         sub = await self._raw_subscription(current.subscription_ref)
         reading = subscription_reading(sub, _now())
-        starts = reading.period_end
+        starts = starts_at or reading.period_end
         authorization = sub.get("authorization")
         auth_code = (
             authorization.get("authorization_code") if isinstance(authorization, dict) else None
