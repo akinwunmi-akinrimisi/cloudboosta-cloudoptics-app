@@ -768,6 +768,7 @@ class FakeKMS:
 
     def create_key(self, **kwargs: Any) -> Any:
         self.calls.append("create_key")
+        self.created = kwargs
         return {"KeyMetadata": {"Arn": "arn:aws:kms:eu-west-2:111122223333:key/new"}}
 
     def create_alias(self, **kwargs: Any) -> None:
@@ -778,6 +779,23 @@ class FakeKMS:
         if self.lag:
             self.lag -= 1
             raise denied("EnableKeyRotation")
+
+
+def test_bootstrap_creates_only_the_kind_of_key_the_deployer_may_create(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every CreateKey condition of the deployer is a parameter bootstrap sends, with the
+    same value (none is left to a default)."""
+    monkeypatch.setattr(bootstrap.time, "sleep", lambda s: None)
+    kms = FakeKMS(exists=False, lag=0)
+    bootstrap.ensure_kms_key(kms, "111122223333", "arn:role")
+    (create,) = [st for st in statements() if st["Sid"] == "SecretsKeyCreate"]
+    sent = {
+        "kms:KeySpec": kms.created["KeySpec"],
+        "kms:KeyUsage": kms.created["KeyUsage"],
+        "kms:KeyOrigin": kms.created["Origin"],
+    }
+    assert sent == create["Condition"]["StringEquals"] == KEY_KIND
 
 
 def test_a_new_key_s_tags_are_waited_for_and_an_old_key_s_refusal_is_final(
@@ -1006,7 +1024,7 @@ EXTRA_ACTIONS = {
     "s3.put_public_access_block": ["s3:PutBucketPublicAccessBlock"],
     "iam.create_role": ["iam:CreateRole", "iam:TagRole"],
     "iam.create_user": ["iam:CreateUser", "iam:TagUser"],
-    "kms.create_key": ["kms:CreateKey", "kms:TagResource"],
+    "kms.create_key": ["kms:CreateKey", "kms:TagResource", "kms:PutKeyPolicy"],
     "ra.create_profile": [
         "rolesanywhere:CreateProfile",
         "rolesanywhere:TagResource",
@@ -1073,6 +1091,14 @@ def test_the_deployer_may_make_every_call_bootstrap_makes() -> None:
     assert not [a for a in granted if a.endswith(":*") or a == "*"]
 
 
+#: The one kind of KMS key the deployer may create (KMS condition keys for CreateKey).
+KEY_KIND = {
+    "kms:KeySpec": "SYMMETRIC_DEFAULT",
+    "kms:KeyUsage": "ENCRYPT_DECRYPT",
+    "kms:KeyOrigin": "AWS_KMS",
+}
+
+
 def expected_deployer_policy() -> dict[str, tuple[list[str], list[str], Any]]:
     """Every statement of the deployer's policy, exactly: Sid -> (actions, resources,
     condition). Names come from bootstrap.NAMES["production"]; a wider resource, another
@@ -1134,7 +1160,8 @@ def expected_deployer_policy() -> dict[str, tuple[list[str], list[str], Any]]:
             [f"{iam}:user/{prod.user}"],
             None,
         ),
-        "SecretsKeyCreate": (["kms:CreateKey"], ["*"], None),  # CreateKey has no resource
+        # CreateKey has no resource; only the kind of key bootstrap makes.
+        "SecretsKeyCreate": (["kms:CreateKey"], ["*"], {"StringEquals": KEY_KIND}),
         # CreateKey's caller must hold PutKeyPolicy on the key it creates (the KMS policy
         # lockout safety check), before the new key's tags can apply: no tag condition here.
         "SecretsKeySetUp": (
@@ -1215,6 +1242,7 @@ def test_only_production_setup_in_this_repository_s_production_environment_is_tr
         f"repo:{REPO}",  # the name-only form, which GitHub does not send for this repository
         "repo:octo-org@123456/octo-repo",
         "repo:octo-org@x/octo-repo@456789",
+        "repo:octo-org@/octo-repo@",
         "repo:octo-org@123456/octo-repo@456789:environment:staging",
     ):
         assert not re.fullmatch(prefix["AllowedPattern"], other), other
@@ -1614,6 +1642,11 @@ class History:
         self.commit("c3", {f"{templates}/cloudoptics-access.yaml": "v2\n"})
         self.commit("c4", {f"{migrations}/0001_first.py": None})
         self.git("update-ref", "refs/remotes/origin/main", self.commits["c4"])
+        # origin: a bare repository the release-branch steps push to (origin/main stays the
+        # ref set above: nothing here fetches).
+        self.origin = self.root.parent / "origin.git"
+        self.git("init", "-q", "--bare", str(self.origin))
+        self.git("remote", "add", "origin", str(self.origin))
         for script in (RELEASE_SCRIPT, COMPARE_SCRIPT):
             target = self.root / "scripts" / script.name
             target.parent.mkdir(exist_ok=True)
@@ -1627,6 +1660,21 @@ class History:
 
     def __getitem__(self, name: str) -> str:
         return self.commits[name]
+
+    def origin_branch(self, branch: str) -> str:
+        """What a branch of origin points at ("" when it does not exist)."""
+        ref = f"refs/heads/{branch}"
+        return self.git(
+            "--git-dir", str(self.origin), "for-each-ref", "--format=%(objectname)", ref
+        )
+
+    def set_origin_branch(self, branch: str, commit: str | None) -> None:
+        """Point a branch of origin at a commit, or delete it (None)."""
+        ref = f"refs/heads/{branch}"
+        if commit is None:
+            self.git("--git-dir", str(self.origin), "update-ref", "-d", ref)
+        else:
+            self.git("--git-dir", str(self.origin), "update-ref", ref, self.named(commit))
 
     def named(self, text: str) -> str:
         """``text`` with the commit names (c0..c4, side) replaced by their SHAs."""
@@ -1902,6 +1950,36 @@ def test_rollback_is_refused_when_the_releases_differ_in_migrations(
 # Production setup, step by step.
 
 
+@pytest.mark.parametrize(
+    ("workflow_name", "job", "context"),
+    [
+        ("deploy-production.yml", "promote", approved()),
+        ("production-setup.yml", "setup", {"steps.release.outputs.commit": "c2"}),
+    ],
+)
+def test_the_release_branch_is_made_once_and_never_moved(
+    history: History, workflow_name: str, job: str, context: dict[str, str]
+) -> None:
+    """App Platform builds the static sites from production/<commit>: the step creates it at
+    the commit, accepts it when it already points there, and refuses when it points elsewhere
+    (it never moves it)."""
+    step = (workflow_name, job, "Point the release branch at the commit")
+    branch = f"production/{history['c2']}"
+    history.set_origin_branch(branch, None)
+    made = history.step(*step, context)
+    assert made.returncode == 0, made.stdout + made.stderr
+    assert history.origin_branch(branch) == history["c2"]
+    again = history.step(*step, context)
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert history.origin_branch(branch) == history["c2"]
+    history.set_origin_branch(branch, "c1")
+    elsewhere = history.step(*step, context)
+    assert elsewhere.returncode != 0
+    assert "points elsewhere" in elsewhere.stdout
+    assert history.origin_branch(branch) == history["c1"]  # refused, not moved
+    history.set_origin_branch(branch, None)
+
+
 def setup_inputs(release: str, commit: str = "") -> dict[str, str]:
     return {"inputs.release": release, "inputs.commit": commit}
 
@@ -1946,7 +2024,9 @@ def test_setup_verifies_staging_s_release_again_after_approval(history: History)
     ok = history.step(*step, context)
     assert ok.returncode == 0, ok.stdout + ok.stderr
     assert "public-url token=none" in history.log("uv")
-    assert history.step(*step, context, FAKE_HEALTHZ='{"build": "c3"}').returncode != 0
+    staging_moved = history.step(*step, context, FAKE_HEALTHZ='{"build": "c3"}')
+    assert staging_moved.returncode != 0
+    assert "not the requested" in staging_moved.stdout
     # The tag moved to another signed build while the run waited: the approved digest is
     # what must verify, and here it no longer does.
     moved = history.step(

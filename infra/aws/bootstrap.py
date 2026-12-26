@@ -322,10 +322,10 @@ def ensure_user(iam: Any) -> None:
 
 # IAM says MalformedPolicyDocument, KMS MalformedPolicyDocumentException.
 PROPAGATING = {"MalformedPolicyDocument", "MalformedPolicyDocumentException"}
-# Production's deployer role may turn on a KMS key's rotation or change a Roles Anywhere
-# resource only by its tags (production-deployer.yaml), and a new resource's tags can take a
-# while to count: KMS says up to five minutes ("ABAC for AWS KMS"). Only calls on a resource
-# this run created wait.
+# As a guard against mistakes (the account is the boundary), production's deployer role may
+# turn on a KMS key's rotation or change a Roles Anywhere resource only by its tags
+# (production-deployer.yaml), and a new resource's tags can take a while to count: KMS says
+# up to five minutes ("ABAC for AWS KMS"). Only calls on a resource this run created wait.
 TAGS_PROPAGATING = {"AccessDeniedException"}
 
 
@@ -423,6 +423,7 @@ def ensure_kms_key(kms: Any, account: str, broker_role_arn: str) -> str:
                 Description=f"Cloudoptics {ENVIRONMENT}: envelope encryption of connection secrets",
                 KeySpec="SYMMETRIC_DEFAULT",
                 KeyUsage="ENCRYPT_DECRYPT",
+                Origin="AWS_KMS",  # production's deployer may create only this kind of key
                 Tags=[{"TagKey": t["Key"], "TagValue": t["Value"]} for t in TAGS],
             )
         )

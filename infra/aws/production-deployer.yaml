@@ -13,7 +13,9 @@ AWSTemplateFormatVersion: "2010-09-09"
 # names only (bootstrap.NAMES["production"]; apps/api/tests/test_production_env.py keeps them
 # equal), plus read the staging broker role's name so bootstrap can refuse an account that
 # holds staging. It can rewrite the broker role's policies, so it is as strong as the code on
-# main that it runs: the GitHub environment's required reviewers are its gate.
+# main that it runs: the GitHub environment's required reviewers are its gate. The account is
+# the boundary (production's own); the tag conditions below are a guard against mistakes, not
+# a boundary against this role, which may also tag.
 Description: Cloudoptics production deployer role for GitHub Actions (OIDC), ADR-036
 
 Parameters:
@@ -137,10 +139,16 @@ Resources:
                   - iam:CreateAccessKey
                   - iam:DeleteAccessKey
                 Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:user/cloudoptics-production-broker
+              # Only the kind of key bootstrap makes: symmetric, for encryption, material from KMS.
               - Sid: SecretsKeyCreate
                 Effect: Allow
                 Action: kms:CreateKey
                 Resource: "*"
+                Condition:
+                  StringEquals:
+                    kms:KeySpec: SYMMETRIC_DEFAULT
+                    kms:KeyUsage: ENCRYPT_DECRYPT
+                    kms:KeyOrigin: AWS_KMS
               # PutKeyPolicy carries no tag condition: CreateKey's caller must hold it on the key
               # being created (KMS's policy lockout safety check), before the key's tags apply.
               - Sid: SecretsKeySetUp
@@ -151,8 +159,8 @@ Resources:
                   - kms:CreateAlias
                   - kms:PutKeyPolicy
                 Resource: !Sub arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/*
-              # Rotation: production's key only, by its tags (the KMS key resource takes
-              # aws:ResourceTag; bootstrap waits for a new key's tags to apply).
+              # Rotation: production's key only, by its tags, as a guard against mistakes (the KMS
+              # key resource takes aws:ResourceTag; bootstrap waits for a new key's tags to apply).
               - Sid: SecretsKeyProductionOnly
                 Effect: Allow
                 Action:
@@ -182,7 +190,8 @@ Resources:
                 Resource:
                   - !Sub arn:${AWS::Partition}:rolesanywhere:${AWS::Region}:${AWS::AccountId}:trust-anchor/*
                   - !Sub arn:${AWS::Partition}:rolesanywhere:${AWS::Region}:${AWS::AccountId}:profile/*
-              # Changing an anchor or a profile: production's only, by their tags.
+              # Changing an anchor or a profile: production's only, by their tags (a guard against
+              # mistakes, as above).
               - Sid: RolesAnywhereProductionOnly
                 Effect: Allow
                 Action:
