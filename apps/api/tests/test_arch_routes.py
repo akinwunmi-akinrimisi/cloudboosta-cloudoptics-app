@@ -23,6 +23,8 @@ from decimal import ROUND_HALF_EVEN, Decimal
 from pathlib import Path
 from typing import Any
 
+import pyarrow as pa
+import pyarrow.compute as pc
 import pytest
 from costmap_bills import bill, res, three_tier_resources
 from httpx import AsyncClient
@@ -36,9 +38,14 @@ from test_ingestion import connected
 from cloudoptics.costmap import arch_jobs, arch_routes
 from cloudoptics.costmap import jobs as costmap_jobs
 from cloudoptics.costmap.arch import detect, plan
+from cloudoptics.costmap.arch.model import LambdaUse
+from cloudoptics.costmap.deploy.gate import PricedLine
 from cloudoptics.costmap.moves.catalogue import load_moves
 from cloudoptics.costmap.options.schema import PriceRef
+from cloudoptics.ingestion import focus
+from cloudoptics.ingestion.aggregate import DailyAggregator
 from cloudoptics.platform.settings import get_settings
+from cur_fixture import BillingPeriod, Resource, generate
 
 ACCT = "111122223333"
 NAT_B = f"arn:aws:ec2:us-east-1:{ACCT}:natgateway/nat-0a3t00000000000b"
@@ -487,3 +494,95 @@ async def test_a_cut_member_list_says_so(  # type: ignore[no-untyped-def]
         arch_routes.MEMBERS_CUT.format(n="3"),
         arch_routes.NETWORK_CUT.format(n="3"),
     ]
+
+
+FN = f"arn:aws:lambda:eu-west-2:{ACCT}:function:fn"
+
+
+def fn_month(*lines: tuple[str, float, bool]) -> pa.Table:
+    """A function's November bill from the CUR fixture. ``lines``: (usage type, GB-seconds a
+    day, covered by a Savings Plan). SavingsPlanNegation lines take the shape AWS's CUR guide
+    shows (https://docs.aws.amazon.com/cur/latest/userguide/cur-sp.html, read 26 Dec 2026):
+    negative usage (-1.5 against covered 1 + 0.5), "grouped at the hourly level by
+    SavingsPlanARN, Operation, Usage Type, and Availability Zone", so with no resource ID. The
+    fixture writes them positive on the covered line's resource ID; FIXTURE-SP fixes the
+    fixture, so this reshapes them and leaves the generator alone."""
+    billed = [
+        Resource(
+            f"fn-{i}",
+            (ACCT, "prod"),
+            "eu-west-2",
+            "",
+            "AWSLambda",
+            usage,
+            "Invoke",
+            FN,
+            "Lambda-GB-Second",
+            0.0000166667,
+            amount,
+            sp_covered=covered,
+        )
+        for i, (usage, amount, covered) in enumerate(lines)
+    ]
+    table = generate(BillingPeriod(2026, 11), resources=billed).table
+    negation: Any = pc.equal(table["line_item_line_item_type"], "SavingsPlanNegation")
+    for name in ("line_item_usage_amount", "line_item_resource_id"):
+        was: Any = table[name]
+        now = pc.negate(pc.abs(was)) if name.endswith("amount") else pa.scalar("", was.type)
+        table = table.set_column(
+            table.schema.get_field_index(name), name, pc.if_else(negation, now, was)
+        )
+    return table
+
+
+def lambda_bill(month: pa.Table) -> dict[str, LambdaUse]:
+    """``arch_routes.lambda_use`` over ``month``, normalised and summed per resource and usage
+    type as ``cost_resource_daily`` and ``priced_lines`` sum them."""
+    agg = DailyAggregator()
+    for batch in month.to_batches():
+        agg.update(focus.normalise(batch))
+    by_type: dict[str, list[Any]] = {}
+    for r in agg.resource_rows():
+        if r.resource_id == FN:
+            by_type.setdefault(r.usage_type, []).append(r)
+    return arch_routes.lambda_use(
+        PricedLine(
+            node_id="fn-node",
+            usage_type=usage,
+            usage_quantity=sum((r.usage_quantity for r in rows), Decimal(0)),
+            list_cost_usd=None,
+            list_complete=False,
+            service_code="AWSLambda",
+            effective_cost_usd=sum((r.effective_cost for r in rows), Decimal(0)),
+        )
+        for usage, rows in sorted(by_type.items())
+    )
+
+
+def test_m5_reads_a_functions_x86_gb_seconds_from_its_bill() -> None:
+    """The route gives M5 the function's x86 GB-seconds and only those: an arm64 line
+    (``-ARM``) is not x86. (``bare_usage_type`` is lower case: matching it against a mixed-case
+    name read nothing, so M5 never had a figure through the route.)"""
+    use = lambda_bill(
+        fn_month(
+            ("EUW2-Lambda-GB-Second", 24_000.0, False), ("EUW2-Lambda-GB-Second-ARM", 5.0, False)
+        )
+    )
+    assert use["fn-node"].x86_gb_seconds == Decimal(24_000) * 30  # November
+    assert use["fn-node"].x86_cost_usd > 0
+
+
+def test_m5_a_resource_less_savings_plan_negation_does_not_change_gb_seconds() -> None:
+    """#233 verify (controller): a Compute Savings Plan covers Lambda. AWS offsets a
+    SavingsPlanCoveredUsage line with a SavingsPlanNegation line of negative usage and no
+    resource ID (cur-sp.html, read 26 Dec 2026). M5's GB-seconds are the function's lines
+    summed per resource (``cost_resource_daily``, joined to the map by resource ID), which keeps
+    only lines with a resource ID: the negation never reaches them, so a covered function's
+    GB-seconds are its usage, as an uncovered one's."""
+    month = fn_month(("EUW2-Lambda-GB-Second", 24_000.0, True))
+    negations = month.filter(pc.equal(month["line_item_line_item_type"], "SavingsPlanNegation"))
+    assert negations.num_rows == 30  # one a day: the bill has them, in AWS's shape
+    assert set(negations["line_item_resource_id"].to_pylist()) == {""}
+    assert all(u < 0 for u in negations["line_item_usage_amount"].to_pylist())
+    use = lambda_bill(month)
+    assert use["fn-node"].x86_gb_seconds == Decimal(24_000) * 30  # November, once

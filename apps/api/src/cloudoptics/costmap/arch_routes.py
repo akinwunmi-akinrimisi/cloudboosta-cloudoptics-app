@@ -30,6 +30,7 @@ network nodes the moves cover the first ones and ``notes`` says so, never silent
 from __future__ import annotations
 
 import uuid
+from collections.abc import Iterable
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Literal
@@ -58,6 +59,7 @@ from cloudoptics.costmap.arch.model import (
     Rec,
     Status,
 )
+from cloudoptics.costmap.deploy.gate import PricedLine
 from cloudoptics.costmap.deploy_routes import DeployNotAvailableError
 from cloudoptics.costmap.model import MapNodeRecord
 from cloudoptics.costmap.moves.catalogue import load_moves, render_iac
@@ -87,7 +89,27 @@ NETWORK_CUT = "We couldn't see all of the network around it: the moves cover the
 #: ``analysis.engine.OPEN``: a dismissed, snoozed or done recommendation is not a move.
 OPEN = ["new", "assigned", "in_progress"]
 NETWORK_KINDS = ["subnet", "route_table", "nat_gateway", "vpce_gateway"]
-X86_DURATION = "Lambda-GB-Second"
+#: Lambda's x86 duration usage type as ``bare_usage_type`` gives it: no Region prefix, lower
+#: case (``EUW2-Lambda-GB-Second``; arm64's ends ``-ARM``).
+X86_DURATION = "lambda-gb-second"
+
+
+def lambda_use(lines: Iterable[PricedLine]) -> dict[str, LambdaUse]:
+    """Each function's x86 GB-seconds and their effective cost, summed from its bill lines
+    (``cost_resource_daily``, by resource ID). A Savings Plan's SavingsPlanNegation line has no
+    resource ID on AWS's bill (cur-sp.html), so it never reaches a function's sum
+    (``test_m5_a_resource_less_savings_plan_negation_does_not_change_gb_seconds``)."""
+    out: dict[str, LambdaUse] = {}
+    for line in lines:
+        if bare_usage_type(line.usage_type) != X86_DURATION or line.effective_cost_usd is None:
+            continue
+        was = out.get(line.node_id, LambdaUse(Decimal(0), Decimal(0)))
+        out[line.node_id] = LambdaUse(
+            was.x86_gb_seconds + line.usage_quantity, was.x86_cost_usd + line.effective_cost_usd
+        )
+    return out
+
+
 MEMBERS = text(
     "SELECT m.share, n.node_id, n.kind, n.arn, n.native_id, n.account_id, n.region, n.az, "
     "n.vpc_id, n.subnet_id, n.name, n.tags, n.cfn_stack, n.attrs "
@@ -276,7 +298,6 @@ async def _inputs(
         )
     )
     functions = sorted(i for i, x in nodes.items() if x.kind == "lambda" and i in shares)
-    lambda_use: dict[str, LambdaUse] = {}
     lines = await deploy_jobs.priced_lines(
         session,
         tenant_id=tenant_id,
@@ -286,13 +307,6 @@ async def _inputs(
         start=costed.start,
         through=costed.through,
     )
-    for line in lines:
-        if bare_usage_type(line.usage_type) != X86_DURATION or line.effective_cost_usd is None:
-            continue
-        was = lambda_use.get(line.node_id, LambdaUse(Decimal(0), Decimal(0)))
-        lambda_use[line.node_id] = LambdaUse(
-            was.x86_gb_seconds + line.usage_quantity, was.x86_cost_usd + line.effective_cost_usd
-        )
     answers = {"live": group.live, "downtime": group.downtime, "sensitivity": group.sensitivity}
     inp = ArchInput(
         nodes=tuple(nodes[i] for i in ids),
@@ -302,7 +316,7 @@ async def _inputs(
         cost=cost,
         users={k: tuple(v) for k, v in users.items()},
         recs=recs,
-        lambda_use=lambda_use,
+        lambda_use=lambda_use(lines),
     )
     return inp, notes
 

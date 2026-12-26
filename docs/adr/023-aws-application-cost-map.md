@@ -999,6 +999,15 @@ choices the ADR left open. M9 needs CloudWatch (`ConsumedLCUs`) and comes in PR 
     `cache.r5.large` in eu-west-2). Memcached says "couldn't check", as the node count is not
     collected.
   - M5: the x86 GB-second cost × (1 − arm64 price / x86 price), first tier of each.
+    The GB-seconds are the function's x86 bill lines summed per resource
+    (`cost_resource_daily`, joined to the map by resource ID; it keeps no line type). A
+    Savings Plan's SavingsPlanNegation line never reaches that sum: the CUR guide shows it
+    with negative usage (-1.5 against 1 + 0.5 covered), grouped by Savings Plan, operation,
+    usage type and zone, so with no resource ID (cur-sp.html, read 26 Dec 2026), and the
+    per-resource sums keep only lines with a resource ID. A test pins it on AWS's shape. The
+    CUR fixture writes negations positive on the covered line's resource ID, which would
+    double the sum; FIXTURE-SP fixes the fixture, and #227's mapping cur2-focus-2 gives a
+    negation no usage either way.
   - M7: keep the busiest NAT; (n − 1) × NAT hourly × 730 − the removed NATs' bytes × the
     inter-AZ price × 2. The × 2 is an assumption the card states: the CUR guide charges
     `DataTransfer-Regional-Bytes` "for both inbound and outbound traffic"; a real bill (T7/T9)
