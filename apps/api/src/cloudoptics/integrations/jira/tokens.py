@@ -232,10 +232,11 @@ async def seal_grant(
 
 # --- renewal --------------------------------------------------------------------------------
 
-# Atlassian refused a renewal with a code other than invalid_grant: our own app refused, or a
-# grant ended in a way Atlassian's docs do not describe. The tokens stay (RFC 6749 §5.2: only
-# invalid_grant says the grant is gone); Settings asks an admin to sign in again, and a
-# renewal or sign-in that works clears it (STORE_ROTATION, SAVE_CONNECTION).
+# Atlassian refused a renewal with 403 and a code other than invalid_grant: maybe a grant ended
+# in a way Atlassian's docs do not describe. The tokens stay (RFC 6749 §5.2: only invalid_grant
+# says the grant is gone); Settings asks an admin to sign in again, and a renewal or sign-in that
+# works clears it (STORE_ROTATION, SAVE_CONNECTION). A 401 or 400 is our own client
+# (invalid_client): staff are told, no admin is asked.
 MARK_REFUSED = text(
     "UPDATE jira_connection SET last_error = 'access_refused', updated_at = now() "
     "WHERE id = :id AND token_version = :v AND status = 'connected' RETURNING id"
@@ -343,7 +344,8 @@ class TokenSource:
             grant = await client.refresh(token, conn.scope)
         except client.JiraError as exc:
             if exc.kind == "misconfigured":
-                await _mark_refused(conn)
+                if exc.status == 403:
+                    await _mark_refused(conn)
                 await signal_config_error(exc, "renewal")
                 raise  # the grant stays; try again later, or an admin signs in again
             if exc.kind != "grant_gone":

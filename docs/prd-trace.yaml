@@ -760,6 +760,7 @@ items:
       - "apps/api/tests/test_jira_oauth.py::test_an_admin_who_leaves_during_their_sign_in_connects_nothing"
       - "apps/api/tests/test_jira_oauth.py::test_a_grant_atlassian_refuses_without_invalid_grant_asks_for_a_new_sign_in"
       - "apps/api/tests/test_jira_oauth.py::test_staff_are_told_once_per_place_every_15_minutes"
+      - "apps/api/tests/test_jira_oauth.py::test_a_mark_that_cannot_be_stored_still_answers_try_later_and_tells_staff"
       - "apps/api/tests/test_jira_oauth.py::test_a_renewal_counts_as_use"
       - "apps/api/tests/test_jira_issues.py::test_one_stale_link_that_cannot_be_marked_does_not_stop_the_sweep"
       - "apps/web/src/pages/jira/Jira.test.tsx::access Atlassian refuses: says so and offers Connect Jira without disconnecting first"

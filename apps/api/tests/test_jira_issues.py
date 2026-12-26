@@ -522,8 +522,8 @@ async def test_our_client_refused_during_a_job_keeps_the_grant_and_tries_later(
     assert (await ask(client, tenant, rec, admin)).status_code == 202
     waiting = link_row(owner_sql, rec)
     assert (waiting["status"], waiting["error_code"]) == ("queued", "unavailable")
-    kept = row(owner_sql, tenant)
-    assert (kept["status"], kept["last_error"]) == ("connected", "access_refused")
+    kept = row(owner_sql, tenant)  # our own client refused (401): no admin is asked to connect
+    assert (kept["status"], kept["last_error"]) == ("connected", None)
     assert kept["refresh_enc"] is not None
     assert create_calls(jira) == 0
 

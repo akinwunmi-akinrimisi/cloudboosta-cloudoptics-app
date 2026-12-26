@@ -138,7 +138,7 @@ done 0, gated 1, partial 1, todo 2, owner 0, phase7 0
 
 - `4b-1` partial (2 tests): Early spike warning from usage metrics (ALR)
 - `4b-2` todo (0 tests): Slack, Microsoft Teams, WhatsApp delivery (ALR)
-- `4b-3` gated (32 tests): Jira ticket from a recommendation
+- `4b-3` gated (33 tests): Jira ticket from a recommendation
 - `4b-gate` todo (0 tests): A test spike reaches Slack within 30 minutes of the usage metric.
 
 ## Stage 4c · Depth

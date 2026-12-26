@@ -129,13 +129,13 @@ import type {
 import { ApiError, MFA_REQUIRED_MESSAGE, rateLimitedMessage, untitled } from './types'
 
 // The only paths Api.jiraCall reaches (4b-JIRA): /v1/tenants/{t}/integrations/jira… and
-// /v1/tenants/{t}/recommendations/{r}/jira-issue. No segment starts with "." or "%".
-const JIRA_PATH = /^\/v1\/tenants\/[^/.%][^/]*\/(?:integrations\/jira(?:\/[^/.%][^/]*)*|recommendations\/[^/.%][^/]*\/jira-issue)$/
+// /v1/tenants/{t}/recommendations/{r}/jira-issue. No segment starts with "." or holds "%": no
+// Jira id needs encoding.
+const JIRA_PATH = /^\/v1\/tenants\/[^/.%][^/%]*\/(?:integrations\/jira(?:\/[^/.%][^/%]*)*|recommendations\/[^/.%][^/%]*\/jira-issue)$/
 
-// A path fetch sends unchanged, and a Jira route. fetch parses it as a URL (WHATWG URL), which
-// turns "\" into "/", drops tabs and newlines and resolves "..", ".%2e" and "%2e%2e" segments, so
-// the path must parse back to exactly itself first; anything else is refused. (Another host, a
-// scheme or a "#" cannot parse back to itself either.)
+// A path fetch sends unchanged, and a Jira route. fetch parses the path as a URL (WHATWG URL),
+// which can change it, so the path must parse back to exactly itself before it is matched;
+// anything else is refused before it is sent.
 function isJiraPath(path: string): boolean {
   if ([...path].some((c) => c === '\\' || c <= ' ' || c === '\u007f')) return false
   let url: URL

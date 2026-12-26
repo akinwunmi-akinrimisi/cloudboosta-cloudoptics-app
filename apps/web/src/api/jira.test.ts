@@ -105,10 +105,9 @@ describe('HttpApi Jira routes', () => {
       '/v1/admin/integrations/jira',
       'https://evil.example/v1/tenants/t/integrations/jira',
       '//evil.example/v1/tenants/t/integrations/jira',
-      // URL parsing (WHATWG URL, which fetch uses) turns "\\" into "/" and drops tabs and
-      // newlines, so these would leave the Jira routes once parsed (verifier round 1, N2).
-      '/v1/tenants/t/integrations/jira/a\\..\\..\\..\\..\\admin\\support-access',
-      '/v1/tenants/t/integrations/jira/\t../\t../\t../\t../admin/support-access',
+      // Paths that would leave the Jira routes are refused.
+      '/v1/tenants/t/integrations/jira/a\\..\\..\\..\\..\\other\\route',
+      '/v1/tenants/t/integrations/jira/\t../\t../\t../\t../other/route',
       '/v1/tenants/t/integrations/jira/\n../\n../\n../members',
       '/v1/tenants/t/integrations/jira/x\\%2e%2e\\%2E%2E\\members',
       '/v1/tenants/t\\..\\u2/integrations/jira',
@@ -117,13 +116,18 @@ describe('HttpApi Jira routes', () => {
       '/v1/tenants/t/integrations/jira/projects#x',
       '/v1/tenants/t/integrations/jira/projects?site=a b',
       '/v1/tenants/t/integrations/jira/pr\u00f6jects',
+      '/v1/tenants/t?/integrations/jira',
+      '/v1/tenants/t/recommendations/r?/jira-issue',
+      '/v1/tenants/t/integrations/jira/projects/x%2Fy/issue-types',
     ]) {
       await expect(api.jiraCall('GET', path), path).rejects.toThrow('Not a Jira route.')
     }
     expect(fetch).not.toHaveBeenCalled()
-    // Values are encoded into one segment each, so they cannot leave the Jira routes either.
+    // No Jira id needs encoding, so a value that would be encoded is refused too.
     await expect(jiraApi(api).issueTypes('t', 'c1', '../../members')).rejects.toThrow('Not a Jira route.')
-    await jiraApi(api).issueTypes('t', 'c1', 'x/../../members')
-    expect(fetch).toHaveBeenCalledWith('/api/v1/tenants/t/integrations/jira/projects/x%2F..%2F..%2Fmembers/issue-types?site=c1', expect.anything())
+    await expect(jiraApi(api).issueTypes('t', 'c1', 'x/../../members')).rejects.toThrow('Not a Jira route.')
+    expect(fetch).not.toHaveBeenCalled()
+    await jiraApi(api).issueTypes('t', 'c1', '10000')
+    expect(fetch).toHaveBeenCalledWith('/api/v1/tenants/t/integrations/jira/projects/10000/issue-types?site=c1', expect.anything())
   })
 })

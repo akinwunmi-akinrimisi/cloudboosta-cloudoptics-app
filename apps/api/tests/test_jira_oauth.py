@@ -27,6 +27,7 @@ from fake_jira import (
 )
 from httpx import AsyncClient
 from pydantic import SecretStr
+from sqlalchemy import text
 from test_data_deletion import member, workspace
 from test_outside_calls import NOTHING_HELD, Gate, while_outside
 
@@ -551,8 +552,9 @@ async def test_our_own_client_refused_keeps_the_customers_grant(
 ) -> None:
     """A client secret rotated in Atlassian's console before the deploy (or any refusal of our
     client) is not the customer revoking the grant: the tokens stay, the connection stays usable
-    for a later try, and staff are told. Settings says Jira is refusing the access (it may also
-    be a grant Atlassian ended without saying invalid_grant), until a renewal or sign-in works."""
+    for a later try, and staff are told. Only a 403 (it may be a grant Atlassian ended without
+    saying invalid_grant) also makes Settings ask an admin to connect again; a 401 or 400 is our
+    own client (RFC 6749 §5.2 invalid_client), so no admin is asked."""
     tenant, headers = await workspace(client, login)
     await connect_ready(client, tenant, headers, jira)
     before = row(owner_sql, tenant)
@@ -565,14 +567,16 @@ async def test_our_own_client_refused_keeps_the_customers_grant(
     with caplog.at_level(logging.WARNING):
         r = await client.get(f"{base(tenant)}/projects", params={"site": CLOUD_ID}, headers=headers)
     assert (r.status_code, r.json()["code"]) == (503, "jira_unavailable"), r.text
+    refused = answer is not None and answer.status_code == 403
     after = row(owner_sql, tenant)
-    assert after["status"] == "connected" and after["last_error"] == "access_refused"
+    assert after["status"] == "connected"
+    assert after["last_error"] == ("access_refused" if refused else None)
     assert after["refresh_enc"] == before["refresh_enc"]
     assert after["access_enc"] == before["access_enc"]
     assert after["token_version"] == before["token_version"]
     assert "jira.reconnect_needed" not in audit_actions(owner_sql, tenant)
     shown = (await client.get(base(tenant), headers=headers)).json()
-    assert (shown["status"], shown["accessRefused"], shown["ready"]) == ("connected", True, True)
+    assert (shown["status"], shown["accessRefused"], shown["ready"]) == ("connected", refused, True)
     [(action, after_json)] = platform_signals(owner_sql)[-1:]
     assert action == "jira.client_refused"
     assert '"where": "renewal"' in after_json and '"kind": "misconfigured"' in after_json
@@ -641,6 +645,27 @@ async def test_a_grant_atlassian_refuses_without_invalid_grant_asks_for_a_new_si
     fresh = row(owner_sql, tenant)
     assert fresh["last_error"] is None and fresh["refresh_enc"] != before["refresh_enc"]
     assert audit_actions(owner_sql, tenant)[-1] == "jira.reconnected"
+
+
+async def test_a_mark_that_cannot_be_stored_still_answers_try_later_and_tells_staff(
+    client: AsyncClient, login, jira: FakeAtlassian, owner_sql: Sql, monkeypatch
+) -> None:
+    """Storing the access_refused mark is best effort: if it fails, the person still gets 503
+    with Retry-After 300 and staff get their one signal (the mark never hides the error it
+    reports)."""
+    tenant, headers = await workspace(client, login)
+    await connect_ready(client, tenant, headers, jira)
+    tokens.forget_config_signals()
+    monkeypatch.setattr(tokens, "MARK_REFUSED", text("SELECT no_such_column FROM jira_connection"))
+    jira.scripted["/oauth/token"] = [httpx.Response(403, json={"error": "unauthorized_client"})]
+    signals = len(platform_signals(owner_sql))
+    expire_access(owner_sql, tenant)
+    r = await client.get(f"{base(tenant)}/projects", params={"site": CLOUD_ID}, headers=headers)
+    assert (r.status_code, r.headers.get("retry-after")) == (503, "300"), r.text
+    assert r.json()["code"] == "jira_unavailable"
+    assert len(platform_signals(owner_sql)) == signals + 1
+    kept = row(owner_sql, tenant)
+    assert (kept["status"], kept["last_error"]) == ("connected", None)
 
 
 async def test_staff_are_told_once_per_place_every_15_minutes(
@@ -717,7 +742,7 @@ async def test_a_refusal_after_another_renewal_stored_newer_tokens_marks_nothing
     stale = await _source(tenant)  # read before the other renewal
     await (await _source(tenant)).access()
     tokens.forget_config_signals()
-    jira.scripted["/oauth/token"] = [httpx.Response(401, json={"error": "invalid_client"})]
+    jira.scripted["/oauth/token"] = [httpx.Response(403, json={"error": "unauthorized_client"})]
     with pytest.raises(tokens.client.JiraError):
         await stale.access()
     stored = row(owner_sql, tenant)
