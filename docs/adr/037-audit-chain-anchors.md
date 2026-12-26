@@ -66,7 +66,7 @@ Without `CLOUDOPTICS_AUDIT_ANCHOR_BUCKET` the job logs `audit anchor off: CLOUDO
 
 - **A keyed chain (HMAC).** Anyone re-verifying an export would need the key. Rejected: the unkeyed chain plus an outside anchor gives the same protection against the owner without a secret to share.
 - **Anchors in the database.** The owner who can rewrite the chain can rewrite them too.
-- **Governance mode.** Users with `s3:BypassGovernanceRetention` can delete or shorten it; compliance mode cannot be bypassed.
+- **Governance mode.** Users granted a special permission can delete an object or shorten its retention; in compliance mode no one can, the root user included.
 
 ## Sources (read 26 Dec 2026)
 
