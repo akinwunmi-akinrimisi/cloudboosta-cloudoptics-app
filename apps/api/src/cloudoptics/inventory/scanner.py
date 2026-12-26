@@ -36,6 +36,7 @@ from cloudoptics.connectors.aws import (
     CHECK_CONFIG,
     STACK_REGION,
     about_us,
+    not_now,
     resource_role_arn,
     session_name,
 )
@@ -79,6 +80,9 @@ class AccountScan:
     regions_ok: list[str] = field(default_factory=list)
     resources: dict[str, list[ResourceRecord]] = field(default_factory=dict)
     errors: list[str] = field(default_factory=list)
+    #: AWS gave no answer about this account's role ("not now"): nothing of it is stored, so
+    #: it keeps its access and resources from the last scan.
+    unchecked: bool = False
 
 
 class ScanProgress:
@@ -116,35 +120,6 @@ def _code(exc: Exception) -> str:
     if isinstance(exc, ClientError):
         return str(exc.response.get("Error", {}).get("Code", "ClientError"))
     return type(exc).__name__
-
-
-#: AWS's "not now" answers: throttling (the boto3 retries guide's standard-mode throttling
-#: codes; STS documents ``ThrottlingException``) and server errors (HTTP 500 and above; STS
-#: documents ``InternalFailure`` 500 and ``ServiceUnavailable`` 503). They say nothing about
-#: whether the role can be assumed, so the scan check treats them as no answer (ADR-029 §8).
-THROTTLED = frozenset(
-    {
-        "Throttling",
-        "ThrottlingException",
-        "ThrottledException",
-        "RequestThrottledException",
-        "TooManyRequestsException",
-        "ProvisionedThroughputExceededException",
-        "TransactionInProgressException",
-        "RequestLimitExceeded",
-        "BandwidthLimitExceeded",
-        "LimitExceededException",
-        "RequestThrottled",
-        "SlowDown",
-        "EC2ThrottledException",
-    }
-)
-
-
-def not_now(exc: ClientError) -> bool:
-    """Whether AWS answered "not now" (throttled, or a server error) rather than yes or no."""
-    status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode") or 0
-    return _code(exc) in THROTTLED or int(status) >= 500
 
 
 def check_access(
@@ -538,6 +513,14 @@ async def scan_connection(tenant_id: uuid.UUID, connection_id: uuid.UUID) -> Sca
                 # every account keeps its stored access, never "no access" (#221 review).
                 raise
             progress.account_regions(0)
+            if not_now(exc):
+                # AWS said "not now" to this account (``aws.not_now``): nothing is learnt about
+                # its role, so nothing of it is stored and it keeps its access and resources.
+                # The run names it and is partial; the other accounts are stored as usual
+                # (ADR-029 §8, #236 review M2).
+                return AccountScan(
+                    account_id, access=False, errors=[f"assume: {_code(exc)}"], unchecked=True
+                )
             scan = AccountScan(account_id, access=False)
             if _code(exc) not in NO_ACCESS:
                 scan.errors.append(f"assume: {_code(exc)}")
@@ -560,12 +543,14 @@ async def scan_connection(tenant_id: uuid.UUID, connection_id: uuid.UUID) -> Sca
     async with maker() as session, session.begin():
         await scope(session, tenant_id=tenant_id)
         for scan in scans:
-            await _store(session, tenant_id, connection_id, scan, started)
+            if not scan.unchecked:
+                await _store(session, tenant_id, connection_id, scan, started)
         records = sum(len(r) for s in scans for r in s.resources.values())
         errors = [f"{s.account_id} {e}" for s in scans for e in s.errors]
+        # No access anywhere is "skipped"; an account AWS did not answer for is not a "no".
         status: ScanStatus = (
             "skipped"
-            if not any(s.access for s in scans)
+            if not any(s.access or s.unchecked for s in scans)
             else ("partial" if errors else "succeeded")
         )
         await session.execute(

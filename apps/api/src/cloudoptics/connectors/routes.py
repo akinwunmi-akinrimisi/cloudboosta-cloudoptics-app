@@ -39,10 +39,11 @@ from cloudoptics.connectors.service import (
     secret_tag,
     store_external_id,
 )
+from cloudoptics.connectors.validation import CouldNotCheck
 from cloudoptics.identity.deps import AdminAccess, Session, TenantAccess, ViewerAccess
 from cloudoptics.notifications.alerts import send_connection_alert
 from cloudoptics.platform import db
-from cloudoptics.platform.api import ApiModel, user_actor
+from cloudoptics.platform.api import ApiModel, ApiProblem, user_actor
 from cloudoptics.platform.ids import uuid7
 from cloudoptics.platform.settings import get_settings
 from cloudoptics.providers.base import ProviderName
@@ -360,11 +361,18 @@ async def _reconnect(
     session: Session,
 ) -> ConnectionSetup:
     """A disconnected account connected again: same row (its cost history stays), fresh
-    External ID and settings, back to pending until the new stack is checked."""
+    External ID and settings, back to pending until the new stack is checked.
+
+    The old stack's version goes with its name: nothing has reported for the new External
+    ID yet, so the 6-hourly safety net (jobs.STRANDED) leaves the connection alone until the
+    new stack's callback (the #236 verify's R1). Every decision made on the version also
+    checks that the stack is the access stack, which the older name set here is not, so the
+    setup offered and the pages shown are the same; the version itself reads as none, which
+    is what it means on the older stacks."""
     await session.execute(
         text(
             "UPDATE cloud_connection SET status = 'pending', health = NULL, account_type = :type, "
-            "role_arn = :arn, external_id_enc = :ext, stack_name = :stack, "
+            "role_arn = :arn, external_id_enc = :ext, stack_name = :stack, stack_version = NULL, "
             "create_cur_export = :cur, cur_bucket = :bucket, cur_prefix = NULL, "
             "cur_region = NULL, cur_export_arn = NULL, permission_checks = '[]', "
             "last_error = NULL, last_validated_at = NULL, account_verified_at = NULL, "
@@ -423,6 +431,16 @@ async def get_setup(
     return _setup(row, await read_external_id(session, row, access.tenant_id, waited=True))
 
 
+#: "Check again" when AWS gave no answer about the role (ADR-029 §8): the problem shape of the
+#: busy answer, so the page shows the title and does not try again on its own (the wait is
+#: longer than the web's 30 s).
+CHECK_UNAVAILABLE = (
+    "We couldn't check this connection just now. Nothing about it has changed; "
+    "try again in a few minutes."
+)
+CHECK_UNAVAILABLE_RETRY_S = 60
+
+
 @router.post(
     "/{connection_id}/validate",
     response_model=Connection | ValidationAccepted,
@@ -442,9 +460,18 @@ async def validate(
             status.HTTP_409_CONFLICT,
             "This connection is disconnected. Use Reconnect to connect the account again.",
         )
-    if not await start_validation(
-        session, access.tenant_id, connection_id, user_actor(request, access.user.id)
-    ):
+    try:
+        queued = await start_validation(
+            session, access.tenant_id, connection_id, user_actor(request, access.user.id)
+        )
+    except CouldNotCheck:
+        raise ApiProblem(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "check_unavailable",
+            CHECK_UNAVAILABLE,
+            headers={"Retry-After": str(CHECK_UNAVAILABLE_RETRY_S)},
+        ) from None
+    if not queued:
         return _to_model(await _load(session, connection_id))
     response.status_code = status.HTTP_202_ACCEPTED
     return ValidationAccepted(connection_id=connection_id)

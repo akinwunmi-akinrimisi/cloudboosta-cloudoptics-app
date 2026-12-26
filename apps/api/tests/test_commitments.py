@@ -17,6 +17,7 @@ from test_invites import Outbox, outbox  # noqa: F401 (fixture)
 
 from cloudoptics.analysis.engine import run_analysis
 from cloudoptics.commitments import advisor, aws, jobs, service
+from cloudoptics.connectors import aws as connectors_aws
 from cloudoptics.connectors import service as connectors
 from cloudoptics.platform.db import get_sessionmaker, scope
 
@@ -332,6 +333,8 @@ class World:
         self.ce_fail: set[str] = set()
         self.sp_error: str | None = None
         self.no_access: set[str] = set()
+        #: Accounts whose resource role is asked for just as our broker's renewal is refused.
+        self.renewal_refused: set[str] = set()
         self.assumed: list[tuple[str, str]] = []
         self.sp_end = NOW + timedelta(days=50)
         self.ri_end = NOW + timedelta(days=100)
@@ -362,6 +365,9 @@ class Factory:
         self.world.assumed.append((account, role))
         if account in self.world.no_access:
             raise client_error("AccessDenied", "AssumeRole")
+        if account in self.world.renewal_refused and role == "CloudopticsResourceReadOnly":
+            denied = client_error("AccessDenied", "AssumeRole")
+            raise connectors_aws.BrokerRenewalError(denied.response, "AssumeRole")
         return Session(self.world, account)
 
 
@@ -513,6 +519,24 @@ async def test_refresh_failing_to_assume_the_billing_role(
         "AND job_type = 'commitments.refresh'",
         connection,
     ) == [("failed", "AccessDenied")]
+
+
+async def test_3a_3_our_refused_renewal_is_recorded_not_taken_for_no_role(
+    client: AsyncClient, login, owner_sql, world: World
+) -> None:
+    """A member account without the resource role (AWS's AccessDenied) is skipped quietly, as
+    before; the broker's renewal refused while asking for it (``BrokerRenewalError`` keeps
+    AWS's AccessDenied) is a fault on our side: the run says partial and names it (ADR-029
+    §8)."""
+    tenant, _, connection = await healthy_workspace(client, login, owner_sql)
+    world.renewal_refused.add(OTHER)
+    assert await service.refresh(uuid.UUID(tenant["id"]), uuid.UUID(connection)) == "partial"
+    [(detail,)] = owner_sql(
+        "SELECT error_detail FROM sync_run WHERE connection_id = %s "
+        "AND job_type = 'commitments.refresh'",
+        connection,
+    )
+    assert f"{OTHER}: AccessDenied" in str(detail)
 
 
 async def test_refresh_queues_on_the_worker(

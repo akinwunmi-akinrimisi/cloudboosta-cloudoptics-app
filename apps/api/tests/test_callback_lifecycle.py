@@ -338,6 +338,28 @@ async def test_3a_3_our_own_credentials_failing_never_disconnect(
     assert "connection.disconnected" not in await actions(client, tenant, headers)
 
 
+async def test_3a_3_a_stack_change_reported_while_aws_gives_no_answer_waits(
+    client: AsyncClient, login, quick_create, owner_sql, picky
+) -> None:
+    """A stack's report while AWS gives no answer about the role (here our broker's renewal
+    refused) is heard and kept until a check can be made: never rejected, and the connection
+    stays as it was (3a-HOLD-3, ADR-029 §8)."""
+    acct = account()
+    factory = picky(acct)
+    tenant, headers, params, cid = await connected(client, login, acct)
+    factory.assume_error = aws.BrokerRenewalError(DENIED.response, "AssumeRole")
+    newer = callback_body(params, acct, requestType="Update", templateVersion="9.9.9")
+    r = await client.post("/v1/cfn/callback", json=newer)
+    assert r.status_code == 200 and r.json()["status"] == "accepted", r.text
+    conn = (await client.get(f"/v1/tenants/{tenant}/connections/{cid}", headers=headers)).json()
+    assert (conn["status"], conn["stackVersion"]) == ("healthy", aws.ACCESS_TEMPLATE_VERSION)
+    assert "connection.stack_change_rejected" not in await actions(client, tenant, headers)
+
+    factory.assume_error = None
+    r = await client.post(f"/v1/tenants/{tenant}/connections/{cid}/validate", headers=headers)
+    assert (r.json()["status"], r.json()["stackVersion"]) == ("healthy", "9.9.9")
+
+
 # Lead 2: new values replace known-good ones only once their role works --------------------
 
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -21,11 +22,18 @@ from cloudoptics.audit.log import Actor
 from cloudoptics.connectors import crypto
 from cloudoptics.connectors.aws import SessionFactory, about_us, map_role_arn, session_name
 from cloudoptics.connectors.crypto import get_encryptor
-from cloudoptics.connectors.validation import Check, ValidationResult, validate_billing_access
+from cloudoptics.connectors.validation import (
+    Check,
+    CouldNotCheck,
+    ValidationResult,
+    validate_billing_access,
+)
 from cloudoptics.costmap.access import apply_map_check, check_map_access
 from cloudoptics.notifications.alerts import should_alert
 from cloudoptics.platform.ids import uuid7
 from cloudoptics.platform.settings import get_settings
+
+log = logging.getLogger(__name__)
 
 # Literal statements only; request values are always bound parameters.
 SELECT_CONNECTION = text(
@@ -193,13 +201,25 @@ async def run_validation(
     def _open() -> Any:
         return factory.assume(role_arn, external_id, session_name(tenant_id, "validate"))
 
-    result = await run_in_threadpool(
-        validate_billing_access,
-        _open,
-        aws_account_id=conn.aws_account_id,
-        account_type=account_type,
-        create_cur_export=True if stack else conn.create_cur_export,
-    )
+    try:
+        result = await run_in_threadpool(
+            validate_billing_access,
+            _open,
+            aws_account_id=conn.aws_account_id,
+            account_type=account_type,
+            create_cur_export=True if stack else conn.create_cur_export,
+        )
+    except CouldNotCheck as exc:
+        # Nothing learnt about the customer's role (ADR-029 §8): nothing is stored (a pending
+        # stack stays pending), no alert goes out, and the caller says so or retries.
+        log.error(
+            "connection %s of tenant %s not checked: AWS gave no answer at %s (%s)",
+            connection_id,
+            tenant_id,
+            exc.check,
+            exc.code,
+        )
+        raise
     if stack is not None:
         if result.status == "failed":
             # Not proven: keep what works. The audit log says what the stack asked for.

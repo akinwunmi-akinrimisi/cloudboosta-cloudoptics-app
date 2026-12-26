@@ -16,6 +16,7 @@ through an admin (Reconnect or a new link, both with a new External ID).
 
 from __future__ import annotations
 
+import contextlib
 import hmac
 import json
 import logging
@@ -35,6 +36,7 @@ from cloudoptics.audit.log import Actor
 from cloudoptics.connectors import aws, crypto
 from cloudoptics.connectors.crypto import get_encryptor
 from cloudoptics.connectors.routes import access_link, start_removal_check, start_validation
+from cloudoptics.connectors.validation import CouldNotCheck
 from cloudoptics.identity.deps import AdminAccess, Session
 from cloudoptics.platform import db
 from cloudoptics.platform.api import ApiModel, user_actor
@@ -666,7 +668,10 @@ async def stack_callback(body: StackCallback, session: Session) -> CallbackResul
             target_id=str(conn.id),
             after={"reason": body.member_rollout},
         )
-    await start_validation(
-        session, body.tenant_id, conn.id, Actor(type="system"), delay_seconds=delay
-    )
+    # Inline jobs only: AWS giving no answer leaves the connection (and its pending stack) as
+    # it was, to be checked again later (ADR-029 §8); the stack is still told it was heard.
+    with contextlib.suppress(CouldNotCheck):
+        await start_validation(
+            session, body.tenant_id, conn.id, Actor(type="system"), delay_seconds=delay
+        )
     return CallbackResult(connection_id=conn.id, status="accepted")
