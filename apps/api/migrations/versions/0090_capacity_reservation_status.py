@@ -19,13 +19,13 @@ says nothing for them until the month is loaded again.
 nothing is changed; re-run it as for 0062.
 
 Revision ID: 0090
-Revises: 0083
+Revises: 0087
 """
 
 from cloudoptics.platform.migration_sql import run_sql
 
 revision = "0090"
-down_revision = "0083"
+down_revision = "0087"
 branch_labels = None
 depends_on = None
 
