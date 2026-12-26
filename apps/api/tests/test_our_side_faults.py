@@ -19,7 +19,7 @@ import traceback
 from typing import Any, ClassVar
 
 import pytest
-from botocore.exceptions import ClientError, EndpointConnectionError
+from botocore.exceptions import ClientError, EndpointConnectionError, ReadTimeoutError
 from fake_aws import FakeSessionFactory, healthy_clients
 from httpx import AsyncClient
 from test_session_factory import BROKER, NOW, FakeSession
@@ -406,7 +406,19 @@ LATER = [
 ]
 
 
+#: (case, the fault, the code logged): AWS not answering at a check made with the role.
+NOT_NOW = [
+    ("server_error", lambda: sts_error("ServiceUnavailable", 503), "ServiceUnavailable"),
+    (
+        "read_timeout",
+        lambda: ReadTimeoutError(endpoint_url="https://ce.us-east-1.amazonaws.com"),
+        "ReadTimeoutError",
+    ),
+]
+
+
 @pytest.mark.parametrize(("check", "aws_service", "call"), LATER, ids=[c[0] for c in LATER])
+@pytest.mark.parametrize(("case", "fault", "code"), NOT_NOW, ids=[c[0] for c in NOT_NOW])
 async def test_3a_3_no_answer_at_a_later_check_decides_nothing_either(
     client: AsyncClient,
     login,
@@ -417,20 +429,26 @@ async def test_3a_3_no_answer_at_a_later_check_decides_nothing_either(
     check: str,
     aws_service: str,
     call: str,
+    case: str,
+    fault: Any,
+    code: str,
 ) -> None:  # type: ignore[no-untyped-def]
-    """The role assumed, then AWS answers "not now" at one of the checks: that is no answer
-    about the role's permissions either, so the connection stays healthy (never degraded on
-    a server error) and no one is told."""
+    """The role assumed, then AWS answers "not now" at one of the checks, or never answers
+    (botocore's own error, the #236 review's M1): that is no answer about the role's
+    permissions either, so the connection stays healthy (never degraded on a server error)
+    and no one is told."""
     from fake_aws import FakeClient
 
     from cloudoptics.connectors import jobs
     from cloudoptics.connectors.validation import CouldNotCheck
 
-    tenant, connection, _ = await healthy_connection(client, login, f"later-{check}@example.com")
+    tenant, connection, _ = await healthy_connection(
+        client, login, f"later-{check}-{case}@example.com"
+    )
     before = owner_sql(STATE, connection)
     done = history(owner_sql, tenant, connection)
     factory = service.get_session_factory()
-    factory.clients[aws_service] = FakeClient(**{call: sts_error("ServiceUnavailable", 503)})
+    factory.clients[aws_service] = FakeClient(**{call: fault()})
     caplog.set_level(logging.ERROR, logger="cloudoptics.connectors.service")
     with pytest.raises(CouldNotCheck):
         await jobs.check_connection(tenant, connection)
@@ -441,8 +459,56 @@ async def test_3a_3_no_answer_at_a_later_check_decides_nothing_either(
         r.getMessage() for r in caplog.records if r.name == "cloudoptics.connectors.service"
     ] == [
         f"connection {connection} of tenant {tenant} not checked: AWS gave no answer "
-        f"at {check} (ServiceUnavailable)"
+        f"at {check} ({code})"
     ]
+
+
+async def test_3a_3_check_again_says_so_when_a_later_check_gets_no_answer(
+    client: AsyncClient, login, owner_sql, mailer, alerts
+) -> None:  # type: ignore[no-untyped-def]
+    """Cost Explorer unreachable once the role is assumed: "Check again" answers the 503
+    problem, never a 500, and the connection is as it was (the #236 review's M1)."""
+    from fake_aws import FakeClient
+
+    tenant, connection, headers = await healthy_connection(client, login, "again-ce@example.com")
+    before = owner_sql(STATE, connection)
+    factory = service.get_session_factory()
+    factory.clients["ce"] = FakeClient(
+        get_cost_and_usage=EndpointConnectionError(
+            endpoint_url="https://ce.us-east-1.amazonaws.com"
+        )
+    )
+    r = await client.post(
+        f"/v1/tenants/{tenant}/connections/{connection}/validate", headers=headers
+    )
+    assert r.status_code == 503, r.text
+    assert r.json()["code"] == "check_unavailable"
+    assert owner_sql(STATE, connection) == before
+    assert alerts == [] and mailer.sent == []
+
+
+async def test_3a_3_codes_about_the_callers_account_at_a_later_check_are_the_customers(
+    client: AsyncClient, login, owner_sql, mailer, alerts
+) -> None:  # type: ignore[no-untyped-def]
+    """Once the role is assumed, every call is made as the customer's role in their account:
+    a code that before the AssumeRole is about our own credentials (here OptInRequired) is
+    then about theirs, an answer. Degraded, and the admins are told (the #236 review's
+    N1)."""
+    from fake_aws import FakeClient, client_error
+
+    from cloudoptics.connectors import jobs
+
+    tenant, connection, _ = await healthy_connection(client, login, "later-optin@example.com")
+    factory = service.get_session_factory()
+    factory.clients["ce"] = FakeClient(get_cost_and_usage=client_error("OptInRequired"))
+    assert await jobs.check_connection(tenant, connection) == "degraded"
+    [(status, health, _, error, *_)] = owner_sql(STATE, connection)
+    assert (status, health, error) == (
+        "degraded",
+        "degraded",
+        {"code": "check_failed", "check": "cost_explorer"},
+    )
+    assert [name for name, _ in alerts] == ["notifications:connection.alert"]
 
 
 async def test_3a_3_a_denied_later_check_still_degrades_and_alerts(
