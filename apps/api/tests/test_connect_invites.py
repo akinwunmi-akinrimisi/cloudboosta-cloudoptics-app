@@ -251,18 +251,32 @@ async def test_google_cloud_hand_off_connects_without_joining(
     named = {e["actor"]["name"] for e in log["entries"] if e["actor"]["type"] == "connect_invite"}
     assert named == {f"connect invite {to}"} and log["verified"] is True
 
-    # Used: the link no longer opens, and the session can only read and check again.
+    # Used: the link no longer opens, and until the invite expires the session can only read
+    # and check again.
     r = await client.post(f"{PREFIX}/open", json={"token": token})
     assert r.status_code == 410 and r.json()["code"] == "invite_used"
     r = await client.post(f"{PREFIX}/session/gcp", json=create_body(gcp), headers=session)
     assert r.status_code == 409 and r.json()["code"] == "invite_used"
     assert (await client.post(f"{PREFIX}/session/check", headers=session)).status_code == 200
-    r = await client.delete(f"/v1/tenants/{tenant}/connect-invites/{sent['id']}", headers=owner)
-    assert r.status_code == 409
+
+    # The session ends when the invite expires (7 days after it was sent), connected or not.
+    owner_sql(
+        "UPDATE connect_invite SET expires_at = now() - interval '1 minute' WHERE id = %s",
+        sent["id"],
+    )
+    for method, path in (("GET", "/session"), ("POST", "/session/check")):
+        r = await client.request(method, f"{PREFIX}{path}", headers=session)
+        assert r.status_code == 410 and r.json()["code"] == "invite_expired", path
+    r = await client.post(f"{PREFIX}/open", json={"token": token})
+    assert r.status_code == 410 and r.json()["code"] == "invite_expired"
+    assert await statuses(client, tenant, owner) == ["connected"]  # what it did stays listed
+    connection = view["connection"]["id"]
+    r = await client.get(f"/v1/tenants/{tenant}/connections/{connection}", headers=owner)
+    assert r.status_code == 200 and r.json()["status"] == "healthy"  # the connection stays
 
 
 async def test_aws_hand_off_follows_the_stack(
-    client: AsyncClient, login, outbox: Outbox, quick_create, fake_aws
+    client: AsyncClient, login, outbox: Outbox, quick_create, fake_aws, owner_sql: Sql
 ) -> None:
     acct = account()
     tenant, owner = await workspace(client, login, "Acme Ltd")
@@ -287,6 +301,23 @@ async def test_aws_hand_off_follows_the_stack(
     view = (await client.get(f"{PREFIX}/session", headers=session)).json()
     assert view["status"] == "connected" and view["connection"]["awsAccountId"] == acct
     assert await statuses(client, tenant, owner) == ["connected"]
+
+    # The sender can end a connected invite's session too; the connection it made stays.
+    sent = (await client.get(f"/v1/tenants/{tenant}/connect-invites", headers=owner)).json()
+    r = await client.delete(f"/v1/tenants/{tenant}/connect-invites/{sent[0]['id']}", headers=owner)
+    assert r.status_code == 204
+    for method, path in (("GET", "/session"), ("POST", "/session/check")):
+        r = await client.request(method, f"{PREFIX}{path}", headers=session)
+        assert r.status_code == 401, path  # the session token was cleared with the revoke
+    connection = view["connection"]["id"]
+    r = await client.get(f"/v1/tenants/{tenant}/connections/{connection}", headers=owner)
+    assert r.status_code == 200 and r.json()["awsAccountId"] == acct
+    stored = owner_sql(
+        "SELECT session_hash IS NULL, revoked_at IS NOT NULL, connected_at IS NOT NULL "
+        "FROM connect_invite WHERE id = %s",
+        sent[0]["id"],
+    )
+    assert stored == [(True, True, True)]
 
 
 # --- ends of the line -----------------------------------------------------------------------
