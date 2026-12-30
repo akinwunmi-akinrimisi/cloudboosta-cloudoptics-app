@@ -114,7 +114,11 @@ CostGroup = Literal["service", "account", "region", "usage_type", "tag"]
 class CostsExport(ApiModel):
     """Spend between ``start`` and ``end`` (inclusive) by day or month, split by the chosen
     dimensions (``tag`` needs ``tagKey``). Like the Costs page: amortised cost after
-    credits, without tax unless ``includeTax``."""
+    credits, without tax unless ``includeTax``.
+
+    Billed cost by tag: usage covered by a Savings Plan can show at its on-demand price under
+    its tag, with the Savings Plan's discount on the untagged row; amortised cost is not
+    affected."""
 
     kind: Literal["costs"]
     start: date

@@ -15,11 +15,16 @@ from httpx import AsyncClient
 from test_anomalies import cost
 from test_budgets import OTHER, workspace
 from test_digest import gbp_rates, member, recommendation
+from test_ingestion import connected
+from test_ingestion_split import _store, aggregate
 
 from cloudoptics.exports import jobs, service
 from cloudoptics.exports import routes as export_routes
 from cloudoptics.fx import book
+from cloudoptics.ingestion.pipeline import LoadedExport
+from cloudoptics.ingestion.source import Manifest
 from cloudoptics.platform.settings import get_settings
+from cur_fixture import BillingPeriod, generate
 
 SEP = date(2026, 9, 1)
 ACCOUNT = "111122223333"
@@ -565,3 +570,102 @@ async def test_exports_say_which_cloud_each_row_is_from(
     budgets = await export(client, tid, admin, kind="budgets")
     (row,) = as_dicts(await download(client, budgets["downloadUrl"], admin))
     assert row["providers"] == "aws"
+
+
+#: What the costs export's API description says about billed cost by tag (FIXTURE-TAGS).
+BILLED_BY_TAG_NOTE = (
+    "Billed cost by tag: usage covered by a Savings Plan can show at its on-demand price under "
+    "its tag, with the Savings Plan's discount on the untagged row; amortised cost is not "
+    "affected."
+)
+#: The default fixture bill's costs by ``user_app`` with each SavingsPlanNegation carrying the
+#: covered instance's tags (``shared``, the fixture's default): tag -> (amortised, billed).
+SHARED_BY_APP = {
+    "payments": ("432.00", "432.00"),
+    "": ("411.75", "542.39"),
+    "ledger": ("311.76", "311.76"),
+    "web": ("130.64", "0.00"),
+    "reports": ("79.92", "79.92"),
+    "edge": ("79.20", "79.20"),
+    "api": ("78.62", "78.62"),
+    "db": ("65.45", "65.45"),
+}
+#: The Savings-Plan-covered m5.xlarge (``app=web``) on demand: 0.252 USD an hour, 24 hours for
+#: the 30 days of September (its amortised cost is 72 % of that: 130.64).
+WEB_ON_DEMAND = Decimal("181.44")
+
+
+async def _billed_by_app(
+    client: AsyncClient, login: Any, owner_sql: Any, negation_tags: str
+) -> dict[str, tuple[str, str]]:
+    """The default fixture bill for September, through the aggregator and the store, exported
+    by the ``user_app`` tag: tag -> (amortised_cost_usd, billed_cost_usd)."""
+    tenant, conn, headers = await connected(client, login, owner_sql)
+    agg = aggregate(generate(BillingPeriod(2026, 9), negation_tags=negation_tags).table)
+    manifest = Manifest(
+        key="cloudoptics/metadata/2026-09/m.json",
+        billing_period=SEP,
+        export_version="v1",
+        data_keys=(),
+        num_rows=None,
+    )
+    loaded = LoadedExport(
+        manifest,
+        files=[],
+        checks=[],
+        rows=agg.finish(),
+        resource_rows=agg.resource_rows(),
+        split_rows=agg.split_rows(),
+        tag_sets=agg.tag_sets,
+        accounts={},
+    )
+    await _store(tenant, conn, loaded)
+    done = await export(
+        client,
+        tenant,
+        headers,
+        kind="costs",
+        start="2026-09-01",
+        end="2026-09-30",
+        groupBy=["tag"],
+        tagKey="user_app",
+    )
+    assert done["status"] == "succeeded", done
+    rows = as_dicts(await download(client, done["downloadUrl"], headers))
+    by_app = {r["tag:user_app"]: (r["amortised_cost_usd"], r["billed_cost_usd"]) for r in rows}
+    assert len(by_app) == len(rows)
+    return by_app
+
+
+def _total(by_app: dict[str, tuple[str, str]], column: int) -> Decimal:
+    return sum((Decimal(v[column]) for v in by_app.values()), Decimal(0))
+
+
+async def test_billed_cost_by_tag_with_and_without_tags_on_savings_plan_negations(
+    client: AsyncClient, login, owner_sql
+) -> None:
+    """The costs export grouped by tag, on both shapes of a SavingsPlanNegation line. AWS does
+    not document whether a negation line carries the covered resource's tags (FIXTURE-TAGS;
+    the fixture's default keeps them when the group shares them, ``none`` drops them, as
+    third-party reports describe real bills). Amortised cost is the same tag by tag either way
+    and the totals of both money columns are equal. Billed (unblended) cost differs: with
+    tags, the covered instance's tag nets to 0.00; without, it shows its full on-demand cost
+    and the untagged row carries the negation. The export's API description says so."""
+    shared = await _billed_by_app(client, login, owner_sql, "shared")
+    none = await _billed_by_app(client, login, owner_sql, "none")
+
+    assert {k: v[0] for k, v in none.items()} == {k: v[0] for k, v in shared.items()}
+    # The totals of both money columns are equal between the shapes.
+    assert _total(none, 0) == _total(shared, 0) == Decimal("1589.34")
+    assert _total(none, 1) == _total(shared, 1) == Decimal("1589.34")
+
+    assert shared == SHARED_BY_APP
+    assert shared["web"] == ("130.64", "0.00")
+    assert none == {**SHARED_BY_APP, "web": ("130.64", "181.44"), "": ("411.75", "360.95")}
+    moved = Decimal(none["web"][1]) - Decimal(shared["web"][1])
+    assert moved == Decimal(shared[""][1]) - Decimal(none[""][1]) == WEB_ON_DEMAND
+
+    r = await client.get("/openapi.json")
+    assert r.status_code == 200
+    described = r.json()["components"]["schemas"]["CostsExport"]["description"]
+    assert BILLED_BY_TAG_NOTE in " ".join(described.split())

@@ -3,6 +3,7 @@
 import io
 import json
 from dataclasses import replace
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
@@ -11,7 +12,7 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 import pytest
 
-from cloudoptics.ingestion.aggregate import DailyAggregator, tag_hash
+from cloudoptics.ingestion.aggregate import DailyAggregator, DailyCost, tag_hash
 from cloudoptics.ingestion.focus import normalise
 from cloudoptics.ingestion.pipeline import load_export
 from cloudoptics.ingestion.quality import QualityChecks, blocked
@@ -124,6 +125,38 @@ def test_clean_fixture_passes_quality_checks() -> None:
     checks = quality_of(generate(SEPT).table)
     assert not blocked(checks)
     assert {c.id for c in checks} >= {"schema", "completeness", "nulls", "duplicates"}
+
+
+def _day_totals(rows: list[DailyCost]) -> dict[date, tuple[Decimal, ...]]:
+    totals: dict[date, tuple[Decimal, ...]] = {}
+    for r in rows:
+        add = (r.billed_cost, r.effective_cost, r.net_cost, r.list_cost or 0, r.usage_quantity or 0)
+        before = totals.get(r.usage_date, (Decimal(0),) * len(add))
+        totals[r.usage_date] = tuple(a + b for a, b in zip(before, add, strict=True))
+    return totals
+
+
+def test_untagged_savings_plan_negations_pass_the_checks_with_the_same_daily_totals() -> None:
+    """AWS does not document whether a SavingsPlanNegation line carries the covered resource's
+    tags (FIXTURE-TAGS). The bill with untagged negations passes every quality check, as the
+    default does, and moves no cost between days: each day's billed, effective, net and list
+    cost and usage are the same, and so are the resource rows (a negation has no resource ID).
+    Only the tag a negation's cost is filed under changes."""
+    shared = generate(SEPT).table
+    none = generate(SEPT, negation_tags="none").table
+    checks = {shape: quality_of(t) for shape, t in (("shared", shared), ("none", none))}
+    assert all(c.status == "ok" for c in checks["none"]), checks["none"]
+    assert [(c.id, c.status) for c in checks["none"]] == [
+        (c.id, c.status) for c in checks["shared"]
+    ]
+    agg = {shape: DailyAggregator() for shape in ("shared", "none")}
+    agg["shared"].update(focus_of(shared))
+    agg["none"].update(focus_of(none))
+    assert _day_totals(agg["none"].finish()) == _day_totals(agg["shared"].finish())
+    assert len(_day_totals(agg["none"].finish())) == SEPT.days
+    assert agg["none"].resource_rows() == agg["shared"].resource_rows()
+    # The rows do differ: the negation's cost is filed under no tags.
+    assert agg["none"].finish() != agg["shared"].finish()
 
 
 def test_duplicates_row_count_and_currency_block_the_load() -> None:
