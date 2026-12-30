@@ -45,7 +45,7 @@ def test_the_rule_names_evidence_labels_and_undo_words_match_the_web_app() -> No
     assert _record(_block(rules, "export const RULES")) == words.RULES
     assert _record(_block(page, "const EVIDENCE: Record<string, string> = {")) == words.EVIDENCE
     assert _record(_block(page, "const UNDO: Record<")) == words.UNDO
-    for name in ("PERCENT", "MONEY", "MONEY_HOUR", "DATES"):
+    for name in ("PERCENT", "MONEY", "MONEY_WINDOW", "MONEY_HOUR", "DATES"):
         assert _set(page, name) == getattr(words, name), name
 
 
@@ -75,6 +75,28 @@ def money() -> Any:
         ({"kind": "scheduledHoursPerWeek", "value": 65}, "65 hours a week"),
         ({"kind": "hoursOffPerMonth", "value": 444.6}, "445 hours a month"),
         ({"kind": "hourlyRateUsd", "value": 0.1}, "USD 0.1"),
+        ({"kind": "hourlyRateUsd", "value": 1.0}, "USD 1"),
+        ({"kind": "standardUsdGbMonth", "value": 0.0230000004}, "USD 0.023"),
+        ({"kind": "retrievalUsd", "value": 12.5, "days": 30}, "$12.50 over 30 days"),
+        ({"kind": "oneOffUsd", "value": 3}, "$3.00"),
+        ({"kind": "iopsUsdMonth", "value": 200}, "$200.00 a month"),
+        ({"kind": "feeDays", "value": 22, "days": 30}, "22 of the last 30"),
+        ({"kind": "paybackMonths", "value": 1.4}, "1.4 months"),
+        # Whole floats as JavaScript writes them (review of #224, round 4: N-r4-1).
+        ({"kind": "paybackMonths", "value": 3.0}, "3 months"),
+        ({"kind": "storedGb", "value": 2040.0}, "2040"),
+        ({"kind": "storedGb", "value": 2040.5}, "2040.5"),
+        ({"kind": "lowerTierGb", "value": 0.0, "days": 30}, "0 over 30 days"),
+        ({"kind": "peakCpuPercent", "value": 12.0, "days": 14}, "12% over 14 days"),
+        ({"kind": "feeDays", "value": 22.0, "days": 30}, "22 of the last 30"),
+        ({"kind": "baselineP10UsdHour", "value": 2.0}, "USD 2 an hour"),
+        ({"kind": "busiestDayNetworkMb", "value": 5.0, "days": 14}, "5 MB over 14 days"),
+        ({"kind": "scheduledHoursPerWeek", "value": 65.0}, "65 hours a week"),
+        ({"kind": "monitoredObjects", "value": 8000000}, "8,000,000"),
+        (
+            {"kind": "bucketVersioning", "value": "unknown"},
+            "Not on the bill: the first step checks it",
+        ),
         ({"kind": "nonProduction", "value": "tag env=dev"}, "tagged env=dev"),
         ({"kind": "nonProduction", "value": "name staging-db"}, "named staging-db"),
         ({"kind": "created", "value": "2026-03-04T10:00:00Z"}, "4 Mar 2026"),

@@ -40,7 +40,7 @@ async def run(tenant_id: str) -> int:
     async with get_sessionmaker()() as session, session.begin():
         await scope(session, tenant_id=tid)
         result = await verify(session, tid, datetime.now(UTC))
-    return result["verified"] + result["not_verified"] + result["resolved"]
+    return result["verified"] + result["not_verified"] + result["resolved"] + result["expired"]
 
 
 @blueprint.periodic(cron="23 6 * * *")
