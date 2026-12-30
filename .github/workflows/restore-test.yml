@@ -1,9 +1,12 @@
-# Monthly restore test of the staging database (WBS OPS-8, docs/11g RB-11). Restores the
-# latest DigitalOcean backup into a TEMPORARY cluster, checks it (alembic current, row
+# Monthly restore test of the staging or production database (WBS OPS-8, docs/11g RB-11,
+# RB-25). Restores the latest DigitalOcean backup into a TEMPORARY cluster, checks it (alembic current, row
 # counts, audit-chain verification) and deletes it. Each run bills the temporary cluster for
-# 30-60 minutes (about $0.02 an hour at db-s-1vcpu-1gb, Nov 2026): run it only with the
-# owner's approval. Manual only; the schedule below stays commented out until the owner
-# agrees to a monthly run.
+# 30-60 minutes (about $0.02 an hour at db-s-1vcpu-1gb, Nov 2026; $0.05 at production's
+# db-s-1vcpu-2gb, Dec 2026): run it only with the owner's approval. Production runs only from
+# main, in the protected `production` environment, with production's own DigitalOcean team
+# token (ADR-036), in the concurrency group `production` shared with Production setup and Deploy
+# production; staging's job never sees a production secret. Manual only; the schedule below
+# stays commented out until the owner agrees to a monthly run.
 #
 # This repository's logs are public: the script prints pass/fail lines and timings, never
 # row counts or workspace IDs. The full record (with table counts) is written on the runner
@@ -16,10 +19,19 @@ on:
       confirm:
         description: Type "restore" to create (and then delete) a temporary database cluster
         required: true
+      target:
+        description: Which environment's database
+        type: choice
+        options: [staging, production]
+        default: staging
       backup:
         description: created_at of the backup to restore (empty = latest)
         required: false
         default: ""
+      allow_empty:
+        description: Skip the non-empty check (a new environment before its first workspace)
+        type: boolean
+        default: false
   # schedule:
   #   - cron: "0 6 3 * *" # 06:00 UTC on the 3rd of each month (07:00 WAT)
 
@@ -33,7 +45,7 @@ concurrency:
 jobs:
   restore:
     name: Restore the latest backup and check it
-    if: inputs.confirm == 'restore'
+    if: inputs.confirm == 'restore' && inputs.target == 'staging'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     environment: staging
@@ -45,9 +57,11 @@ jobs:
         env:
           DIGITALOCEAN_TOKEN: ${{ secrets.DIGITALOCEAN_TOKEN }}
           BACKUP: ${{ inputs.backup }}
+          ALLOW_EMPTY: ${{ inputs.allow_empty }}
         run: |
           args=(--output "$RUNNER_TEMP/restore-test.json")
           if [ -n "$BACKUP" ]; then args+=(--backup "$BACKUP"); fi
+          if [ "$ALLOW_EMPTY" = "true" ]; then args+=(--allow-empty); fi
           uv run python infra/digitalocean/restore_test.py "${args[@]}"
       - name: Summary
         if: always()
@@ -68,3 +82,50 @@ jobs:
         if: failure()
         run: |
           echo "::warning::If the log shows no 'deleted temporary cluster' line, delete the cloudoptics-pg-restore-test-* cluster by hand (docs/11g RB-11) - it bills until deleted."
+
+  restore-production:
+    name: Restore production's latest backup and check it
+    # Production only from main (ADR-036); the environment's reviewers approve the run.
+    if: inputs.confirm == 'restore' && inputs.target == 'production' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    environment: production
+    # Production's one-at-a-time group (Production setup, Deploy production): a restore test
+    # never overlaps a production change.
+    concurrency:
+      group: production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv sync --all-packages --locked
+      - name: Restore test
+        env:
+          DIGITALOCEAN_TOKEN: ${{ secrets.PRODUCTION_DIGITALOCEAN_TOKEN }}
+          DEPLOY_ENVIRONMENT: production
+          BACKUP: ${{ inputs.backup }}
+          ALLOW_EMPTY: ${{ inputs.allow_empty }}
+        run: |
+          args=(--output "$RUNNER_TEMP/restore-test.json")
+          if [ -n "$BACKUP" ]; then args+=(--backup "$BACKUP"); fi
+          if [ "$ALLOW_EMPTY" = "true" ]; then args+=(--allow-empty); fi
+          uv run python infra/digitalocean/restore_test.py "${args[@]}"
+      - name: Summary
+        if: always()
+        run: |
+          f="$RUNNER_TEMP/restore-test.json"
+          if [ ! -f "$f" ]; then echo "No result recorded." >> "$GITHUB_STEP_SUMMARY"; exit 0; fi
+          jq -r '"## Restore test: \(if .ok then "passed" else "FAILED" end)",
+            "",
+            "| | |", "|---|---|",
+            "| Backup | \(.backup_created_at) |",
+            "| Restore took | \(.restore_seconds) s |",
+            "| alembic current / code head | \(.alembic_current) / \(.alembic_head) |",
+            "| Audit chains verified / failed | \(.audit_chains_verified) / \(.audit_chains_failed) |",
+            "| Temporary cluster deleted | \(.cluster_deleted) |",
+            "", (.checks[] | "- \(if .ok then "pass" else "FAIL" end): \(.name)")' \
+            "$f" >> "$GITHUB_STEP_SUMMARY"
+      - name: Warn if the temporary cluster was left running
+        if: failure()
+        run: |
+          echo "::warning::If the log shows no 'deleted temporary cluster' line, delete the cloudoptics-production-pg-restore-test-* cluster by hand (production team) (docs/11g RB-11) - it bills until deleted."

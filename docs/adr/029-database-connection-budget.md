@@ -6,6 +6,8 @@
 
 Staging and production run DigitalOcean managed PostgreSQL on 1 GiB nodes (`db-s-1vcpu-1gb`, infra/digitalocean/provision.py). DigitalOcean's docs say "Clusters provide 25 connections per 1 GiB of RAM" and "3 connections per cluster are reserved for maintenance" (connection pools page), and the limits table lists **22 available backend connections** for 1 GiB (47 for 2 GiB). When they are gone, PostgreSQL refuses new connections to everyone but superusers (`superuser_reserved_connections`, PostgreSQL docs).
 
+**Correction (25 Dec 2026):** production does not exist yet; its sizing is set in [ADR-036](036-production-environment.md) (`db-s-1vcpu-2gb`, 47 connections, which fits the deploy overlap of §3).
+
 Before this change the code could ask for far more than 22:
 
 | Where | What it did | Most connections |

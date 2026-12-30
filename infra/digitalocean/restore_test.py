@@ -1,11 +1,12 @@
-"""Restore test for the staging database (WBS OPS-8, docs/11g RB-11).
+"""Restore test for the staging or production database (WBS OPS-8, docs/11g RB-11, RB-25).
 
 DigitalOcean's managed PostgreSQL takes a backup every day and keeps seven days, with
 point-in-time restore. A restore always makes a NEW cluster, so this script:
 
-1. restores the latest backup of ``cloudoptics-pg`` (or ``--backup`` one of the listed
-   backups' timestamps) into a temporary cluster ``cloudoptics-pg-restore-test-<UTC time>``
-   of the same size;
+1. restores the latest backup of the environment's cluster (``DEPLOY_ENVIRONMENT``, default
+   staging: ``cloudoptics-pg``; production: ``cloudoptics-production-pg``), or ``--backup``
+   one of the listed backups' timestamps, into a temporary cluster
+   ``<cluster>-restore-test-<UTC time>`` of the same size, in the same DigitalOcean team;
 2. lets only this machine's address connect to it;
 3. checks it: ``alembic current`` (against the code checked out here), row counts of every
    table, that the workspace and audit tables are not empty, and the audit-log hash chain of
@@ -14,8 +15,10 @@ point-in-time restore. A restore always makes a NEW cluster, so this script:
    step fails (unless ``--keep``).
 
 Cost: the temporary cluster bills at the source cluster's hourly rate (db-s-1vcpu-1gb:
-$0.02254/hour, Nov 2026) for the 30-60 minutes a run takes. Needs the owner's approval
-before each run (docs/11g RB-11). Never run against production without a change ticket.
+$0.02254/hour, Nov 2026; production's db-s-1vcpu-2gb: $0.04531/hour, Dec 2026) for the 30-60
+minutes a run takes. Needs the owner's approval before each run (docs/11g RB-11); against
+production, also a change ticket (RB-25). It refuses a token that can see the other
+environment's database or app (ADR-036).
 
     uv run python infra/digitalocean/restore_test.py --plan          # read-only: what it would do
     uv run python infra/digitalocean/restore_test.py --output restore-test.json
@@ -24,7 +27,9 @@ before each run (docs/11g RB-11). Never run against production without a change 
 A restore to an arbitrary point in time (not a backup's timestamp) is a console action
 (docs/11g RB-11); this script restores whole daily backups.
 
-Reads DIGITALOCEAN_TOKEN (needs database read/create/delete and view_credentials). Only the
+Reads DIGITALOCEAN_TOKEN of the environment's team (scopes: ``app:read`` and
+``database:read`` for the team check, ``database:create``, ``database:delete`` and
+``database:view_credentials`` for the temporary cluster, ``project:read`` to place it). Only the
 temporary cluster is ever written to: the checks run in one transaction that is rolled back.
 """
 
@@ -256,6 +261,7 @@ def delete_cluster(cluster_id: str, name: str) -> bool:
 
 
 def run(args: argparse.Namespace) -> Result:
+    provision.refuse_shared_team()
     source = provision.find_cluster()
     if source is None:
         sys.exit(f"source cluster {provision.DB_CLUSTER} not found")

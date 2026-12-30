@@ -11,7 +11,7 @@ Format: context, decision, consequences, alternatives. Source of truth for the d
 | [ADR-005](005-react-spa-vite-tanstack-tailwind-radix-echarts.md) | React SPA: Vite, TanStack, Tailwind, Radix, ECharts | Proposed |
 | [ADR-006](006-workos-authkit-for-authentication.md) | WorkOS AuthKit for authentication | Proposed — Sprint 0 spike vs Keycloak |
 | [ADR-007](007-iam-roles-anywhere-private-ca-secrets.md) | IAM Roles Anywhere with AWS Private CA; Secrets Manager and KMS | Proposed — Sprint 0 spike |
-| [ADR-008](008-doks-helm-argo-cd-and-terraform.md) | DOKS, Helm, Argo CD and Terraform | Proposed |
+| [ADR-008](008-doks-helm-argo-cd-and-terraform.md) | DOKS, Helm, Argo CD and Terraform | Proposed; production hosting superseded by ADR-036 (image signing stands) |
 | [ADR-009](009-grafana-cloud-sentry-and-posthog-for-observability.md) | Grafana Cloud, Sentry and PostHog for observability | Proposed |
 | [ADR-010](010-exchange-rates-are-set-by-hand-by-cloudoptics-staff.md) | Exchange rates are set by hand by Cloudoptics staff | Decided 22 Oct 2026 |
 | [ADR-011](011-static-egress-ips-from-lon1.md) | Static egress IPs from LON1 | Open — Sprint 0 verification |
@@ -36,3 +36,4 @@ Format: context, decision, consequences, alternatives. Source of truth for the d
 | [ADR-033](033-jira-issue-from-a-recommendation.md) | Jira issue from a recommendation: Atlassian OAuth 2.0 (3LO), tokens encrypted and rotated, one issue per recommendation through an outbox job | Proposed 25 Dec 2026 |
 | [ADR-034](034-design-partner-analytics.md) | Design-partner analytics and the six questions: activation, "connected AWS within 15 minutes" and actions from existing rows; answers by question number, staff only | Proposed 25 Dec 2026 |
 | [ADR-035](035-data-location-and-region-planner.md) | Data-location map and region planner on AWS (PRD v2 stage 6a, LOC): from the bill, places from AWS's own lists, the shared price cache, off by default | Proposed 25 Dec 2026 |
+| [ADR-036](036-production-environment.md) | Production environment: a second App Platform app in its own DigitalOcean team and AWS account, promoted from staging by signed digest | Proposed 25 Dec 2026 |

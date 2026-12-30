@@ -1,0 +1,339 @@
+# Sets up and re-applies PRODUCTION (ADR-036, docs/11g RB-25). The production twin of Staging
+# setup, with production's own everything:
+#   0. A job without secrets works out the release and shows it to the approver: the commit
+#      staging runs (release=staging) or the commit production runs (release=current, given as
+#      `commit`), on main, and the image cosign verifies as signed for exactly that commit.
+#   1. After approval: the release is checked again, and against production (not older, no
+#      lost migration, scripts/production-compare.sh; release=current must be what production
+#      runs). Then production's own AWS account, as the CloudopticsProductionDeployer role
+#      through GitHub's OIDC token (infra/aws/production-deployer.yaml; no AWS key is stored
+#      anywhere): template bucket and templates, the broker role CloudopticsProductionBroker and
+#      its credentials (IAM Roles Anywhere by default, certificate rotated each run), the KMS
+#      secrets key.
+#   2. A check that those credentials really become production's broker role and can use the
+#      key (infra/aws/check_broker.py), before the app gets them.
+#   3. Production's own DigitalOcean team: database (2 GiB, storage autoscaling, optional
+#      standby), app from infra/digitalocean/app.production.yaml running ONE release (a commit
+#      and its signed image digest), alert recipients, and uptime checks once the host answers.
+#   4. A smoke test on the app's own address.
+# Run it from main (Actions -> Production setup), after the owner steps of RB-25. The
+# `production` environment's required reviewers approve the second job before any secret is
+# read.
+#
+# Secrets and variables: only PRODUCTION_* names, all in the `production` environment, so
+# nothing falls back to a shared repository value (an environment secret only wins
+# over a repository secret of the SAME name). test_production_env.py checks both directions.
+# The repository's logs are public: account IDs, app IDs and the app's address are masked.
+name: Production setup
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: >-
+          Which release to run. current: the one production runs now (re-apply settings,
+          rotate credentials). staging: the commit staging runs now (also uploads that commit's
+          customer templates; Deploy production refuses template changes for this reason).
+        type: choice
+        options: [current, staging]
+        default: current
+      commit:
+        description: >-
+          release=staging: the commit you expect staging to run (40 hex; empty = do not check).
+          release=current: the commit production runs (required; its last run's summary shows it).
+        required: false
+        default: ""
+      kms:
+        description: KMS envelope encryption of connection secrets. Production starts with required.
+        type: choice
+        options: [required, optional]
+        default: required
+      broker_credentials:
+        description: >-
+          roles-anywhere (ADR-007, recommended): a short-lived certificate, no AWS key; the IAM
+          user is deleted. iam-user: the fallback, a rotated access key.
+        type: choice
+        options: [roles-anywhere, iam-user]
+        default: roles-anywhere
+      certificate_days:
+        description: Days the Roles Anywhere certificate is valid (1-90); run again before then.
+        default: "30"
+        required: true
+      standby:
+        description: >-
+          Database standby node (automatic failover; bills as much as the primary, ADR-036
+          cost table). unchanged, on or off.
+        type: choice
+        options: [unchanged, "on", "off"]
+        default: unchanged
+
+permissions:
+  contents: read
+
+# One production change at a time: Production setup, Deploy production and their rollbacks.
+concurrency:
+  group: production
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Work out the release (no secrets)
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      IMAGE: ghcr.io/${{ github.repository_owner }}/cloudoptics-api
+      IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/container.yml@refs/heads/main
+      REPOSITORY: ${{ github.repository }}
+    outputs:
+      commit: ${{ steps.release.outputs.commit }}
+      digest: ${{ steps.release.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the release must be on main (merge-base)
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4 (cosign v3.1.5)
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv sync --all-packages --locked
+      - name: The release, verified
+        id: release
+        env:
+          RELEASE: ${{ inputs.release }}
+          COMMIT: ${{ inputs.commit }}
+        run: |
+          if [ "$RELEASE" = staging ]; then
+            STAGING_URL=$(DEPLOY_ENVIRONMENT=staging uv run python infra/digitalocean/provision.py public-url) \
+              EXPECTED_COMMIT="$COMMIT" scripts/production-release.sh
+          elif [ -n "$COMMIT" ]; then
+            RELEASE_COMMIT="$COMMIT" scripts/production-release.sh
+          else
+            echo "::error::release=current needs commit: the commit production runs (its last run's summary shows it)."
+            exit 1
+          fi
+      - name: Summary for the approver
+        env:
+          RELEASE: ${{ inputs.release }}
+          COMMIT: ${{ steps.release.outputs.commit }}
+          DIGEST: ${{ steps.release.outputs.digest }}
+        run: |
+          {
+            echo "## Production setup: release=$RELEASE"
+            echo ""
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Commit | \`$COMMIT\` ($(git log -1 --format=%s "$COMMIT")) |"
+            echo "| Image | \`$IMAGE@$DIGEST\` (cosign: container.yml on main, pushed commit above) |"
+            echo ""
+            echo "Approve the setup job only if this is the release you mean (RB-25). After approval it"
+            echo "checks the release again and refuses one older than production's. With release=current"
+            echo "it keeps the image production runs, which must be a signed build of this commit."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  setup:
+    name: Production AWS account, broker check and App Platform
+    needs: release
+    # Never from another branch: the environment's branch policy says the same (RB-25).
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    environment: production
+    permissions:
+      contents: write # pushes the release branch production/<commit> the static sites build from
+      id-token: write # GitHub's OIDC token: the AWS deployer role, nothing stored
+    env:
+      DEPLOY_ENVIRONMENT: production
+      IMAGE: ghcr.io/${{ github.repository_owner }}/cloudoptics-api
+      IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/container.yml@refs/heads/main
+      REPOSITORY: ${{ github.repository }}
+      PUBLIC_HOST: ${{ vars.PRODUCTION_PUBLIC_HOST }}
+      # Not secret: a secret or a variable.
+      WORKOS_CLIENT_ID: ${{ secrets.PRODUCTION_WORKOS_CLIENT_ID || vars.PRODUCTION_WORKOS_CLIENT_ID }}
+      POSTMARK_FROM: ${{ secrets.PRODUCTION_POSTMARK_FROM || vars.PRODUCTION_POSTMARK_FROM }}
+    steps:
+      - name: Check the credentials are present
+        env:
+          DIGITALOCEAN_TOKEN: ${{ secrets.PRODUCTION_DIGITALOCEAN_TOKEN }}
+          AWS_DEPLOYER_ROLE_ARN: ${{ secrets.PRODUCTION_AWS_DEPLOYER_ROLE_ARN }}
+          WORKOS_API_KEY: ${{ secrets.PRODUCTION_WORKOS_API_KEY }}
+          POSTMARK_API: ${{ secrets.PRODUCTION_POSTMARK_API }}
+          ALERT_EMAILS: ${{ secrets.PRODUCTION_ALERT_EMAILS }}
+        run: |
+          missing=""
+          for v in DIGITALOCEAN_TOKEN AWS_DEPLOYER_ROLE_ARN WORKOS_API_KEY POSTMARK_API ALERT_EMAILS; do
+            [ -n "${!v}" ] || missing="$missing PRODUCTION_$v"
+          done
+          for v in WORKOS_CLIENT_ID POSTMARK_FROM PUBLIC_HOST; do
+            [ -n "${!v}" ] || missing="$missing PRODUCTION_$v (variable)"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::Missing in the production environment:$missing (docs/11g RB-25)"
+            exit 1
+          fi
+      - name: Check the Postmark server is production's
+        # A token of staging's server would send production's mail from staging's stream.
+        env:
+          POSTMARK_API: ${{ secrets.PRODUCTION_POSTMARK_API }}
+        run: |
+          name=$(curl -sSf -H "Accept: application/json" -H "X-Postmark-Server-Token: $POSTMARK_API" \
+            "https://api.postmarkapp.com/server" | jq -r '.Name // ""') || {
+            echo "::error::Postmark rejected PRODUCTION_POSTMARK_API. Use the Server API token of the production server."
+            exit 1
+          }
+          shopt -s nocasematch
+          if [[ "$name" != *production* ]]; then
+            echo "::error::The Postmark server's name does not say production. Use production's own server (RB-25)."
+            exit 1
+          fi
+          echo "Postmark: the production server's token"
+      - name: Check the WorkOS API key works
+        # It must be the production environment's key, with PRODUCTION_WORKOS_CLIENT_ID from the
+        # same environment (RB-25); WorkOS answers 401 for a key it does not know.
+        env:
+          WORKOS_API_KEY: ${{ secrets.PRODUCTION_WORKOS_API_KEY }}
+        run: |
+          code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $WORKOS_API_KEY" \
+            "https://api.workos.com/user_management/users?limit=1")
+          if [ "$code" != 200 ]; then
+            echo "::error::WorkOS rejected PRODUCTION_WORKOS_API_KEY (HTTP $code)."
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the release must be on main (merge-base)
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4 (cosign v3.1.5)
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv sync --all-packages --locked
+      - name: Verify the release again
+        # Staging may have moved while the run waited for approval: it must still run the
+        # approved commit, and the approved digest must verify as that commit's signed image.
+        if: inputs.release == 'staging'
+        env:
+          EXPECTED_COMMIT: ${{ needs.release.outputs.commit }}
+          EXPECTED_DIGEST: ${{ needs.release.outputs.digest }}
+        run: |
+          STAGING_URL=$(DEPLOY_ENVIRONMENT=staging uv run python infra/digitalocean/provision.py public-url) \
+            GITHUB_OUTPUT="$RUNNER_TEMP/again.txt" scripts/production-release.sh
+      - name: Compare with what production runs
+        id: release
+        env:
+          RELEASE: ${{ inputs.release }}
+          APPROVED_COMMIT: ${{ needs.release.outputs.commit }}
+          APPROVED_DIGEST: ${{ needs.release.outputs.digest }}
+          DIGITALOCEAN_TOKEN: ${{ secrets.PRODUCTION_DIGITALOCEAN_TOKEN }}
+        run: |
+          uv run python infra/digitalocean/provision.py release > "$RUNNER_TEMP/live.txt"
+          live=$(sed -n 's/^commit=//p' "$RUNNER_TEMP/live.txt")
+          live_digest=$(sed -n 's/^digest=//p' "$RUNNER_TEMP/live.txt")
+          if [ "$RELEASE" = current ]; then
+            if [ -z "$live" ]; then
+              echo "::error::Production has no app yet: run with release=staging (RB-25)."
+              exit 1
+            fi
+            if [ "$live" != "$APPROVED_COMMIT" ]; then
+              echo "::error::Production runs $live, not the approved $APPROVED_COMMIT: run again with that commit."
+              exit 1
+            fi
+            # Keep the image production runs: on main, and a signed build of this commit.
+            RELEASE_COMMIT="$live" EXPECTED_DIGEST="$live_digest" scripts/production-release.sh
+          else
+            if [ -n "$live" ]; then
+              scripts/production-compare.sh setup "$live" "$APPROVED_COMMIT"
+            fi
+            { echo "commit=$APPROVED_COMMIT"; echo "digest=$APPROVED_DIGEST"; } >> "$GITHUB_OUTPUT"
+          fi
+      - name: Point the release branch at the commit
+        # App Platform builds the static sites from a branch, not a commit: production/<commit>
+        # is made once and never moved (and kept: rollbacks name it).
+        env:
+          COMMIT: ${{ steps.release.outputs.commit }}
+        run: |
+          branch="production/$COMMIT"
+          if remote=$(git ls-remote --exit-code origin "refs/heads/$branch" | cut -f1); then
+            [ "$remote" = "$COMMIT" ] || { echo "::error::$branch points elsewhere"; exit 1; }
+          else
+            git push origin "$COMMIT:refs/heads/$branch"
+          fi
+      - name: Use the release's scripts, spec and templates
+        env:
+          COMMIT: ${{ steps.release.outputs.commit }}
+        run: |
+          git checkout --detach "$COMMIT"
+          uv sync --all-packages --locked
+      - name: Sign in to production's AWS account (OIDC)
+        env:
+          ROLE: ${{ secrets.PRODUCTION_AWS_DEPLOYER_ROLE_ARN }}
+        run: |
+          token=$(curl -sSf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" | jq -r .value)
+          echo "::add-mask::$token"
+          umask 077
+          printf '%s' "$token" > "$RUNNER_TEMP/aws-web-identity-token"
+      - name: Set up production's AWS account
+        env:
+          AWS_ROLE_ARN: ${{ secrets.PRODUCTION_AWS_DEPLOYER_ROLE_ARN }}
+          AWS_ROLE_SESSION_NAME: production-setup-${{ github.run_id }}
+          KMS_MODE: ${{ inputs.kms }}
+          BROKER_CREDENTIALS: ${{ inputs.broker_credentials }}
+          CERTIFICATE_DAYS: ${{ inputs.certificate_days }}
+          # Roles Anywhere in production from the start: no IAM user key is kept.
+          DELETE_BROKER_USER: ${{ inputs.broker_credentials == 'roles-anywhere' }}
+        run: |
+          export AWS_WEB_IDENTITY_TOKEN_FILE="$RUNNER_TEMP/aws-web-identity-token"
+          uv run python infra/aws/bootstrap.py
+          rm -f "$AWS_WEB_IDENTITY_TOKEN_FILE"
+      - name: Check the broker credentials
+        # Reads bootstrap's outputs from GITHUB_ENV; the IAM-user fallback's key goes to this
+        # step only, as boto3's default credentials.
+        env:
+          AWS_ACCESS_KEY_ID: ${{ env.BROKER_AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ env.BROKER_AWS_SECRET_ACCESS_KEY }}
+        run: uv run python infra/aws/check_broker.py
+      - name: Apply settings to App Platform and deploy
+        env:
+          RELEASE_COMMIT: ${{ steps.release.outputs.commit }}
+          RELEASE_DIGEST: ${{ steps.release.outputs.digest }}
+          DB_STANDBY: ${{ inputs.standby }}
+          DIGITALOCEAN_TOKEN: ${{ secrets.PRODUCTION_DIGITALOCEAN_TOKEN }}
+          WORKOS_API_KEY: ${{ secrets.PRODUCTION_WORKOS_API_KEY }}
+          POSTMARK_API: ${{ secrets.PRODUCTION_POSTMARK_API }}
+          ALERT_EMAILS: ${{ secrets.PRODUCTION_ALERT_EMAILS }}
+          PLATFORM_ADMIN_EMAILS: ${{ secrets.PRODUCTION_PLATFORM_ADMIN_EMAILS }}
+        run: uv run python infra/digitalocean/provision.py app
+      - name: Wait for the deployment
+        env:
+          RELEASE_COMMIT: ${{ steps.release.outputs.commit }}
+          RELEASE_DIGEST: ${{ steps.release.outputs.digest }}
+          DIGITALOCEAN_TOKEN: ${{ secrets.PRODUCTION_DIGITALOCEAN_TOKEN }}
+        run: uv run python infra/digitalocean/provision.py wait
+      - name: Smoke test
+        env:
+          COMMIT: ${{ steps.release.outputs.commit }}
+        run: |
+          build=$(curl -sSf "$DEFAULT_URL/api/healthz" | jq -r .build)
+          [ "$build" = "$COMMIT" ] || { echo "::error::production answers with build $build"; exit 1; }
+          curl -sSf -o /dev/null "$DEFAULT_URL/api/readyz"
+          curl -sSf "$DEFAULT_URL/api/v1/auth/config" | jq -e '.provider == "workos"' > /dev/null
+          curl -sSf -o /dev/null "$CLOUDOPTICS_CFN_BILLING_TEMPLATE_URL"
+          scripts/check-staging-layout.sh "$DEFAULT_URL"
+          echo "production runs $COMMIT; API, sign-in, templates and the path layout answer"
+      - name: Check the public host
+        # Until the owner points DNS at production (RB-25), the host answers for staging or
+        # nothing: a warning, not a failure.
+        env:
+          COMMIT: ${{ steps.release.outputs.commit }}
+        run: |
+          build=$(curl -s --max-time 20 "https://$PUBLIC_HOST/api/healthz" | jq -r '.build // empty' 2>/dev/null || true)
+          if [ "$build" = "$COMMIT" ]; then
+            echo "https://$PUBLIC_HOST serves this release"
+          else
+            echo "::warning::https://$PUBLIC_HOST does not serve production yet (DNS, RB-25 step 9)."
+          fi
+      - name: Explain a failed deployment
+        # The repository is public: App Platform's step names and reasons, and the logs only
+        # through scripts/app-log-summary.sh (test_ci_logs.py).
+        if: failure() && env.APP_ID != ''
+        env:
+          DIGITALOCEAN_TOKEN: ${{ secrets.PRODUCTION_DIGITALOCEAN_TOKEN }}
+        run: |
+          uv run python infra/digitalocean/provision.py explain "$RUNNER_TEMP"
+          sh scripts/app-log-summary.sh "$RUNNER_TEMP"/production-deploy.txt "$RUNNER_TEMP"/production-run.txt

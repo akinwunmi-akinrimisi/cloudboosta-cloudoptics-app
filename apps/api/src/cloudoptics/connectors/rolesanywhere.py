@@ -201,7 +201,8 @@ class RolesAnywhereCredentials:
         left = self.certificate_expires - now
         if left <= timedelta(0):
             raise RolesAnywhereError(
-                "the Roles Anywhere certificate has expired: run Staging setup to rotate it"
+                "the Roles Anywhere certificate has expired: run Staging setup or Production setup"
+                " (whichever environment this is) to rotate it"
             )
         if left < EXPIRY_WARNING:
             log.warning(
