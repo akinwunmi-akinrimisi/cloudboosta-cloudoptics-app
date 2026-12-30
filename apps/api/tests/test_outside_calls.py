@@ -282,8 +282,8 @@ async def test_3a_3_a_crash_before_the_outcome_is_recorded_leaves_the_copy_link_
         raise RuntimeError("the process died here")
 
     monkeypatch.setattr(db, "resume", dies)
-    with pytest.raises(RuntimeError):
-        await send_connect_invite(client, tenant, headers)
+    r = await send_connect_invite(client, tenant, headers)
+    assert r.status_code == 500 and r.json()["code"] == "internal_error"  # main.UnhandledErrors
     monkeypatch.undo()
     assert len(box.sent) == 1
     assert owner_sql("SELECT email_sent FROM connect_invite WHERE tenant_id = %s", tenant) == [

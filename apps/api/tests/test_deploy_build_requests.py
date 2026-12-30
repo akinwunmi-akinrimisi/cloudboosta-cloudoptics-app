@@ -551,8 +551,8 @@ async def test_no_email_when_the_request_is_not_recorded(  # type: ignore[no-unt
             raise RuntimeError("answer failed")
 
         monkeypatch.setattr(deploy_routes, "_build_request", fail)
-        with pytest.raises(RuntimeError):
-            await ask(client, w.headers, w.tenant, group, web_workload(plan), "ecs_fargate/x86_64")
+        r = await ask(client, w.headers, w.tenant, group, web_workload(plan), "ecs_fargate/x86_64")
+        assert r.status_code == 500 and r.json()["code"] == "internal_error"
         monkeypatch.setattr(deploy_routes, "_build_request", real)
         await costmap_jobs.settle()
         assert outbox.sent == []
