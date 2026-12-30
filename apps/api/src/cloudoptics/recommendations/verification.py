@@ -57,6 +57,18 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from cloudoptics.analysis.billing import bare_usage_type, complete_day, newest_bill_days
+from cloudoptics.analysis.services import (
+    _CVPN_HOURS,
+    _DDB_STORAGE,
+    _EXTENDED_HOURS,
+    _IO1_IOPS,
+    _PROVISIONED,
+    _RESERVED,
+    _SHARD_HOURS,
+    _STREAM_HOURS,
+    _UNUSED,
+    lambda_function,
+)
 from cloudoptics.analysis.settings import RuleSettings, load_rule_settings
 from cloudoptics.analysis.storage import _IA_CLASSES, _IA_STORAGE, _RDS_IOPS
 from cloudoptics.audit import log as audit
@@ -330,6 +342,89 @@ def _int_moved(item: Item, billed: dict[str, float], day: date) -> Check:
     return UNCHANGED
 
 
+# The second set (ADR-031, review of #235). Each checks, as the first set, the two newest
+# complete bill days (both known) and the newest day, still filling: the charge the rule found
+# has stopped on both, and is not billed again on the newest (review of #235, round 2: B1).
+# EBS volume, Client VPN and capacity reservation lines are AmazonEC2 and AmazonVPC lines
+# (Amazon EC2 and Amazon VPC Price List offers); DynamoDB, Kinesis and Lambda lines their own.
+def _io1_iops(billed: dict[str, float]) -> bool:
+    return _billed_qty(billed, lambda k: k == _IO1_IOPS) > 0
+
+
+def _ddb_standard_storage(billed: dict[str, float]) -> bool:
+    return _billed_qty(billed, lambda k: k == _DDB_STORAGE) > 0
+
+
+def _stream_hours(billed: dict[str, float]) -> bool:
+    hours = (_SHARD_HOURS, _EXTENDED_HOURS, _STREAM_HOURS)
+    return _billed_qty(billed, lambda k: k in hours) > 0
+
+
+def _association_hours(billed: dict[str, float]) -> bool:
+    return _billed_qty(billed, lambda k: k == _CVPN_HOURS) > 0
+
+
+def _reservation_hours(billed: dict[str, float]) -> bool:
+    kinds = _RESERVED | _UNUSED
+    return _billed_qty(billed, lambda k: k.partition(":")[0] in kinds) > 0
+
+
+def _provisioned_concurrency(billed: dict[str, float]) -> bool:
+    return _billed_qty(billed, lambda k: k in _PROVISIONED) > 0
+
+
+@bill_check("R3c_ebs_io1_gp3", service="AmazonEC2", running=_io1_iops)
+def _ebs_gp3_billed(item: Item, billed: dict[str, float], day: date) -> Check:
+    """The io1 IOPS charge stopped and gp3 storage is billed instead."""
+    if _io1_iops(billed):
+        return UNCHANGED
+    if _billed_qty(billed, lambda k: k == "EBS:VolumeUsage.gp3") <= 0:
+        return UNCHANGED  # deleted, or changed to something else: not this fix
+    return Check("implemented", "ebs_gp3_billed")
+
+
+@bill_check("R17_dynamodb_standard_ia", service="AmazonDynamoDB", running=_ddb_standard_storage)
+def _dynamodb_ia_billed(item: Item, billed: dict[str, float], day: date) -> Check:
+    """Standard storage stopped and Standard-IA storage is billed instead, on the table's own
+    ARN only (``_bill_ids``)."""
+    if _ddb_standard_storage(billed):
+        return UNCHANGED
+    if _billed_qty(billed, lambda k: k == f"IA-{_DDB_STORAGE}") <= 0:
+        return UNCHANGED  # deleted: not this fix
+    return Check("implemented", "dynamodb_ia_billed")
+
+
+@bill_check("R19_idle_kinesis_stream", service="AmazonKinesis", running=_stream_hours)
+def _stream_not_billed(item: Item, billed: dict[str, float], day: date) -> Check:
+    if _stream_hours(billed):
+        return UNCHANGED
+    return Check("implemented", "kinesis_stream_not_billed")
+
+
+@bill_check("R20_idle_client_vpn", service="AmazonVPC", running=_association_hours)
+def _client_vpn_not_billed(item: Item, billed: dict[str, float], day: date) -> Check:
+    if _association_hours(billed):
+        return UNCHANGED
+    return Check("implemented", "client_vpn_not_billed")
+
+
+@bill_check("R22_unused_capacity_reservation", service="AmazonEC2", running=_reservation_hours)
+def _reservation_not_billed(item: Item, billed: dict[str, float], day: date) -> Check:
+    """Neither reserved nor unused hours: cancelled, and past any commitment's end."""
+    if _reservation_hours(billed):
+        return UNCHANGED
+    return Check("implemented", "capacity_reservation_not_billed")
+
+
+@bill_check("R16_lambda_provisioned_idle", service="AWSLambda", running=_provisioned_concurrency)
+def _provisioned_concurrency_not_billed(item: Item, billed: dict[str, float], day: date) -> Check:
+    """No provisioned concurrency billed under any ID of the function: its name, its ARN or
+    any version or alias (``_bill_ids``)."""
+    if _provisioned_concurrency(billed):
+        return UNCHANGED
+    return Check("implemented", "provisioned_concurrency_not_billed")
+
+
 def _deleted(code: str) -> CheckFn:
     def run(item: Item) -> Check:
         return Check("implemented", code, item.gone_at) if item.gone else UNCHANGED
@@ -420,6 +515,15 @@ SAID = {
     "days.",
     "s3_class_not_billed": "The bill shows the bucket's data moved into S3 Standard on two "
     "full days.",
+    "ebs_gp3_billed": "The bill shows gp3 storage and no io1 IOPS for the volume on two full days.",
+    "dynamodb_ia_billed": "The bill shows the table's storage in Standard-IA on two full days.",
+    "kinesis_stream_not_billed": "The bill shows no hours for the stream on two full days.",
+    "client_vpn_not_billed": "The bill shows no association hours for the endpoint on two "
+    "full days.",
+    "capacity_reservation_not_billed": "The bill shows no hours for the reservation on two "
+    "full days.",
+    "provisioned_concurrency_not_billed": "The bill shows no provisioned concurrency for the "
+    "function on two full days.",
     "unchanged": "The latest scan shows no change yet.",
 }
 
@@ -547,6 +651,33 @@ BILLED_DAYS = text(
 )
 
 
+def _bill_ids(item: Item) -> tuple[list[str], list[str]]:
+    """The resource IDs (exact) and LIKE patterns the item's bill lines may carry.
+
+    - By default its ID, its ARN, and any ID ending in ``/<id>`` or ``:<id>``.
+    - R17: only the table's own ARN, as the rule took it from the bill (``tableArn``) or the
+      scan has it: another table's index can be named like the table
+      (``.../table/customers/index/orders``; review of #235, round 2: S2).
+    - R16: every ID of the function: its name, its ARN and the ARN with any version or alias.
+      Provisioned concurrency moved from one alias to another still runs (review of #235,
+      round 2: S1).
+    """
+    arn = item.resource.arn if item.resource is not None else None
+    rid = item.resource_id
+    if item.rule_id == "R17_dynamodb_standard_ia":
+        billed_arn = item.current_config.get("tableArn")
+        exact = [x for x in (billed_arn, arn) if isinstance(x, str) and x]
+        return exact or resource_keys(rid, arn, {}), []
+    if item.rule_id == "R16_lambda_provisioned_idle":
+        function = lambda_function(rid)
+        if function is not None:
+            name = function[0]
+            partition = rid.split(":")[1] if rid.startswith("arn:") else "aws"
+            base = f"arn:{partition}:lambda:{item.region_id}:{item.account_id}:function:{name}"
+            return [name, base], [f"{_like(base)}:%"]
+    return resource_keys(rid, arn, {}), [f"%/{_like(rid)}", f"%:{_like(rid)}"]
+
+
 async def _with_bill(session: AsyncSession, item: Item, newest: dict[str, dict[str, date]]) -> Item:
     """The item with its resource's bill on its account's two newest complete bill days and
     on its newest day, still filling. The account's newest day comes from
@@ -561,15 +692,10 @@ async def _with_bill(session: AsyncSession, item: Item, newest: dict[str, dict[s
     days = (complete - timedelta(days=1), complete, last)
     where = {"p": item.provider, "a": item.account_id, "r": item.region_id, "days": list(days)}
     known = {day for (day,) in await session.execute(BILLED_DAYS, where)}
-    arn = item.resource.arn if item.resource is not None else None
+    keys, patterns = _bill_ids(item)
     rows = await session.execute(
         BILLED_ON,
-        {
-            **where,
-            "s": BILLED_SERVICE[item.rule_id],
-            "keys": resource_keys(item.resource_id, arn, {}),
-            "suffixes": [f"%/{_like(item.resource_id)}", f"%:{_like(item.resource_id)}"],
-        },
+        {**where, "s": BILLED_SERVICE[item.rule_id], "keys": keys, "suffixes": patterns},
     )
     billed: dict[date, dict[str, float]] = {day: {} for day in days}
     for day, usage_type, qty in rows:

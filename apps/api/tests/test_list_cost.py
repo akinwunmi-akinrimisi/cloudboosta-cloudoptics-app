@@ -63,6 +63,8 @@ def _table(rows: list[dict[str, Any]]) -> pa.Table:
         "ListCost": None,
         "CommitmentDiscountId": None,
         "CommitmentDiscountType": None,
+        "x_CapacityReservationStatus": None,
+        "x_CapacityReservationType": None,
     }
     full = [base | r for r in rows]
     schema = pa.schema(
@@ -80,6 +82,8 @@ def _table(rows: list[dict[str, Any]]) -> pa.Table:
             ("ListCost", pa.float64()),
             ("CommitmentDiscountId", pa.string()),
             ("CommitmentDiscountType", pa.string()),
+            ("x_CapacityReservationStatus", pa.string()),
+            ("x_CapacityReservationType", pa.string()),
         ]
     )
     return pa.Table.from_pylist(full, schema=schema)

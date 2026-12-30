@@ -3,7 +3,7 @@ PRD v2 4c rules from the bill (R15, R3b, R14; ADR-031), then R8."""
 
 from __future__ import annotations
 
-from cloudoptics.analysis import billing, compute, rules, schedule, storage
+from cloudoptics.analysis import billing, compute, rules, schedule, services, storage
 from cloudoptics.analysis.registry import RuleSpec, check_unique
 
 #: R8 sizes a Savings Plan for the payer from the bills, after the other rules have run
@@ -23,6 +23,7 @@ AWS_RULES: tuple[RuleSpec, ...] = check_unique(
         *schedule.RULE_SPECS,
         *billing.RULE_SPECS,
         *storage.RULE_SPECS,
+        *services.RULE_SPECS,
         R8,
     )
 )

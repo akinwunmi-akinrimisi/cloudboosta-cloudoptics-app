@@ -576,6 +576,12 @@ class _Figures:
     mapping: str | None = None
     usage: Decimal | None = None
     resource_usage: Decimal = Decimal(0)
+    # Migration 0090 (PRD v2 4c-RULES, R22): a period loaded before has no capacity
+    # reservation status or type on its resource rows, so it reloads even though its totals
+    # are the same, when the export carries them (review of #240, N4). MAPPING_VERSION is not
+    # changed: no CUR mapping change 4 to 11 Jan 2027.
+    reservation_status_rows: int = 0
+    reservation_type_rows: int = 0
 
     def same_as(self, other: _Figures) -> bool:
         return (
@@ -593,6 +599,8 @@ class _Figures:
             and _same(self.resource_list, other.resource_list)
             and _same(self.resource_sp, other.resource_sp)
             and _same(self.resource_ri, other.resource_ri)
+            and self.reservation_status_rows == other.reservation_status_rows
+            and self.reservation_type_rows == other.reservation_type_rows
         )
 
 
@@ -625,6 +633,12 @@ def _loaded_figures(loaded: LoadedExport) -> _Figures:
         mapping=loaded.mapping_version,
         usage=_sum_known([r.usage_quantity for r in loaded.rows]),
         resource_usage=sum((r.usage_quantity for r in loaded.resource_rows), Decimal(0)),
+        reservation_status_rows=sum(
+            r.capacity_reservation_status is not None for r in loaded.resource_rows
+        ),
+        reservation_type_rows=sum(
+            r.capacity_reservation_type is not None for r in loaded.resource_rows
+        ),
     )
 
 
@@ -633,13 +647,18 @@ STORED_SQL = (
     "SELECT b.export_version AS version, b.mapping_version AS mapping, "
     "d.n AS rows, d.effective, d.billed, d.usage, r.n AS resource_rows, "
     "r.effective AS resource_effective, r.usage AS resource_usage, s.n AS split_rows, "
-    "s.cost AS split_cost, r.list AS resource_list, r.sp AS resource_sp, r.ri AS resource_ri "
+    "s.cost AS split_cost, r.list AS resource_list, r.sp AS resource_sp, r.ri AS resource_ri, "
+    "r.cr_status, r.cr_type "
     "FROM (SELECT count(*) AS n, coalesce(sum(effective_cost_usd), 0) AS effective, "
     "coalesce(sum(billed_cost_usd), 0) AS billed, sum(usage_quantity) AS usage FROM cost_daily "
     "WHERE connection_id = :c AND billing_period = :p) d "
     "CROSS JOIN (SELECT count(*) AS n, coalesce(sum(effective_cost_usd), 0) AS effective, "
     "coalesce(sum(usage_quantity), 0) AS usage, sum(list_cost_usd) AS list, "
-    "sum(sp_effective_usd) AS sp, sum(ri_effective_usd) AS ri "
+    "sum(sp_effective_usd) AS sp, sum(ri_effective_usd) AS ri, "
+    # Migration 0090 (4c-RULES, R22; review of #240, N4): the resource rows that carry a
+    # capacity reservation status, and a type.
+    "count(capacity_reservation_status) AS cr_status, "
+    "count(capacity_reservation_type) AS cr_type "
     "FROM cost_resource_daily WHERE connection_id = :c AND billing_period = :p) r "
     "CROSS JOIN (SELECT count(*) AS n, coalesce(sum(split_cost_usd + unused_cost_usd), 0) AS cost "
     "FROM cost_split_daily WHERE connection_id = :c AND billing_period = :p) s "
@@ -670,6 +689,8 @@ async def _stored_figures(session: AsyncSession, conn_id: uuid.UUID, period: dat
         mapping=row.mapping,
         usage=_dec(row.usage),
         resource_usage=Decimal(row.resource_usage),
+        reservation_status_rows=int(row.cr_status),
+        reservation_type_rows=int(row.cr_type),
     )
 
 

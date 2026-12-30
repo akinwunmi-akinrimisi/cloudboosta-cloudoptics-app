@@ -20,7 +20,7 @@ from typing import Any, Literal, get_args
 
 import pyarrow as pa
 
-from cur_fixture.schema import CUR2_SCHEMA, CUR2_SPLIT_SCHEMA
+from cur_fixture.schema import CAPACITY_RESERVATION_FIELDS, CUR2_SCHEMA, CUR2_SPLIT_SCHEMA
 
 PAYER = ("111111111111", "cloudoptics-demo-payer")
 PROD = ("222222222222", "demo-prod")
@@ -78,6 +78,10 @@ class Resource:
     instance_type: str = ""
     sp_covered: bool = False
     jitter: float = 0.0  # +/- fraction applied per day
+    # A Capacity Reservation's line (UnusedBox, Reservation, ...): its status and type as the
+    # capacity reservation columns give them; the ARN is the resource ID. Empty: not one.
+    capacity_reservation_status: str = ""
+    capacity_reservation_type: str = ""
     expected_rules: tuple[str, ...] = ()
     note: str = ""
 
@@ -568,6 +572,25 @@ class Fixture:
     expectations: list[dict[str, Any]]
 
 
+def _with_capacity_reservation(row: dict[str, Any], by_line: dict[str, Resource]) -> dict[str, Any]:
+    """The row with the capacity reservation columns: set on a reservation's usage lines
+    (Usage, SavingsPlanCoveredUsage, DiscountedUsage), empty on every other row."""
+    res = by_line.get(row["identity_line_item_id"])
+    usage = row["line_item_line_item_type"] in ("Usage", "SavingsPlanCoveredUsage",
+                                                "DiscountedUsage")  # fmt: skip
+    if res is None or not usage:
+        return row | {
+            "capacity_reservation_capacity_reservation_arn": res.resource_id if res else "",
+            "capacity_reservation_capacity_reservation_status": "",
+            "capacity_reservation_capacity_reservation_type": "",
+        }
+    return row | {
+        "capacity_reservation_capacity_reservation_arn": res.resource_id,
+        "capacity_reservation_capacity_reservation_status": res.capacity_reservation_status,
+        "capacity_reservation_capacity_reservation_type": res.capacity_reservation_type,
+    }
+
+
 def generate(
     period: BillingPeriod,
     seed: int = 7,
@@ -579,6 +602,7 @@ def generate(
     nats: tuple[NatAllocation, ...] = DEFAULT_NAT,
     split_from_day: int = 1,
     negation_tags: NegationTags = "shared",
+    capacity_reservation: bool = False,
 ) -> Fixture:
     """Generate one billing period. ``restate=True`` produces version 2 with a refund added.
 
@@ -590,6 +614,8 @@ def generate(
     ``negation_tags``: the tags on SavingsPlanNegation lines (``NegationTags``). ``"none"``
     writes the same rows with every negation line's ``resource_tags`` empty; nothing else
     changes. The default, ``"shared"``, is the bill as before.
+    ``capacity_reservation=True``: the export includes capacity reservation data: every row
+    gets the ``capacity_reservation_*`` columns, set from the resource's status and type.
     """
     if negation_tags not in get_args(NegationTags):
         raise ValueError(f"negation_tags must be one of {get_args(NegationTags)}")
@@ -778,7 +804,17 @@ def generate(
             "split_line_item_split_usage": None,
         }
         rows = [empty | r for r in rows] + split_extra
-    table = pa.Table.from_pylist(rows, schema=CUR2_SPLIT_SCHEMA if split else CUR2_SCHEMA)
+    schema = CUR2_SPLIT_SCHEMA if split else CUR2_SCHEMA
+    if capacity_reservation:
+        by_line = {
+            _line_id(r.scenario, r.usage_type, day_start): r
+            for r in resource_list
+            if r.capacity_reservation_status
+            for day_start, _ in _days(period)
+        }
+        rows = [_with_capacity_reservation(r, by_line) for r in rows]
+        schema = pa.schema(list(schema) + CAPACITY_RESERVATION_FIELDS)
+    table = pa.Table.from_pylist(rows, schema=schema)
     expectations = [
         {
             "scenario": r.scenario,
