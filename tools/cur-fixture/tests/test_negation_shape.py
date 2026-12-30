@@ -10,7 +10,8 @@ AWS pages, read 26 Dec 2026 (the first three again on 30 Dec 2026, unchanged):
   0.0052 and 0.0026; the negation UsageAmount -1.5, UnblendedCost -0.0078, the same
   SavingsPlanARN, UsageType, ProductCode and hour, SavingsPlanRate and SavingsPlanEffectiveCost
   blank, LineItemDescription "SavingsPlanNegation used by AccountId : 5555555555555 and
-  UsageSku : K7ERD2Q28HHU97DT". The example has no ResourceId row.
+  UsageSku : K7ERD2Q28HHU97DT". The page's examples "include only a few key AWS CUR columns";
+  ResourceId is not among them, so the example says nothing either way about it.
 - CUR 2.0 line item columns, https://docs.aws.amazon.com/cur/latest/userguide/table-dictionary-cur2-line-item.html:
   "SavingsPlanNegation - Any offset cost through your Savings Plan benefit that's associated
   with the corresponding Savings Plan covered usage item"; "The UnblendedCost is the
@@ -40,9 +41,11 @@ resource_tags                               the covered lines' tags when they   
                                             all share them, else none
 ==========================================  =================================  ===============
 
-The resource ID follows from the grouping: a line grouped by ARN, operation, usage type and
-Availability Zone, which "might correspond to multiple" covered lines, belongs to no one
-resource, and the example shows none. The fixture is daily, so its groups are per day; the
+The blank resource ID follows from the documented grouping, not from the example: a line
+grouped by ARN, operation, usage type and Availability Zone, which "might correspond to
+multiple" covered lines, belongs to no one resource (a third-party issue report, Red Hat
+COST-5098, read only as a search snippet, says the same of real bills). The fixture is daily,
+so its groups are per day; the
 example's description names one account and one usage SKU, so groups are per usage account
 and SKU (product code and Region) too.
 """
@@ -125,14 +128,18 @@ BILLS = {
     "two instances, two tag sets": lambda: (
         generate(NOV, resources=[_web(1), _web(2, tags={"app": "api"})]).table
     ),
-    # Another usage type or Availability Zone is another group.
-    "three groups": lambda: (
+    # Each instance differs from web-1 in exactly one grouping key (Availability Zone, usage
+    # type, operation, usage account), so each is a group of its own: a grouping that drops any
+    # one of those keys merges two of them, and the one-negation-per-group check fails.
+    "one key apart": lambda: (
         generate(
             NOV,
             resources=[
                 _web(1),
                 _web(2, az="us-east-1b"),
-                _web(3, usage_type="USE1-BoxUsage:t3.large", operation="RunInstances:0002"),
+                _web(3, usage_type="USE1-BoxUsage:t3.large"),
+                _web(4, operation="RunInstances:0002"),
+                _web(5, account=("777788889999", "other")),
             ],
         ).table
     ),
