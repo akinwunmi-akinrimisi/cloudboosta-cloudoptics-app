@@ -111,7 +111,7 @@ async def run(now: datetime | None = None) -> Outcome | None:
             "audit anchor ignored %d objects under %s that are not anchors: %s",
             len(ignored),
             PREFIX,
-            ", ".join(ignored[:5]),
+            ", ".join(repr(k) for k in ignored[:5]),  # a key can hold any character
         )
     outcome = Outcome()
     heads: dict[str, Head] = {}

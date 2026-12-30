@@ -7,6 +7,7 @@ one, must name this client (RFC 7519 §4.1.3).
 """
 
 import asyncio
+import logging
 import time
 from typing import Any
 
@@ -14,6 +15,8 @@ import httpx
 import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
+from fastapi import HTTPException
+from starlette.requests import Request
 
 from cloudoptics.identity import auth
 from cloudoptics.identity.auth import ProviderError, WorkOSVerifier, build_verifier
@@ -272,6 +275,51 @@ async def test_a_user_answer_without_an_email_is_a_provider_error(body: Any) -> 
     v = verifier(lambda _r: httpx.Response(200, json=body))
     with pytest.raises(ProviderError):
         await v.verify(token())
+
+
+async def refused_line(
+    v: WorkOSVerifier, tok: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> str:
+    """The one log line a refused bearer token writes."""
+    monkeypatch.setattr(auth, "get_verifier", lambda: v)
+    request = Request({"type": "http", "headers": [(b"authorization", f"Bearer {tok}".encode())]})
+    caplog.set_level(logging.WARNING, logger="cloudoptics.identity.auth")
+    with pytest.raises(HTTPException) as refused:
+        await auth.bearer_claims(request)
+    assert refused.value.status_code == 401
+    [record] = caplog.records
+    return record.getMessage()
+
+
+async def test_a_refused_token_is_logged_on_one_line(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """PyJWT's refusal of an unknown key quotes the ``kid`` of the token's unverified header;
+    the line escapes it, so a ``kid`` holding a new line cannot start a line of its own."""
+    v = verifier()
+    jwk = {**jwt.algorithms.RSAAlgorithm.to_jwk(KEY.public_key(), as_dict=True), "kid": "k1"}
+    v._jwks = jwt.PyJWKClient(f"https://api.workos.com/sso/jwks/{CLIENT_ID}")
+    v._jwks.fetch_data = lambda: {"keys": [jwk]}  # type: ignore[method-assign]
+    kid = "x\nsecond line\r"
+    tok = jwt.encode({"sub": "user_01ABC"}, KEY, algorithm="RS256", headers={"kid": kid})
+    message = await refused_line(v, tok, monkeypatch, caplog)
+    assert "\n" not in message and "\r" not in message
+    assert message == (
+        "rejected bearer token: PyJWKClientError "
+        "'Unable to find a signing key that matches: \"x\\nsecond line\\r\"'"
+    )
+
+
+async def test_an_issuer_refusal_stays_readable(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The line names the issuer the token carried, for setting ``CLOUDOPTICS_WORKOS_ISSUER``."""
+    other = "https://auth.example.com"
+    message = await refused_line(verifier(), token(iss=other), monkeypatch, caplog)
+    assert message == (
+        "rejected bearer token: InvalidIssuerError "
+        f"\"issuer '{other}' is not the one expected for this client\""
+    )
 
 
 @pytest.mark.parametrize("code", [401, 403, 500])

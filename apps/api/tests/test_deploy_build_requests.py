@@ -540,6 +540,7 @@ async def test_no_email_when_the_request_is_not_recorded(  # type: ignore[no-unt
     cw,
     outbox: Outbox,
     staff_email: str,  # noqa: F811
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """The email goes once the request is committed: a request that fails after it was
     recorded and audited (here, building the answer) rolls back and sends nothing."""
@@ -553,6 +554,8 @@ async def test_no_email_when_the_request_is_not_recorded(  # type: ignore[no-unt
         monkeypatch.setattr(deploy_routes, "_build_request", fail)
         r = await ask(client, w.headers, w.tenant, group, web_workload(plan), "ecs_fargate/x86_64")
         assert r.status_code == 500 and r.json()["code"] == "internal_error"
+        [logged] = [rec.getMessage() for rec in caplog.records if rec.name == "cloudoptics.main"]
+        assert logged.startswith("unhandled error RuntimeError (no cause) at ")
         monkeypatch.setattr(deploy_routes, "_build_request", real)
         await costmap_jobs.settle()
         assert outbox.sent == []

@@ -218,10 +218,10 @@ class ResponseAbortedError(Exception):
 class UnhandledErrors:
     """The outermost middleware: an exception that no handler took becomes the generic 500
     problem (``code: internal_error``) with the security headers, never Starlette's plain
-    text 500 and the server's traceback. The log line has the exception's types, the code
-    line and the route's template only: an exception's text, and a traceback's, can hold
-    values. A response that had already begun cannot be replaced: it is cut off
-    (``ResponseAbortedError``, with no cause attached)."""
+    text 500 and the server's traceback. The log line has the exception's types, a database
+    cause's SQLSTATE, the code line and the route's template only: an exception's text, and a
+    traceback's, can hold values. A response that had already begun cannot be replaced: it is
+    cut off (``ResponseAbortedError``, with no cause attached)."""
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
@@ -241,10 +241,14 @@ class UnhandledErrors:
             await self.app(scope, receive, send_tracking)
         except Exception as exc:
             cause = exc.__cause__
+            sqlstate = getattr(getattr(cause, "orig", None), "sqlstate", None)
             log.error(
-                "unhandled error %s (%s) at %s on %s %s",
+                "unhandled error %s (%s%s) at %s on %s %s",
                 type(exc).__name__,
                 type(cause).__name__ if cause is not None else "no cause",
+                f", SQLSTATE {sqlstate}"
+                if isinstance(sqlstate, str) and re.fullmatch(r"[0-9A-Z]{5}", sqlstate)
+                else "",
                 _our_frame(exc),
                 scope.get("method", "?"),
                 getattr(scope.get("route"), "path", "unknown"),

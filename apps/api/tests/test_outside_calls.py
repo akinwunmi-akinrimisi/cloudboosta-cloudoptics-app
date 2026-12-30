@@ -267,7 +267,7 @@ async def test_3a_3_the_daily_send_cap_stays_exact_when_sends_race(
 
 
 async def test_3a_3_a_crash_before_the_outcome_is_recorded_leaves_the_copy_link_state(
-    client: AsyncClient, login, owner_sql: Sql, monkeypatch, no_mailer
+    client: AsyncClient, login, owner_sql: Sql, monkeypatch, no_mailer, caplog
 ) -> None:  # type: ignore[no-untyped-def]
     """The process dying after the commit and before the second transaction leaves what a
     failed send leaves: the invite with ``email_sent`` false (the column's default), so the
@@ -284,6 +284,8 @@ async def test_3a_3_a_crash_before_the_outcome_is_recorded_leaves_the_copy_link_
     monkeypatch.setattr(db, "resume", dies)
     r = await send_connect_invite(client, tenant, headers)
     assert r.status_code == 500 and r.json()["code"] == "internal_error"  # main.UnhandledErrors
+    [logged] = [rec.getMessage() for rec in caplog.records if rec.name == "cloudoptics.main"]
+    assert logged.startswith("unhandled error RuntimeError (no cause) at ")
     monkeypatch.undo()
     assert len(box.sent) == 1
     assert owner_sql("SELECT email_sent FROM connect_invite WHERE tenant_id = %s", tenant) == [

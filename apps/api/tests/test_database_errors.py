@@ -25,7 +25,7 @@ from fastapi import FastAPI
 from fastapi.responses import StreamingResponse
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
-from sqlalchemy.exc import OperationalError, StatementError
+from sqlalchemy.exc import IntegrityError, OperationalError, StatementError
 
 from cloudoptics import main
 from cloudoptics.identity.deps import Session
@@ -195,10 +195,25 @@ def raising_routes(app: FastAPI) -> Iterator[str]:
 
         return StreamingResponse(body(), media_type="application/json")
 
+    class DriverError(Exception):
+        """What a driver error carries: its SQLSTATE (malformed for "odd")."""
+
+        def __init__(self, sqlstate: str) -> None:
+            super().__init__(marker)
+            self.sqlstate = sqlstate
+
+    async def committed(which: str) -> None:
+        """What Starlette raises when a commit after the response has started fails."""
+        sqlstate = {"unique": "23505", "odd": f"2350\n{marker}"}[which]
+        raise RuntimeError("response already started") from IntegrityError(
+            f"INSERT {marker}", {"v": marker}, DriverError(sqlstate)
+        )
+
     before = len(app.router.routes)
     app.add_api_route("/__test/boom/{item}", plain)
     app.add_api_route("/__test/chained", chained)
     app.add_api_route("/__test/midway", midway)
+    app.add_api_route("/__test/committed/{which}", committed)
     yield marker
     del app.router.routes[before:]
 
@@ -244,6 +259,28 @@ async def test_the_log_names_the_cause_by_type(
     assert raising_routes not in caplog.text
 
 
+@pytest.mark.parametrize(
+    ("which", "named"), [("unique", "IntegrityError, SQLSTATE 23505"), ("odd", "IntegrityError")]
+)
+async def test_a_database_cause_adds_its_sqlstate(
+    app: FastAPI,
+    raising_routes: str,
+    caplog: pytest.LogCaptureFixture,
+    which: str,
+    named: str,
+) -> None:
+    """A well-formed SQLSTATE is named; anything else is left out."""
+    caplog.set_level(logging.DEBUG)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        r = await c.get(f"/__test/committed/{which}")
+    assert r.status_code == 500 and r.json()["code"] == "internal_error"
+    [logged] = [rec for rec in caplog.records if rec.name == "cloudoptics.main"]
+    message = logged.getMessage()
+    assert message.startswith(f"unhandled error RuntimeError ({named}) at ")
+    assert message.endswith(" on GET /__test/committed/{which}")
+    assert "\n" not in message and raising_routes not in caplog.text
+
+
 async def test_a_response_that_fails_midway_is_cut_off(
     app: FastAPI, raising_routes: str, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -262,20 +299,32 @@ async def test_a_response_that_fails_midway_is_cut_off(
 # --- Log lines name exceptions by type -------------------------------------------------------
 
 #: Log calls that pass an exception's own text, each because the text is ours and holds no
-#: values: ``ProviderError`` (identity/auth.py), PyJWT's refusals and an unreadable anchor.
+#: values: ``ProviderError`` (identity/auth.py) and an unreadable anchor.
 TEXT_ALLOWED = {
     ("identity/auth.py", "sign-in provider error: %s"),
-    ("identity/auth.py", "rejected bearer token: %s"),
     ("identity/deps.py", "MFA lookup failed: %s"),
     ("identity/deps.py", "staff session check failed: %s"),
     ("audit/anchor.py", "audit anchor not written: %s"),
 }
+#: Log calls that pass text from outside, escaped with ``repr()`` so it stays on one line:
+#: PyJWT's refusal can quote the token's unverified header.
+ESCAPED_ALLOWED = {("identity/auth.py", "rejected bearer token: %s %s")}
 LEVELS = {"debug", "info", "warning", "error", "exception", "critical"}
 
 
-def _exception_text_logged() -> list[tuple[str, str]]:
+def _escaped(v: ast.AST, arg: ast.AST, parents: dict[ast.AST, ast.AST]) -> bool:
+    """Whether ``v`` reaches the log call inside ``repr()``."""
+    while v is not arg:
+        v = parents[v]
+        if isinstance(v, ast.Call) and ast.unparse(v.func) == "repr":
+            return True
+    return False
+
+
+def _exception_text_logged() -> list[tuple[str, str, bool]]:
     """Log calls that pass a caught exception as it is (``%s`` of it, ``str()`` or an
-    f-string), log a traceback (``log.exception``, ``exc_info``), in the API's source."""
+    f-string), log a traceback (``log.exception``, ``exc_info``), in the API's source; each
+    with whether every such value is escaped with ``repr()``."""
     src = API_DIR / "src" / "cloudoptics"
     found = []
     for path in sorted(src.rglob("*.py")):
@@ -296,23 +345,25 @@ def _exception_text_logged() -> list[tuple[str, str]]:
                 if isinstance(up, ast.ExceptHandler) and up.name:
                     caught.add(up.name)
             values = [*node.args, *(k.value for k in node.keywords)]
-            raw = any(
-                isinstance(v, ast.Name)
+            raw = [
+                _escaped(v, arg, parents)
+                for arg in values
+                for v in ast.walk(arg)
+                if isinstance(v, ast.Name)
                 and v.id in caught
                 and (
                     v is arg
                     or (isinstance(parents[v], ast.Call) and ast.unparse(parents[v].func) == "str")
                     or isinstance(parents[v], ast.FormattedValue)
                 )
-                for arg in values
-                for v in ast.walk(arg)
-            )
+            ]
             traceback = node.func.attr == "exception" or any(
                 k.arg == "exc_info" for k in node.keywords
             )
             if raw or traceback:
                 message = node.args[0].value if node.args else ""  # type: ignore[attr-defined]
-                found.append((path.relative_to(src).as_posix(), str(message)))
+                escaped = bool(raw) and all(raw) and not traceback
+                found.append((path.relative_to(src).as_posix(), str(message), escaped))
     return found
 
 
@@ -320,8 +371,9 @@ def test_log_lines_name_exceptions_by_type() -> None:
     """An exception's text can hold a statement's values, an address or a URL with its query;
     log lines carry its type (and a code or status) instead."""
     found = _exception_text_logged()
-    assert ("identity/auth.py", "rejected bearer token: %s") in found  # the check finds them
-    assert [f for f in found if f not in TEXT_ALLOWED] == []
+    assert ("identity/auth.py", "sign-in provider error: %s", False) in found  # it finds them
+    assert [f for f in found if not f[2] and f[:2] not in TEXT_ALLOWED] == []
+    assert {f[:2] for f in found if f[2]} == ESCAPED_ALLOWED
 
 
 def test_a_failed_email_is_logged_by_its_code() -> None:

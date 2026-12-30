@@ -315,8 +315,19 @@ async def test_the_newest_anchor_is_found_across_pages(s3: FakeS3, owner_sql: Sq
         "audit-anchors/2027-13-03T031800Z.json",
         "audit-anchors/2027-01-03t031800z.json",
         "audit-anchors/2027-01-03T031800Z.JSON",
+        "audit-anchors/2027-01-03T031800Z.json\nsecond line",
     ],
-    ids=["name", "year-9999", "after-now", "folder", "suffix", "month", "case", "extension"],
+    ids=[
+        "name",
+        "year-9999",
+        "after-now",
+        "folder",
+        "suffix",
+        "month",
+        "case",
+        "extension",
+        "newline",
+    ],
 )
 async def test_only_keys_in_the_jobs_own_format_count_as_the_newest_anchor(
     s3: FakeS3, owner_sql: Sql, caplog: pytest.LogCaptureFixture, key: str
@@ -336,7 +347,7 @@ async def test_only_keys_in_the_jobs_own_format_count_as_the_newest_anchor(
     outcome = await anchor.run(DAY_1)
     assert outcome is not None and tenant not in outcome.not_matching
     assert [m for m in caplog.messages if m.startswith("audit anchor")] == [
-        f"audit anchor ignored 1 objects under audit-anchors/ that are not anchors: {key}"
+        f"audit anchor ignored 1 objects under audit-anchors/ that are not anchors: {key!r}"
     ]
 
 

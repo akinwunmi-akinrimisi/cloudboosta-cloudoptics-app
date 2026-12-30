@@ -394,7 +394,9 @@ class WorkOSVerifier:
             raise ProviderCredentialError(f"WorkOS auth factor lookup returned {res.status_code}")
         if res.status_code != 200:
             raise ProviderError(f"WorkOS auth factor lookup returned {res.status_code}")
-        enrolled = bool(_json_object(res, "auth factor lookup").get("data"))
+        data = _json_object(res, "auth factor lookup").get("data")
+        # The documented answer lists factor objects; any other "data" counts as no factor.
+        enrolled = isinstance(data, list) and any(isinstance(f, dict) for f in data)
         self._factors[user_id] = (time.monotonic() + FACTOR_TTL_SECONDS, enrolled)
         return enrolled
 
@@ -563,7 +565,9 @@ async def bearer_claims(request: Request) -> Claims:
             "Could not read your profile from the sign-in provider",
         ) from exc
     except jwt.PyJWTError as exc:
-        log.warning("rejected bearer token: %s", exc)
+        # The text can quote the token's unverified header (an unknown key's ``kid``), so it
+        # is logged escaped, on one line: newlines and control characters stay visible.
+        log.warning("rejected bearer token: %s %s", type(exc).__name__, repr(str(exc)))
         raise HTTPException(
             status.HTTP_401_UNAUTHORIZED,
             "Invalid or expired token",
