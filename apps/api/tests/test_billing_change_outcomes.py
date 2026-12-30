@@ -427,6 +427,55 @@ async def test_a_late_create_found_when_the_change_is_recorded_is_ended(
     assert alerts(staff) == []
 
 
+async def test_recording_a_change_never_ends_a_subscription_another_workspace_holds(
+    client: AsyncClient,
+    login: Any,
+    owner_sql: Any,
+    billing: Any,  # noqa: F811
+    staff: Outbox,  # noqa: F811
+) -> None:
+    """Review round 3, F2(a): one payer's two workspaces. While B's retried change makes its
+    subscription, a subscription for the same customer, plan and start appears that workspace
+    A holds (A's plan). Recording B's change looks and finds both: B keeps its own and ends
+    neither, since A holds the other."""
+    stripe, paystack = billing
+    tenant, headers, old, task_id = await _pending_change(
+        client, login, owner_sql, paystack, "Recording B Ltd"
+    )
+    holder = await second_workspace(client, headers, "Holding A Ltd")
+    await paid_paystack(client, paystack, holder, headers)
+    customer = paystack.subscriptions[old]["customer"]
+    (starts,) = owner_sql(
+        "SELECT starts_at FROM billing_checkout WHERE kind = 'change' AND tenant_id = %s", tenant
+    )[0]
+    (code,) = [c for c, p in paystack.plans.items() if p["name"] == "growth month"]
+    held: list[str] = []
+
+    async def route(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.stripe.com":
+            return stripe.handle(request)
+        answer = paystack.handle(request)
+        if _is_create(request) and not held:
+            other = paystack._subscription(customer, paystack.plans[code], starts)
+            held.append(other["subscription_code"])
+            owner_sql(
+                "UPDATE billing_account SET subscription_ref = %s WHERE tenant_id = %s",
+                held[0],
+                holder,
+            )
+        return answer
+
+    http.set_transport(httpx.MockTransport(route))
+    now = datetime.now(UTC)
+    assert await billing_outbox.run_task(task_id, now + timedelta(minutes=3)) == "scheduled"
+    ((status, kept),) = _record(owner_sql, tenant)
+    assert status == "scheduled" and held and kept != held[0]
+    assert paystack.subscriptions[held[0]]["status"] == "active"
+    assert [t for t in tasks(owner_sql) if t[3] == "duplicate_change"] == []
+    assert "billing.plan_change_duplicate_ended" not in audit_actions(owner_sql, tenant)
+    assert alerts(staff) == []
+
+
 @pytest.mark.parametrize("found_by", ["webhook", "sweep"])
 async def test_a_create_committed_after_the_change_was_recorded_is_ended(
     client: AsyncClient,
@@ -630,6 +679,37 @@ async def test_the_sweep_looks_once_after_the_change_and_once_before_it_starts(
         await jobs.sweep_once(at)
         seen.append(looks() - before)
     assert seen == [0, 1, 0, 1, 0, 0]
+
+
+async def test_the_sweep_never_looks_at_a_change_after_its_start_date(
+    client: AsyncClient,
+    login: Any,
+    owner_sql: Any,
+    billing: Any,  # noqa: F811
+) -> None:
+    """Review round 3, F2(b): a failed change the sweep first reaches after its start date is
+    not looked at. A stray of it has charged by then, and its own webhooks report it (F2(c))."""
+    _, paystack = billing
+    tenant, headers = await workspace(client, login, "Swept Late Ltd")
+    await paid_paystack(client, paystack, tenant, headers)
+    paystack.refuse["/subscription"] = 400
+    r = await client.post(f"{base(tenant)}/change", json={"plan": "growth"}, headers=headers)
+    assert r.status_code == 200, r.text
+    del paystack.refuse["/subscription"]
+    assert _record(owner_sql, tenant) == [("failed", None)]
+    (starts,) = owner_sql(
+        "SELECT starts_at FROM billing_checkout WHERE kind = 'change' AND tenant_id = %s", tenant
+    )[0]
+
+    def looks() -> int:
+        return sum(1 for q in paystack.requests if q.url.path.startswith("/customer/"))
+
+    before = looks()
+    await jobs.sweep_once(starts + timedelta(minutes=10))
+    assert looks() == before
+    assert owner_sql(
+        "SELECT checked_at FROM billing_checkout WHERE kind = 'change' AND tenant_id = %s", tenant
+    ) == [(None,)]
 
 
 async def test_the_sweep_never_ends_a_subscription_another_workspace_holds(
