@@ -65,6 +65,8 @@ UNVERSIONED = {
     "credit_alert",  # PRD v2 CRD (0083): the credits alerts' state, read only by their job
     "jira_connection",  # 4b-JIRA (0086): the Jira site and tokens; its routes are not ETagged
     "jira_issue_link",  # a recommendation's Jira issue, read by its own uncached route
+    "weekly_review",  # PRD v2 REV (0094): the week's review actions, read by its uncached route
+    "review_link",  # a review email's one-click links, read only by the link's page
     "notification",
     "notification_preference",
     "resource_metric",

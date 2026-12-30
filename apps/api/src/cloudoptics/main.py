@@ -60,6 +60,7 @@ from cloudoptics.providers.azure import signin_routes as azure_signin_routes
 from cloudoptics.providers.digitalocean import routes as digitalocean_routes
 from cloudoptics.providers.gcp import routes as gcp_routes
 from cloudoptics.recommendations import routes as recommendation_routes
+from cloudoptics.reporting import review_routes
 from cloudoptics.reporting import routes as reporting_routes
 from cloudoptics.support import routes as support_routes
 from cloudoptics.trends import routes as trend_routes
@@ -288,6 +289,8 @@ def create_app() -> FastAPI:
     app.include_router(notification_routes.router)
     app.include_router(reporting_routes.router)
     app.include_router(reporting_routes.reports_router)
+    app.include_router(review_routes.router)
+    app.include_router(review_routes.link_router)
     app.include_router(privacy_routes.router)
     app.include_router(export_routes.router)
     app.include_router(support_routes.router)

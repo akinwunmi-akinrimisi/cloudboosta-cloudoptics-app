@@ -436,6 +436,18 @@ def seed_connection(owner_sql: Sql, tenant: str, conn: str, account: str) -> Non
             uuid.uuid4(),
         ),
         (
+            # PRD v2 REV (0094): a weekly review email's link goes with its recommendation.
+            "INSERT INTO review_link (id, tenant_id, user_id, recommendation_id, action, "
+            "week_start, secret_hash, expires_at) SELECT %s, %s, m.user_id, %s, 'done', "
+            "'2026-10-05', %s, now() + interval '7 days' FROM membership m "
+            "WHERE m.tenant_id = %s LIMIT 1",
+            uuid.uuid4(),
+            tenant,
+            rec,
+            b"\x01" * 32,
+            tenant,
+        ),
+        (
             # A Google Cloud connection's settings row (0044); keyed by the connection.
             "INSERT INTO gcp_connection (connection_id, tenant_id, billing_account_id, "
             "export_project_id, export_dataset_id, export_table_id, export_kind, "
@@ -552,6 +564,12 @@ def seed_workspace(owner_sql: Sql, tenant: str) -> None:
         # PRD v2 stage 3c (0087): a design partner and one answer, deleted with the workspace.
         # The answers are read only in the staff scope (0087's staff_notes): the deletion
         # job's counts must still see this one.
+        (
+            # PRD v2 REV (0094): the week's review actions (recommendation ids only).
+            "INSERT INTO weekly_review (tenant_id, week_start, recommendation_ids) "
+            "VALUES (%s, '2026-10-05', '{}') ON CONFLICT DO NOTHING",
+            tenant,
+        ),
         ("INSERT INTO design_partner (tenant_id) VALUES (%s)", tenant),
         (
             "INSERT INTO design_partner_answer (tenant_id, question, answer) "

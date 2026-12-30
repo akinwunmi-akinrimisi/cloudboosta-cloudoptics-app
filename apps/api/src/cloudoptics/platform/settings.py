@@ -277,6 +277,12 @@ class Settings(BaseSettings):
     # deployment runs this default (test_location.py ties the two). Env
     # CLOUDOPTICS_DATA_LOCATION.
     data_location: bool = False
+    # The founder weekly review (PRD v2 REV, ADR-038): replaces the weekly digest. Off, the
+    # digest goes out exactly as before, the review's routes answer 404 and the app shows no
+    # link to it. On, each Monday sends the review instead of the digest, never both.
+    # infra/digitalocean/app.yaml does not set it (test_review.py ties the two). Env
+    # CLOUDOPTICS_WEEKLY_REVIEW.
+    weekly_review: bool = False
     # The application diagram's AWS Architecture Icons (ADR-023 section 7, Q6). On during the
     # beta (founder S4-F3, 16 Dec 2026); false swaps every AWS icon for a neutral glyph on screen
     # and in every export, if counsel says no. Env CLOUDOPTICS_COSTMAP_AWS_ICONS.

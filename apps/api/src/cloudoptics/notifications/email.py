@@ -32,6 +32,10 @@ class Email:
     text: str
     html: str
     tag: str
+    #: Ask Postmark not to rewrite this email's links for click tracking (``TrackLinks``
+    #: ``None``; Postmark, "Tracking links", read 30 Dec 2026: off unless a server turns it
+    #: on). For emails whose links carry a token (the weekly review, ADR-038).
+    links_untracked: bool = False
 
 
 class EmailError(Exception):
@@ -67,6 +71,8 @@ class PostmarkMailer:
             "Tag": email.tag,
             "MessageStream": "outbound",
         }
+        if email.links_untracked:
+            body["TrackLinks"] = "None"
         headers = {"Accept": "application/json", "X-Postmark-Server-Token": self.token}
         try:
             if self.client is not None:

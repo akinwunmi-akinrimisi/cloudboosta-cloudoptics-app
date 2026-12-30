@@ -163,6 +163,11 @@ TABLES: dict[str, TenantTable] = {
     # its history); the workspace's Jira site and encrypted tokens are workspace-wide.
     "jira_issue_link": TenantTable("recommendation_event"),
     "jira_connection": TenantTable(None),
+    # PRD v2 REV (0094, ADR-038): a weekly review email's links go with their recommendation
+    # (by its id, as its history); the week's chosen recommendation ids are workspace-wide (a
+    # deleted one is left out when the review is read).
+    "review_link": TenantTable("recommendation_event"),
+    "weekly_review": TenantTable(None),
     "anomaly": TenantTable("account"),
     # Shared by every connection's cost rows; unused ones go with a connection's data.
     "tag_set": TenantTable(None),

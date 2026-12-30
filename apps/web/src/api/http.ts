@@ -59,6 +59,9 @@ import type {
   DataMap,
   RegionPlanner,
   DigestPreview,
+  ReviewLinkPage,
+  ReviewMark,
+  WeeklyReview,
   ExportJob,
   ExportRequest,
   MonthlyReport,
@@ -268,6 +271,23 @@ export class HttpApi implements Api {
 
   digestPreview(tenantId: string): Promise<DigestPreview> {
     return this.request('GET', `/v1/tenants/${tenantId}/digest/preview`)
+  }
+
+  weeklyReview(tenantId: string): Promise<WeeklyReview> {
+    return this.request('GET', `/v1/tenants/${tenantId}/review`)
+  }
+
+  markReviewAction(tenantId: string, recommendationId: string, action: ReviewMark): Promise<void> {
+    return this.request('POST', `/v1/tenants/${tenantId}/review/actions/${recommendationId}`, { action })
+  }
+
+  // The link's secret goes in the body, never in a URL, and with no sign-in (RFC 8058 §3.1).
+  checkReviewLink(token: string): Promise<ReviewLinkPage> {
+    return this.request('POST', '/v1/review-link/check', { token }, false)
+  }
+
+  applyReviewLink(token: string): Promise<ReviewLinkPage> {
+    return this.request('POST', '/v1/review-link/use', { token }, false)
   }
 
   listCommitments(tenantId: string): Promise<CommitmentList> {

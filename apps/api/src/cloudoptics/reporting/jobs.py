@@ -10,7 +10,8 @@ from sqlalchemy import text
 
 from cloudoptics.platform.db import get_sessionmaker, scheduler_scope, scope
 from cloudoptics.platform.jobs import defer_once
-from cloudoptics.reporting import monthly
+from cloudoptics.platform.settings import get_settings
+from cloudoptics.reporting import monthly, review
 from cloudoptics.reporting.digest import send
 
 blueprint = procrastinate.Blueprint()
@@ -21,8 +22,12 @@ REPORT_TASK = "reporting:report.monthly"
 
 @blueprint.task(name="digest.weekly", queue="notifications", retry=2)
 async def weekly(tenant_id: str) -> int:
-    """Send the workspace's weekly digest when it is due (Monday from 07:00 local)."""
+    """Send the workspace's weekly email when it is due (Monday from 07:00 local): the founder
+    weekly review with ``Settings.weekly_review`` on (ADR-038), else the weekly digest. Both use
+    the same line per person and week in the email log, so nobody gets both, or either twice."""
     tid = uuid.UUID(tenant_id)
+    if get_settings().weekly_review:
+        return await review.send_due(tid, datetime.now(UTC))
     async with get_sessionmaker()() as session, session.begin():
         await scope(session, tenant_id=tid)
         return await send(session, tid, datetime.now(UTC))
