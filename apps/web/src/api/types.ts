@@ -675,6 +675,11 @@ export interface ReloadStatus {
    * on its own, a day apart (0: it stopped, and Reload bills is the way). Null otherwise.
    */
   triesLeft: number | null
+  /**
+   * An automatic reload that read no month because the months left wait for their next try: those months
+   * (YYYY-MM; triesLeft counts their tries). Empty when nothing was left to reload.
+   */
+  held: string[]
 }
 
 export interface DailyCosts {

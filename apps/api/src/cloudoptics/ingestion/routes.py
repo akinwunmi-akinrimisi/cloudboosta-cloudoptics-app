@@ -340,7 +340,9 @@ class ReloadStatus(ApiModel):
     change in how it reads bills (``period`` is then null and ``periods`` lists those months).
     ``triesLeft``: for such a reload that failed or partly failed, how many more times
     Cloudoptics tries the failed months on its own, a day apart (0: it stopped, and Reload
-    bills is the way); null otherwise."""
+    bills is the way); null otherwise. ``held``: such a reload that read no month because the
+    months left wait for their next try lists them (YYYY-MM; ``triesLeft`` counts their tries);
+    empty when nothing was left to reload."""
 
     connection_id: uuid.UUID
     status: Literal["none", "queued", "running", "skipped", "succeeded", "partial", "failed"]
@@ -352,6 +354,7 @@ class ReloadStatus(ApiModel):
     next_allowed_at: datetime | None = None
     reason: Literal["requested", "mapping_change"] = "requested"
     tries_left: int | None = None
+    held: list[str] = Field(default_factory=list)
 
 
 async def _connection(session: Any, connection_id: uuid.UUID) -> Any:
@@ -397,6 +400,7 @@ async def reload_status(
         next_allowed_at=next_at,
         reason=run.reason,
         tries_left=run.tries_left,
+        held=run.held,
     )
 
 

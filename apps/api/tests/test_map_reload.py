@@ -601,6 +601,7 @@ async def test_nothing_left_when_the_worker_starts(
     assert (status["status"], status["periods"], status["nextAllowedAt"]) == (
         "succeeded", [], None
     )  # fmt: skip
+    assert (status.get("held"), status["triesLeft"]) == ([], None)  # nothing left: nothing waits
 
 
 async def test_a_mapping_reload_of_another_cloud_is_skipped(
@@ -1288,3 +1289,140 @@ async def test_every_month_reports_a_new_month_whose_manifest_could_not_be_read(
         (SEPT.start.date(), "reloaded"),
     ]
     assert result.periods[0].detail == "Could not read the export's manifest (SlowDown)"
+
+
+# --- review #240 round 3 (nits) ----------------------------------------------------------------
+#
+# Round 2's review, N9 and J4 (30 Dec 2026). WCAG 2.2 SC 4.1.3 Status Messages and 3.3.1 Error
+# Identification: the result says what happened and whether the admin must act, and never asks
+# for an action the text beside it says is not needed.
+
+
+def cut_off_in(period: BillingPeriod) -> Any:
+    """``load_export`` stopped while it reads ``period`` (a worker crash, the job deadline):
+    an error that is not a load error, so the run's row stays ``running``."""
+    real = reload.load_export
+
+    def load(source: Any, manifest: Any, *args: Any, **kwargs: Any) -> Any:
+        if manifest.billing_period == period.start.date():
+            raise RuntimeError("worker gone")
+        return real(source, manifest, *args, **kwargs)
+
+    return load
+
+
+async def test_a_rerun_after_a_crash_says_the_month_waits_not_that_nothing_was_left(
+    client: AsyncClient, login, owner_sql, s3, monkeypatch, deferred
+) -> None:  # type: ignore[no-untyped-def]
+    """N9 (a), the review's probe R6 B: a worker crashes while it reads August, the only month
+    left. The platform runs the stalled job again (``jobs.recover_stalled``): the re-run finds
+    August held a day (one try used) and reads nothing. The result names August as waiting for
+    its next try, with its tries left, not "nothing was left"; it is no try and does not hold
+    the hourly limit, so August is read again a day later."""
+    tenant, conn, headers = await connected(client, login, owner_sql)
+    s3.put(AUG, generate(AUG).table)
+    await load_under_cur2_focus_1(tenant, conn, monkeypatch)
+    real = reload.load_export
+    monkeypatch.setattr(reload, "load_export", cut_off_in(AUG))
+    assert await reload.queue_mapping_reload(uuid.UUID(tenant), uuid.UUID(conn))
+    with pytest.raises(RuntimeError):
+        await jobs.reload(tenant, conn, "", reason=reload.MAPPING_CHANGE)
+    monkeypatch.setattr(reload, "load_export", real)
+    # The same job again: its queued row was taken over by the crashed run already.
+    assert await jobs.reload(tenant, conn, "", reason=reload.MAPPING_CHANGE) == "succeeded"
+    status = await reload_status(client, tenant, conn, headers)
+    assert (status["status"], status["reason"], status["periods"]) == (
+        "succeeded", "mapping_change", []
+    )  # fmt: skip
+    assert (status.get("held"), status["triesLeft"], status["nextAllowedAt"]) == (
+        ["2026-08"], 2, None
+    )  # fmt: skip
+    assert state(owner_sql, conn, AUG)["mapping"] == OLD  # not replaced: it waits
+    assert [r[:2] for r in runs(owner_sql, conn)] == [
+        ("failed", "interrupted"),
+        ("succeeded", None),
+    ]
+    earlier(owner_sql, conn, hours=25)
+    assert await stale(tenant, conn) == months(AUG)  # the re-run was no try
+    assert await reload.queue_mapping_reload(uuid.UUID(tenant), uuid.UUID(conn))
+    assert await jobs.reload(tenant, conn, "", reason=reload.MAPPING_CHANGE) == "succeeded"
+    status = await reload_status(client, tenant, conn, headers)
+    assert ([p["period"] for p in status["periods"]], status["held"]) == (["2026-08"], [])
+    assert state(owner_sql, conn, AUG)["mapping"] == NEW
+
+
+async def test_a_cut_off_automatic_run_never_asks_the_admin_to_try_again(
+    client: AsyncClient, login, owner_sql, s3, monkeypatch, deferred
+) -> None:  # type: ignore[no-untyped-def]
+    """N9 (b): an automatic run still shown running after two hours did not finish. Cut off
+    while it read a month, it says so beside its tries left ("there is nothing for you to do
+    yet"), not "Try again". Still queued (its job never came), it is no try and says the poll
+    asks again. An admin's reload keeps "Try again": an admin asked for it."""
+    tenant, conn, headers = await connected(client, login, owner_sql)
+    s3.put(AUG, generate(AUG).table)
+    await load_under_cur2_focus_1(tenant, conn, monkeypatch)
+    t, c = uuid.UUID(tenant), uuid.UUID(conn)
+    monkeypatch.setattr(reload, "load_export", cut_off_in(AUG))
+    assert await reload.queue_mapping_reload(t, c)
+    with pytest.raises(RuntimeError):
+        await jobs.reload(tenant, conn, "", reason=reload.MAPPING_CHANGE)
+    earlier(owner_sql, conn, hours=3)  # past STALE_AFTER, still shown running
+    status = await reload_status(client, tenant, conn, headers)
+    assert (status["status"], status["triesLeft"]) == ("failed", 2)
+    assert status["error"] == "The automatic reload stopped before it finished."
+
+    owner_sql("DELETE FROM sync_run WHERE connection_id = %s", conn)
+    async with get_sessionmaker()() as session, session.begin():
+        await scope(session, tenant_id=t)
+        await reload.queue_run(session, t, c, None, reload.MAPPING_CHANGE, months(AUG))
+    earlier(owner_sql, conn, hours=3)
+    status = await reload_status(client, tenant, conn, headers)
+    assert (status["status"], status["triesLeft"]) == ("failed", None)
+    assert status["error"] == (
+        "The automatic reload did not start. Cloudoptics asks again at its next poll: "
+        "there is nothing for you to do."
+    )
+
+    owner_sql("DELETE FROM sync_run WHERE connection_id = %s", conn)
+    async with get_sessionmaker()() as session, session.begin():
+        await scope(session, tenant_id=t)
+        await reload.queue_run(session, t, c, AUG.start.date())
+    earlier(owner_sql, conn, hours=3)
+    status = await reload_status(client, tenant, conn, headers)
+    assert (status["status"], status["error"]) == (
+        "failed", "The reload did not finish. Try again."
+    )  # fmt: skip
+
+
+async def test_an_unreadable_manifest_in_a_run_cut_off_is_a_try(
+    client: AsyncClient, login, owner_sql, s3, monkeypatch, deferred
+) -> None:  # type: ignore[no-untyped-def]
+    """J4: S3 does not give September's manifest (SlowDown), then the run is cut off while it
+    reads August. Both months were begun (``scope.attempted``, September first): each waits a
+    day for its next try, so the next poll does not read September again at once."""
+    tenant, conn, _ = await connected(client, login, owner_sql)
+    for period in (AUG, SEPT):
+        s3.put(period, generate(period).table)
+    await load_under_cur2_focus_1(tenant, conn, monkeypatch)
+    read = s3.read_text
+
+    def slow_for_september(key: str) -> str:
+        if f"BILLING_PERIOD={SEPT.label}/" in key and key.endswith("Manifest.json"):
+            raise _client_error("SlowDown", "GetObject")
+        return read(key)
+
+    monkeypatch.setattr(s3, "read_text", slow_for_september)
+    monkeypatch.setattr(reload, "load_export", cut_off_in(AUG))
+    assert await reload.queue_mapping_reload(uuid.UUID(tenant), uuid.UUID(conn))
+    with pytest.raises(RuntimeError):
+        await jobs.reload(tenant, conn, "", reason=reload.MAPPING_CHANGE)
+    [(attempted,)] = owner_sql(
+        "SELECT scope->'attempted' FROM sync_run WHERE connection_id = %s "
+        "AND job_type = 'cur.reload'",
+        conn,
+    )
+    assert attempted == ["2026-09", "2026-08"]
+    earlier(owner_sql, conn, hours=2)  # the next polls, within the day
+    assert await stale(tenant, conn) == []
+    earlier(owner_sql, conn, hours=23)
+    assert await stale(tenant, conn) == months(AUG, SEPT)

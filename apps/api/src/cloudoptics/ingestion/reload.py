@@ -37,7 +37,10 @@ poll queues none and a job queued before reloads nothing. Bounded:
   run a worker started tried the months it read or began to read (``scope.attempted``, written
   before each: a run cut off by the deadline or a crash tried only those); one that stopped
   before it began any month (the bucket could not be listed) tried each month it set out to
-  reload (``scope.stale``). A run that never started (not queued, or its job gone) is no try;
+  reload (``scope.stale``). A run that never started (not queued, or its job gone) is no try.
+  A run that finds no month to read because those left wait for their next try (the platform
+  ran a crashed job again) reads none and records them (``scope.held``), so the page says they
+  wait rather than that nothing was left;
 - only months from ``LOOKBACK_DAYS`` before the connection's last bill day: the longest window
   any job reads bills over (``lookback_start``; a test holds it to the readers' own constants).
   Older months, which only on-demand views (Cost Explorer months, exports) read, keep their
@@ -140,6 +143,10 @@ class ReloadResult:
     stale: list[date] | None = None
     #: Why a run that did not start stopped (``sync_run.error_code``), when not the default.
     code: str | None = None
+    #: An automatic run that found no month to read: the months still loaded under an older
+    #: mapping that wait for their next try (``held_periods``), so the page does not say
+    #: nothing was left (review #240 N9).
+    held: list[date] = field(default_factory=list)
 
     @property
     def reloaded(self) -> list[date]:
@@ -380,6 +387,7 @@ async def _finish_run(
                     {
                         **_why(result.period, result.reason, result.mapping, result.stale),
                         "periods": [p.as_json() for p in result.periods],
+                        **({"held": [_month(p) for p in result.held]} if result.held else {}),
                     }
                 ),
                 "code": result.code
@@ -402,9 +410,12 @@ class RunView:
     periods: list[dict[str, Any]]
     error: str | None
     reason: Reason = REQUESTED
-    #: A failed or partial automatic run: how many more times the automatic reload tries the
-    #: months that failed (0: it stopped, an admin's Reload bills is the way); else None.
+    #: A failed or partial automatic run, or one that read no month because those left wait
+    #: for their next try (``held``): how many more times the automatic reload tries the months
+    #: that failed or wait (0: it stopped, an admin's Reload bills is the way); else None.
     tries_left: int | None = None
+    #: An automatic run that read no month: the months that wait for their next try (YYYY-MM).
+    held: list[str] = field(default_factory=list)
 
 
 #: Why a reload did not run, as the admin reads it (``sync_run.error_code``).
@@ -417,6 +428,17 @@ ERRORS = {
 AUTOMATIC_ERRORS = {
     "not_queued": "The automatic reload could not be queued. Cloudoptics asks again at its "
     "next poll: there is nothing for you to do.",
+}
+#: A reload still shown running after ``STALE_AFTER``: it did not finish (the job deadline or
+#: the worker stopped it), or, still queued, its job never came.
+NOT_FINISHED = "The reload did not finish. Try again."
+#: The same for an automatic run (review #240 N9): no admin asked. One a worker started was
+#: cut off: the page's tries-left note says what follows and whether the admin must act. One
+#: still queued never started, which is no try: the poll asks again.
+AUTOMATIC_NOT_FINISHED = {
+    "started": "The automatic reload stopped before it finished.",
+    "queued": "The automatic reload did not start. Cloudoptics asks again at its next poll: "
+    "there is nothing for you to do.",
 }
 
 
@@ -438,7 +460,9 @@ async def latest_run(session: AsyncSession, connection_id: uuid.UUID) -> RunView
     error = row.error_detail
     automatic = body.get("reason") == MAPPING_CHANGE
     if status == "running" and datetime.now(UTC) - row.started_at > STALE_AFTER:
-        status, error = "failed", "The reload did not finish. Try again."
+        status, error = "failed", NOT_FINISHED
+        if automatic:
+            error = AUTOMATIC_NOT_FINISHED["queued" if body.get("queued") else "started"]
     elif row.error_code in ERRORS:
         error = (AUTOMATIC_ERRORS if automatic else ERRORS).get(
             row.error_code, ERRORS[row.error_code]
@@ -452,6 +476,7 @@ async def latest_run(session: AsyncSession, connection_id: uuid.UUID) -> RunView
         error=error,
         reason=MAPPING_CHANGE if automatic else REQUESTED,
         tries_left=await _tries_left(session, connection_id, status, body),
+        held=[str(m) for m in body.get("held") or []] if automatic else [],
     )
 
 
@@ -485,16 +510,21 @@ async def _tries_left(
     """For a failed or partial automatic run a worker started: the tries the automatic reload
     has left for the months that failed (those it read and failed; when it read none, the month
     it was reading when it was cut off, or else those it set out to reload), as
-    ``stale_periods`` counts them. 0 while the switch is off. None for a run that never
-    started (no try: the poll asks again)."""
-    if body.get("reason") != MAPPING_CHANGE or status not in ("failed", "partial"):
-        return None
-    if body.get("queued"):
+    ``stale_periods`` counts them. For one that read no month because those left wait for their
+    next try (``held``), the same for those months. 0 while the switch is off. None for a run
+    that never started (no try: the poll asks again)."""
+    if body.get("reason") != MAPPING_CHANGE or body.get("queued"):
         return None
     periods = body.get("periods") or []
+    read_none = status == "succeeded" and not periods
+    if status not in ("failed", "partial") and not read_none:
+        return None
     months = [p["period"] for p in periods if p.get("outcome") == "failed"]
     if not periods:
         months = list(body.get("attempted") or [])[-1:] or list(body.get("stale") or [])
+    if read_none:
+        # Nothing to read: the months left wait for their next try (review #240 N9), or none.
+        months = list(body.get("held") or [])
     if not months:
         return None
     if not get_settings().mapping_reload_enabled:
@@ -706,6 +736,49 @@ async def stale_periods(
     return [r.billing_period for r in rows]
 
 
+# The months STALE_SQL leaves out only for their tries: loaded under another mapping, from
+# :since, an AWS connection's, and not found gone from the bucket by an automatic reload for
+# this mapping. Each was tried within RETRY_AFTER (it waits for its next try) or MAX_TRIES times.
+HELD_SQL = (
+    "SELECT b.billing_period FROM (SELECT DISTINCT ON (billing_period) billing_period, "
+    "mapping_version FROM ingest_batch WHERE connection_id = :c AND status = 'succeeded' "
+    "ORDER BY billing_period, created_at DESC) b "
+    "WHERE b.mapping_version <> :mapping AND b.billing_period >= :since "
+    "AND EXISTS (SELECT 1 FROM cloud_connection k WHERE k.id = :c AND k.provider = 'aws') "
+    "AND NOT EXISTS (SELECT 1 FROM sync_run r WHERE r.connection_id = :c "
+    "AND r.job_type = :job AND r.scope->>'reason' = :reason "
+    "AND r.scope->>'mapping' = :mapping AND r.scope->'periods' @> jsonb_build_array("
+    "jsonb_build_object('period', to_char(b.billing_period, 'YYYY-MM'), "
+    "'outcome', 'not_in_bucket'))) "
+    "ORDER BY b.billing_period"
+)
+
+
+async def held_periods(
+    session: AsyncSession, connection_id: uuid.UUID, today: date | None = None
+) -> list[date]:
+    """When ``stale_periods`` is empty: the months still loaded under an older mapping that
+    automatic runs tried and that wait for their next try (or are out of tries), in the
+    caller's tenant-scoped transaction. An automatic run that finds nothing to read records
+    them, so the page says they wait, not that nothing was left (review #240 N9: a run
+    cut off by a crash, run again by the platform, finds the month it was reading held)."""
+    today = today or datetime.now(UTC).date()
+    last: date | None = (
+        await session.execute(text(LAST_BILL_DAY_SQL), {"c": connection_id})
+    ).scalar_one()
+    rows = await session.execute(
+        text(HELD_SQL),
+        {
+            "c": connection_id,
+            "mapping": MAPPING_VERSION,
+            "since": lookback_start(last, today),
+            "job": JOB_TYPE,
+            "reason": MAPPING_CHANGE,
+        },
+    )
+    return [r.billing_period for r in rows]
+
+
 async def queue_mapping_reload(
     tenant_id: uuid.UUID, connection_id: uuid.UUID, today: date | None = None
 ) -> bool:
@@ -804,6 +877,8 @@ async def reload_connection(
             else None
         )
         months = None if stale is None else sorted(stale)
+        # Nothing to read: the months that wait for their next try, if any (review #240 N9).
+        held = await held_periods(session, connection_id, today) if months == [] else []
         run_id = await _start_run(session, tenant_id, connection_id, period, reason, months)
     result = ReloadResult(
         "succeeded", period=period, reason=reason, mapping=MAPPING_VERSION, stale=months
@@ -820,7 +895,9 @@ async def reload_connection(
         await _finish_run(maker, tenant_id, run_id, result)
         return result
     if stale is not None and not stale:
-        # Nothing left to reload: recorded with no period, so it does not hold the hourly limit.
+        # Nothing to reload now: recorded with no period, so it does not hold the hourly limit
+        # and is no try. Either nothing is left, or the months left wait for their next try.
+        result.held = held
         await _finish_run(maker, tenant_id, run_id, result)
         return result
 

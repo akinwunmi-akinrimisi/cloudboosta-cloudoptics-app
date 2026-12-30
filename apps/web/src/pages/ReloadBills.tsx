@@ -182,13 +182,35 @@ export function ReloadBills({ connection: c, tenantId }: { connection: Connectio
 /** An automatic reload: the months read before Cloudoptics changed how it reads bills. */
 const AUTOMATIC = 'the months Cloudoptics read before it changed how it reads bills'
 
+/** "August 2026", "August 2026 and September 2026", "July 2026, August 2026 and September 2026". */
+function monthList(months: string[]): string {
+  const names = months.map(monthName)
+  const last = names.pop() ?? ''
+  return names.length > 0 ? `${names.join(', ')} and ${last}` : last
+}
+
+/** An automatic reload that read no month because the months left wait for their next try (held). */
+const heldBack = (s: ReloadStatus) =>
+  s.reason === 'mapping_change' && s.status === 'succeeded' && s.periods.length === 0 && s.held.length > 0
+
+/** Which months wait and when Cloudoptics tries them again, or that it stopped; and whether the admin must act. */
+function heldNote(s: ReloadStatus): string {
+  const months = monthList(s.held)
+  const one = s.held.length === 1
+  if (s.triesLeft === 0) {
+    return `Cloudoptics has stopped trying ${months} on its own. Check that Cloudoptics can read the export bucket, then use Reload bills for ${one ? 'that month' : 'those months'}.`
+  }
+  const upTo = s.triesLeft ? `, up to ${s.triesLeft} more ${s.triesLeft === 1 ? 'time' : 'times'}` : ''
+  return `${months} ${one ? 'waits for its' : 'wait for their'} next try. Cloudoptics tries ${one ? 'it' : 'them'} again a day after the last try${upTo}. There is nothing for you to do yet.`
+}
+
 /** What an automatic reload's result asks of the admin: nothing, or (after its last try) Reload bills. */
 function automaticNote(s: ReloadStatus): string | null {
   if (s.reason !== 'mapping_change') return null
   if (s.status === 'succeeded') {
-    return s.periods.length > 0
-      ? 'Cloudoptics did this on its own. There is nothing for you to do.'
-      : 'Nothing was left to reload: newer bills had already replaced those months.'
+    if (s.periods.length > 0) return 'Cloudoptics did this on its own. There is nothing for you to do.'
+    // Read no month: say so only when nothing waits for a next try (review #240 N9).
+    return heldBack(s) ? heldNote(s) : 'Nothing was left to reload: newer bills had already replaced those months.'
   }
   if (s.triesLeft === null) return null
   if (s.triesLeft > 0) {
@@ -209,9 +231,21 @@ function ReloadResult({ status: s, aws }: { status: ReloadStatus; aws: boolean }
       </p>
     )
   }
-  const tone = s.status === 'succeeded' ? 'info' : s.status === 'partial' ? 'warning' : 'error'
-  const title =
-    s.status === 'succeeded'
+  const waits = heldBack(s)
+  const tone = waits
+    ? s.triesLeft === 0
+      ? 'warning'
+      : 'info'
+    : s.status === 'succeeded'
+      ? 'info'
+      : s.status === 'partial'
+        ? 'warning'
+        : 'error'
+  const title = waits
+    ? s.triesLeft === 0
+      ? 'No bills reloaded'
+      : 'No bills reloaded yet'
+    : s.status === 'succeeded'
       ? 'Bills reloaded'
       : s.status === 'partial'
         ? 'Bills partly reloaded'

@@ -24,6 +24,7 @@ function status(overrides: Partial<ReloadStatus>): ReloadStatus {
     nextAllowedAt: null,
     reason: 'requested',
     triesLeft: null,
+    held: [],
     ...overrides,
   }
 }
@@ -165,5 +166,51 @@ describe('ReloadBills after an automatic reload fails', () => {
     const note = await screen.findByText(queued.message)
     expect(note.closest('[role]')?.getAttribute('role')).toBe('status')
     expect(screen.queryByRole('alert')).toBeNull()
+  })
+})
+
+// Review #240 round 2's N9: an automatic reload that read no month, and one cut off hours ago.
+describe('ReloadBills when an automatic reload read no month or was cut off', () => {
+  afterEach(cleanup)
+
+  it('the month left waits for its next try: says so, never that nothing was left', async () => {
+    show(status({ reason: 'mapping_change', held: ['2026-08'], triesLeft: 2 }))
+    const title = await screen.findByText(/No bills reloaded yet: the months Cloudoptics read before it changed how it reads bills/)
+    expect(
+      screen.getByText(
+        'August 2026 waits for its next try. Cloudoptics tries it again a day after the last try, up to 2 more times. There is nothing for you to do yet.',
+      ),
+    ).toBeTruthy()
+    expect(screen.queryByText(/Nothing was left to reload/)).toBeNull()
+    expect(screen.queryByText(/Bills reloaded/)).toBeNull()
+    // Nothing to do: a status message, not an alert.
+    expect(title.closest('[role]')?.getAttribute('role')).toBe('status')
+  })
+
+  it('months left after their last try: names them and says Reload bills is the way', async () => {
+    show(status({ reason: 'mapping_change', held: ['2026-08', '2026-09'], triesLeft: 0 }))
+    expect(
+      await screen.findByText(
+        'Cloudoptics has stopped trying August 2026 and September 2026 on its own. Check that Cloudoptics can read the export bucket, then use Reload bills for those months.',
+      ),
+    ).toBeTruthy()
+    expect(screen.getByText(/^No bills reloaded: the months Cloudoptics read before/)).toBeTruthy()
+    expect(screen.queryByText(/nothing for you to do|Nothing was left/)).toBeNull()
+  })
+
+  it('cut off hours ago: says what follows, never "Try again" beside "nothing for you to do"', async () => {
+    show(
+      status({
+        reason: 'mapping_change',
+        status: 'failed',
+        finishedAt: null,
+        periods: [],
+        error: 'The automatic reload stopped before it finished.',
+        triesLeft: 2,
+      }),
+    )
+    expect(await screen.findByText('The automatic reload stopped before it finished.')).toBeTruthy()
+    expect(screen.getByText(/again a day later, up to 2 more times\. There is nothing for you to do yet\./)).toBeTruthy()
+    expect(screen.queryByText(/Try again/)).toBeNull()
   })
 })
