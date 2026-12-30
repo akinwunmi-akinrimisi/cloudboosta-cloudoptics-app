@@ -46,7 +46,8 @@ EVER_MANUAL = text(
     "SELECT EXISTS (SELECT 1 FROM fx_rate WHERE currency = :c AND source = 'manual')"
 )
 # Oldest first, and within a day oldest entry first: a later row replaces an earlier one, so
-# the newest entry of a day wins as in fx.service._LATEST (rate_date DESC, created_at DESC).
+# the newest entry of a day wins as in fx.service._LATEST (rate_date DESC, created_at DESC,
+# id DESC).
 RATES = text(
     "SELECT rate_date, rate, basis, source FROM fx_rate WHERE currency = :c AND source = :s "
     "AND (CAST(:basis AS text) IS NULL OR basis = :basis) "

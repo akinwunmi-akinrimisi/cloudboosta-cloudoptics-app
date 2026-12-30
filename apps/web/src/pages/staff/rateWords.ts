@@ -10,10 +10,10 @@ export const RATES = {
   title: STAFF_NAV.rates,
   loading: 'Loading…',
   intro: (staleAfter: number, today: string) =>
-    `Each currency's latest rate set by Cloudoptics staff. Working days are Monday to Friday, Lagos time, counted to ${today}. A rate more than ${num(staleAfter)} working days old is stale: set a new one.`,
+    `The rate in force for each currency and basis, set by Cloudoptics staff; a rate dated after ${today} counts from its date. Working days are Monday to Friday, Lagos time, counted to ${today}. A rate more than ${num(staleAfter)} working days old is stale: set a new one.`,
   none: 'No rate has been set by staff yet. A currency without one is shown as estimated, from the reference feed.',
-  staleCount: (n: number) => (n === 0 ? 'Every rate is up to date.' : n === 1 ? '1 currency is stale.' : `${num(n)} currencies are stale.`),
-  table: 'Latest rates',
+  staleCount: (n: number) => (n === 0 ? 'Every rate is up to date.' : n === 1 ? '1 rate is stale.' : `${num(n)} rates are stale.`),
+  table: 'Rates in force',
   colCurrency: 'Currency',
   colRate: 'Rate per 1 USD',
   colDate: 'Effective date',

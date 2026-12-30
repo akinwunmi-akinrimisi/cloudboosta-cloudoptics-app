@@ -1,17 +1,22 @@
 """Stale manual exchange rates (ADR-010; PRD FR-FX-06 "days since update", FR-FX-07 "alert the
 rate owner if a currency's rate is more than 3 working days old").
 
-- A currency's age is the number of working days (Monday to Friday) after the effective date of
-  its latest manual rate, up to and including today, both in Lagos (``Africa/Lagos``). A rate
-  effective today or later is 0 days old. Public holidays are not taken out: a holiday counts as
-  a working day, so the alert comes a day early rather than late.
-- A currency is stale when its age is more than ``STALE_AFTER`` (3).
-- Only currencies with at least one manual rate are counted. One that never had one is already
-  shown as estimated (FR-FX-02) from the reference feed.
+- Each currency and basis (official, market) with a manual rate in force is judged on its own:
+  a fresh official rate does not hide a stale market rate, whose readers lose their rate.
+- The rate in force is the lookup's own (``fx.service.manual_in_force``): the newest effective
+  date on or before today, then the newest entry. A rate dated after today is not in force yet,
+  so it neither makes a rate fresh nor is listed.
+- Its age is the number of working days (Monday to Friday) after that rate's effective date, up
+  to and including today, both in Lagos (``Africa/Lagos``). Public holidays are not taken out: a
+  holiday counts as a working day, so the alert comes a day early rather than late.
+- It is stale when its age is more than ``STALE_AFTER`` (3).
+- Feed rates never count. A currency that never had a manual rate is already shown as estimated
+  (FR-FX-02) from the reference feed.
 - ``fx.stale_alert`` runs each working day at 08:15 Lagos time. With ``fx_stale_alerts`` on and
-  at least one currency stale, it sends one email to the rate owners (``fx_rate_owners``), then
-  writes one platform audit row, ``fx_rate.stale_alert``. Off, or nothing stale: nothing is sent
-  and nothing written. The email names currencies, dates and ages only: no workspace data.
+  at least one rate stale, it emails each rate owner (``fx_rate_owners``) separately, so one bad
+  address cannot block the others, then writes one platform audit row, ``fx_rate.stale_alert``.
+  Off, or nothing stale: nothing is sent and nothing written. The email names currencies, bases,
+  dates and ages only: no workspace data.
 """
 
 from __future__ import annotations
@@ -30,6 +35,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from cloudoptics.audit import log as audit
 from cloudoptics.audit.log import Actor
+from cloudoptics.fx import service
 from cloudoptics.notifications.email import Email, deliver
 from cloudoptics.platform.db import get_sessionmaker
 from cloudoptics.platform.settings import get_settings
@@ -45,11 +51,11 @@ STALE_AFTER = 3
 #: Monday to Friday (``date.weekday``: Monday is 0).
 WORKING_DAYS = 5
 
-#: Each currency's latest manual rate, either basis: the newest effective date, then the newest
-#: entry. Reference-feed rows never count (a feed rate is not the owner's update).
-LATEST_MANUAL = text(
-    "SELECT DISTINCT ON (currency) currency, rate, rate_date, basis FROM fx_rate "
-    "WHERE source = 'manual' ORDER BY currency, rate_date DESC, created_at DESC"
+#: Each currency and basis with a manual rate in force on ``today``. Reference-feed rows never
+#: count (a feed rate is not the owner's update); a rate dated after today is not in force yet.
+IN_FORCE = text(
+    "SELECT DISTINCT currency, basis FROM fx_rate "
+    "WHERE source = 'manual' AND rate_date <= :today ORDER BY currency, basis"
 )
 
 ALERT_SUBJECT = "Exchange rates more than 3 working days old"
@@ -91,13 +97,17 @@ class RateAge:
 
 
 async def ages(session: AsyncSession, today: date) -> list[RateAge]:
-    """Every currency with a manual rate, its latest rate and that rate's age, by currency."""
+    """Every currency and basis with a manual rate in force on ``today``: that rate and its age,
+    by currency, then basis."""
     out = []
-    for row in await session.execute(LATEST_MANUAL):
+    for pair in (await session.execute(IN_FORCE, {"today": today})).all():
+        currency = pair.currency.strip()
+        row = await service.manual_in_force(session, currency, today, pair.basis)
+        assert row is not None  # IN_FORCE found one on or before today
         days = working_days_since(row.rate_date, today)
         out.append(
             RateAge(
-                currency=row.currency.strip(),
+                currency=currency,
                 rate=Decimal(row.rate),
                 rate_date=row.rate_date,
                 basis=row.basis,
@@ -110,14 +120,14 @@ async def ages(session: AsyncSession, today: date) -> list[RateAge]:
 
 def _line(r: RateAge) -> str:
     return (
-        f"{r.currency}: last rate effective {r.rate_date:%a %d %b %Y}, "
+        f"{r.currency} {r.basis}: last rate effective {r.rate_date:%a %d %b %Y}, "
         f"{r.working_days} working days old"
     )
 
 
 def stale_email(stale: list[RateAge], to: list[str], app_url: str) -> Email:
-    """One email for every stale currency: its code, the last rate's date and its age, and the
-    staff page's address. Nothing about any workspace."""
+    """The alert listing every stale rate: its currency and basis, the date it took effect and
+    its age, and the staff page's address. Nothing about any workspace."""
     url = f"{app_url.rstrip('/')}{STAFF_PAGE}"
     intro = (
         f"These exchange rates are more than {STALE_AFTER} working days old (Monday to Friday, "
@@ -136,17 +146,24 @@ def stale_email(stale: list[RateAge], to: list[str], app_url: str) -> Email:
 
 
 class StaleAlertNotSentError(Exception):
-    """The mailer did not take the alert: no audit row is written and the job tries again."""
+    """The mailer took the alert for nobody: no audit row is written and the job tries again."""
 
 
 @dataclass(frozen=True)
 class Alerted:
     status: Literal["off", "weekend", "fresh", "no_recipient", "sent"]
     stale: tuple[RateAge, ...] = ()
+    #: Emails the mailer took, one per recipient.
+    sent: int = 0
 
 
 def _audited(r: RateAge) -> dict[str, Any]:
-    return {"currency": r.currency, "rate_date": r.rate_date, "working_days": r.working_days}
+    return {
+        "currency": r.currency,
+        "basis": r.basis,
+        "rate_date": r.rate_date,
+        "working_days": r.working_days,
+    }
 
 
 async def run(now: datetime) -> Alerted:
@@ -166,14 +183,20 @@ async def run(now: datetime) -> Alerted:
     if not to:
         log.warning("fx stale-rate alert for %s: no rate owner or staff address to email", today)
         return Alerted("no_recipient", stale)
-    # No database connection is held while the email goes (ADR-029 §8).
-    status, _ = await deliver(
-        stale_email(list(stale), to, settings.app_url), what="fx stale-rate", ref=today
-    )
-    if status != "sent":
-        # The error can hold an address (Postmark's words): the job says only that it failed.
-        raise StaleAlertNotSentError(f"fx stale-rate alert for {today} not sent")
-    # After the send, in its own short transaction (the audit chain takes an advisory lock).
+    # One email per recipient, so an inactive or mistyped address cannot block the others. No
+    # database connection is held while they go (ADR-029 §8); ``deliver`` logs a failure with the
+    # error's type only, never the address or the provider's words.
+    sent = 0
+    for address in to:
+        email = stale_email(list(stale), [address], settings.app_url)
+        status, _ = await deliver(email, what="fx stale-rate", ref=today)
+        sent += status == "sent"
+    if not sent:
+        raise StaleAlertNotSentError(f"fx stale-rate alert for {today} sent to nobody")
+    if sent < len(to):
+        # Those that went are not sent again: the others wait for the next working day.
+        log.warning("fx stale-rate alert for %s: %d of %d emails sent", today, sent, len(to))
+    # After the sends, in its own short transaction (the audit chain takes an advisory lock).
     async with maker() as session, session.begin():
         await audit.record(
             session,
@@ -182,16 +205,17 @@ async def run(now: datetime) -> Alerted:
             action="fx_rate.stale_alert",
             target_type="fx_rate",
             target_id=today.isoformat(),
-            after={"currencies": [_audited(r) for r in stale], "recipients": len(to)},
+            after={"rates": [_audited(r) for r in stale], "recipients": len(to), "sent": sent},
         )
-    return Alerted("sent", stale)
+    return Alerted("sent", stale, sent)
 
 
 # 08:15 in Lagos, Monday to Friday: the cron is read in its own time zone (``tzinfo``).
 # Procrastinate defers each scheduled time once, whatever the number of workers (a unique row per
 # task, periodic id and time); a time more than 10 minutes late is skipped, and the next working
-# day's run alerts again for a rate still stale. A mail failure is tried twice more, 10 minutes
-# apart; any other failure waits for the next working day (it may follow a sent email).
+# day's run alerts again for a rate still stale. When no recipient's email went, the job is tried
+# twice more, 10 minutes apart; any other failure waits for the next working day (it may follow
+# a sent email).
 @blueprint.periodic(cron="15 8 * * 1-5", tzinfo="Africa/Lagos")
 @blueprint.task(
     name="fx.stale_alert",

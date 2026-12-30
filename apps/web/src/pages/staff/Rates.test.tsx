@@ -1,4 +1,4 @@
-import { cleanup, render, screen, within } from '@testing-library/react'
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import staffRates from '../../api/__fixtures__/fx.staffrates.json'
@@ -11,7 +11,7 @@ import { STAFF } from './words'
 import { staffAt } from './testing'
 
 // The staff Exchange rates page (ADR-010; PRD FR-FX-06 "days since update", FR-FX-07): the API's
-// working-day ages and stale flags, laid out as sent.
+// working-day ages and stale flags, one row per currency and basis, laid out as sent.
 
 beforeEach(() => localStorage.clear())
 afterEach(() => {
@@ -50,14 +50,16 @@ describe('Staff: exchange rates', () => {
     expect(head.map((h) => h.textContent)).toEqual([RATES.colCurrency, RATES.colRate, RATES.colDate, RATES.colBasis, RATES.colDays, RATES.colStatus])
     const cells = bodyRows().map((row) => within(row).getAllByRole('cell').map((c) => c.textContent))
     const names = bodyRows().map((row) => within(row).getByRole('rowheader').textContent)
-    expect(names).toEqual(['XSL', 'XSN', 'XSO', 'XSQ'])
+    expect(names).toEqual(['XSL', 'XSM', 'XSM', 'XSN', 'XSO'])
+    // XSM's official rate is up to date and its market rate is not: each basis has its own row.
     expect(cells).toEqual([
       ['1,530.25', '4 Jan 2027', RATES.basis.official, '5', RATES.stale],
+      ['100.00', '30 Dec 2026', RATES.basis.market, '8', RATES.stale],
+      ['100.00', '11 Jan 2027', RATES.basis.official, '0', RATES.fresh],
       ['100.00', '30 Dec 2026', RATES.basis.official, '8', RATES.stale],
       ['100.00', '6 Jan 2027', RATES.basis.official, '3', RATES.fresh],
-      ['100.00', '12 Jan 2027', RATES.basis.market, '0', RATES.fresh],
     ])
-    expect(screen.getByText(RATES.staleCount(2))).toBeTruthy()
+    expect(screen.getByText(RATES.staleCount(3))).toBeTruthy()
     expect(screen.getByText(RATES.intro(3, '11 Jan 2027'))).toBeTruthy()
     // Not a workspace page: no audit banner; the staff links name this page.
     expect(screen.queryByText(STAFF.audit)).toBeNull()
@@ -65,14 +67,19 @@ describe('Staff: exchange rates', () => {
     expect(within(nav).getByRole('link', { name: STAFF.rates }).getAttribute('aria-current')).toBe('page')
   })
 
-  it('FX-STALE no stale currency, no currency at all, and a refusal', async () => {
+  it('FX-STALE every rate stale, no stale rate, no rate at all, and a refusal', async () => {
     const fresh = staffRates as StaffRates
-    await mount({ ...fresh, currencies: fresh.currencies.map((c) => ({ ...c, stale: false })) })
+    // Rates are counted, not currencies: both of XSM's stale rates count.
+    await mount({ ...fresh, rates: fresh.rates.map((c) => ({ ...c, stale: true })) })
+    expect(await screen.findByText(RATES.staleCount(5))).toBeTruthy()
+    cleanup()
+    vi.restoreAllMocks()
+    await mount({ ...fresh, rates: fresh.rates.map((c) => ({ ...c, stale: false })) })
     expect(await screen.findByText(RATES.staleCount(0))).toBeTruthy()
     expect(screen.queryByText(RATES.stale)).toBeNull()
     cleanup()
     vi.restoreAllMocks()
-    await mount({ ...fresh, currencies: [] })
+    await mount({ ...fresh, rates: [] })
     expect(await screen.findByText(RATES.none)).toBeTruthy()
     expect(screen.queryByRole('table')).toBeNull()
     cleanup()
@@ -86,5 +93,13 @@ describe('Staff: exchange rates', () => {
     await screen.findByRole('table', { name: RATES.table })
     expect(bodyRows().length).toBeGreaterThan(5)
     expect(screen.getByText(RATES.staleCount(1))).toBeTruthy()
+  })
+
+  it('FX-STALE people who are not staff are sent away', async () => {
+    const spy = vi.spyOn(DemoApi.prototype, 'listStaffRates')
+    const { router } = await staffAt('/staff/rates', false)
+    await waitFor(() => expect(router.state.location.pathname).not.toBe('/staff/rates'))
+    expect(screen.queryByRole('heading', { level: 1, name: RATES.title })).toBeNull()
+    expect(spy).not.toHaveBeenCalled()
   })
 })

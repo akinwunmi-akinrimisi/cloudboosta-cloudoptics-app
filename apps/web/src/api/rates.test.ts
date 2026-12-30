@@ -18,18 +18,20 @@ const RATE: Shape = {
   workingDaysSinceUpdate: 'number',
   stale: 'boolean',
 }
-const RATES: Shape = { today: 'string', staleAfter: 'number', currencies: [RATE] }
+const RATES: Shape = { today: 'string', staleAfter: 'number', rates: [RATE] }
 
 describe('FX-STALE the staff rates capture and the demo', () => {
   it('FX-STALE the capture is the declared type, and the demo answers the same shape', () => {
     expect(mismatch(staffRates, RATES)).toBeNull()
     const typed: StaffRates = staffRates as StaffRates
     expect(typed.staleAfter).toBe(STALE_AFTER)
-    expect(typed.currencies.map((c) => [c.currency, c.workingDaysSinceUpdate, c.stale])).toEqual([
-      ['XSL', 5, true],
-      ['XSN', 8, true],
-      ['XSO', 3, false],
-      ['XSQ', 0, false],
+    // One row per currency and basis: XSM's fresh official rate does not hide its stale market rate.
+    expect(typed.rates.map((c) => [c.currency, c.basis, c.workingDaysSinceUpdate, c.stale])).toEqual([
+      ['XSL', 'official', 5, true],
+      ['XSM', 'market', 8, true],
+      ['XSM', 'official', 0, false],
+      ['XSN', 'official', 8, true],
+      ['XSO', 'official', 3, false],
     ])
     const demo = demoStaffRates(new Date('2027-01-11T07:15:00Z'), { NGN: 1530.25, GHS: 15.5, KES: 129.4 })
     expect(mismatch(demo, RATES)).toBeNull()
@@ -37,7 +39,7 @@ describe('FX-STALE the staff rates capture and the demo', () => {
   })
 
   it('FX-STALE the demo counts the capture its own way to the same ages', () => {
-    for (const c of staffRates.currencies) {
+    for (const c of staffRates.rates) {
       const days = workingDaysSince(c.rateDate, staffRates.today)
       expect([c.currency, days, days > STALE_AFTER]).toEqual([c.currency, c.workingDaysSinceUpdate, c.stale])
     }
@@ -62,12 +64,12 @@ describe('FX-STALE the staff rates capture and the demo', () => {
   it('FX-STALE the demo shows one stale currency and one at the limit', () => {
     for (const now of ['2027-01-11T07:15:00Z', '2027-01-09T12:00:00Z', '2027-01-07T23:30:00Z']) {
       const demo = demoStaffRates(new Date(now), { NGN: 1530.25, GHS: 15.5, KES: 129.4 })
-      expect(demo.currencies.map((c) => [c.currency, c.workingDaysSinceUpdate, c.stale])).toEqual([
+      expect(demo.rates.map((c) => [c.currency, c.workingDaysSinceUpdate, c.stale])).toEqual([
         ['GHS', 6, true],
         ['KES', 3, false],
         ['NGN', 0, false],
       ])
-      expect(demo.currencies[2]!.rate).toBe('1530.250000')
+      expect(demo.rates[2]!.rate).toBe('1530.250000')
     }
   })
 })

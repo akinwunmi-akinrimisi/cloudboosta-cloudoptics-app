@@ -2,7 +2,8 @@
 // only, with MFA. The types are the API's (apps/api/src/cloudoptics/fx/routes.py StaffRates) field
 // for field; the API's own test writes the capture that rates.test.ts checks them against.
 
-/** A currency's latest manual rate (local currency per 1 USD) and its age. */
+/** The manual rate in force today for one currency and basis (local currency per 1 USD), and its
+ * age. A rate dated after today is not in force yet, as in the rate lookup. */
 export interface StaffRate {
   currency: string
   /** Six places, a decimal string (never a float). */
@@ -19,8 +20,9 @@ export interface StaffRates {
   /** Lagos's date the ages are counted to. */
   today: string
   staleAfter: number
-  /** Every currency with a manual rate, by currency. */
-  currencies: StaffRate[]
+  /** Each currency and basis with a manual rate in force, by currency then basis: a fresh
+   * official rate does not hide a stale market rate. */
+  rates: StaffRate[]
 }
 
 export interface RateDeskApi {

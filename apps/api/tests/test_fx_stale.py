@@ -11,6 +11,7 @@ import json
 import logging
 from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -18,10 +19,12 @@ import pytest
 import yaml
 from httpx import AsyncClient
 from test_costmap_group_routes import WEB_FIXTURES
+from test_cur_rates import STAFF as NEW_USER
 from test_cur_rates import add_rates
 
-from cloudoptics.fx import stale
+from cloudoptics.fx import book, stale
 from cloudoptics.notifications.email import Email, EmailError, set_mailer
+from cloudoptics.platform.db import get_sessionmaker
 from cloudoptics.platform.settings import Settings, get_settings
 
 REPO = Path(__file__).resolve().parents[3]
@@ -34,13 +37,19 @@ FRI, MON4, THU7 = date(2027, 1, 8), date(2027, 1, 4), date(2027, 1, 7)
 
 
 class Outbox:
-    def __init__(self, *, fail: bool = False) -> None:
+    """Takes every email, or refuses all (``fail``) or those to the addresses in ``down`` as
+    Postmark refuses an inactive recipient: HTTP 422, ErrorCode 406, words that name it."""
+
+    def __init__(self, *, fail: bool = False, down: frozenset[str] | set[str] = frozenset()):
         self.sent: list[Email] = []
+        self.tried: list[str] = []
         self.fail = fail
+        self.down = set(down)
 
     async def send(self, email: Email) -> None:
-        if self.fail:  # Postmark's words can name the address
-            raise EmailError(f"postmark_422: {email.to[0]} is inactive")
+        self.tried.extend(email.to)
+        if self.fail or set(email.to) & self.down:
+            raise EmailError(f"postmark_422: 406: {email.to[0]} is inactive")
         self.sent.append(email)
 
 
@@ -144,11 +153,19 @@ def test_fx_stale_lagos_midnight_is_the_day_boundary() -> None:
 # --- the alert job --------------------------------------------------------------------------
 
 
-async def test_fx_stale_off_sends_and_writes_nothing(app, owner_sql, outbox: Outbox) -> None:  # type: ignore[no-untyped-def]
+async def test_fx_stale_off_sends_and_writes_nothing(  # type: ignore[no-untyped-def]
+    app, owner_sql, outbox: Outbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
     assert Settings.model_fields["fx_stale_alerts"].default is False
     assert get_settings().fx_stale_alerts is False
     manual(owner_sql, ("XSA", date(2026, 12, 1)))
     before = alert_rows(owner_sql)
+
+    def no_database() -> None:
+        raise AssertionError("the switch is off: the job must not open a session")
+
+    # Off is decided before any read (review R12): a session would fail the test.
+    monkeypatch.setattr(stale, "get_sessionmaker", no_database)
     assert (await stale.run(MON)).status == "off"
     assert outbox.sent == []
     assert alert_rows(owner_sql) == before
@@ -170,9 +187,9 @@ async def test_fx_stale_on_with_none_stale_sends_nothing(  # type: ignore[no-unt
     manual(owner_sql, ("XSB", date(2026, 12, 1)), ("XSB", date(2027, 1, 6)))
     # A feed rate is not the owner's update, and never counts.
     add_rates(owner_sql, [("XSF", date(2026, 12, 1), "market", "100", "feed")])
-    # A market rate set today keeps the currency fresh, whatever its official rate.
-    manual(owner_sql, ("XSM", date(2026, 12, 1)))
-    manual(owner_sql, ("XSM", date(2027, 1, 11)), basis="market")
+    # Both bases fresh.
+    manual(owner_sql, ("XSM", date(2027, 1, 11)))
+    manual(owner_sql, ("XSM", date(2027, 1, 8)), basis="market")
     before = alert_rows(owner_sql)
     done = await stale.run(MON)
     assert (done.status, done.stale) == ("fresh", ())
@@ -180,7 +197,98 @@ async def test_fx_stale_on_with_none_stale_sends_nothing(  # type: ignore[no-unt
     assert alert_rows(owner_sql) == before
 
 
-async def test_fx_stale_two_stale_currencies_one_email_then_one_audit_row(  # type: ignore[no-untyped-def]
+async def test_fx_stale_a_fresh_official_rate_does_not_hide_a_stale_market_rate(  # type: ignore[no-untyped-def]
+    owner_sql, outbox: Outbox, alerts_on: Settings
+) -> None:
+    """Each basis on its own: market readers lose their rate when the market rate goes stale,
+    whatever the official rate (fix round 1, item 2)."""
+    manual(owner_sql, ("XSM", date(2027, 1, 11)))  # official, set today
+    manual(owner_sql, ("XSM", MON4), basis="market")  # 5 working days old
+    done = await stale.run(MON)
+    assert done.status == "sent"
+    assert [(s.currency, s.basis, s.working_days) for s in done.stale] == [("XSM", "market", 5)]
+    assert "XSM market: last rate effective Mon 04 Jan 2027, 5 working days old" in (
+        outbox.sent[0].text
+    )
+    assert "XSM official" not in outbox.sent[0].text
+
+
+async def test_fx_stale_a_future_dated_rate_does_not_hide_the_rate_in_force(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, outbox: Outbox, alerts_on: Settings
+) -> None:
+    """Review F1: a rate dated after today is not in force (the lookup's rule), so it neither
+    makes the rate in force fresh nor shows as "Up to date"; a basis whose only rate is in the
+    future has no rate in force and is not listed yet."""
+    staff = await login(STAFF, mfa=True)
+    manual(owner_sql, ("XSR", MON4))  # in force on Mon 11 Jan: 5 working days old
+    # Entered after it: a planned rate, and a year-ahead typo (the rate desk accepts both).
+    for day in ("2027-01-12", "2027-12-01"):
+        r = await client.post(
+            "/v1/admin/fx/rates",
+            json={"currency": "XSR", "rate": "100", "rateDate": day, "confirm": True},
+            headers=staff,
+        )
+        assert r.status_code == 201, r.text
+    manual(owner_sql, ("XSW", date(2027, 1, 12)), basis="market")  # only a future rate
+    done = await stale.run(MON)
+    assert done.status == "sent"
+    assert [(s.currency, s.basis, s.rate_date, s.working_days) for s in done.stale] == [
+        ("XSR", "official", MON4, 5)
+    ]
+    assert "XSR official: last rate effective Mon 04 Jan 2027" in outbox.sent[0].text
+    r = await client.get("/v1/admin/fx/rates", params={"today": "2027-01-11"}, headers=staff)
+    rows = {(c["currency"], c["basis"]): c for c in r.json()["rates"]}
+    assert [k for k in rows if k[0] in ("XSR", "XSW")] == [("XSR", "official")]
+    xsr = rows["XSR", "official"]
+    assert (xsr["rateDate"], xsr["workingDaysSinceUpdate"], xsr["stale"]) == ("2027-01-04", 5, True)
+    # On its date the planned rate is in force, and fresh.
+    r = await client.get("/v1/admin/fx/rates", params={"today": "2027-01-12"}, headers=staff)
+    [xsr] = [c for c in r.json()["rates"] if c["currency"] == "XSR"]
+    assert (xsr["rateDate"], xsr["workingDaysSinceUpdate"], xsr["stale"]) == (
+        "2027-01-12",
+        0,
+        False,
+    )
+
+
+async def test_fx_stale_age_comes_from_the_effective_date_not_the_entry_time(  # type: ignore[no-untyped-def]
+    owner_sql, outbox: Outbox, alerts_on: Settings
+) -> None:
+    """A back-dated entry made after a newer-dated rate does not replace it (review R3); on the
+    same effective date, the newest entry wins (as the lookup)."""
+    manual(owner_sql, ("XSS", THU7))  # Thursday: 2 working days old on Monday
+    add_rates(owner_sql, [("XSS", THU7, "official", "105", "manual")])  # same day, newer
+    add_rates(owner_sql, [("XSS", date(2026, 12, 1), "official", "90", "manual")])  # newest entry
+    async with get_sessionmaker()() as session:
+        [age] = [a for a in await stale.ages(session, MON.date()) if a.currency == "XSS"]
+    assert (age.rate_date, age.working_days, age.stale) == (THU7, 2, False)
+    assert age.rate == Decimal("105")
+    assert (await stale.run(MON)).status == "fresh"
+    assert outbox.sent == []
+
+
+async def test_fx_stale_two_entries_in_one_moment_the_lookup_takes_what_the_book_takes(  # type: ignore[no-untyped-def]
+    app, owner_sql
+) -> None:
+    """Two rows for one date with the same entry time (one transaction): the highest id wins, in
+    the lookup as in the book (review N5), so the page shows the rate customers are shown."""
+    user = owner_sql(NEW_USER, "tied-rates@example.com", "tied-rates")[0][0]
+    tied = (
+        "INSERT INTO fx_rate (id, currency, rate_date, basis, rate, source, source_note, "
+        "entered_by, created_at) VALUES (%s, 'XST', %s, 'official', %s, 'manual', 'test', %s, %s)"
+    )
+    at = datetime(2027, 1, 4, 9, tzinfo=UTC)
+    owner_sql(tied, "ffffffff-0000-4000-8000-000000000000", MON4, Decimal("90"), user, at)
+    owner_sql(tied, "00000000-0000-4000-8000-000000000000", MON4, Decimal("95"), user, at)
+    async with get_sessionmaker()() as session:
+        [age] = [a for a in await stale.ages(session, MON.date()) if a.currency == "XST"]
+        rates = await book.load(session, "XST", "official", MON4, MON4)
+    shown = rates.on(MON4)
+    assert shown is not None
+    assert age.rate == shown.rate == Decimal("90")
+
+
+async def test_fx_stale_two_stale_currencies_one_email_each_then_one_audit_row(  # type: ignore[no-untyped-def]
     client: AsyncClient, login, owner_sql, outbox: Outbox, alerts_on: Settings
 ) -> None:
     # A workspace exists: none of its data may reach the email.
@@ -192,34 +300,37 @@ async def test_fx_stale_two_stale_currencies_one_email_then_one_audit_row(  # ty
     manual(owner_sql, ("XSD", MON4), ("XSE", date(2026, 12, 30)), ("XSG", date(2027, 1, 6)))
     before = alert_rows(owner_sql)
     done = await stale.run(MON)
-    assert done.status == "sent"
+    assert (done.status, done.sent) == ("sent", 2)
     assert [(s.currency, s.working_days) for s in done.stale] == [("XSD", 5), ("XSE", 8)]
-    [email] = outbox.sent
-    assert email.to == sorted(["other.staff@cloudoptics.example", STAFF])
-    assert email.subject == "Exchange rates more than 3 working days old"
-    assert email.tag == "fx-stale-rates"
-    assert email.text == (
-        "These exchange rates are more than 3 working days old (Monday to Friday, Lagos time). "
-        "Set a new rate for each on the staff Exchange rates page.\n"
-        "\n"
-        "XSD: last rate effective Mon 04 Jan 2027, 5 working days old\n"
-        "XSE: last rate effective Wed 30 Dec 2026, 8 working days old\n"
-        "\n"
-        "http://localhost:5173/staff/rates"
-    )
-    assert "<li>XSD: last rate effective Mon 04 Jan 2027, 5 working days old</li>" in email.html
-    for body in (email.text, email.html):
-        assert "Quietly Secret" not in body and "XSG" not in body
-        assert r.json()["id"] not in body
+    # One email per recipient, each with the whole list.
+    assert [m.to for m in outbox.sent] == [["other.staff@cloudoptics.example"], [STAFF]]
+    for email in outbox.sent:
+        assert email.subject == "Exchange rates more than 3 working days old"
+        assert email.tag == "fx-stale-rates"
+        assert email.text == (
+            "These exchange rates are more than 3 working days old (Monday to Friday, Lagos "
+            "time). Set a new rate for each on the staff Exchange rates page.\n"
+            "\n"
+            "XSD official: last rate effective Mon 04 Jan 2027, 5 working days old\n"
+            "XSE official: last rate effective Wed 30 Dec 2026, 8 working days old\n"
+            "\n"
+            "http://localhost:5173/staff/rates"
+        )
+        line = "<li>XSD official: last rate effective Mon 04 Jan 2027, 5 working days old</li>"
+        assert line in email.html
+        for body in (email.text, email.html):
+            assert "Quietly Secret" not in body and "XSG" not in body
+            assert r.json()["id"] not in body
     [row] = alert_rows(owner_sql)[len(before) :]
     tenant_id, actor, target_type, target_id, after = row
     assert (tenant_id, actor, target_type, target_id) == (None, "system", "fx_rate", "2027-01-11")
     assert after == {
-        "currencies": [
-            {"currency": "XSD", "rate_date": "2027-01-04", "working_days": 5},
-            {"currency": "XSE", "rate_date": "2026-12-30", "working_days": 8},
+        "rates": [
+            {"currency": "XSD", "basis": "official", "rate_date": "2027-01-04", "working_days": 5},
+            {"currency": "XSE", "basis": "official", "rate_date": "2026-12-30", "working_days": 8},
         ],
         "recipients": 2,
+        "sent": 2,
     }
     assert STAFF not in json.dumps(after)
 
@@ -235,7 +346,7 @@ async def test_fx_stale_rate_owners_first_else_every_staff_address(  # type: ign
     assert [m.to for m in outbox.sent] == [[OWNER]]
     monkeypatch.setattr(alerts_on, "fx_rate_owner_emails", "")
     assert (await stale.run(MON)).status == "sent"
-    assert outbox.sent[1].to == sorted(["other.staff@cloudoptics.example", STAFF])
+    assert [m.to for m in outbox.sent[1:]] == [["other.staff@cloudoptics.example"], [STAFF]]
 
 
 async def test_fx_stale_no_address_at_all_sends_and_writes_nothing(  # type: ignore[no-untyped-def]
@@ -258,18 +369,43 @@ async def test_fx_stale_no_address_at_all_sends_and_writes_nothing(  # type: ign
 async def test_fx_stale_a_failed_send_writes_no_audit_row_and_names_no_address(  # type: ignore[no-untyped-def]
     owner_sql, alerts_on: Settings, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """The job fails (and is tried again), with no audit row: the row says an alert was sent."""
+    """Every recipient's send fails: the job fails (and is tried again), with no audit row."""
     manual(owner_sql, ("XSJ", date(2026, 12, 1)))
     before = alert_rows(owner_sql)
-    set_mailer(Outbox(fail=True))
+    box = Outbox(fail=True)
+    set_mailer(box)
     try:
         with caplog.at_level(logging.INFO), pytest.raises(stale.StaleAlertNotSentError) as err:
             await stale.run(MON)
     finally:
         set_mailer(None)
+    assert box.tried == ["other.staff@cloudoptics.example", STAFF]  # each one was tried
     assert alert_rows(owner_sql) == before
     assert "@" not in str(err.value) and "@" not in caplog.text
+    assert caplog.text.count("fx stale-rate email 2027-01-11 not sent: EmailError") == 2
+
+
+async def test_fx_stale_one_bad_address_does_not_block_the_others(  # type: ignore[no-untyped-def]
+    owner_sql, alerts_on: Settings, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Postmark refuses an inactive recipient (406): the others still get the alert, the job
+    succeeds (nobody gets it twice) and the audit row counts what went."""
+    manual(owner_sql, ("XSY", date(2026, 12, 1)))
+    before = alert_rows(owner_sql)
+    box = Outbox(down={"other.staff@cloudoptics.example"})
+    set_mailer(box)
+    try:
+        with caplog.at_level(logging.INFO):
+            done = await stale.run(MON)
+    finally:
+        set_mailer(None)
+    assert (done.status, done.sent) == ("sent", 1)
+    assert [m.to for m in box.sent] == [[STAFF]]
+    [row] = alert_rows(owner_sql)[len(before) :]
+    assert (row[4]["recipients"], row[4]["sent"]) == (2, 1)
+    assert "@" not in caplog.text
     assert "fx stale-rate email 2027-01-11 not sent: EmailError" in caplog.text
+    assert "fx stale-rate alert for 2027-01-11: 1 of 2 emails sent" in caplog.text
 
 
 async def test_fx_stale_no_alert_on_a_lagos_weekend(  # type: ignore[no-untyped-def]
@@ -305,7 +441,7 @@ def test_fx_stale_job_is_registered_once_per_working_day_at_0815_lagos(app) -> N
     second = periodic.croniter.get_next(ret_type=float, start_time=first)
     assert datetime.fromtimestamp(first, UTC) == datetime(2027, 1, 8, 7, 15, tzinfo=UTC)
     assert datetime.fromtimestamp(second, UTC) == datetime(2027, 1, 11, 7, 15, tzinfo=UTC)
-    assert jobs.task_timeout("fx:fx.stale_alert") == 2 * 60
+    assert jobs.task_timeout("fx:fx.stale_alert") == 5 * 60
 
 
 async def test_fx_stale_each_scheduled_time_is_deferred_once(app, owner_sql) -> None:  # type: ignore[no-untyped-def]
@@ -355,15 +491,18 @@ async def test_fx_stale_staff_rates_show_working_days_and_the_stale_flag(  # typ
     manual(owner_sql, ("XSL", MON4), ("XSN", date(2026, 12, 30)), ("XSO", date(2027, 1, 6)))
     add_rates(owner_sql, [("XSL", MON4, "official", "1530.25", "manual")])  # same day, newer
     add_rates(owner_sql, [("XSP", MON4, "market", "100", "feed")])  # feed only: not listed
+    manual(owner_sql, ("XSM", date(2027, 1, 11)))  # official fresh, market stale: two rows
+    manual(owner_sql, ("XSM", date(2026, 12, 30)), basis="market")
     manual(owner_sql, ("XSQ", date(2027, 1, 12)), basis="market")  # effective tomorrow
     staff = await login(STAFF, mfa=True)
     r = await client.get("/v1/admin/fx/rates", params={"today": "2027-01-11"}, headers=staff)
     assert r.status_code == 200, r.text
+    assert r.headers["cache-control"] == "no-store"
     body = r.json()
     assert (body["today"], body["staleAfter"]) == ("2027-01-11", 3)
-    rows = {c["currency"]: c for c in body["currencies"]}
-    assert "XSP" not in rows
-    assert rows["XSL"] == {
+    rows = {(c["currency"], c["basis"]): c for c in body["rates"]}
+    assert ("XSP", "market") not in rows and ("XSQ", "market") not in rows
+    assert rows["XSL", "official"] == {
         "currency": "XSL",
         "rate": "1530.250000",
         "rateDate": "2027-01-04",
@@ -371,17 +510,21 @@ async def test_fx_stale_staff_rates_show_working_days_and_the_stale_flag(  # typ
         "workingDaysSinceUpdate": 5,
         "stale": True,
     }
-    assert (rows["XSN"]["workingDaysSinceUpdate"], rows["XSN"]["stale"]) == (8, True)
-    assert (rows["XSO"]["workingDaysSinceUpdate"], rows["XSO"]["stale"]) == (3, False)
-    assert (rows["XSQ"]["workingDaysSinceUpdate"], rows["XSQ"]["stale"]) == (0, False)
-    assert rows["XSQ"]["basis"] == "market"
-    mine = [c for c in body["currencies"] if c["currency"] in rows]
-    assert [c["currency"] for c in mine] == sorted(rows)
+
+    def age(key: tuple[str, str]) -> tuple[int, bool]:
+        return rows[key]["workingDaysSinceUpdate"], rows[key]["stale"]
+
+    assert age(("XSN", "official")) == (8, True)
+    assert age(("XSO", "official")) == (3, False)
+    assert age(("XSM", "official")) == (0, False)
+    assert age(("XSM", "market")) == (8, True)
+    assert list(rows) == sorted(rows)  # by currency, then basis
     # Without ``today``, the ages count to today in Lagos.
     r = await client.get("/v1/admin/fx/rates", headers=staff)
     assert r.json()["today"] == stale.lagos_today(datetime.now(UTC)).isoformat()
     # The capture the web's staff page and its demo are checked against (rates.test.ts).
-    capture = {**body, "currencies": [rows[c] for c in ("XSL", "XSN", "XSO", "XSQ")]}
+    keep = [("XSL", "official"), ("XSM", "market"), ("XSM", "official"), ("XSN", "official")]
+    capture = {**body, "rates": [rows[k] for k in [*keep, ("XSO", "official")]]}
     WEB_FIXTURES.mkdir(parents=True, exist_ok=True)
     (WEB_FIXTURES / "fx.staffrates.json").write_text(
         json.dumps(capture, indent=2, sort_keys=True) + "\n", encoding="utf-8"

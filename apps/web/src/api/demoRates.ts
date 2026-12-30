@@ -36,7 +36,7 @@ function setOn(today: string, age: number): string {
 
 export function demoStaffRates(now: Date, rates: Record<string, number>): StaffRates {
   const today = lagosDay(now)
-  const currencies = Object.keys(rates)
+  const list = Object.keys(rates)
     .sort()
     .map((currency): StaffRate => {
       const rateDate = setOn(today, DEMO_AGE[currency] ?? 0)
@@ -50,5 +50,5 @@ export function demoStaffRates(now: Date, rates: Record<string, number>): StaffR
         stale: days > STALE_AFTER,
       }
     })
-  return { today, staleAfter: STALE_AFTER, currencies }
+  return { today, staleAfter: STALE_AFTER, rates: list }
 }

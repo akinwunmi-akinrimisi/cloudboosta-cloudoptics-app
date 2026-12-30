@@ -9,7 +9,7 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from pydantic import Field, model_validator
 from sqlalchemy import text
 
@@ -276,8 +276,9 @@ async def rate_history(
 
 
 class StaffRate(ApiModel):
-    """A currency's latest manual rate on the staff Exchange rates page (FR-FX-06): its age in
-    working days (Monday to Friday, Lagos) and whether that is more than 3 (FR-FX-07)."""
+    """The manual rate in force for one currency and basis on the staff Exchange rates page
+    (FR-FX-06): its age in working days (Monday to Friday, Lagos) and whether that is more than
+    3 (FR-FX-07). Each basis is judged on its own."""
 
     currency: str
     rate: str
@@ -288,23 +289,28 @@ class StaffRate(ApiModel):
 
 
 class StaffRates(ApiModel):
-    """Every currency with a manual rate, by currency. ``today`` is Lagos's date the ages are
-    counted to; ``staleAfter`` the most working days a fresh rate may be (3)."""
+    """Every currency and basis with a manual rate in force on ``today``, by currency, then
+    basis. ``today`` is Lagos's date the ages are counted to; ``staleAfter`` the most working
+    days a fresh rate may be (3)."""
 
     today: date
     stale_after: int
-    currencies: list[StaffRate]
+    rates: list[StaffRate]
 
 
 @router.get("/admin/fx/rates", response_model=StaffRates)
-async def staff_rates(staff: Staff, session: Session, today: date | None = None) -> StaffRates:
-    """The rate desk (staff with MFA): each currency's latest manual rate and its age. ``today``
-    (a Lagos date) pins the day for tests and demos."""
+async def staff_rates(
+    staff: Staff, response: Response, session: Session, today: date | None = None
+) -> StaffRates:
+    """The rate desk (staff with MFA): each currency and basis's rate in force and its age.
+    ``today`` (a Lagos date) pins the day for tests and demos. Not kept by a browser or proxy
+    (OWASP ASVS 4.0.3 8.2.1), as the partners pages."""
+    response.headers["Cache-Control"] = "no-store"
     on = today or stale.lagos_today(datetime.now(UTC))
     return StaffRates(
         today=on,
         stale_after=stale.STALE_AFTER,
-        currencies=[
+        rates=[
             StaffRate(
                 currency=r.currency,
                 rate=rate_string(r.rate),

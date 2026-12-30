@@ -7,9 +7,10 @@ import { dayWords, formatRate } from '../../lib/money'
 import { num, RATES } from './rateWords'
 import { StaffLayout, staffProblem } from './StaffLayout'
 
-// The rate desk (ADR-010; PRD FR-FX-06 "days since update", FR-FX-07): each currency's latest
-// manual rate and its age in working days, as the API counts them (fx/stale.py); the page works
-// nothing out. A stale currency says so in words as well as colour (WCAG 1.4.1).
+// The rate desk (ADR-010; PRD FR-FX-06 "days since update", FR-FX-07): the manual rate in force
+// today for each currency and basis, and its age in working days, as the API counts them
+// (fx/stale.py); the page works nothing out. A stale rate says so in words as well as colour
+// (WCAG 1.4.1).
 
 /** "Stale" or "Up to date", in the warning or good tokens. */
 export function StaleBadge({ stale }: { stale: boolean }) {
@@ -35,11 +36,11 @@ export function Rates() {
 const HEAD = [RATES.colCurrency, RATES.colRate, RATES.colDate, RATES.colBasis, RATES.colDays, RATES.colStatus]
 
 function RateTable({ rates }: { rates: StaffRates }) {
-  const stale = rates.currencies.filter((r) => r.stale).length
+  const stale = rates.rates.filter((r) => r.stale).length
   return (
     <>
       <p className="text-sm text-secondary">{RATES.intro(rates.staleAfter, dayWords(rates.today))}</p>
-      {rates.currencies.length === 0 ? (
+      {rates.rates.length === 0 ? (
         <p className="text-sm text-secondary">{RATES.none}</p>
       ) : (
         <Card>
@@ -57,8 +58,8 @@ function RateTable({ rates }: { rates: StaffRates }) {
                   </tr>
                 </thead>
                 <tbody>
-                  {rates.currencies.map((r) => (
-                    <Row key={r.currency} rate={r} />
+                  {rates.rates.map((r) => (
+                    <Row key={`${r.currency}-${r.basis}`} rate={r} />
                   ))}
                 </tbody>
               </table>
