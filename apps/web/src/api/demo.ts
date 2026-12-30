@@ -74,6 +74,8 @@ import {
   emptyPartnerState,
 } from './demoPartners'
 import type { PartnerAnswer, PartnerDetail, PartnerList, PartnerRow } from './partners'
+import { demoStaffRates } from './demoRates'
+import type { StaffRates } from './rates'
 import { breakEvenFor, driftFor, reportFor, withDetailParts } from './demoDeployScreens'
 import type {
   Acceptance,
@@ -2078,6 +2080,11 @@ export class DemoApi implements Api {
   async getAcceptance(): Promise<Acceptance> {
     await this.tick()
     return demoAcceptance()
+  }
+
+  async listStaffRates(): Promise<StaffRates> {
+    await this.tick()
+    return demoStaffRates(new Date(), DEMO_RATES)
   }
 
   private get partnerState(): DemoPartnerState {

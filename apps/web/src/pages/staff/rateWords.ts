@@ -1,0 +1,26 @@
+// Plain words for the staff Exchange rates page (ADR-010; PRD FR-FX-06 "days since update",
+// FR-FX-07). They load with that lazy page only.
+
+import { STAFF_NAV } from './navWords'
+
+/** Counts use the same locale as the money formatter (lib/currency.ts). */
+export const num = (n: number) => n.toLocaleString('en')
+
+export const RATES = {
+  title: STAFF_NAV.rates,
+  loading: 'Loading…',
+  intro: (staleAfter: number, today: string) =>
+    `Each currency's latest rate set by Cloudoptics staff. Working days are Monday to Friday, Lagos time, counted to ${today}. A rate more than ${num(staleAfter)} working days old is stale: set a new one.`,
+  none: 'No rate has been set by staff yet. A currency without one is shown as estimated, from the reference feed.',
+  staleCount: (n: number) => (n === 0 ? 'Every rate is up to date.' : n === 1 ? '1 currency is stale.' : `${num(n)} currencies are stale.`),
+  table: 'Latest rates',
+  colCurrency: 'Currency',
+  colRate: 'Rate per 1 USD',
+  colDate: 'Effective date',
+  colBasis: 'Basis',
+  colDays: 'Working days since update',
+  colStatus: 'Status',
+  basis: { official: 'Official', market: 'Market' },
+  stale: 'Stale',
+  fresh: 'Up to date',
+}

@@ -15,6 +15,7 @@ const LINKS = [
   { to: '/staff/build-requests', label: STAFF.builds },
   { to: '/staff/acceptance', label: STAFF.acceptance },
   { to: '/staff/partners', label: STAFF.partners },
+  { to: '/staff/rates', label: STAFF.rates },
 ] as const
 
 /** An API refusal in its own words (the staff MFA message for a session without MFA). */

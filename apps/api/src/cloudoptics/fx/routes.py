@@ -15,7 +15,7 @@ from sqlalchemy import text
 
 from cloudoptics.audit import log as audit
 from cloudoptics.audit.log import Actor
-from cloudoptics.fx import book, service, shown
+from cloudoptics.fx import book, service, shown, stale
 from cloudoptics.fx import view as fx_view
 from cloudoptics.identity.deps import (
     AdminAccess,
@@ -273,6 +273,49 @@ async def rate_history(
     return [
         RateEntry.model_validate({**r._mapping, "rate": rate_string(Decimal(r.rate))}) for r in rows
     ]
+
+
+class StaffRate(ApiModel):
+    """A currency's latest manual rate on the staff Exchange rates page (FR-FX-06): its age in
+    working days (Monday to Friday, Lagos) and whether that is more than 3 (FR-FX-07)."""
+
+    currency: str
+    rate: str
+    rate_date: date
+    basis: Literal["official", "market"]
+    working_days_since_update: int
+    stale: bool
+
+
+class StaffRates(ApiModel):
+    """Every currency with a manual rate, by currency. ``today`` is Lagos's date the ages are
+    counted to; ``staleAfter`` the most working days a fresh rate may be (3)."""
+
+    today: date
+    stale_after: int
+    currencies: list[StaffRate]
+
+
+@router.get("/admin/fx/rates", response_model=StaffRates)
+async def staff_rates(staff: Staff, session: Session, today: date | None = None) -> StaffRates:
+    """The rate desk (staff with MFA): each currency's latest manual rate and its age. ``today``
+    (a Lagos date) pins the day for tests and demos."""
+    on = today or stale.lagos_today(datetime.now(UTC))
+    return StaffRates(
+        today=on,
+        stale_after=stale.STALE_AFTER,
+        currencies=[
+            StaffRate(
+                currency=r.currency,
+                rate=rate_string(r.rate),
+                rate_date=r.rate_date,
+                basis=r.basis,
+                working_days_since_update=r.working_days,
+                stale=r.stale,
+            )
+            for r in await stale.ages(session, on)
+        ],
+    )
 
 
 @router.post("/admin/fx/rates", response_model=Quote, status_code=status.HTTP_201_CREATED)

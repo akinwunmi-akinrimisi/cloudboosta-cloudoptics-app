@@ -26,6 +26,7 @@ import type {
 } from './costmap'
 import type { DayRate, DeployApi, PillarLine, SourceLine, WaId } from './deploy'
 import type { PartnerApi } from './partners'
+import type { RateDeskApi } from './rates'
 
 export type Role = 'admin' | 'member' | 'viewer'
 
@@ -1876,7 +1877,7 @@ export interface ExportJob {
   downloadUrl: string | null
 }
 
-export interface Api extends DeployApi, PartnerApi, JiraApi {
+export interface Api extends DeployApi, PartnerApi, JiraApi, RateDeskApi {
   readonly mode: 'http' | 'demo'
   authConfig(): Promise<AuthConfig>
   isSignedIn(): boolean

@@ -230,6 +230,11 @@ export function Staff() {
                 {STAFF.partners}
               </Link>
             </li>
+            <li>
+              <Link to="/staff/rates" className="text-link underline">
+                {STAFF.rates}
+              </Link>
+            </li>
           </ul>
         </nav>
         <RequestForm />

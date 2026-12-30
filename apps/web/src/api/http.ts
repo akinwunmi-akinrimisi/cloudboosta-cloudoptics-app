@@ -42,6 +42,7 @@ import {
   type StaffBuildRequest,
 } from './deploy'
 import { partnerPath, type PartnerAnswer, type PartnerDetail, type PartnerList, type PartnerRow } from './partners'
+import { ratePath, type StaffRates } from './rates'
 import type {
   AccountList,
   AlertSettings,
@@ -565,6 +566,11 @@ export class HttpApi implements Api {
 
   getAcceptance(): Promise<Acceptance> {
     return this.request('GET', deployPath.acceptance())
+  }
+
+  // The rate desk (ADR-010): staff with MFA. Each currency's latest manual rate and its age.
+  listStaffRates(): Promise<StaffRates> {
+    return this.request('GET', ratePath.staff())
   }
 
   // The design-partner programme (stage 3c, ADR-034): staff with MFA; audited in each workspace.

@@ -1,0 +1,38 @@
+{
+  "currencies": [
+    {
+      "basis": "official",
+      "currency": "XSL",
+      "rate": "1530.250000",
+      "rateDate": "2027-01-04",
+      "stale": true,
+      "workingDaysSinceUpdate": 5
+    },
+    {
+      "basis": "official",
+      "currency": "XSN",
+      "rate": "100.000000",
+      "rateDate": "2026-12-30",
+      "stale": true,
+      "workingDaysSinceUpdate": 8
+    },
+    {
+      "basis": "official",
+      "currency": "XSO",
+      "rate": "100.000000",
+      "rateDate": "2027-01-06",
+      "stale": false,
+      "workingDaysSinceUpdate": 3
+    },
+    {
+      "basis": "market",
+      "currency": "XSQ",
+      "rate": "100.000000",
+      "rateDate": "2027-01-12",
+      "stale": false,
+      "workingDaysSinceUpdate": 0
+    }
+  ],
+  "staleAfter": 3,
+  "today": "2027-01-11"
+}
