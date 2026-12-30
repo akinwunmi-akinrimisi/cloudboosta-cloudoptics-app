@@ -164,6 +164,11 @@ async def run(row: Any, final: bool) -> tuple[str, str]:
             made = change.scheduled_ref
             if not change.reused or made is None:
                 break
+            if found is None:
+                # Reused, but the look that says whether it is this change's to take got no
+                # answer: unknown, never "not taken" (review round 5, R5-a). Nothing is made
+                # meanwhile: the attempt is tried again, and the last one's look decides.
+                raise ProviderError("the change's subscriptions were not read", retry=True)
             if not await _taken(owner, row.provider, made, found):
                 break
             if len(passed) >= MAX_PASSED:
@@ -351,19 +356,20 @@ async def _taken(
     owner: uuid.UUID, provider_name: str, ref: str, found: list[SubscriptionReading] | None
 ) -> bool:
     """Whether a subscription a change found is not the change's to take (review round 4, P6):
-    another workspace holds it, or a payment may still bind it (``service.payment_may_bind``;
-    ``found`` has its reading, when the look was answered). Paystack charges every
-    subscription at one time of day, so one payer's subscriptions due the same day look
-    alike to a change's rules."""
+    another workspace holds it, or a payment may still bind it (``service.payment_may_bind``,
+    with its reading from ``found``, the look's answer). Paystack charges every subscription
+    at one time of day, so one payer's subscriptions due the same day look alike to a
+    change's rules. Not in the look's answer: whether a payment may bind it is unknown, so it
+    is taken as not the change's (review round 5, R5-a)."""
     reading = next((f for f in found or () if f.subscription_ref == ref), None)
+    if reading is None:
+        return True
     async with get_sessionmaker()() as session, session.begin():
         await scope(session, tenant_id=owner)
         holder = await service._owner(session, provider_name, "subscription", ref)
         if holder is not None and holder != owner:
             return True
-        return reading is not None and await service.payment_may_bind(
-            session, provider_name, reading
-        )
+        return await service.payment_may_bind(session, provider_name, reading)
 
 
 async def _strays(
@@ -375,9 +381,10 @@ async def _strays(
 ) -> tuple[list[str], bool]:
     """Which of what a change found are its strays to end: not the one ``kept``, not one a
     workspace holds, not one a payment may still bind (review round 4, P5: left, and looked
-    at again), and only one that this change alone is like (``service.changes_like``: two of
-    one payer's changes alike are not ours to choose between; its webhook reports it).
-    Returns them and whether any was left for a payment."""
+    at again), and not one another change is like (``service.changes_like``: two of one
+    payer's changes alike are not ours to choose between; its webhook reports it). One no
+    other change is like is this change's, also when its record went with its deleted
+    workspace (review round 5, R5-b). Returns them and whether any was left for a payment."""
     strays: list[str] = []
     waiting = False
     for sub in found:
@@ -388,8 +395,9 @@ async def _strays(
             log.warning("billing: a subscription a payment may still bind is left to it")
             waiting = True
             continue
-        if [c for _, c in await service.changes_like(session, provider_name, sub)] != [change_id]:
-            log.warning("billing: a subscription alike to two changes is left")
+        alike = [c for _, c in await service.changes_like(session, provider_name, sub)]
+        if any(c != change_id for c in alike):
+            log.warning("billing: a subscription alike to another change is left")
             continue
         strays.append(ref)
     return strays, waiting

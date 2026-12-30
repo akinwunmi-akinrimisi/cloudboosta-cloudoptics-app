@@ -33,8 +33,10 @@ from cloudoptics.billing import outbox as billing_outbox
 from cloudoptics.billing import service as billing_service
 from cloudoptics.billing.providers import http
 from cloudoptics.platform.db import get_sessionmaker, scheduler_scope, scope
+from cloudoptics.platform.settings import get_settings
 
 from .test_billing_lifecycle import (  # noqa: F401 - fixtures
+    _delete_now,
     _empty_outbox,
     account,
     alerts,
@@ -1246,3 +1248,199 @@ async def test_a_last_attempt_never_adopts_a_subscription_another_workspace_hold
     assert paystack.subscriptions[y]["status"] == "active"
     assert "billing.plan_change_adopted_late" not in audit_actions(owner_sql, a)
     assert alerts(staff) == [NOT_UNDONE]
+
+
+# --- Review round 5: an unanswered look after a reuse; a deleted workspace's strays; R4-2 -------
+
+
+@pytest.mark.parametrize("look", ["no_answer", "answered_without_it"])
+async def test_a_retried_change_never_takes_a_payments_subscription_it_could_not_check(
+    client: AsyncClient,
+    login: Any,
+    owner_sql: Any,
+    billing: Any,  # noqa: F811
+    staff: Outbox,  # noqa: F811
+    look: str,
+) -> None:
+    """Review round 5, R5-a: A's change to Growth is retried while payer P has paid for Growth
+    in workspace B and the subscription that payment made (Y) is not bound yet. The retry's
+    reuse finds Y, but whether a payment may still bind Y is not known: the look that would
+    say so gets no answer (Fetch Customer answers 503 once), or answers without Y. Y is never
+    taken. With no answer the attempt is tried again later and makes nothing meanwhile; with an
+    answer that lacks Y, Y is passed over and A makes its own. B's payment then binds Y."""
+    stripe, paystack = billing
+    a, headers = await workspace(client, login, f"Unchecked A {look} Ltd")
+    await paid_paystack(client, paystack, a, headers)
+    old = account(owner_sql, a)[2]
+    paystack.fail_once["/subscription/disable"] = 1
+    r = await client.post(f"{base(a)}/change", json={"plan": "growth"}, headers=headers)
+    assert r.status_code == 200, r.text
+    (task_id,) = owner_sql("SELECT id FROM billing_task WHERE kind = 'change_plan'")[0]
+    task_id = uuid.UUID(str(task_id))
+    b = await second_workspace(client, headers, f"Unchecked B {look} Ltd")
+    started = await checkout(client, b, headers, plan="growth", currency="NGN")
+    ref = f"co-{started['checkoutId']}"
+    paystack.subscribe_on_pay = False
+    (charge,) = paystack.pay(ref)
+    created = paystack.create_subscription_for(ref)
+    y = created["data"]["subscription_code"]
+    seen = {"customer": 0, "hide": True}  # Y left out of the look, during A's attempt only
+
+    async def route(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.stripe.com":
+            return stripe.handle(request)
+        if request.method == "GET" and request.url.path.startswith("/customer/"):
+            seen["customer"] += 1
+            if look == "no_answer" and seen["customer"] == 1:
+                return httpx.Response(503, json={"status": False, "message": "Unavailable"})
+        answer = paystack.handle(request)
+        if (
+            look == "answered_without_it"
+            and seen["hide"]
+            and seen["customer"]
+            and _is_list(request)
+        ):
+            body = answer.json()
+            body["data"] = [s for s in body["data"] if s.get("subscription_code") != y]
+            return httpx.Response(200, json=body)
+        return answer
+
+    http.set_transport(httpx.MockTransport(route))
+    now = datetime.now(UTC)
+    outcome = await billing_outbox.run_task(task_id, now + timedelta(minutes=3))
+    assert seen["customer"] >= 1  # the look was made
+    if look == "no_answer":
+        assert outcome == "retry"
+        assert _record(owner_sql, a) == [("starting", None)]
+        assert set(paystack.subscriptions) == {old, y}  # nothing made meanwhile
+    else:
+        assert outcome == "scheduled"
+    assert all(sub != y for _, sub in _record(owner_sql, a))
+    seen["hide"] = False
+    assert (await hook(client, "paystack", charge)).status_code == 200
+    assert (await hook(client, "paystack", created)).status_code == 200
+    assert account(owner_sql, b)[:4] == ("growth", "active", y, False)
+    if look == "no_answer":
+        assert await billing_outbox.run_task(task_id, now + timedelta(minutes=7)) == "scheduled"
+    ((status, a_new),) = _record(owner_sql, a)
+    assert status == "scheduled" and a_new not in (None, y)
+    assert paystack.subscriptions[y]["status"] == "active"
+    assert paystack.subscriptions[a_new]["status"] == "active"
+    assert [t for t in tasks(owner_sql) if t[0] == "end_subscription"] == []
+    assert alerts(staff) == []
+
+
+async def test_a_deleted_workspaces_change_ends_every_subscription_it_made(
+    client: AsyncClient,
+    login: Any,
+    owner_sql: Any,
+    billing: Any,  # noqa: F811
+    staff: Outbox,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review round 5, R5-b (a regression from round 4): the workspace is deleted while its
+    change's calls are made, and Paystack made two subscriptions for the change (an earlier
+    create committed late, then the one answered). The change record went with the workspace,
+    so no change is alike to either any more: both are the change's own, and both keep a
+    tombstone and are ended. None is left to charge the deleted workspace's payer."""
+    stripe, paystack = billing
+    tenant, headers = await workspace(client, login, "Deleted Twice Ltd")
+    await paid_paystack(client, paystack, tenant, headers)
+    old = account(owner_sql, tenant)[2]
+    paystack.fail_once["/subscription/disable"] = 1
+    r = await client.post(f"{base(tenant)}/change", json={"plan": "growth"}, headers=headers)
+    assert r.status_code == 200, r.text
+    (task_id,) = owner_sql("SELECT id FROM billing_task WHERE kind = 'change_plan'")[0]
+    task_id = uuid.UUID(str(task_id))
+    monkeypatch.setattr(get_settings(), "billing_enabled", False)
+    r = await client.post(
+        f"/v1/tenants/{tenant}/deletion",
+        json={"confirmName": "Deleted Twice Ltd"},
+        headers=headers,
+    )
+    assert r.status_code == 202, r.text
+    monkeypatch.setattr(get_settings(), "billing_enabled", True)
+    gate = asyncio.Event()
+    entered = asyncio.Event()
+
+    async def route(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.stripe.com":
+            return stripe.handle(request)
+        if _is_create(request):
+            paystack.handle(request)  # an earlier create Paystack committed late
+            answer = paystack.handle(request)
+            entered.set()
+            await gate.wait()  # made at Paystack; the answer comes after the deletion
+            return answer
+        return paystack.handle(request)
+
+    http.set_transport(httpx.MockTransport(route))
+    run = asyncio.create_task(
+        billing_outbox.run_task(task_id, datetime.now(UTC) + timedelta(minutes=3))
+    )
+    await asyncio.wait_for(entered.wait(), timeout=30)
+    deletion = await _delete_now(owner_sql, tenant)
+    gate.set()
+    assert await run == "no_workspace_ended"
+    new = [code for code in paystack.subscriptions if code != old]
+    assert len(new) == 2
+    assert {paystack.subscriptions[code]["status"] for code in new} == {"non-renewing"}
+    assert charging(paystack, old) == []
+    kept = owner_sql("SELECT provider, kind, ref, deletion_id::text FROM billing_tombstone")
+    ended = tasks(owner_sql)
+    for code in new:
+        assert ("paystack", "subscription", code, deletion) in kept
+        assert ("end_subscription", "paystack", code, "workspace_deleted", "done") in ended
+
+
+async def test_a_failed_change_leaves_a_subscription_alike_to_another_change(
+    client: AsyncClient,
+    login: Any,
+    owner_sql: Any,
+    billing: Any,  # noqa: F811
+    staff: Outbox,  # noqa: F811
+) -> None:
+    """Review round 5 (the verifier's R4-2): payer P's workspaces A and B renew on the same
+    day. B's change to Growth is recorded. A's change to Growth is refused and undone, and as
+    the old plan is enabled again a Growth subscription X of P's, due that day, appears that no
+    workspace holds. A's look before the outcome finds X while A's plan renews; X is alike to
+    B's change too, so A's failed change does not end it (two alike act on neither)."""
+    stripe, paystack = billing
+    a, headers = await workspace(client, login, "Failed Alike A Ltd")
+    await paid_paystack(client, paystack, a, headers)
+    b = await second_workspace(client, headers, "Failed Alike B Ltd")
+    await paid_paystack(client, paystack, b, headers)
+    old_a = account(owner_sql, a)[2]
+    customer = paystack.subscriptions[old_a]["customer"]
+    r = await client.post(f"{base(b)}/change", json={"plan": "growth"}, headers=headers)
+    assert r.status_code == 200, r.text
+    ((_, b_new),) = _record(owner_sql, b)
+    (starts,) = owner_sql(
+        "SELECT starts_at FROM billing_checkout WHERE kind = 'change' AND tenant_id = %s", b
+    )[0]
+    (code,) = [c for c, p in paystack.plans.items() if p["name"] == "growth month"]
+    made: dict[str, str] = {}
+
+    async def route(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.stripe.com":
+            return stripe.handle(request)
+        answer = paystack.handle(request)
+        if request.method == "POST" and request.url.path == "/subscription/enable":
+            sub = paystack._subscription(customer, paystack.plans[code], starts)
+            made["x"] = sub["subscription_code"]
+        return answer
+
+    http.set_transport(httpx.MockTransport(route))
+    paystack.refuse["/subscription"] = 400
+    r = await client.post(f"{base(a)}/change", json={"plan": "growth"}, headers=headers)
+    assert r.status_code == 200, r.text
+    del paystack.refuse["/subscription"]
+    x = made["x"]
+    assert sorted(change_tasks(owner_sql)) == [("done", "scheduled"), ("failed", "change_undone")]
+    assert _record(owner_sql, a) == [("failed", None)]
+    assert paystack.subscriptions[old_a]["status"] == "active"
+    assert paystack.subscriptions[x]["status"] == "active"
+    assert paystack.subscriptions[b_new]["status"] == "active"
+    assert "billing.plan_change_duplicate_ended" not in audit_actions(owner_sql, a)
+    assert [t for t in tasks(owner_sql) if t[0] == "end_subscription"] == []
+    assert alerts(staff) == []
