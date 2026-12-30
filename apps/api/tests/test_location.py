@@ -883,8 +883,9 @@ def test_6a_2_savings_plan_negation_lines_are_not_usage(
     # Plan. Savings Plan covered usage line items are offset by the corresponding Savings Plan
     # negation items"; "SavingsPlanNegation - Any offset cost through your Savings Plan
     # benefit". The Savings Plans page's example (cur-sp.html, read 25 Dec 2026) bills 1 and
-    # 0.5 covered hours and a negation of UsageAmount -1.5; the cur-fixture generator repeats
-    # the covered amount (+1.5). Either way the negation is no usage and has no list cost of
+    # 0.5 covered hours and a negation of UsageAmount -1.5, as the cur-fixture generator writes
+    # it since FIXTURE-SP (it repeated the covered amount, +1.5, before; a bill in that shape
+    # must still read the same). Either way the negation is no usage and has no list cost of
     # its own: the planner's 3.5 hours at 0.0624 are Linux, never 2 or 5 hours at another rate.
     # ``own_row``: the negation in a daily row of its own (here the next day; in a bill, a tag
     # set of its own): its list cost is 0, not missing, so the line keeps its list cost.

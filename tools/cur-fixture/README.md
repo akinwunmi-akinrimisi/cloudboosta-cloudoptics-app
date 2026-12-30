@@ -4,6 +4,45 @@ Synthetic AWS CUR 2.0 (BCM Data Exports) tables for ingestion and engine tests.
 `generate(BillingPeriod(2026, 9))` builds one period for a small scale-up; prices are
 illustrative, so tests assert on relationships, not on AWS list prices.
 
+## Savings Plan negation lines
+
+A resource with `sp_covered=True` is billed as `SavingsPlanCoveredUsage` (on-demand cost, with
+the Savings Plan ARN and its effective cost) and offset by `SavingsPlanNegation` lines in the
+shape AWS documents. Pages read 30 Dec 2026 (first read 26 Dec 2026):
+
+- Understanding Savings Plans: negations are "grouped at the hourly level by SavingsPlanARN,
+  Operation, Usage Type, and Availability Zone. Therefore, one SavingsPlanNegation line item
+  might correspond to multiple SavingsPlanCoveredUsage line items"; the example negates the
+  covered usage (1 + 0.5 hours, -1.5) and cost (0.0052 + 0.0026, -0.0078), keeps the ARN and
+  usage type, and leaves SavingsPlanRate and SavingsPlanEffectiveCost blank. Its examples
+  "include only a few key AWS CUR columns", and the resource ID is not one of them:
+  https://docs.aws.amazon.com/cur/latest/userguide/cur-sp.html
+- CUR 2.0 line item columns ("UnblendedCost is the UnblendedRate multiplied by the
+  UsageAmount"): https://docs.aws.amazon.com/cur/latest/userguide/table-dictionary-cur2-line-item.html
+- Savings Plans details (SavingsPlanEffectiveCost and SavingsPlanRate apply to
+  SavingsPlanCoveredUsage only):
+  https://docs.aws.amazon.com/cur/latest/userguide/savingsplans-columns.html
+
+What the fixture does: one negation a day per group (Savings Plan ARN, operation, usage type,
+Availability Zone, and the usage account, product and Region the example's description names),
+right after the group's first covered line, with:
+
+| Column | On the negation line | Source |
+| --- | --- | --- |
+| `line_item_usage_amount` | minus the group's covered usage | cur-sp example |
+| `line_item_unblended_cost` | minus the group's covered unblended cost | cur-sp example |
+| `line_item_resource_id` | `""` (none) | the documented grouping: a line that may cover several covered lines belongs to no one resource (the example's table leaves the column out; a third-party report, Red Hat COST-5098, says real negation lines have none) |
+| `savings_plan_savings_plan_a_r_n` | the covered lines' ARN | cur-sp example |
+| `savings_plan_savings_plan_effective_cost` | blank (0, as on the fixture's other lines) | cur-sp example, Savings Plans details |
+| `line_item_unblended_rate` | the covered rate, so rate × usage = cost | line item columns |
+| `line_item_line_item_description` | `SavingsPlanNegation used by AccountId : … and UsageSku : …` (an illustrative SKU) | cur-sp example |
+| `pricing_public_on_demand_cost` | 0 | not documented |
+| `line_item_blended_cost`, `line_item_net_unblended_cost` | the unblended cost | not documented |
+| `resource_tags` | the covered lines' tags when they all share them, else none | not documented |
+
+`tests/test_negation_shape.py` asserts this table on every negation line. Tags are an open
+question: AWS does not say whether a real negation line carries the covered resource's tags.
+
 ## Split cost allocation rows (`generate(..., split=True)`)
 
 Added for cost map stage 3. They follow these AWS pages, read 16 Dec 2026:

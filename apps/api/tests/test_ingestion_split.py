@@ -59,7 +59,9 @@ class ResourceDailyCost:
 # cur2-focus-1). cur2-focus-2 (review #227 round 2 N8) sets a SavingsPlanNegation line's usage
 # amount and list cost to 0 (no usage, no list cost of its own): SEPT's 30 negation lines then
 # add no hours to their usage type and no list cost, and every billed and effective cost is
-# unchanged (the totals check below).
+# unchanged (the totals check below). FIXTURE-SP (negations in AWS's shape: negative usage, no
+# resource ID) moved nothing here: under cur2-focus-2 a negation is no usage either way, and the
+# covered instance's resource rows only lose a line of 0 usage, 0 effective and 0 list cost.
 MAIN_DIGEST = "77e2798078fc7ee82934dde95d0b004525ef533c67660c73cfdfc38dbc074860"
 
 

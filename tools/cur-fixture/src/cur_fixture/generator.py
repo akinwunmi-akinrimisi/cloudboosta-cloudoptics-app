@@ -461,6 +461,72 @@ def _line_id(*parts: object) -> str:
     return hashlib.sha256("|".join(map(str, parts)).encode()).hexdigest()[:32]
 
 
+#: What a SavingsPlanNegation line is grouped by. AWS: "grouped at the hourly level by
+#: SavingsPlanARN, Operation, Usage Type, and Availability Zone. Therefore, one
+#: SavingsPlanNegation line item might correspond to multiple SavingsPlanCoveredUsage line
+#: items" (cur-sp.html, read 26 Dec 2026). The fixture is daily, so per day; its example's
+#: description ("SavingsPlanNegation used by AccountId : ... and UsageSku : ...") names one
+#: account and one usage SKU, so per usage account, product and Region too.
+NEGATION_GROUP = (
+    "savings_plan_savings_plan_a_r_n",
+    "line_item_operation",
+    "line_item_usage_type",
+    "line_item_availability_zone",
+    "line_item_usage_account_id",
+    "line_item_product_code",
+    "product_region_code",
+)
+_NEGATED_COSTS = (
+    "line_item_unblended_cost",
+    "line_item_blended_cost",
+    "line_item_net_unblended_cost",
+)
+
+
+def _negation(covered: dict[str, Any], line_id: str) -> dict[str, Any]:
+    """The SavingsPlanNegation line for a group whose first covered line is ``covered``.
+
+    The shape AWS documents (cur-sp.html and the CUR 2.0 line item columns, read 26 Dec 2026;
+    the column table is in ``tests/test_negation_shape.py``, which guards it): the covered
+    usage amount and unblended cost negated (UsageAmount 1 + 0.5 covered, -1.5 on the
+    negation), the same Savings Plan ARN, usage type, operation, Availability Zone and hour, no
+    SavingsPlanEffectiveCost (it applies to covered usage only), and no resource ID: the line is
+    grouped by the columns above, not by resource. The unblended rate stays the covered rate,
+    so UnblendedCost = UnblendedRate x UsageAmount holds. Not documented, so kept as before: no
+    public on-demand cost, the covered line's pricing unit, product columns and tags.
+    """
+    cost = covered["line_item_unblended_cost"]
+    sku = _line_id(
+        "sku", covered["line_item_product_code"], covered["product_region_code"],
+        covered["line_item_usage_type"], covered["line_item_operation"],
+    )[:16].upper()  # fmt: skip
+    return covered | {
+        "identity_line_item_id": line_id,
+        "line_item_line_item_type": "SavingsPlanNegation",
+        "line_item_resource_id": "",
+        "line_item_usage_amount": -covered["line_item_usage_amount"],
+        **{c: -cost for c in _NEGATED_COSTS},
+        "line_item_line_item_description": (
+            f"SavingsPlanNegation used by AccountId : {covered['line_item_usage_account_id']} "
+            f"and UsageSku : {sku}"
+        ),
+        "pricing_public_on_demand_cost": 0.0,
+        "savings_plan_savings_plan_effective_cost": 0.0,
+    }
+
+
+def _join_negation(negation: dict[str, Any], covered: dict[str, Any]) -> None:
+    """Add a further covered line of the group to its negation: usage and cost summed (to the
+    fixture's 6 places), and tags only where every covered line of the group has the same."""
+    negation["line_item_usage_amount"] = round(
+        negation["line_item_usage_amount"] - covered["line_item_usage_amount"], 6
+    )
+    for c in _NEGATED_COSTS:
+        negation[c] = round(negation[c] - covered["line_item_unblended_cost"], 6)
+    if negation["resource_tags"] != covered["resource_tags"]:
+        negation["resource_tags"] = []
+
+
 def _base_row(period: BillingPeriod, day_start: datetime, day_end: datetime) -> dict[str, Any]:
     return {
         "identity_time_interval": f"{day_start:%Y-%m-%dT%H:%M:%SZ}/{day_end:%Y-%m-%dT%H:%M:%SZ}",
@@ -517,6 +583,7 @@ def generate(
     rng = random.Random(seed)  # noqa: S311 - test data, not security
     rows: list[dict[str, Any]] = []
     sp_effective_by_day: dict[datetime, float] = {}
+    negations: dict[tuple[Any, ...], dict[str, Any]] = {}
     usage_by_account: dict[str, float] = {}
 
     resource_list = resources if resources is not None else _resources(period)
@@ -563,19 +630,14 @@ def generate(
                 row["savings_plan_savings_plan_effective_cost"] = effective
                 sp_effective_by_day[day_start] = sp_effective_by_day.get(day_start, 0.0) + effective
                 rows.append(row)
-                rows.append(
-                    row
-                    | {
-                        "identity_line_item_id": _line_id(res.scenario, "negation", day_start),
-                        "line_item_line_item_type": "SavingsPlanNegation",
-                        "line_item_unblended_cost": -cost,
-                        "line_item_blended_cost": -cost,
-                        "line_item_net_unblended_cost": -cost,
-                        "line_item_line_item_description": "Savings Plan negation",
-                        "pricing_public_on_demand_cost": 0.0,
-                        "savings_plan_savings_plan_effective_cost": 0.0,
-                    }
-                )
+                # One negation per group, right after the group's first covered line; later
+                # covered lines of the group add to it.
+                group = (day_start, *(row[c] for c in NEGATION_GROUP))
+                if group in negations:
+                    _join_negation(negations[group], row)
+                else:
+                    negations[group] = _negation(row, _line_id(res.scenario, "negation", day_start))
+                    rows.append(negations[group])
                 continue
             usage_by_account[res.account[0]] = usage_by_account.get(res.account[0], 0.0) + cost
             rows.append(row)
