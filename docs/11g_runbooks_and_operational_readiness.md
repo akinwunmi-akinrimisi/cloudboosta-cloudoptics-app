@@ -599,6 +599,23 @@ Workspaces can require MFA (`mfaRequired`). The API checks the user's enrolled W
 
 Rotate on schedule (RB-04 periods), when someone leaves, and at once on suspected exposure. Every secret lives in GitHub environment secrets (logs are public, so never as variables) and, after Staging setup, as encrypted App Platform values.
 
+**Never type a setting into the DigitalOcean console.** App Platform keeps console values in the app spec, and every Staging setup and Production setup run sends the whole spec: a setting that neither the spec nor `provision.py`'s `RUNTIME_PLAIN` / `RUNTIME_SECRET` carry is removed, and the run's log names it ("settings removed from the app (not carried)"). A setting the same in every environment and public (a switch, a public URL) goes in both app specs by pull request; anything secret, personal or different per environment is a GitHub secret or variable, carried to the API and the worker as below. A run that does not supply one keeps the value already on the app, so deleting the GitHub secret does not take it off the app: replace it with the new value, or, to remove it altogether, delete the GitHub secret first and then the variable on the app's `api` and `worker` components (a removal the next run does not undo).
+
+| GitHub name in Staging setup's environment (production: `PRODUCTION_` + the same name, RB-25) | Kind | App setting (API and worker) |
+|---|---|---|
+| `WORKOS_CLIENT_ID` | variable or secret | `CLOUDOPTICS_WORKOS_CLIENT_ID` |
+| `WORKOS_API_KEY` | secret | `CLOUDOPTICS_WORKOS_API_KEY` |
+| `POSTMARK_API` | secret | `CLOUDOPTICS_POSTMARK_SERVER_TOKEN` |
+| `POSTMARK_FROM` | variable or secret | `CLOUDOPTICS_EMAIL_FROM` |
+| `PLATFORM_ADMIN_EMAILS` | secret (addresses) | `CLOUDOPTICS_PLATFORM_ADMIN_EMAILS` |
+| `FX_RATE_OWNER_EMAILS` | secret (addresses) | `CLOUDOPTICS_FX_RATE_OWNER_EMAILS` (empty: the staff above, ADR-010) |
+| `JIRA_CLIENT_ID` | variable or secret | `CLOUDOPTICS_JIRA_CLIENT_ID` (ADR-033 §8) |
+| `JIRA_CLIENT_SECRET` | secret | `CLOUDOPTICS_JIRA_CLIENT_SECRET` |
+| `ANTHROPIC_API_KEY` | secret | `CLOUDOPTICS_ANTHROPIC_API_KEY` (unused while `CLOUDOPTICS_NARRATIVE_ENABLED` is off, O11) |
+| `MAP_GATE_EXCLUDED_WORKSPACES`, `COSTMAP_DEPLOY_WORKSPACES`, `COSTMAP_MOVES_WORKSPACES`, `COSTMAP_ROUNDTRIP_WORKSPACE` | variable or secret (workspace ids) | the same names with `CLOUDOPTICS_` in front |
+| `CLOUDOPTICS_DO_OAUTH_CLIENT_ID`, `CLOUDOPTICS_DO_OAUTH_CLIENT_SECRET` (secret), `CLOUDOPTICS_GCP_WORKLOAD_PROVIDER`, `CLOUDOPTICS_GCP_SERVICE_ACCOUNT_PROJECT` | as named | the same names; staging only until other clouds reach production (PRD Phase 7) |
+| none: made by the run | | the broker's credentials, role ARN, template URLs and KMS key (`infra/aws/bootstrap.py`); Azure's certificate (`infra/azure/entra_certificate.py`, staging); database URLs and the data key (from the cluster) |
+
 | Secret | How to rotate | Downtime |
 |---|---|---|
 | AWS broker key (`cloudoptics-staging-broker`) | Run Staging setup: it creates a new key, deletes the old and deploys it. Gone once Roles Anywhere is on (RB-20 step 6) | A few minutes of AWS errors (RB-09) |
@@ -608,6 +625,9 @@ Rotate on schedule (RB-04 periods), when someone leaves, and at once on suspecte
 | WorkOS API key | WorkOS dashboard (same environment as the client ID) → API Keys → create → update `WORKOS_API_KEY` → Staging setup (it checks the key) → revoke the old key | None |
 | DigitalOcean token (`DIGITALOCEAN_TOKEN`) | DigitalOcean → API → Tokens → new token with the same scopes (apps, databases, uptime, monitoring) → update the secret in every environment that has it (Staging setup's environment, `staging`) → run Deploy staging by hand to prove it → delete the old token | None |
 | Postmark server token (`POSTMARK_API`) | Postmark → the server → API Tokens → add a token → update the secret → Staging setup (it checks the token) → delete the old token | None (emails are logged, not sent, if it is missing) |
+| Jira app secret (`JIRA_CLIENT_SECRET`) | Atlassian developer console → staging's app → its settings: a new secret → update the GitHub secret → Staging setup → connect a test site to prove it | Jira calls may be refused until the deploy is live; grants are kept (only `invalid_grant` ends one, ADR-033 §8) |
+| Anthropic API key (`ANTHROPIC_API_KEY`) | Anthropic Console → API keys → create (with a monthly spend limit) → update the GitHub secret → Staging setup → disable the old key | None (reports fall back to template text) |
+| Staff and rate-owner addresses (`PLATFORM_ADMIN_EMAILS`, `FX_RATE_OWNER_EMAILS`) | Not credentials: when someone leaves, update the secret and run Staging setup the same day | None |
 | Database app password (`cloudoptics_app`) | `doctl databases user reset $DB cloudoptics_app` then run Staging setup at once (it reads the new password and redeploys) | API and worker fail until the deploy is live (about 5 minutes) |
 | Database owner password (`doadmin`) | `doctl databases user reset $DB doadmin`, then Staging setup (the `migrate` job uses it) | None for users; the next deploy needs the new value |
 | Data key (`CLOUDOPTICS_LOCAL_DATA_KEY`) | Not rotatable: it reads External IDs stored before KMS. Turn KMS on and re-encrypt (RB-20); afterwards it is no longer needed | |
@@ -798,8 +818,9 @@ Production is staging's App Platform layout again, in its **own DigitalOcean tea
 | AWS | its own account: bucket `cloudoptics-public-<account>`, broker role `CloudopticsProductionBroker`, KMS `alias/cloudoptics-production-secrets`, Roles Anywhere anchors `cloudoptics-production-a/-b`, CI role `CloudopticsProductionDeployer` |
 | Workflows | Production setup, Deploy production (promote, rollback), Restore test (`target: production`); all from `main` only, all in the GitHub environment `production` (no other job can name it), one at a time (concurrency group `production`, which the production restore test joins too) |
 | Rulesets | `main`: changes only through pull requests, no force push, no deletion (step 0). `production/**`: production static-site branches are protected: created once by the workflows, never updated, force-pushed or deleted (step 6) |
-| Secrets (environment `production`) | `PRODUCTION_DIGITALOCEAN_TOKEN`, `PRODUCTION_AWS_DEPLOYER_ROLE_ARN`, `PRODUCTION_WORKOS_API_KEY`, `PRODUCTION_POSTMARK_API`, `PRODUCTION_ALERT_EMAILS`, optional `PRODUCTION_PLATFORM_ADMIN_EMAILS` |
-| Variables (environment `production`) | `PRODUCTION_PUBLIC_HOST`, `PRODUCTION_WORKOS_CLIENT_ID`, `PRODUCTION_POSTMARK_FROM` |
+| Secrets (environment `production`) | `PRODUCTION_DIGITALOCEAN_TOKEN`, `PRODUCTION_AWS_DEPLOYER_ROLE_ARN`, `PRODUCTION_WORKOS_API_KEY`, `PRODUCTION_POSTMARK_API`, `PRODUCTION_ALERT_EMAILS`; optional `PRODUCTION_PLATFORM_ADMIN_EMAILS`, `PRODUCTION_FX_RATE_OWNER_EMAILS`, `PRODUCTION_JIRA_CLIENT_SECRET` (ADR-033 §8), `PRODUCTION_ANTHROPIC_API_KEY` (O11) |
+| Variables (environment `production`) | `PRODUCTION_PUBLIC_HOST`, `PRODUCTION_WORKOS_CLIENT_ID`, `PRODUCTION_POSTMARK_FROM`; optional (variable or secret) `PRODUCTION_JIRA_CLIENT_ID`, `PRODUCTION_MAP_GATE_EXCLUDED_WORKSPACES`, `PRODUCTION_COSTMAP_DEPLOY_WORKSPACES`, `PRODUCTION_COSTMAP_MOVES_WORKSPACES`, `PRODUCTION_COSTMAP_ROUNDTRIP_WORKSPACE` |
+| Anything else the app needs | Nothing is typed into production's DigitalOcean console: Production setup removes any setting it does not carry and names it in its log (RB-18). A new one gets a `PRODUCTION_` name here and a line in `provision.py` and both setup workflows (tested) |
 | Cost | about $53 a month; about $83 with the standby node (ADR-036 §9; at most $3 more if DigitalOcean bills the static components) |
 
 Every production name starts `PRODUCTION_` on purpose: a GitHub environment secret only replaces a repository secret of the **same** name, so a job reading `DIGITALOCEAN_TOKEN` would get staging's when production's is missing. CI fails if a production job reads anything else, or another job reads a `PRODUCTION_` name.

@@ -1,12 +1,20 @@
 """infra/digitalocean/provision.py: runtime settings are applied and never silently dropped."""
 
+import copy
 import importlib.util
+import re
+import typing
 from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
+from pydantic import SecretStr
 
-PROVISION = Path(__file__).resolve().parents[3] / "infra" / "digitalocean" / "provision.py"
+from cloudoptics.platform.settings import Settings
+
+ROOT = Path(__file__).resolve().parents[3]
+PROVISION = ROOT / "infra" / "digitalocean" / "provision.py"
 spec = importlib.util.spec_from_file_location("provision", PROVISION)
 assert spec and spec.loader
 provision = importlib.util.module_from_spec(spec)
@@ -228,3 +236,273 @@ def test_gcp_settings_reach_api_and_worker_as_plain_values(
         assert e["CLOUDOPTICS_GCP_WORKLOAD_PROVIDER"]["value"] == provider
         assert e["CLOUDOPTICS_GCP_SERVICE_ACCOUNT_PROJECT"]["value"] == "cloudoptics-staging"
         assert "type" not in e["CLOUDOPTICS_GCP_WORKLOAD_PROVIDER"]
+
+
+# --- SETTINGS-CARRY: every setting a deployed app needs comes from GitHub, and survives ------
+#
+# App Platform keeps the values set in its console in the app spec, and provision.py sends the
+# whole spec on every Staging setup and Production setup run: a setting neither the spec nor
+# RUNTIME_PLAIN / RUNTIME_SECRET name was removed by the next run (found 30 Dec 2026: ADR-033
+# told the owner to put the Atlassian app's credentials on the app that way).
+
+#: Carried since SETTINGS-CARRY: app setting -> (the GitHub name in staging, a secret).
+CARRIED = {
+    "CLOUDOPTICS_JIRA_CLIENT_ID": ("JIRA_CLIENT_ID", False),
+    "CLOUDOPTICS_JIRA_CLIENT_SECRET": ("JIRA_CLIENT_SECRET", True),
+    "CLOUDOPTICS_FX_RATE_OWNER_EMAILS": ("FX_RATE_OWNER_EMAILS", True),
+    "CLOUDOPTICS_ANTHROPIC_API_KEY": ("ANTHROPIC_API_KEY", True),
+    "CLOUDOPTICS_MAP_GATE_EXCLUDED_WORKSPACES": ("MAP_GATE_EXCLUDED_WORKSPACES", False),
+    "CLOUDOPTICS_COSTMAP_DEPLOY_WORKSPACES": ("COSTMAP_DEPLOY_WORKSPACES", False),
+    "CLOUDOPTICS_COSTMAP_MOVES_WORKSPACES": ("COSTMAP_MOVES_WORKSPACES", False),
+    "CLOUDOPTICS_COSTMAP_ROUNDTRIP_WORKSPACE": ("COSTMAP_ROUNDTRIP_WORKSPACE", False),
+}
+#: The placeholders provision.py fills from the environment's own database cluster.
+FROM_CLUSTER = {
+    "APP_DATABASE_URL": "EV[1:app-db]",
+    "OWNER_DATABASE_URL": "EV[1:owner-db]",
+    "LOCAL_DATA_KEY": "EV[1:data-key]",
+}
+
+
+def every_source() -> set[str]:
+    return {*provision.RUNTIME_PLAIN.values(), *provision.RUNTIME_SECRET.values()} | {
+        source for source, _ in CARRIED.values()
+    }
+
+
+def clear_sources(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A run that supplies nothing (no stray value from the machine running the tests)."""
+    for var in (*every_source(), "BROKER_USER_DELETED", "GITHUB_ACTIONS"):
+        monkeypatch.delenv(var, raising=False)
+
+
+def staging_spec() -> dict[str, Any]:
+    """The spec a Staging setup run builds, before the runtime settings are applied."""
+    return provision.render_spec(FROM_CLUSTER)
+
+
+def live_app_with(extra: list[dict[str, Any]]) -> dict[str, Any]:
+    """The live app's spec as App Platform returns it, with ``extra`` set in the console on
+    the API and the worker."""
+    live = staging_spec()
+    for comp in live["services"] + live["workers"]:
+        comp["envs"] += copy.deepcopy(extra)
+    return live
+
+
+def test_a_jira_secret_set_on_the_app_survives_the_next_setup_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The defect: ADR-033 §8's owner step put the Atlassian app's secret on the app, and the
+    next Staging setup run (which supplies no Jira value) dropped it."""
+    clear_sources(monkeypatch)
+    console = {
+        "key": "CLOUDOPTICS_JIRA_CLIENT_SECRET",
+        "type": "SECRET",
+        "value": "EV[1:jira]",
+        "scope": "RUN_TIME",
+    }
+    spec = staging_spec()
+    provision.apply_runtime_config(spec, live_app_with([console]))
+    for name in ("api", "worker"):
+        assert envs(spec, name).get("CLOUDOPTICS_JIRA_CLIENT_SECRET") == console, name
+
+
+def route(key: str) -> tuple[str, bool]:
+    """(the environment variable provision.py reads, a secret) for an app setting."""
+    if key in provision.RUNTIME_SECRET:
+        assert key not in provision.RUNTIME_PLAIN, f"{key} is in both maps"
+        return provision.RUNTIME_SECRET[key], True
+    assert key in provision.RUNTIME_PLAIN, f"{key}: provision.py does not carry it"
+    return provision.RUNTIME_PLAIN[key], False
+
+
+@pytest.mark.parametrize(
+    "key", sorted({*provision.RUNTIME_PLAIN, *provision.RUNTIME_SECRET, *CARRIED})
+)
+def test_each_carried_setting_reaches_api_and_worker_and_is_kept_when_not_supplied(
+    key: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clear_sources(monkeypatch)
+    source, secret = route(key)
+    if key in CARRIED:
+        assert (source, secret) == CARRIED[key]
+    monkeypatch.setenv(source, "value-1")
+    supplied = staging_spec()
+    provision.apply_runtime_config(supplied, None)
+    for name in ("api", "worker"):
+        env = envs(supplied, name)[key]
+        expected = {"key": key, "value": "value-1", "scope": "RUN_TIME"}
+        assert env == ({**expected, "type": "SECRET"} if secret else expected), name
+    assert key not in envs(supplied, "migrate")
+    # The next run supplies nothing: the value already on the app is kept (App Platform
+    # returns a secret encrypted, and takes it back as it is).
+    monkeypatch.delenv(source)
+    live = copy.deepcopy(supplied)
+    for comp in live["services"] + live["workers"]:
+        for env in comp["envs"]:
+            if env["key"] == key and secret:
+                env["value"] = "EV[1:value-1]"
+    again = staging_spec()
+    provision.apply_runtime_config(again, live)
+    for name in ("api", "worker"):
+        assert envs(again, name)[key] == envs(live, name)[key], name
+
+
+def test_the_run_names_every_setting_it_removes_from_the_app(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A value typed in the console that nothing carries is still removed (the spec and
+    GitHub are the source of the settings), and the run's log says which: names only."""
+    clear_sources(monkeypatch)
+    typed = {"key": "CLOUDOPTICS_TYPED_IN_CONSOLE", "value": "s3cret-value"}
+    live = live_app_with([typed])
+    live["envs"] = [{"key": "APP_LEVEL_SETTING", "value": "x"}]
+    spec = staging_spec()
+    provision.apply_runtime_config(spec, live)
+    assert provision.settings_dropped(spec, live) == [
+        "(app):APP_LEVEL_SETTING",
+        "api:CLOUDOPTICS_TYPED_IN_CONSOLE",
+        "worker:CLOUDOPTICS_TYPED_IN_CONSOLE",
+    ]
+    assert provision.settings_dropped(spec, None) == []
+    assert provision.settings_dropped(spec, copy.deepcopy(spec)) == []
+
+
+# Settings whose names say they hold a secret or addresses, or differ per environment.
+SECRET_NAME = re.compile(r"_(key|secret|token|password|emails)$")
+PER_ENVIRONMENT_NAME = re.compile(r"_(client_id|workspace|workspaces)$")
+#: Never given to a deployed environment, and why.
+LOCAL_ONLY = {
+    "dev_auth_secret": "signs local tokens; auth_mode=dev is refused in staging and production",
+}
+
+
+def is_secret(name: str) -> bool:
+    annotation = Settings.model_fields[name].annotation
+    return (
+        annotation is SecretStr
+        or SecretStr in typing.get_args(annotation)
+        or bool(SECRET_NAME.search(name))
+    )
+
+
+def spec_secrets() -> set[str]:
+    """The settings both specs fill with SECRET placeholders (the database cluster's values)."""
+    spec = yaml.safe_load(provision.SPEC.read_text(encoding="utf-8"))
+    return {
+        e["key"]
+        for kind in ("services", "workers", "jobs")
+        for comp in spec[kind]
+        for e in comp.get("envs", [])
+        if e.get("type") == "SECRET"
+    }
+
+
+def test_every_secret_setting_reaches_deployed_apps_as_a_secret() -> None:
+    """Each SecretStr, key, token, secret or address list of Settings is carried from GitHub
+    as an encrypted App Platform value, filled from the cluster, or local only (with why)."""
+    found = sorted(n for n in Settings.model_fields if is_secret(n))
+    assert {"jira_client_secret", "anthropic_api_key", "fx_rate_owner_emails"} <= set(found)
+    for name in found:
+        key = f"CLOUDOPTICS_{name.upper()}"
+        if name in LOCAL_ONLY:
+            assert key not in {**provision.RUNTIME_PLAIN, **provision.RUNTIME_SECRET}, name
+            continue
+        assert key not in provision.RUNTIME_PLAIN, f"{key} would be a plain, visible value"
+        assert key in provision.RUNTIME_SECRET or key in spec_secrets(), (
+            f"{key} reaches no deployed app: add it to RUNTIME_SECRET and to both setup "
+            "workflows, or to LOCAL_ONLY with the reason"
+        )
+    assert set(LOCAL_ONLY) <= set(found)
+
+
+def test_every_per_environment_id_is_carried() -> None:
+    """Client IDs and workspace ids differ between staging and production, so they cannot be
+    in the specs (ADR-036 keeps the two equal): each comes from the environment's GitHub."""
+    found = sorted(n for n in Settings.model_fields if PER_ENVIRONMENT_NAME.search(n))
+    assert len(found) >= 8
+    for name in found:
+        assert f"CLOUDOPTICS_{name.upper()}" in provision.RUNTIME_PLAIN, name
+
+
+# --- the setup workflows hand provision.py every carried setting ---------------------------
+
+WORKFLOWS = ROOT / ".github" / "workflows"
+#: Values a script of the same job writes to GITHUB_ENV before provision.py runs.
+SCRIPT_OUTPUTS = {
+    "infra/aws/bootstrap.py": {
+        "CLOUDOPTICS_AWS_BROKER_ROLE_ARN",
+        "CLOUDOPTICS_BROKER_CREDENTIALS",
+        "BROKER_AWS_ACCESS_KEY_ID",
+        "BROKER_AWS_SECRET_ACCESS_KEY",
+        "CLOUDOPTICS_ROLES_ANYWHERE_TRUST_ANCHOR_ARN",
+        "CLOUDOPTICS_ROLES_ANYWHERE_PROFILE_ARN",
+        "CLOUDOPTICS_ROLES_ANYWHERE_ROLE_ARN",
+        "CLOUDOPTICS_ROLES_ANYWHERE_CERTIFICATE",
+        "CLOUDOPTICS_ROLES_ANYWHERE_PRIVATE_KEY",
+        "CLOUDOPTICS_CFN_BILLING_TEMPLATE_URL",
+        "CLOUDOPTICS_CFN_RESOURCE_TEMPLATE_URL",
+        "CLOUDOPTICS_KMS_KEY_ID",
+        "CLOUDOPTICS_KMS_REQUIRED",
+    },
+    "infra/azure/entra_certificate.py": {
+        "CLOUDOPTICS_AZURE_CLIENT_ID",
+        "CLOUDOPTICS_AZURE_CERTIFICATE",
+        "CLOUDOPTICS_AZURE_PRIVATE_KEY",
+    },
+}
+_PHASE_7 = "other clouds reach production with PRD Phase 7 (AWS only until the pilot works)"
+#: Carried on staging only, and why.
+STAGING_ONLY = {
+    "CLOUDOPTICS_DO_OAUTH_CLIENT_ID": _PHASE_7,
+    "CLOUDOPTICS_DO_OAUTH_CLIENT_SECRET": _PHASE_7,
+    "CLOUDOPTICS_GCP_WORKLOAD_PROVIDER": _PHASE_7,
+    "CLOUDOPTICS_GCP_SERVICE_ACCOUNT_PROJECT": _PHASE_7,
+    "CLOUDOPTICS_AZURE_CLIENT_ID": f"{_PHASE_7}; Staging setup's Azure step makes them",
+    "CLOUDOPTICS_AZURE_CERTIFICATE": f"{_PHASE_7}; Staging setup's Azure step makes them",
+    "CLOUDOPTICS_AZURE_PRIVATE_KEY": f"{_PHASE_7}; Staging setup's Azure step makes them",
+}
+#: The workflow and job that run provision.py with each environment's values, and the
+#: prefix of that environment's GitHub names (ADR-036: production's all start PRODUCTION_).
+SETUP = {
+    "staging": ("staging-setup.yml", "setup", ""),
+    "production": ("production-setup.yml", "setup", "PRODUCTION_"),
+}
+READ = re.compile(r"\b(secrets|vars)\.([A-Za-z_][A-Za-z0-9_]*)")
+
+
+def test_the_script_outputs_are_what_the_scripts_write() -> None:
+    for script, outputs in SCRIPT_OUTPUTS.items():
+        text = (ROOT / script).read_text(encoding="utf-8")
+        for name in outputs:
+            assert f'"{name}"' in text, (script, name)
+
+
+@pytest.mark.parametrize("environment", sorted(SETUP))
+def test_each_setup_workflow_gives_provision_every_carried_setting(environment: str) -> None:
+    """Each source provision.py reads is in the `provision.py app` step's environment, read
+    from that environment's own GitHub name; a secret only from `secrets` (GitHub masks
+    secrets in this public repository's logs, not variables). Values a script writes to
+    GITHUB_ENV come from a step that runs before."""
+    workflow_name, job_name, prefix = SETUP[environment]
+    job = yaml.safe_load((WORKFLOWS / workflow_name).read_text(encoding="utf-8"))["jobs"][job_name]
+    (apply,) = [s for s in job["steps"] if "provision.py app" in str(s.get("run", ""))]
+    before = " ".join(str(s.get("run", "")) for s in job["steps"][: job["steps"].index(apply)])
+    given = {**(job.get("env") or {}), **(apply.get("env") or {})}
+    carried = {**provision.RUNTIME_PLAIN, **provision.RUNTIME_SECRET}
+    assert set(CARRIED) <= set(carried)
+    for key, source in sorted(carried.items()):
+        if environment == "production" and key in STAGING_ONLY:
+            assert source not in given, (key, STAGING_ONLY[key])
+            continue
+        scripts = [script for script, outputs in SCRIPT_OUTPUTS.items() if source in outputs]
+        if scripts:
+            assert scripts[0] in before, (workflow_name, key, scripts[0])
+            continue
+        assert source in given, f"{workflow_name}: {source} (for {key}) never reaches provision.py"
+        reads = set(READ.findall(str(given[source])))
+        assert {name for _, name in reads} == {prefix + source}, (workflow_name, source, reads)
+        if key in provision.RUNTIME_SECRET:
+            assert {kind for kind, _ in reads} == {"secrets"}, (workflow_name, source)
+    assert set(STAGING_ONLY) <= set(carried)

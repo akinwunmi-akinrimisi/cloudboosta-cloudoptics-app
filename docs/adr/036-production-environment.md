@@ -146,7 +146,7 @@ For comparison: the old DOKS estimate was $470 to $1,210 a month (docs/10 B6), a
 - Static sites build from a per-release branch `production/<commit>`; those branches must not be deleted while their deployments may be rolled back to.
 - Production runs the release commit's spec, scripts and templates; a fix to `provision.py` on main reaches production with the next promotion.
 - `bootstrap.py` prints the last four digits of the AWS account ID and masks the whole ID in the Actions log, in both environments.
-- `provision.py` manages `CLOUDOPTICS_PLATFORM_ADMIN_EMAILS` as a secret, from `PLATFORM_ADMIN_EMAILS`, in both environments.
+- `provision.py` manages `CLOUDOPTICS_PLATFORM_ADMIN_EMAILS` as a secret, from `PLATFORM_ADMIN_EMAILS`, in both environments (Staging setup passes it since SETTINGS-CARRY). Every other setting a deployed app needs comes the same way, from a GitHub secret or variable of the environment (docs/11g RB-18); a setting typed into the DigitalOcean console that `provision.py` does not carry is removed by the next run.
 - A known limitation of Staging setup, unchanged here: its wait step follows the newest deployment, which can be the one already live. Production's workflows wait for a deployment newer than the one live before (`provision.py wait`).
 - The customer roles trust one broker ARN, and the deployer one OIDC subject: a repository renamed or moved needs the deployer stack updated with its new subject prefix and name (RB-25 step 3), as GitHub's subject changes with it.
 

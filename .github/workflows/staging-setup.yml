@@ -4,8 +4,12 @@
 #      kms input, the KMS key for connection secrets (owner steps: ADR-007 amendment,
 #      docs/11g RB-20).
 #   2. App Platform: broker key, template URLs, WorkOS client ID and API key, and the
-#      Postmark server token (POSTMARK_API) and sender (POSTMARK_FROM) when present; the
-#      app spec's alert rules, and with ALERT_EMAILS their recipients and uptime checks.
+#      Postmark server token (POSTMARK_API) and sender (POSTMARK_FROM) when present, and the
+#      optional settings of the apply step below (staff and rate-owner addresses, the Jira
+#      app, the Anthropic key, workspace lists); the app spec's alert rules, and with
+#      ALERT_EMAILS their recipients and uptime checks. Every setting the app needs from this
+#      environment comes from here (docs/11g RB-18): never type one into the DigitalOcean
+#      console, the next run removes it.
 # Run it by hand from main (Actions -> Staging setup -> Run workflow). It reads credentials
 # from a GitHub environment. AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, WORKOS_API_KEY,
 # DIGITALOCEAN_TOKEN and POSTMARK_API must be secrets: GitHub masks secrets in logs but not
@@ -169,6 +173,22 @@ jobs:
           # Unset: the Google Cloud wizard says Google Cloud is not switched on.
           CLOUDOPTICS_GCP_WORKLOAD_PROVIDER: ${{ vars.CLOUDOPTICS_GCP_WORKLOAD_PROVIDER }}
           CLOUDOPTICS_GCP_SERVICE_ACCOUNT_PROJECT: ${{ vars.CLOUDOPTICS_GCP_SERVICE_ACCOUNT_PROJECT }}
+          # Optional; each is kept on the app when unset here (provision.py). A value typed in
+          # the DigitalOcean console instead is removed by the next run: set these here.
+          # Addresses and keys are secrets (masked in this public repository's logs).
+          # Cloudoptics staff (ADR-010) and the stale-rate alert's rate owners.
+          PLATFORM_ADMIN_EMAILS: ${{ secrets.PLATFORM_ADMIN_EMAILS }}
+          FX_RATE_OWNER_EMAILS: ${{ secrets.FX_RATE_OWNER_EMAILS }}
+          # ADR-033 §8: staging's own Atlassian app. The client ID may be a variable.
+          JIRA_CLIENT_ID: ${{ secrets.JIRA_CLIENT_ID || vars.JIRA_CLIENT_ID }}
+          JIRA_CLIENT_SECRET: ${{ secrets.JIRA_CLIENT_SECRET }}
+          # The report's wording by Claude (owner action O11).
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          # Workspace ids kept by staff (not secret: variables or secrets).
+          MAP_GATE_EXCLUDED_WORKSPACES: ${{ secrets.MAP_GATE_EXCLUDED_WORKSPACES || vars.MAP_GATE_EXCLUDED_WORKSPACES }}
+          COSTMAP_DEPLOY_WORKSPACES: ${{ secrets.COSTMAP_DEPLOY_WORKSPACES || vars.COSTMAP_DEPLOY_WORKSPACES }}
+          COSTMAP_MOVES_WORKSPACES: ${{ secrets.COSTMAP_MOVES_WORKSPACES || vars.COSTMAP_MOVES_WORKSPACES }}
+          COSTMAP_ROUNDTRIP_WORKSPACE: ${{ secrets.COSTMAP_ROUNDTRIP_WORKSPACE || vars.COSTMAP_ROUNDTRIP_WORKSPACE }}
         run: uv run python infra/digitalocean/provision.py app
       - name: Wait for the deployment
         env:

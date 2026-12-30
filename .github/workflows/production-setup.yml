@@ -298,6 +298,17 @@ jobs:
           POSTMARK_API: ${{ secrets.PRODUCTION_POSTMARK_API }}
           ALERT_EMAILS: ${{ secrets.PRODUCTION_ALERT_EMAILS }}
           PLATFORM_ADMIN_EMAILS: ${{ secrets.PRODUCTION_PLATFORM_ADMIN_EMAILS }}
+          # Optional, as on staging (staging-setup.yml): kept on the app when unset here; a value
+          # typed in the DigitalOcean console instead is removed by the next run.
+          FX_RATE_OWNER_EMAILS: ${{ secrets.PRODUCTION_FX_RATE_OWNER_EMAILS }}
+          # ADR-033 §8: production's own Atlassian app, never staging's.
+          JIRA_CLIENT_ID: ${{ secrets.PRODUCTION_JIRA_CLIENT_ID || vars.PRODUCTION_JIRA_CLIENT_ID }}
+          JIRA_CLIENT_SECRET: ${{ secrets.PRODUCTION_JIRA_CLIENT_SECRET }}
+          ANTHROPIC_API_KEY: ${{ secrets.PRODUCTION_ANTHROPIC_API_KEY }}
+          MAP_GATE_EXCLUDED_WORKSPACES: ${{ secrets.PRODUCTION_MAP_GATE_EXCLUDED_WORKSPACES || vars.PRODUCTION_MAP_GATE_EXCLUDED_WORKSPACES }}
+          COSTMAP_DEPLOY_WORKSPACES: ${{ secrets.PRODUCTION_COSTMAP_DEPLOY_WORKSPACES || vars.PRODUCTION_COSTMAP_DEPLOY_WORKSPACES }}
+          COSTMAP_MOVES_WORKSPACES: ${{ secrets.PRODUCTION_COSTMAP_MOVES_WORKSPACES || vars.PRODUCTION_COSTMAP_MOVES_WORKSPACES }}
+          COSTMAP_ROUNDTRIP_WORKSPACE: ${{ secrets.PRODUCTION_COSTMAP_ROUNDTRIP_WORKSPACE || vars.PRODUCTION_COSTMAP_ROUNDTRIP_WORKSPACE }}
         run: uv run python infra/digitalocean/provision.py app
       - name: Wait for the deployment
         env:

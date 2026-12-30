@@ -281,6 +281,14 @@ def app_secrets(cluster: dict[str, Any]) -> dict[str, str]:
 # production-setup.yml) rather than from the app spec. Plain values are visible in the App
 # Platform console; secrets are stored encrypted. When a run does not supply one, the value
 # already on the app is kept.
+#
+# Where a setting belongs (SETTINGS-CARRY): the same in every environment and public (switches,
+# public URLs) -> both app specs, through a reviewed PR (ADR-036 keeps them equal); different per
+# environment, secret, or addresses -> a GitHub secret or variable of the environment, carried
+# by these maps (production's names start PRODUCTION_; test_provision.py checks both
+# workflows). App Platform keeps console values in the app spec and every run sends the whole
+# spec: a setting typed in the DigitalOcean console that neither the spec nor these maps name
+# is wiped by the next Staging setup or Production setup run (the run's log names it).
 RUNTIME_PLAIN = {
     "CLOUDOPTICS_AWS_BROKER_ROLE_ARN": "CLOUDOPTICS_AWS_BROKER_ROLE_ARN",
     "CLOUDOPTICS_CLOUDOPTICS_PRINCIPAL_ARN": "CLOUDOPTICS_AWS_BROKER_ROLE_ARN",
@@ -304,6 +312,15 @@ RUNTIME_PLAIN = {
     # ADR-019: the Google Cloud side printed by infra/gcp/setup.sh. None of it is secret.
     "CLOUDOPTICS_GCP_WORKLOAD_PROVIDER": "CLOUDOPTICS_GCP_WORKLOAD_PROVIDER",
     "CLOUDOPTICS_GCP_SERVICE_ACCOUNT_PROJECT": "CLOUDOPTICS_GCP_SERVICE_ACCOUNT_PROJECT",
+    # ADR-033 §8: this environment's own Atlassian OAuth 2.0 (3LO) app (never another's).
+    "CLOUDOPTICS_JIRA_CLIENT_ID": "JIRA_CLIENT_ID",
+    # Workspace ids kept by staff, different in each environment: the map exit gate's
+    # exclusions (ADR-023 S4-F2), deployment advice (ADR-024, O9), the architecture moves
+    # (5b-MOVES) and the workspace whose round-trip judge caps confidence (ADR-024 I1).
+    "CLOUDOPTICS_MAP_GATE_EXCLUDED_WORKSPACES": "MAP_GATE_EXCLUDED_WORKSPACES",
+    "CLOUDOPTICS_COSTMAP_DEPLOY_WORKSPACES": "COSTMAP_DEPLOY_WORKSPACES",
+    "CLOUDOPTICS_COSTMAP_MOVES_WORKSPACES": "COSTMAP_MOVES_WORKSPACES",
+    "CLOUDOPTICS_COSTMAP_ROUNDTRIP_WORKSPACE": "COSTMAP_ROUNDTRIP_WORKSPACE",
 }
 RUNTIME_SECRET = {
     "AWS_ACCESS_KEY_ID": "BROKER_AWS_ACCESS_KEY_ID",
@@ -316,6 +333,13 @@ RUNTIME_SECRET = {
     # Cloudoptics staff (exchange rates, the staff console): addresses, so a secret, masked in
     # the public log. Kept across runs like the rest once set.
     "CLOUDOPTICS_PLATFORM_ADMIN_EMAILS": "PLATFORM_ADMIN_EMAILS",
+    # ADR-010: who gets the stale-rate alert (addresses; empty: the staff above).
+    "CLOUDOPTICS_FX_RATE_OWNER_EMAILS": "FX_RATE_OWNER_EMAILS",
+    # ADR-033 §8: the Atlassian app's client secret.
+    "CLOUDOPTICS_JIRA_CLIENT_SECRET": "JIRA_CLIENT_SECRET",
+    # The report's wording by Claude (ADR-024, owner action O11); unused while
+    # CLOUDOPTICS_NARRATIVE_ENABLED is off.
+    "CLOUDOPTICS_ANTHROPIC_API_KEY": "ANTHROPIC_API_KEY",
 }
 RUNTIME_COMPONENTS = ("api", "worker")
 # Taken off the app when bootstrap.py reports BROKER_USER_DELETED: the user's key is dead.
@@ -358,6 +382,25 @@ def apply_runtime_config(spec: dict[str, Any], current: dict[str, Any] | None) -
         print("runtime config supplied:", ", ".join(sorted(supplied)))
     if dropped:
         print("removed the deleted broker user's key:", ", ".join(dropped))
+
+
+def settings_dropped(spec: dict[str, Any], current: dict[str, Any] | None) -> list[str]:
+    """The settings the live app has and ``spec`` leaves out (``component:KEY``; ``(app)`` for
+    app-level ones): typed in the console, or taken out of the spec. Names only, never values."""
+
+    def keys(s: dict[str, Any]) -> dict[str, set[str]]:
+        found = {"(app)": {e["key"] for e in s.get("envs") or []}}
+        for kind in ("services", "workers", "jobs", "static_sites"):
+            for comp in s.get(kind) or []:
+                found[comp["name"]] = {e["key"] for e in comp.get("envs") or []}
+        return found
+
+    if not current:
+        return []
+    new = keys(spec)
+    return sorted(
+        f"{name}:{key}" for name, old in keys(current).items() for key in old - new.get(name, set())
+    )
 
 
 def find_app() -> dict[str, Any] | None:
@@ -630,6 +673,12 @@ def deploy_app(branch: str = "main") -> None:
     if left:
         sys.exit(f"the app spec still has placeholders: {', '.join(left)}")
     apply_runtime_config(spec, existing["spec"] if existing else None)
+    removed = settings_dropped(spec, existing["spec"] if existing else None)
+    if removed:
+        # Not carried by the spec or RUNTIME_PLAIN / RUNTIME_SECRET: give it a route (a GitHub
+        # secret or variable, or the spec) instead of typing it in the console again.
+        prefix = "::warning::" if os.environ.get("GITHUB_ACTIONS") == "true" else "warning: "
+        print(f"{prefix}settings removed from the app (not carried): {', '.join(removed)}")
     for site in spec.get("static_sites", []):
         site["git"]["branch"] = branch  # main normally; a feature branch for a trial deploy
     proposal: dict[str, Any] = {"spec": spec}
