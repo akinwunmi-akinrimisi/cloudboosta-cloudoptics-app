@@ -21,10 +21,11 @@ usage and has no list cost of its own, so both are 0 on it (mapping ``cur2-focus
 Savings Plan covered usage line items are offset by the corresponding Savings Plan negation
 items"; "SavingsPlanNegation - Any offset cost through your Savings Plan benefit". The Savings
 Plans page's example (cur-sp.html, read 25 Dec 2026) shows the negation's usage amount as the
-covered amount negated (-1.5 for 1 + 0.5 covered hours); our CUR fixture generator
-(``tools/cur-fixture``) repeats it positive. Summed as usage, either would add -1.5 or +1.5
-hours that were never run, so a usage type's billed rate (list cost / quantity) would name the
-wrong product in the region planner. Its billed cost is kept: the invoice still nets the
+covered amount negated (-1.5 for 1 + 0.5 covered hours), with no resource ID; our CUR fixture
+generator (``tools/cur-fixture``) writes that shape too (FIXTURE-SP,
+``tools/cur-fixture/tests/test_negation_shape.py``). Summed as usage, it would take 1.5 hours
+off the hours that were run, so a usage type's billed rate (list cost / quantity) would name
+the wrong product in the region planner. Its billed cost is kept: the invoice still nets the
 covered cost out.
 """
 

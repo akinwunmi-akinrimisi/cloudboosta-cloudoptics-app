@@ -313,6 +313,7 @@ async def test_queue_mode_defers_the_reload(
 
     async def fake_defer(app, name, lock, **kwargs):  # type: ignore[no-untyped-def]
         deferred.append({"name": name, "lock": lock, **kwargs})
+        return True  # as defer_once: queued (False when one already waits)
 
     for module in (jobs, budget_jobs, anomaly_jobs, analysis_jobs):
         monkeypatch.setattr(module, "defer_once", fake_defer)

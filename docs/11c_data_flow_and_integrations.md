@@ -35,6 +35,18 @@
 └────────────────────────────────────────────────────────────────────────┘
 ```
 
+**Reloads and mapping changes** (as built, 26 Dec 2026, review round 1 30 Dec 2026; `ingestion/reload.py`).
+- **Mapping version.** Each batch records the mapping that produced it (`ingest_batch.mapping_version`, `MAPPING_VERSION` in `ingestion/focus.py`).
+- **Reload bills.** An admin's Reload bills reads the latest export version of a month (or of every month in the bucket) again. It stores it unless the version, the mapping version, the row counts, the cost sums and the usage sums are all the same (`unchanged`).
+- **Automatic reload (off by default).** With `CLOUDOPTICS_MAPPING_RELOAD_ENABLED` on, the 6-hourly `cur.poll`, after queueing each connection's ingest, queues an automatic reload (`scope.reason` `mapping_change`) of the AWS connection's months whose latest good batch was loaded under another mapping. Off (the default, until the owner turns it on), the poll queues none, and an automatic job queued before reloads nothing. Bounds:
+  - once an hour per connection, counted with the admins' reloads;
+  - in the worker, never alongside an ingest or another reload of the connection (both hold the `bills:<connection>` run lock);
+  - only months from 120 days before the connection's last bill day (the longest window a job reads bills over, verification's);
+  - a month whose manifest or data S3 did not give is `failed` with its code and tried again a day later, at most three times. A run that a worker started counts as a try of the months it read or began to read (`scope.attempted`, written before each month: a run cut off by the deadline or a crash tried only those); one that could not list the bucket, of each month it set out to reload (`scope.stale`). A run that never started (`not_queued`, or its job gone) is no try. A run that finds no month to read because the months left wait for their next try (the platform ran a crashed job again) is no try either: it records them (`scope.held`), and the Reload bills page names them and their tries left instead of saying nothing was left;
+  - only a manifest that is gone (S3 `NoSuchKey`) is `not_in_bucket`, and such a month is not tried again for that mapping.
+- **One request, one run.** A reload's `running` row is committed before its job is queued, and the job takes over only the row of the same request (the same reason and month). While a reload of the connection waits in the queue (Procrastinate keeps one per queueing lock), an admin's request is answered 409 `reload_queued` and leaves no row and no audit entry.
+- **Follow-ups.** Every reload that stored a month then runs F5 to F7 again as an ingest does: reconciliation of each month, budgets, anomalies, the cost map's costs (map on; they queue the S5b reports) and the analysis with verification.
+
 ### 1.2 Inventory & metrics path (resource-level recommendations)
 
 ```
@@ -181,5 +193,5 @@ All events ─► outcome dataset (engine_version, inputs hash) ─► future ri
 ### 4.3 Recovery
 - **Automatic:** transient errors retry with backoff; the next scheduled run catches up (jobs process all undelivered versions in order); missed periods are backfilled from `raw/` without re-downloading.
 - **User-assisted:** guided fix flows with "Re-validate" buttons; a successful validation triggers an immediate catch-up sync.
-- **Operator-assisted:** runbooks (11g) for systemic issues (broker/CA, mapping bugs → reprocess from `raw/` with a corrected mapping version and record a "data restated" note).
+- **Operator-assisted:** runbooks (11g) for systemic issues (broker/CA, mapping bugs → bump `MAPPING_VERSION` with the corrected mapping: with `CLOUDOPTICS_MAPPING_RELOAD_ENABLED` on, the poll reloads the affected months of the last 120 days on its own (§1.1); an admin's Reload bills covers older ones, or all of them while the switch is off; record a "data restated" note).
 - **Communication:** a status page for platform-wide incidents; in-app incident banner; post-incident summary to affected tenants when data was wrong or delayed > 24h.

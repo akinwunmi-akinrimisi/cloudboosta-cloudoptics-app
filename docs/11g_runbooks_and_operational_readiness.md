@@ -67,8 +67,12 @@ Each runbook follows: **Trigger → Impact → Diagnose → Mitigate → Resolve
 - If ours is wrong: set the tenant banner "figures under review"; disable affected report sends.
 
 **Resolve:**
-- Fix the mapping/aggregation (new mapping version).
-- **Reprocess from raw** (`coctl ingest reprocess --tenant --period --mapping <v>`).
+- Fix the mapping/aggregation and bump `MAPPING_VERSION` (`ingestion/focus.py`).
+- **Reload.** The automatic reload is off by default: `CLOUDOPTICS_MAPPING_RELOAD_ENABLED` (worker), set by the owner.
+  - **Switch on** when the corrected mapping should rewrite stored months: from the next 6-hourly poll, each AWS connection's months loaded under the older mapping that are still in the bucket and within 120 days of its last bill day are reloaded on their own (`sync_run` `cur.reload` with `scope.reason` `mapping_change`; `ingestion/reload.py`). The first poll queues one run per such connection, after its ingest; each run reads like one "all months" Reload bills. Avoid windows when a reader needs the rows unchanged (for example the S5b price check on staging, 4 to 11 Jan 2027).
+  - **A month S3 did not give** (SlowDown, AccessDenied, a bad file, a bucket that cannot be listed), or one whose load the job deadline or a crash cut off, is tried again a day later, at most three times; the Reload bills page then says the automatic reload stopped. Check the bucket access (or, for a cut-off month, the worker log), then use Reload bills for those months. The other months of that run are not held by it.
+  - **Switched off, or for an older month, or to do it now:** an admin uses Reload bills (Connections), which reloads a month whose mapping differs. A 409 "already queued" means a reload of the connection waits in the queue: try again when it finishes.
+  - Check: `SELECT billing_period, mapping_version FROM ingest_batch WHERE connection_id = … AND status = 'succeeded'`.
 - Verify reconciliation passes.
 - Record a "data restated" note (shown in the next report).
 

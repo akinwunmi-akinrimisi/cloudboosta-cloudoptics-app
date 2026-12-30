@@ -118,8 +118,9 @@ LOADED_SQL = text(
     "WHERE connection_id = :c"
 )
 LATEST_SQL = text(
-    "SELECT DISTINCT ON (billing_period) billing_period, export_version FROM ingest_batch "
-    "WHERE connection_id = :c AND status = 'succeeded' ORDER BY billing_period, created_at DESC"
+    "SELECT DISTINCT ON (billing_period) billing_period, export_version, mapping_version "
+    "FROM ingest_batch WHERE connection_id = :c AND status = 'succeeded' "
+    "ORDER BY billing_period, created_at DESC"
 )
 INSERT_BATCH = text(
     "INSERT INTO ingest_batch (id, tenant_id, connection_id, billing_period, export_version, "
@@ -627,7 +628,7 @@ async def reload(
             for b in await session.execute(LOADED_SQL, {"c": connection_id})
         }
         latest = {
-            r.billing_period: r.export_version
+            r.billing_period: (r.export_version, r.mapping_version)
             for r in await session.execute(LATEST_SQL, {"c": connection_id})
         }
         run_id = await _start_run(session, tenant_id, connection_id, period)
@@ -665,7 +666,8 @@ async def reload(
                 result.periods.append(PeriodResult(p, "not_in_bucket"))
             continue
         version = version_of(rows)
-        if latest.get(p) == version:
+        # The same rows read under the same mapping (MAP-RELOAD: a mapping change reloads).
+        if latest.get(p) == (version, MAPPING_VERSION):
             result.periods.append(PeriodResult(p, "unchanged", version))
             continue
         async with maker() as session, session.begin():

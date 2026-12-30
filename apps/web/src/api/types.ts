@@ -668,6 +668,18 @@ export interface ReloadStatus {
   error: string | null
   /** When another reload may start (one an hour per connection). */
   nextAllowedAt: string | null
+  /** mapping_change: Cloudoptics reloaded, on its own, the months it read before a change in how it reads bills. */
+  reason: 'requested' | 'mapping_change'
+  /**
+   * An automatic reload that failed or partly failed: how many more times Cloudoptics tries the failed months
+   * on its own, a day apart (0: it stopped, and Reload bills is the way). Null otherwise.
+   */
+  triesLeft: number | null
+  /**
+   * An automatic reload that read no month because the months left wait for their next try: those months
+   * (YYYY-MM; triesLeft counts their tries). Empty when nothing was left to reload.
+   */
+  held: string[]
 }
 
 export interface DailyCosts {

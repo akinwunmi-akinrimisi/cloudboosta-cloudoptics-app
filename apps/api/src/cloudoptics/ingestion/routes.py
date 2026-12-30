@@ -9,7 +9,6 @@ from typing import Annotated, Any, Literal, cast
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, Field
-from sqlalchemy import text
 
 from cloudoptics import providers
 from cloudoptics.audit import log as audit
@@ -20,7 +19,8 @@ from cloudoptics.fx.shown import ShownMoney
 from cloudoptics.identity.deps import AdminAccess, Session, ViewerAccess
 from cloudoptics.ingestion import queries, reload
 from cloudoptics.ingestion.service import INGESTABLE, ingest_connection
-from cloudoptics.platform.api import ApiModel, user_actor
+from cloudoptics.platform import db
+from cloudoptics.platform.api import ApiModel, ApiProblem, user_actor
 from cloudoptics.platform.conditional import ConditionalGet
 from cloudoptics.platform.settings import get_settings
 from cloudoptics.providers.base import ProviderName
@@ -335,7 +335,14 @@ class PeriodReload(ApiModel):
 
 class ReloadStatus(ApiModel):
     """A connection's latest reload. ``status`` ``queued``: the worker starts it shortly;
-    ``none``: never reloaded. ``nextAllowedAt``: when another reload may start."""
+    ``none``: never reloaded. ``nextAllowedAt``: when another reload may start. ``reason``
+    ``mapping_change``: Cloudoptics reloaded, on its own, the months it had read before a
+    change in how it reads bills (``period`` is then null and ``periods`` lists those months).
+    ``triesLeft``: for such a reload that failed or partly failed, how many more times
+    Cloudoptics tries the failed months on its own, a day apart (0: it stopped, and Reload
+    bills is the way); null otherwise. ``held``: such a reload that read no month because the
+    months left wait for their next try lists them (YYYY-MM; ``triesLeft`` counts their tries);
+    empty when nothing was left to reload."""
 
     connection_id: uuid.UUID
     status: Literal["none", "queued", "running", "skipped", "succeeded", "partial", "failed"]
@@ -345,6 +352,9 @@ class ReloadStatus(ApiModel):
     periods: list[PeriodReload] = Field(default_factory=list)
     error: str | None = None
     next_allowed_at: datetime | None = None
+    reason: Literal["requested", "mapping_change"] = "requested"
+    tries_left: int | None = None
+    held: list[str] = Field(default_factory=list)
 
 
 async def _connection(session: Any, connection_id: uuid.UUID) -> Any:
@@ -356,6 +366,17 @@ async def _connection(session: Any, connection_id: uuid.UUID) -> Any:
 
 def _upcoming(at: datetime | None) -> datetime | None:
     return at if at is not None and at > datetime.now(UTC) else None
+
+
+#: The 429 once an hour, by where the reload that holds the limit is: an admin's or the poll's
+#: reload that still waits in the queue has reloaded nothing yet.
+LIMITED = {
+    "queued": "A reload of this connection was asked for less than an hour ago and waits to "
+    "run. Try again after {at} UTC.",
+    "running": "A reload of this connection is running. Try again after {at} UTC.",
+    "finished": "Bills for this connection were reloaded less than an hour ago. Try again "
+    "after {at} UTC.",
+}
 
 
 @router.get("/connections/{connection_id}/reload", response_model=ReloadStatus)
@@ -377,6 +398,9 @@ async def reload_status(
         periods=[PeriodReload.model_validate(p) for p in run.periods],
         error=run.error,
         next_allowed_at=next_at,
+        reason=run.reason,
+        tries_left=run.tries_left,
+        held=run.held,
     )
 
 
@@ -385,8 +409,14 @@ async def reload_status(
     response_model=ReloadStatus,
     responses={
         202: {"model": ReloadStatus},
-        409: {"description": "The connection is not working or has no export"},
-        429: {"description": "Reloaded within the hour, or a reload is running"},
+        409: {
+            "description": "The connection is not working or has no export, or a reload of it "
+            "is already queued (code ``reload_queued``)"
+        },
+        429: {
+            "description": "A reload was asked for within the hour (it waits, runs or has "
+            "finished: the title says which), or another request is being queued"
+        },
     },
 )
 async def reload_bills(
@@ -411,21 +441,18 @@ async def reload_bills(
         )
     month = body.period if body else None
     period = reload.parse_month(month) if month else None
-    # One reload per connection at a time: held until this request's transaction ends.
-    free = (
-        await session.execute(
-            text("SELECT pg_try_advisory_xact_lock(hashtextextended(:k, 0))"),
-            {"k": f"reload:{connection_id}"},
-        )
-    ).scalar_one()
-    next_at = _upcoming(reload.next_allowed(await reload.last_request(session, connection_id)))
+    # One reload per connection at a time: held until this request's transaction ends (the
+    # poll takes it too while it queues an automatic reload after a mapping change).
+    free = await reload.try_lock(session, connection_id)
+    last = await reload.last_request_state(session, connection_id)
+    next_at = _upcoming(reload.next_allowed(None if last is None else last.at))
     if not free or next_at is not None:
         wait = 60 if next_at is None else int((next_at - datetime.now(UTC)).total_seconds()) + 1
         message = (
             "A reload of this connection is already running."
-            if next_at is None
-            else "Bills for this connection were reloaded less than an hour ago. Try again "
-            f"after {next_at:%H:%M} UTC."
+            if next_at is None or last is None
+            # Worded by where the reload that holds the limit is (review #240 N7).
+            else LIMITED[last.state].format(at=f"{next_at:%H:%M}")
         )
         raise HTTPException(
             status.HTTP_429_TOO_MANY_REQUESTS, message, headers={"Retry-After": str(wait)}
@@ -477,8 +504,29 @@ async def reload_bills(
     from cloudoptics.ingestion.jobs import defer_reload
     from cloudoptics.platform.jobs import get_job_app
 
-    await reload.queue_run(session, access.tenant_id, connection_id, period)
-    await defer_reload(get_job_app(), str(access.tenant_id), str(connection_id), month)
+    run_id = await reload.queue_run(session, access.tenant_id, connection_id, period)
+    # Committed before the job is queued: the worker may start it at once and takes this row
+    # over (review #240 N3). The running row, not the lock, now holds the hourly limit.
+    await db.release(session)
+    try:
+        queued = await defer_reload(get_job_app(), str(access.tenant_id), str(connection_id), month)
+    except Exception:
+        await db.resume(session)
+        await reload.not_queued(session, run_id)
+        await db.release(session)
+        raise
+    await db.resume(session)
+    if not queued:
+        # Another reload of the connection waits in the queue (the poll's automatic one, held
+        # past the hour), and the queue keeps one: this request is not queued, so nothing of
+        # it is recorded, and it is never folded into the other (review #240 B1).
+        await reload.drop_queued(session, run_id)
+        await db.release(session)
+        raise ApiProblem(
+            status.HTTP_409_CONFLICT,
+            "reload_queued",
+            "A reload of this connection is already queued. Try again when it finishes.",
+        )
     await record("queued")
     response.status_code = status.HTTP_202_ACCEPTED
     return ReloadStatus(
