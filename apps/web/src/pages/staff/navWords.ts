@@ -9,4 +9,5 @@ export const STAFF_NAV = {
   builds: 'Build requests',
   acceptance: 'Acceptance',
   partners: 'Design partners',
+  rates: 'Exchange rates',
 }

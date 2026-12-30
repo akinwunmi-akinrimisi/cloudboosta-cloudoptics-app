@@ -105,6 +105,10 @@ TASK_TIMEOUTS: dict[str, int] = {
     "integrations:jira.create_issue": 2 * 60,
     # Lists due and stale issue links (ids only) and queues them: no Atlassian calls.
     "integrations:jira.sweep": 5 * 60,
+    # One read of the rates in force, one email per rate owner (each at most 8 s,
+    # notifications.email) and one audit row. The sends stop themselves after
+    # fx.stale.SEND_BUDGET_S (4 minutes), so the audit row is always written in time.
+    "fx:fx.stale_alert": 5 * 60,
 }
 #: A worker with no heartbeat for this long is gone (it beats every 10 s).
 STALLED_AFTER_SECONDS = 120
@@ -223,6 +227,7 @@ def get_job_app() -> procrastinate.App:
     from cloudoptics.credits.jobs import blueprint as credit_jobs
     from cloudoptics.exports.jobs import blueprint as export_jobs
     from cloudoptics.fx.feed import blueprint as fx_jobs
+    from cloudoptics.fx.stale import blueprint as fx_stale_jobs
     from cloudoptics.guardrails.jobs import blueprint as guardrail_jobs
     from cloudoptics.ingestion.jobs import blueprint as ingestion_jobs
     from cloudoptics.integrations.jira.jobs import blueprint as jira_jobs
@@ -243,6 +248,7 @@ def get_job_app() -> procrastinate.App:
     app.add_tasks_from(connector_jobs, namespace="connectors")
     app.add_tasks_from(ingestion_jobs, namespace="ingestion")
     app.add_tasks_from(fx_jobs, namespace="fx")
+    app.add_tasks_from(fx_stale_jobs, namespace="fx")
     app.add_tasks_from(inventory_jobs, namespace="inventory")
     app.add_tasks_from(metrics_jobs, namespace="metrics")
     app.add_tasks_from(analysis_jobs, namespace="analysis")

@@ -18,6 +18,7 @@ const FILES = [
   'staff/BuildRequests.tsx',
   'staff/Acceptance.tsx',
   'staff/Partners.tsx',
+  'staff/Rates.tsx',
 ]
 // Older screens that S5b added to: the S5b strings are named here and must not come back.
 const ADDED_TO: Record<string, string[]> = {

@@ -232,6 +232,16 @@ class Settings(BaseSettings):
     # Reference exchange-rate feed (ADR-010): a JSON URL answering {"base": "USD",
     # "rates": {"NGN": 1530.2, ...}}, as open.er-api.com does. Empty: no feed.
     fx_feed_url: str = ""
+    # The stale-rate alert (ADR-010, PRD FR-FX-07): each working day at 08:15 Lagos time, one
+    # email to the rate owner listing every currency whose latest manual rate is more than 3
+    # working days old (``fx.stale``). Off by default: staging has a live mail provider and
+    # staff addresses, so switching it on is the owner's decision. Off, the job sends nothing
+    # and writes nothing. infra/digitalocean does not set it (test_fx_stale.py ties the two).
+    # Env CLOUDOPTICS_FX_STALE_ALERTS.
+    fx_stale_alerts: bool = False
+    # Who gets that alert (comma-separated emails, never logged); empty: every
+    # ``platform_admin_emails`` address. Env CLOUDOPTICS_FX_RATE_OWNER_EMAILS.
+    fx_rate_owner_emails: str = ""
 
     # GetMetricData metric queries each tenant may spend per day (WBS CC-13). AWS bills
     # $0.01 per 1,000 metrics, so 20,000 is about $0.20 a day in the customer's account.
@@ -393,6 +403,14 @@ class Settings(BaseSettings):
         return frozenset(
             e.strip().lower() for e in self.platform_admin_emails.split(",") if e.strip()
         )
+
+    @property
+    def fx_rate_owners(self) -> frozenset[str]:
+        """Who the stale-rate alert goes to: the rate owners, else every staff address."""
+        owners = frozenset(
+            e.strip().lower() for e in self.fx_rate_owner_emails.split(",") if e.strip()
+        )
+        return owners or self.platform_admins
 
     @property
     def map_gate_excluded(self) -> tuple[uuid.UUID, ...]:

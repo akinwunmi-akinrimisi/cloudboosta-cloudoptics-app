@@ -36,6 +36,7 @@ const StaffBuildRequests = lazyRouteComponent(() => import('../pages/staff/Build
 const StaffAcceptance = lazyRouteComponent(() => import('../pages/staff/Acceptance'), 'Acceptance')
 const StaffPartners = lazyRouteComponent(() => import('../pages/staff/Partners'), 'Partners')
 const StaffPartner = lazyRouteComponent(() => import('../pages/staff/Partners'), 'PartnerPage')
+const StaffRates = lazyRouteComponent(() => import('../pages/staff/Rates'), 'Rates')
 const Anomalies = lazyRouteComponent(() => import('../pages/Anomalies'), 'Anomalies')
 const Budgets = lazyRouteComponent(() => import('../pages/Budgets'), 'Budgets')
 const Commitments = lazyRouteComponent(() => import('../pages/Commitments'), 'Commitments')
@@ -156,6 +157,13 @@ const staffAcceptance = createRoute({
   path: '/staff/acceptance',
   beforeLoad: staffOnly,
   component: StaffAcceptance,
+})
+// The rate desk (ADR-010, PRD FR-FX-06): each currency's latest rate and its age.
+const staffRates = createRoute({
+  getParentRoute: () => root,
+  path: '/staff/rates',
+  beforeLoad: staffOnly,
+  component: StaffRates,
 })
 // The design-partner programme (stage 3c, ADR-034).
 const staffPartners = createRoute({
@@ -427,6 +435,7 @@ const routeTree = root.addChildren([
   staffBuildRequests,
   staffBuildRequest,
   staffAcceptance,
+  staffRates,
   staffPartners,
   staffPartner,
   onboarding,

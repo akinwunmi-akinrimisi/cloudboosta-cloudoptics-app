@@ -39,7 +39,7 @@ done 4, gated 0, partial 1, todo 0, owner 0, phase7 0
 - `1a-1` done (5 tests): CloudFormation one-button connect
 - `1a-2` done (4 tests): Cost and usage files turned into the FOCUS format
 - `1a-3` done (6 tests, sample): Cost overview, trends, forecast, CSV export
-- `1a-4` done (3 tests): Exchange rates set by staff, with history
+- `1a-4` done (26 tests): Exchange rates set by staff, with history
 - `1a-gate` partial (3 tests): Totals within 1% of the AWS invoice.
 
 ## Stage 1b · Cut it safely

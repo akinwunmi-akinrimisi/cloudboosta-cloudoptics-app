@@ -115,7 +115,8 @@ _LATEST = (
     "SELECT rate, rate_date, basis, source FROM fx_rate WHERE currency = :ccy "
     "AND source = :source AND (CAST(:basis AS text) IS NULL OR basis = :basis) "
     "AND rate_date <= :day "
-    "ORDER BY rate_date DESC, created_at DESC LIMIT 1"
+    # id last, as the book (fx.book): two rows entered in one transaction share created_at.
+    "ORDER BY rate_date DESC, created_at DESC, id DESC LIMIT 1"
 )
 
 
@@ -127,6 +128,14 @@ async def _latest(
             text(_LATEST), {"ccy": currency, "source": source, "basis": basis, "day": day}
         )
     ).one_or_none()
+
+
+async def manual_in_force(session: AsyncSession, currency: str, day: date, basis: Basis) -> Any:
+    """The manual rate in force on ``day`` for ``currency`` and ``basis``, by the lookup's own
+    rule (``quote``): the newest effective date on or before ``day``, then the newest entry. A
+    rate dated after ``day`` is not in force yet. Its ``rate``, ``rate_date`` and ``basis``, or
+    None. No carry-forward limit: the caller judges the age (``fx.stale``)."""
+    return await _latest(session, currency, day, "manual", basis)
 
 
 def _quote(currency: str, row: Any, day: date, *, estimated: bool) -> Quote | None:

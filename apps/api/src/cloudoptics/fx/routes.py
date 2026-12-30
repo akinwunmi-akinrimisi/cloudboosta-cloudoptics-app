@@ -9,13 +9,13 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from pydantic import Field, model_validator
 from sqlalchemy import text
 
 from cloudoptics.audit import log as audit
 from cloudoptics.audit.log import Actor
-from cloudoptics.fx import book, service, shown
+from cloudoptics.fx import book, service, shown, stale
 from cloudoptics.fx import view as fx_view
 from cloudoptics.identity.deps import (
     AdminAccess,
@@ -273,6 +273,59 @@ async def rate_history(
     return [
         RateEntry.model_validate({**r._mapping, "rate": rate_string(Decimal(r.rate))}) for r in rows
     ]
+
+
+class StaffRate(ApiModel):
+    """The manual rate in force for one currency and basis on the staff Exchange rates page
+    (FR-FX-06): its age in working days (Monday to Friday, Lagos) and whether that is more than
+    3 (FR-FX-07). Each basis is judged on its own."""
+
+    currency: str
+    rate: str
+    rate_date: date
+    basis: Literal["official", "market"]
+    working_days_since_update: int
+    stale: bool
+
+
+class StaffRates(ApiModel):
+    """Every currency and basis with a manual rate in force on ``today``, by currency, then
+    basis. ``today`` is Lagos's date the ages are counted to; ``staleAfter`` the most working
+    days a fresh rate may be (3)."""
+
+    today: date
+    stale_after: int
+    rates: list[StaffRate]
+    #: Currency and basis pairs whose manual rates are all dated after ``today``: none is in
+    #: force yet, so they are not in ``rates``.
+    future_only: int
+
+
+@router.get("/admin/fx/rates", response_model=StaffRates)
+async def staff_rates(
+    staff: Staff, response: Response, session: Session, today: date | None = None
+) -> StaffRates:
+    """The rate desk (staff with MFA): each currency and basis's rate in force and its age.
+    ``today`` (a Lagos date) pins the day for tests and demos. Not kept by a browser or proxy
+    (OWASP ASVS 4.0.3 8.2.1), as the partners pages."""
+    response.headers["Cache-Control"] = "no-store"
+    on = today or stale.lagos_today(datetime.now(UTC))
+    return StaffRates(
+        today=on,
+        stale_after=stale.STALE_AFTER,
+        rates=[
+            StaffRate(
+                currency=r.currency,
+                rate=rate_string(r.rate),
+                rate_date=r.rate_date,
+                basis=r.basis,
+                working_days_since_update=r.working_days,
+                stale=r.stale,
+            )
+            for r in await stale.ages(session, on)
+        ],
+        future_only=await stale.future_only(session, on),
+    )
 
 
 @router.post("/admin/fx/rates", response_model=Quote, status_code=status.HTTP_201_CREATED)
