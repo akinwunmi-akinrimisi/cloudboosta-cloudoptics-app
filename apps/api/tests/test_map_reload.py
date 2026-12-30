@@ -13,13 +13,14 @@ the fixture's negation shape and for AWS's). Now:
 
 The bills come from an in-memory bucket with the keys S3 writes, through the real discovery and
 ``load_export`` (the export-folder fixture writes the platform's path separator into its
-manifest, so the folder tests fail on Windows). Two negation shapes (AWS CUR 2.0 "Understanding
+manifest, so the folder tests fail on Windows). The negation shape (AWS CUR 2.0 "Understanding
 Savings Plans", https://docs.aws.amazon.com/cur/latest/userguide/cur-sp.html, read 26 Dec 2026):
 "SavingsPlanNegation line items offset the unblended cost of SavingsPlanCoveredUsage, and
 grouped at the hourly level by SavingsPlanARN, Operation, Usage Type, and Availability Zone", and
-its example's negation has ``lineItem/UsageAmount`` -1.5 for 1 + 0.5 covered hours; our CUR
-fixture generator repeats the covered amount positive and keeps the resource ID (FIXTURE-SP will
-change the generator; this file builds AWS's shape itself).
+its example's negation has ``lineItem/UsageAmount`` -1.5 for 1 + 0.5 covered hours, and no
+resource ID. Our CUR fixture generator writes that shape too since FIXTURE-SP (#241,
+``tools/cur-fixture/tests/test_negation_shape.py``); ``aws_shape`` builds it from any table
+(``-|usage|``), so the shape test's two cases now read the same bill.
 """
 
 from __future__ import annotations
@@ -84,7 +85,7 @@ def aws_shape(table: pa.Table) -> pa.Table:
     table = table.set_column(
         table.schema.get_field_index("line_item_usage_amount"),
         "line_item_usage_amount",
-        pc.if_else(neg, pc.negate(amount), amount),
+        pc.if_else(neg, pc.negate(pc.abs(amount)), amount),  # idempotent: -|usage|
     )
     rid = table["line_item_resource_id"]
     return table.set_column(
@@ -207,8 +208,8 @@ def costs(s: dict[str, Any]) -> tuple[Any, ...]:
 @pytest.mark.parametrize(
     ("shape", "hours_before"),
     [
-        # The fixture: a negation repeats the covered 720 hours, positive, with the resource ID.
-        ("fixture", {"web_hours": Decimal("1440.000000"), "m5xl_hours": Decimal("1440.000000")}),
+        # The fixture (AWS's shape since FIXTURE-SP): -720 hours and no resource ID.
+        ("fixture", {"web_hours": Decimal("720.000000"), "m5xl_hours": Decimal("0.000000")}),
         # AWS: -720 hours and no resource ID, so the daily sum read 0 hours run.
         ("aws", {"web_hours": Decimal("720.000000"), "m5xl_hours": Decimal("0.000000")}),
     ],
@@ -1089,3 +1090,159 @@ async def test_the_switch_off_leaves_the_bills_alone(
     assert (await client.post(base, json={"period": "2026-09"}, headers=headers)).status_code == 202
     assert await jobs.reload(tenant, conn, "2026-09") == "succeeded"
     assert state(owner_sql, conn)["mapping"] == NEW
+
+
+# --- review #240 round 2 --------------------------------------------------------------------
+
+
+def test_the_try_predicate_is_the_same_in_both_queries() -> None:
+    """``STALE_SQL`` and ``TRIES_SQL`` count tries by one predicate, written out in each
+    (``text()`` takes no SQL built by concatenation): the two copies stay the same."""
+    tries = reload.TRIES_SQL.split(" mo WHERE ", 1)[1]
+    stale_sql = reload.STALE_SQL.split("FROM sync_run r WHERE ", 1)[1].split(" HAVING ", 1)[0]
+    assert tries == stale_sql
+    assert "r.scope->>'queued' IS DISTINCT FROM 'true'" in tries
+
+
+async def test_a_run_cut_off_tries_only_the_month_it_was_reading(
+    client: AsyncClient, login, owner_sql, s3, monkeypatch, deferred
+) -> None:  # type: ignore[no-untyped-def]
+    """N5 (the review's probe R4): a run cut off while it reads a month (the job deadline, a
+    worker crash; here an error that is not a load error) is a try of that month only. August
+    stops every run; after its three tries the automatic reload leaves it and reads September,
+    which no run had reached."""
+    tenant, conn, headers = await connected(client, login, owner_sql)
+    for period in (AUG, SEPT):
+        s3.put(period, generate(period).table)
+    await load_under_cur2_focus_1(tenant, conn, monkeypatch)
+    t, c = uuid.UUID(tenant), uuid.UUID(conn)
+    real = reload.load_export
+
+    def cut_off_in_august(source: Any, manifest: Any, *args: Any, **kwargs: Any) -> Any:
+        if manifest.billing_period == AUG.start.date():
+            raise RuntimeError("cut off")  # not a load error: the run stops here
+        return real(source, manifest, *args, **kwargs)
+
+    monkeypatch.setattr(reload, "load_export", cut_off_in_august)
+    seen: list[str] = []
+    for _ in range(6):  # six days of polls
+        if await reload.queue_mapping_reload(t, c):
+            try:
+                seen.append(await jobs.reload(tenant, conn, "", reason=reload.MAPPING_CHANGE))
+            except RuntimeError:
+                seen.append("cut off")
+        earlier(owner_sql, conn, hours=25)
+        if len(seen) == 3:
+            # The third run, still shown running a day on, was cut off: August's last try.
+            status = await reload_status(client, tenant, conn, headers)
+            assert (status["status"], status["triesLeft"]) == ("failed", 0)
+    assert seen == ["cut off", "cut off", "cut off", "succeeded"]
+    assert (
+        owner_sql(
+            "SELECT scope->'attempted' FROM sync_run WHERE connection_id = %s "
+            "AND error_code = 'interrupted' ORDER BY started_at",
+            conn,
+        )
+        == [(["2026-08"],)] * 3
+    )
+    assert state(owner_sql, conn, SEPT)["mapping"] == NEW
+    assert state(owner_sql, conn, AUG)["mapping"] == OLD
+    assert await stale(tenant, conn) == []
+
+
+async def test_a_run_that_never_started_is_no_try(
+    client: AsyncClient, login, owner_sql, s3, monkeypatch, deferred
+) -> None:  # type: ignore[no-untyped-def]
+    """N6 (the review's probe R5): a run whose job could not be queued, or whose queued job
+    never came (its row interrupted hours later), read nothing. It is no try, and the page says
+    the poll asks again instead of counting down."""
+    from cloudoptics.platform.jobs import JobQueueBusyError
+
+    tenant, conn, headers = await connected(client, login, owner_sql)
+    s3.put(SEPT, generate(SEPT).table)
+    await load_under_cur2_focus_1(tenant, conn, monkeypatch)
+    t, c = uuid.UUID(tenant), uuid.UUID(conn)
+    fake = jobs.defer_once
+
+    async def busy(*_: Any, **__: Any) -> bool:
+        raise JobQueueBusyError
+
+    monkeypatch.setattr(jobs, "defer_once", busy)
+    with pytest.raises(JobQueueBusyError):
+        await reload.queue_mapping_reload(t, c)
+    monkeypatch.setattr(jobs, "defer_once", fake)
+    status = await reload_status(client, tenant, conn, headers)
+    assert status["triesLeft"] is None
+    assert status["error"] == reload.AUTOMATIC_ERRORS["not_queued"]
+    earlier(owner_sql, conn, hours=7)  # the next poll
+    assert await stale(tenant, conn) == months(SEPT)
+
+    # A queued row whose job never came: the next reload that starts after STALE_AFTER marks it
+    # interrupted. Still no try.
+    owner_sql("DELETE FROM sync_run WHERE connection_id = %s", conn)
+    async with get_sessionmaker()() as session, session.begin():
+        await scope(session, tenant_id=t)
+        await reload.queue_run(session, t, c, None, reload.MAPPING_CHANGE, months(SEPT))
+    earlier(owner_sql, conn, hours=3)
+    await jobs.reload(tenant, conn, "2026-08")  # an admin's reload of another month
+    assert runs(owner_sql, conn)[0] == ("failed", "interrupted", "mapping_change", None)
+    assert await stale(tenant, conn) == months(SEPT)
+
+
+async def test_the_hourly_limit_says_where_the_reload_is(
+    client: AsyncClient, login, owner_sql, s3, monkeypatch, deferred
+) -> None:  # type: ignore[no-untyped-def]
+    """N7: the 429 names the reload that holds the limit as it is: waiting in the queue,
+    running, or finished. Only a finished one has reloaded bills."""
+    tenant, conn, headers = await connected(client, login, owner_sql)
+    s3.put(SEPT, generate(SEPT).table)
+    await load_under_cur2_focus_1(tenant, conn, monkeypatch)
+    t, c = uuid.UUID(tenant), uuid.UUID(conn)
+    base = f"/v1/tenants/{tenant}/connections/{conn}/reload"
+
+    async def refused() -> str:
+        r = await client.post(base, json={"period": "2026-09"}, headers=headers)
+        assert r.status_code == 429, r.text
+        assert 0 < int(r.headers["retry-after"]) <= 3600
+        title = str(r.json()["title"])
+        assert title.endswith(" UTC.") and "Try again after " in title
+        return title
+
+    assert await reload.queue_mapping_reload(t, c)
+    assert (await refused()).startswith(
+        "A reload of this connection was asked for less than an hour ago and waits to run."
+    )
+    # The worker took the job: its row is no longer queued.
+    owner_sql("UPDATE sync_run SET scope = scope - 'queued' WHERE connection_id = %s", conn)
+    assert (await refused()).startswith("A reload of this connection is running.")
+    owner_sql("DELETE FROM sync_run WHERE connection_id = %s", conn)
+    assert await reload.queue_mapping_reload(t, c)
+    assert await jobs.reload(tenant, conn, "", reason=reload.MAPPING_CHANGE) == "succeeded"
+    assert (await refused()).startswith(
+        "Bills for this connection were reloaded less than an hour ago."
+    )
+
+
+async def test_every_month_reports_a_new_month_whose_manifest_could_not_be_read(
+    client: AsyncClient, login, owner_sql, s3, monkeypatch
+) -> None:  # type: ignore[no-untyped-def]
+    """N8: an "all months" reload reports a month it never loaded, whose manifest S3 did not
+    give (here SlowDown), as failed beside the months it loaded before."""
+    tenant, conn, _ = await connected(client, login, owner_sql)
+    s3.put(SEPT, generate(SEPT).table)
+    await load_under_cur2_focus_1(tenant, conn, monkeypatch)
+    s3.put(AUG, generate(AUG).table)  # in the bucket now, never loaded
+    read = s3.read_text
+
+    def slow_for_august(key: str) -> str:
+        if f"BILLING_PERIOD={AUG.label}/" in key:
+            raise _client_error("SlowDown", "GetObject")
+        return read(key)
+
+    monkeypatch.setattr(s3, "read_text", slow_for_august)
+    result = await reload.reload_connection(uuid.UUID(tenant), uuid.UUID(conn))
+    assert [(p.period, p.outcome) for p in result.periods] == [
+        (AUG.start.date(), "failed"),
+        (SEPT.start.date(), "reloaded"),
+    ]
+    assert result.periods[0].detail == "Could not read the export's manifest (SlowDown)"

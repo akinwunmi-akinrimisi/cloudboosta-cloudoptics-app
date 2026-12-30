@@ -365,6 +365,17 @@ def _upcoming(at: datetime | None) -> datetime | None:
     return at if at is not None and at > datetime.now(UTC) else None
 
 
+#: The 429 once an hour, by where the reload that holds the limit is: an admin's or the poll's
+#: reload that still waits in the queue has reloaded nothing yet.
+LIMITED = {
+    "queued": "A reload of this connection was asked for less than an hour ago and waits to "
+    "run. Try again after {at} UTC.",
+    "running": "A reload of this connection is running. Try again after {at} UTC.",
+    "finished": "Bills for this connection were reloaded less than an hour ago. Try again "
+    "after {at} UTC.",
+}
+
+
 @router.get("/connections/{connection_id}/reload", response_model=ReloadStatus)
 async def reload_status(
     connection_id: uuid.UUID, access: AdminAccess, session: Session
@@ -398,7 +409,10 @@ async def reload_status(
             "description": "The connection is not working or has no export, or a reload of it "
             "is already queued (code ``reload_queued``)"
         },
-        429: {"description": "Reloaded within the hour, or a reload is running"},
+        429: {
+            "description": "A reload was asked for within the hour (it waits, runs or has "
+            "finished: the title says which), or another request is being queued"
+        },
     },
 )
 async def reload_bills(
@@ -426,14 +440,15 @@ async def reload_bills(
     # One reload per connection at a time: held until this request's transaction ends (the
     # poll takes it too while it queues an automatic reload after a mapping change).
     free = await reload.try_lock(session, connection_id)
-    next_at = _upcoming(reload.next_allowed(await reload.last_request(session, connection_id)))
+    last = await reload.last_request_state(session, connection_id)
+    next_at = _upcoming(reload.next_allowed(None if last is None else last.at))
     if not free or next_at is not None:
         wait = 60 if next_at is None else int((next_at - datetime.now(UTC)).total_seconds()) + 1
         message = (
             "A reload of this connection is already running."
-            if next_at is None
-            else "Bills for this connection were reloaded less than an hour ago. Try again "
-            f"after {next_at:%H:%M} UTC."
+            if next_at is None or last is None
+            # Worded by where the reload that holds the limit is (review #240 N7).
+            else LIMITED[last.state].format(at=f"{next_at:%H:%M}")
         )
         raise HTTPException(
             status.HTTP_429_TOO_MANY_REQUESTS, message, headers={"Retry-After": str(wait)}
