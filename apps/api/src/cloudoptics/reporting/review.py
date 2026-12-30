@@ -586,7 +586,7 @@ def render(
             elif can_act:
                 anchors.append((words.LINK_MARK_IN_APP, f"{app}/review"))
             if a.assignee_id is None and can_act:
-                anchors.append((words.LINK_CHOOSE_OWNER, f"{app}/review"))
+                anchors.append((words.LINK_CHOOSE_OWNER, page))
         anchors.append((words.LINK_OPEN, page))
         if a.console_url:
             anchors.append((words.LINK_CONSOLE, a.console_url))

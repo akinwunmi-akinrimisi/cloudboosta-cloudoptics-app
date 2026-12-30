@@ -9,34 +9,22 @@ import { useWorkspace } from './Workspace'
 
 // PRD v2 REV (ADR-038): the founder weekly review, the same page as Monday's email. Every sentence,
 // figure and term comes from the API in the reader's currency; this page lays them out. Done and
-// Not relevant here are the email's links' change; an owner is chosen with the recommendation's own
-// assignment.
+// Not relevant here are the email's links' change. The owner is chosen on the recommendation's own
+// page, as the email's link does it (the page stays small: the app's JS is near its 300 KB budget).
 
 const failed = (e: unknown, fallback: string) => (e instanceof ApiError ? e.message : fallback)
 
 function Action({ a, tenantId, canAct }: { a: ReviewAction; tenantId: string; canAct: boolean }) {
   const api = useApi()
   const qc = useQueryClient()
-  const refresh = () => {
-    void qc.invalidateQueries({ queryKey: ['weekly-review', tenantId] })
-    void qc.invalidateQueries({ queryKey: ['recommendations', tenantId] })
-    void qc.invalidateQueries({ queryKey: ['recommendation-summary', tenantId] })
-  }
+  // A mark changes the recommendation everywhere it shows (its page, lists, counts, this review).
   const mark = useMutation({
     mutationFn: (m: ReviewMark) => api.markReviewAction(tenantId, a.id, m),
-    onSuccess: refresh,
-  })
-  const owner = useMutation({
-    mutationFn: (assigneeId: string | null) => api.updateRecommendation(tenantId, a.id, { assigneeId }),
-    onSuccess: refresh,
-  })
-  const members = useQuery({
-    queryKey: ['members', tenantId],
-    queryFn: () => api.listMembers(tenantId),
-    enabled: canAct && a.state === 'open',
+    onSuccess: () => qc.invalidateQueries(),
   })
   const titleId = `review-${a.id}`
   const open = a.state === 'open'
+  const page = { to: '/recommendations/$recommendationId', params: { recommendationId: a.id } } as const
   return (
     <li className="flex flex-col gap-2 border-t border-border pt-4">
       <h3 id={titleId} className="font-semibold">
@@ -47,29 +35,14 @@ function Action({ a, tenantId, canAct }: { a: ReviewAction; tenantId: string; ca
         <>
           <p className="text-sm">{a.saving}</p>
           <p className="text-sm">{a.risk}</p>
-          {canAct ? (
-            <label className="flex flex-wrap items-center gap-2 text-sm">
-              <span>Owner</span>
-              <select
-                className="h-8 max-w-full rounded-sm border border-border-strong bg-surface-1 px-2 text-sm"
-                value={a.assigneeId ?? ''}
-                disabled={owner.isPending}
-                aria-describedby={titleId}
-                onChange={(e) => owner.mutate(e.target.value || null)}
-              >
-                <option value="">No one yet</option>
-                {(members.data ?? [])
-                  .filter((m) => m.role !== 'viewer')
-                  .map((m) => (
-                    <option key={m.userId} value={m.userId}>
-                      {m.displayName || m.email}
-                    </option>
-                  ))}
-              </select>
-            </label>
-          ) : (
-            <p className="text-sm">{a.owner}</p>
-          )}
+          <p className="text-sm">
+            {a.owner}{' '}
+            {canAct && !a.assigneeId && (
+              <Link {...page} aria-describedby={titleId} className="underline">
+                Choose an owner
+              </Link>
+            )}
+          </p>
           <ol className="list-decimal pl-5 text-sm">
             {a.steps.map((step, i) => (
               <li key={i}>{step}</li>
@@ -93,7 +66,7 @@ function Action({ a, tenantId, canAct }: { a: ReviewAction; tenantId: string; ca
         </>
       )}
       <p className="flex flex-wrap gap-4 text-sm">
-        <Link to="/recommendations/$recommendationId" params={{ recommendationId: a.id }} className="underline">
+        <Link {...page} className="underline">
           Open it in Cloudoptics
         </Link>
         {open && a.consoleUrl && (
@@ -102,9 +75,7 @@ function Action({ a, tenantId, canAct }: { a: ReviewAction; tenantId: string; ca
           </a>
         )}
       </p>
-      {(mark.error || owner.error) && (
-        <Alert tone="error">{failed(mark.error ?? owner.error, 'Could not save. Try again.')}</Alert>
-      )}
+      {mark.error && <Alert tone="error">{failed(mark.error, 'Could not save. Try again.')}</Alert>}
     </li>
   )
 }

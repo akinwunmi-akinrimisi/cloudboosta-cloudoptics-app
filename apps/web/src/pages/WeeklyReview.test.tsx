@@ -101,7 +101,11 @@ describe('Weekly review (REV)', () => {
     const first = screen.getByRole('heading', { level: 3, name: REVIEW.actions[0]!.title }).closest('li')!
     expect(within(first).getByText('Saves about USD 10.00 a month.')).toBeTruthy()
     expect(within(first).getByText(/^Risk: low\./)).toBeTruthy()
-    expect(within(first).getByRole('combobox', { name: 'Owner' })).toBeTruthy()
+    // The owner is chosen on the recommendation's own page, as from the email.
+    expect(within(first).getByText('Owner: no one yet.')).toBeTruthy()
+    const choose = within(first).getByRole('link', { name: 'Choose an owner' })
+    expect(choose.getAttribute('href')).toBe(`/recommendations/${REVIEW.actions[0]!.id}`)
+    expect(choose.getAttribute('aria-describedby')).toBe(`review-${REVIEW.actions[0]!.id}`)
     expect(within(first).getByText('Choose Actions, then Delete volume, and confirm.')).toBeTruthy()
     expect(within(first).getByRole('link', { name: 'Open it in the console' }).getAttribute('href')).toBe(
       REVIEW.actions[0]!.consoleUrl,
@@ -134,7 +138,7 @@ describe('Weekly review (REV)', () => {
     mount('/review', (api) => switchedOn(api, { ...REVIEW, canAct: false }))
     await screen.findByRole('heading', { level: 1, name: REVIEW.heading })
     expect(screen.queryByRole('button', { name: 'Mark as done' })).toBeNull()
-    expect(screen.queryByRole('combobox')).toBeNull()
+    expect(screen.queryByRole('link', { name: 'Choose an owner' })).toBeNull()
     expect(screen.getAllByText('Owner: no one yet.').length).toBe(4)
   })
 

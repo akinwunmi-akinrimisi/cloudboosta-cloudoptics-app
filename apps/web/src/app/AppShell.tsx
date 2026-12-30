@@ -3,12 +3,12 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Bell,
   Boxes,
-  CalendarCheck,
   ChartLine,
   FileText,
   Handshake,
   LayoutDashboard,
   Lightbulb,
+  ListChecks,
   LogOut,
   MapPin,
   Menu,
@@ -52,7 +52,7 @@ const NAV = [
 const LOCATION = { to: '/location', label: 'Data location', icon: MapPin } as const
 
 // PRD v2 REV (ADR-038): the weekly review, second, only when the deployment has it on.
-const REVIEW = { to: '/review', label: 'Weekly review', icon: CalendarCheck } as const
+const REVIEW = { to: '/review', label: 'Weekly review', icon: ListChecks } as const
 
 function MainNav({
   onNavigate,

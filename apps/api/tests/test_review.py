@@ -372,7 +372,7 @@ async def test_rev_ac2_ac3_ac4_five_ranked_actions_with_owner_saving_risk_and_st
     second = text_[text_.index("2. Delete volume b") : text_.index("3. Delete volume c")]
     assert words.OWNER_NONE in second
     assert "1) Run this command: aws ec2 delete-volume --volume-id vol-2" in second
-    assert f"{words.LINK_CHOOSE_OWNER}: https://app.example/review" in second
+    assert f"{words.LINK_CHOOSE_OWNER}: https://app.example/recommendations/" in second
     assert "Mark as done: https://app.example/review/act#" in first
 
     # AC4: "b" is not relevant (from the app); "c", the same kind, drops below "e" in the next
