@@ -788,7 +788,8 @@ async def test_a_request_while_the_automatic_reload_waits_is_refused_not_folded(
 ) -> None:  # type: ignore[no-untyped-def]
     """B1: the automatic reload waits in the queue past the hour (the worker busy, or behind the
     connection's ingest). An admin's request cannot be queued beside it: it is refused (409),
-    nothing is recorded for it, and the waiting job runs as itself (on the real queue)."""
+    nothing is recorded for it, the next poll adds no row either, and the waiting job runs as
+    itself (on the real queue)."""
     tenant, conn, headers = await connected(client, login, owner_sql)
     for period in (MARCH, AUG, SEPT):
         s3.put(period, generate(period).table)
@@ -810,6 +811,9 @@ async def test_a_request_while_the_automatic_reload_waits_is_refused_not_folded(
         "AND action = 'ingestion.reload_requested'",
         tenant,
     ) == [(0,)]
+    # The next poll finds the job still waiting: nothing is queued and the row it added goes.
+    assert not await reload.queue_mapping_reload(uuid.UUID(tenant), uuid.UUID(conn))
+    assert runs(owner_sql, conn) == [("running", None, "mapping_change", None)]
     [args] = waiting(owner_sql, conn)
     assert args["reason"] == reload.MAPPING_CHANGE
 
@@ -823,31 +827,36 @@ async def test_a_job_takes_over_only_the_row_of_its_own_request(
     client: AsyncClient, login, owner_sql, s3, monkeypatch, deferred
 ) -> None:  # type: ignore[no-untyped-def]
     """B1: a job takes over a queued row only when the reason and the month match. The
-    automatic job, and an admin's reload of another month, leave an admin's queued request
-    alone, which then runs as asked."""
+    automatic job (all months), and an admin's reload of another month, leave an admin's
+    queued requests alone, March and all months, which then run as asked."""
     tenant, conn, _ = await connected(client, login, owner_sql)
     for period in (MARCH, AUG, SEPT):
         s3.put(period, generate(period).table)
     await load_under_cur2_focus_1(tenant, conn, monkeypatch)
     t, c = uuid.UUID(tenant), uuid.UUID(conn)
-    async with get_sessionmaker()() as session, session.begin():
-        await scope(session, tenant_id=t)
-        await reload.queue_run(session, t, c, MARCH.start.date())  # an admin asked for March
+    for month in (MARCH.start.date(), None):  # an admin asked for March, then all months
+        async with get_sessionmaker()() as session, session.begin():
+            await scope(session, tenant_id=t)
+            await reload.queue_run(session, t, c, month)
 
     assert await jobs.reload(tenant, conn, "", reason=reload.MAPPING_CHANGE) == "succeeded"
     assert runs(owner_sql, conn) == [
         ("running", None, "requested", "2026-03"),
+        ("running", None, "requested", None),
         ("succeeded", None, "mapping_change", None),
     ]
     assert await jobs.reload(tenant, conn, "2026-09") == "succeeded"  # unchanged by now
     assert runs(owner_sql, conn) == [
         ("running", None, "requested", "2026-03"),
+        ("running", None, "requested", None),
         ("succeeded", None, "mapping_change", None),
         ("succeeded", None, "requested", "2026-09"),
     ]
     assert await jobs.reload(tenant, conn, "2026-03") == "succeeded"
+    assert await jobs.reload(tenant, conn, "") == "succeeded"
     assert runs(owner_sql, conn) == [
         ("succeeded", None, "requested", "2026-03"),
+        ("succeeded", None, "requested", None),
         ("succeeded", None, "mapping_change", None),
         ("succeeded", None, "requested", "2026-09"),
     ]
