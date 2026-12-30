@@ -3,8 +3,10 @@
 What these tests hold ci.yml to: every test runs in exactly one shard, the same test always in
 the same shard; the tests that assert a wall-clock bound run alone in the "timing" shard; the
 job named "Backend (lint, types, tests)" fails unless every backend job passed, and fails when
-any shard's coverage data is missing or unreadable, before it combines them and applies the 80%
-gate. The workflow's own steps run here in bash with ``uv`` stubbed, as test_perf_gate.py does.
+any shard's coverage data is missing or unreadable or cannot be combined, before it applies the
+80% gate; every shard requires its database (CLOUDOPTICS_REQUIRE_DB=1), so none can skip the
+database tests. The workflow's own steps run here in bash with ``uv`` stubbed, as
+test_perf_gate.py does.
 """
 
 from __future__ import annotations
@@ -12,6 +14,7 @@ from __future__ import annotations
 import ast
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -62,6 +65,13 @@ CLOCK_WITHOUT_BOUND = {
         # No lookup timeout to beat: the fake WorkOS refuses at once (401/403).
         "test_3a_3_workos_refusing_our_key_fails_closed_and_logs_an_error": _OLD,
     },
+    "test_deploy_report_locks.py": {
+        "test_retention_never_cascades_away_a_report_inserted_meanwhile": (
+            "asyncio.wait(timeout=2.0) only gives retention a chance to run before the report "
+            "inserts its row; on a slow runner retention runs later and the test passes without "
+            "showing the race, it cannot fail"
+        ),
+    },
 }
 
 
@@ -86,8 +96,9 @@ def run_step(
     bash = shutil.which("bash")
     assert bash, "bash runs the workflow's steps"
     path = os.pathsep.join([str(stubs), str(Path(sys.executable).parent), os.environ["PATH"]])
-    # Not this run's own coverage settings (a shard sets COVERAGE_FILE): the step's job has none.
-    clean = {k: v for k, v in os.environ.items() if not k.startswith("COVERAGE_")}
+    # Not this run's own coverage or app settings (a shard sets COVERAGE_FILE and
+    # CLOUDOPTICS_REQUIRE_DB): the step sees only what its job gives it.
+    clean = {k: v for k, v in os.environ.items() if not k.startswith(("COVERAGE_", "CLOUDOPTICS_"))}
     return subprocess.run(  # noqa: S603 - the workflow's own step, uv stubbed
         [bash, "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
         env={**clean, **env, "PATH": path},
@@ -104,6 +115,14 @@ UV_RUNS = '#!/bin/sh\n[ "$1" = run ] && shift\nexec "$@"\n'
 UV_LOGS = '#!/bin/sh\nfor a in "$@"; do printf "%s\\n" "$a"; done >> "$LOG"\n'
 # `uv ...` fails, as a failing check would.
 UV_FAILS = "#!/bin/sh\nexit 1\n"
+# As UV_RUNS, except that `uv run coverage combine` fails (after the shards' data was read).
+UV_COMBINE_FAILS = (
+    '#!/bin/sh\n[ "$1" = run ] && shift\n'
+    'if [ "$1 $2" = "coverage combine" ]; then echo "combine failed (stub)" >&2; exit 1; fi\n'
+    'exec "$@"\n'
+)
+# `uv ...` writes the CLOUDOPTICS_REQUIRE_DB it was given ("unset" if none) to $LOG.
+UV_REQUIRE_DB = '#!/bin/sh\nprintf "%s\\n" "${CLOUDOPTICS_REQUIRE_DB-unset}" >> "$LOG"\n'
 
 
 # --- the check's name and what it waits for --------------------------------------------------
@@ -154,6 +173,29 @@ def test_no_backend_step_can_swallow_a_failure_or_be_skipped() -> None:
             assert "continue-on-error" not in s, where
             assert "if" not in s, where
             assert "shell" not in s, where
+            assert not SWALLOWS.search(s.get("run", "")), where
+
+
+# A tripwire for the usual ways a shell line lets a failing command pass (``cmd || true``,
+# ``|| :``, ``|| echo ...``, ``set +e``, ``set +o pipefail``); the tests below that run each step
+# with a failing command are the proof. A backend step that must react to a failure uses
+# ``if ! cmd; then ...; exit 1; fi``.
+SWALLOWS = re.compile(r"\|\||\bset\s+\+[a-z]*[eo]")
+
+
+def test_the_tripwire_catches_the_usual_ways_round_a_failure() -> None:
+    for line in (
+        'uv run coverage combine --keep "${files[@]}" || true',
+        "uv run mypy || :",
+        "uv run pytest || echo failed",
+        "uv run pytest || exit 0",
+        "set +e",
+        "set +o pipefail",
+        "set +eo pipefail",
+    ):
+        assert SWALLOWS.search(line), line
+    for line in ('if [ ! -s "$file" ]; then', "set -eo pipefail", "uv run coverage report"):
+        assert not SWALLOWS.search(line), line
 
 
 def failing_steps() -> list[tuple[str, dict[str, Any], dict[str, str]]]:
@@ -182,6 +224,15 @@ def test_a_failing_check_fails_its_step(tmp_path: Path) -> None:
     done = combine(tmp_path / "combine", every_shard(), uv=UV_FAILS)
     assert done.returncode != 0
     assert not (tmp_path / "combine" / ".coverage").exists()
+
+
+def test_a_failing_combine_fails_its_step(tmp_path: Path) -> None:
+    """Every shard's data is there and readable, and then ``coverage combine`` itself fails: the
+    step fails (with UV_FAILS above the reader fails first, so that test alone would let a
+    ``|| true`` after the combine through)."""
+    done = combine(tmp_path, every_shard(), uv=UV_COMBINE_FAILS)
+    assert "combine failed (stub)" in done.stderr, done.stdout + done.stderr
+    assert done.returncode != 0
 
 
 # --- the shards --------------------------------------------------------------------------------
@@ -255,6 +306,24 @@ def test_each_shard_uploads_its_coverage_data_file_and_nothing_else() -> None:
         "path": "coverage-data",
         "merge-multiple": True,
     }
+
+
+def test_every_shard_requires_its_database(tmp_path: Path) -> None:
+    """Each shard's pytest runs with CLOUDOPTICS_REQUIRE_DB=1, which the shards' job sets: a shard
+    that cannot reach PostgreSQL then fails instead of skipping every database test
+    (conftest.py's ``database`` fixture). The step runs with its job's env and its own, as
+    Actions composes them, and nothing else from this run."""
+    conftest = (ROOT / "apps/api/tests/conftest.py").read_text(encoding="utf-8")
+    assert 'if os.environ.get("CLOUDOPTICS_REQUIRE_DB") == "1":\n            raise' in conftest
+    job = flow()["jobs"]["backend-tests"]
+    assert job["env"]["CLOUDOPTICS_REQUIRE_DB"] == "1"
+    tests = step(job, "Tests in this shard")
+    for shard in (str(s) for s in job["strategy"]["matrix"]["shard"]):
+        log = tmp_path / f"require-db-{shard}.log"
+        env = {**job["env"], **tests["env"], "SHARD": shard, "LOG": str(log)}
+        done = run_step(tests["run"], env, tmp_path / shard, UV_REQUIRE_DB)
+        assert done.returncode == 0, done.stdout + done.stderr
+        assert log.read_text(encoding="utf-8").splitlines() == ["1"], shard
 
 
 def test_judge_d_runs_in_its_own_job_with_all_its_examples(tmp_path: Path) -> None:
@@ -479,17 +548,34 @@ def test_the_recorded_durations_are_committed() -> None:
 # --- the timing shard: tests that assert a wall-clock bound --------------------------------------
 
 # Clocks, by the dotted name a call resolves to through its module's imports and aliases.
-ELAPSED = {"time.monotonic", "time.monotonic_ns", "time.perf_counter", "time.perf_counter_ns"}
+# process_time and thread_time count CPU seconds, which a slower runner stretches too;
+# timeit.default_timer is perf_counter.
+ELAPSED = {
+    "time.monotonic",
+    "time.monotonic_ns",
+    "time.perf_counter",
+    "time.perf_counter_ns",
+    "time.process_time",
+    "time.process_time_ns",
+    "time.thread_time",
+    "time.thread_time_ns",
+    "timeit.default_timer",
+}
 ANY_CLOCK = ELAPSED | {
     "time.time",
     "time.time_ns",
     "datetime.datetime.now",
     "datetime.datetime.utcnow",
 }
-# asyncio waits that raise when they run out, given a fixed number of seconds: the position of
-# the seconds argument, and its keyword. A wait under SHORT_WAIT_S is a bound a slow runner could
-# break; a longer one guards against a hang.
-WAITS = {"asyncio.wait_for": (1, "timeout"), "asyncio.timeout": (0, "delay")}
+# asyncio waits given a fixed number of seconds: the position of the seconds argument (None when
+# it is keyword-only), and its keyword. wait_for and timeout raise when they run out; wait returns
+# the tasks still pending, which the test then checks. A wait under SHORT_WAIT_S is a bound a slow
+# runner could break; a longer one guards against a hang.
+WAITS: dict[str, tuple[int | None, str]] = {
+    "asyncio.wait_for": (1, "timeout"),
+    "asyncio.timeout": (0, "delay"),
+    "asyncio.wait": (None, "timeout"),
+}
 SHORT_WAIT_S = 10
 FUNCS = ast.FunctionDef | ast.AsyncFunctionDef
 
@@ -682,13 +768,13 @@ class Names:
         )
 
     def waits_a_short_time(self, test: ast.AST) -> bool:
-        """An asyncio wait given a short, fixed time: ``asyncio.wait_for(x, 0.5)``, or a module
-        constant (``WAIT_S = 2.0``)."""
+        """An asyncio wait given a short, fixed time: ``asyncio.wait_for(x, 0.5)``,
+        ``asyncio.wait(tasks, timeout=0.5)``, or a module constant (``WAIT_S = 2.0``)."""
         for n in ast.walk(test):
             if isinstance(n, ast.Call) and (wait := WAITS.get(self.qualname(n.func) or "")):
                 at, keyword = wait
                 given = [k.value for k in n.keywords if k.arg == keyword]
-                if len(n.args) > at:
+                if at is not None and len(n.args) > at:
                     given.append(n.args[at])
                 for g in given:
                     value = g.value if isinstance(g, ast.Constant) else None
@@ -788,3 +874,70 @@ def test_every_test_that_times_itself_runs_in_the_timing_shard() -> None:
 SIGN_IN_LOCK_BOUND = {
     "test_3a_3_one_users_parallel_requests_no_longer_wait_on_each_other_or_others"
 }
+
+
+def times_itself(source: str) -> bool:
+    """Whether the guard sees the one test in ``source`` time itself."""
+    tree = ast.parse(source)
+    [test] = [n for n in ast.walk(tree) if isinstance(n, FUNCS) and n.name.startswith("test_")]
+    return Names(tree, {}).times_itself(test)
+
+
+def bound(clock: str, imports: str) -> str:
+    return f"{imports}\n\ndef test_x():\n    t = {clock}()\n    assert {clock}() - t < 1\n"
+
+
+def waits(call: str, before: str = "") -> str:
+    return (
+        f"import asyncio\n{before}\nasync def test_x():\n"
+        f"    task = asyncio.ensure_future(asyncio.sleep(0))\n"
+        f"    done, pending = await {call}\n    assert not pending\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        bound("time.process_time", "import time"),
+        bound("time.process_time_ns", "import time"),
+        bound("process_time", "from time import process_time"),
+        bound("time.thread_time", "import time"),
+        bound("time.thread_time_ns", "import time"),
+        bound("thread_time", "from time import thread_time"),
+        bound("timeit.default_timer", "import timeit"),
+        bound("timer", "from timeit import default_timer as timer"),
+        waits("asyncio.wait({task}, timeout=0.5)"),
+        waits("asyncio.wait({task}, timeout=WAIT_S)", before="WAIT_S = 2.0\n"),
+        waits("wait({task}, timeout=9.9)", before="from asyncio import wait\n"),
+    ],
+    ids=[
+        "process_time",
+        "process_time_ns",
+        "from-time-import-process_time",
+        "thread_time",
+        "thread_time_ns",
+        "from-time-import-thread_time",
+        "timeit.default_timer",
+        "default_timer-as-timer",
+        "asyncio.wait-timeout",
+        "asyncio.wait-module-constant",
+        "from-asyncio-import-wait",
+    ],
+)
+def test_the_guard_sees_cpu_clocks_timeit_and_asyncio_wait(source: str) -> None:
+    assert times_itself(source), source
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        waits("asyncio.wait({task})"),
+        waits("asyncio.wait({task}, return_when=asyncio.FIRST_COMPLETED)"),
+        waits("asyncio.wait({task}, timeout=30)"),
+        waits("asyncio.wait({task}, timeout=None)"),
+        "import time\n\ndef test_x():\n    time.sleep(0)\n",
+    ],
+    ids=["no-timeout", "return_when-only", "hang-guard-30s", "timeout-None", "sleep-only"],
+)
+def test_the_guard_leaves_waits_without_a_short_bound_alone(source: str) -> None:
+    assert not times_itself(source), source
