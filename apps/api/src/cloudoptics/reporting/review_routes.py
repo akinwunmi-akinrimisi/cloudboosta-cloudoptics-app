@@ -17,13 +17,13 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, date, datetime
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import Field
 
 from cloudoptics.fx import view as fx_view
-from cloudoptics.identity.deps import MemberAccess, Session, ViewerAccess
+from cloudoptics.identity.deps import MemberAccess, Session, TenantAccess, ViewerAccess
 from cloudoptics.platform import ratelimit
 from cloudoptics.platform.api import ApiModel
 from cloudoptics.platform.settings import get_settings
@@ -33,15 +33,27 @@ from cloudoptics.reporting import review_words as words
 
 
 def switched_on() -> None:
+    """404 while the setting is off. On the workspace routes it runs after the workspace and
+    role checks (as ``integrations.jira.routes`` does), so a stranger, a connect-invite session
+    or a support session gets the same answer as on any other route."""
     if not get_settings().weekly_review:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Not found")
 
 
-router = APIRouter(
-    prefix="/v1/tenants/{tenant_id}/review",
-    tags=["reporting"],
-    dependencies=[Depends(switched_on)],
-)
+async def _viewer(access: ViewerAccess) -> TenantAccess:
+    switched_on()
+    return access
+
+
+async def _member(access: MemberAccess) -> TenantAccess:
+    switched_on()
+    return access
+
+
+ReviewViewer = Annotated[TenantAccess, Depends(_viewer)]
+ReviewMember = Annotated[TenantAccess, Depends(_member)]
+
+router = APIRouter(prefix="/v1/tenants/{tenant_id}/review", tags=["reporting"])
 link_router = APIRouter(
     prefix="/v1/review-link",
     tags=["reporting"],
@@ -97,7 +109,7 @@ class ReviewView(ApiModel):
 
 @router.get("", response_model=ReviewView)
 async def read_review(
-    access: ViewerAccess, session: Session, today: date | None = None
+    access: ReviewViewer, session: Session, today: date | None = None
 ) -> ReviewView:
     """The last full week's review, as the email says it (in this reader's currency).
     ``today``: the workspace's date to read it as of (default: today in its time zone)."""
@@ -157,7 +169,7 @@ async def mark_action(
     recommendation_id: uuid.UUID,
     body: ReviewMark,
     request: Request,
-    access: MemberAccess,
+    access: ReviewMember,
     session: Session,
 ) -> None:
     """Done or Not relevant from the review page (AC4): the recommendation's own change, with
