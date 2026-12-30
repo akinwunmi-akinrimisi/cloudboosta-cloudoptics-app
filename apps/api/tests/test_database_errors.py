@@ -196,7 +196,7 @@ def raising_routes(app: FastAPI) -> Iterator[str]:
         return StreamingResponse(body(), media_type="application/json")
 
     class DriverError(Exception):
-        """What a driver error carries: its SQLSTATE (malformed for "odd")."""
+        """What a driver error carries: its SQLSTATE (malformed for "odd" and "long")."""
 
         def __init__(self, sqlstate: str) -> None:
             super().__init__(marker)
@@ -204,7 +204,7 @@ def raising_routes(app: FastAPI) -> Iterator[str]:
 
     async def committed(which: str) -> None:
         """What Starlette raises when a commit after the response has started fails."""
-        sqlstate = {"unique": "23505", "odd": f"2350\n{marker}"}[which]
+        sqlstate = {"unique": "23505", "odd": f"2350\n{marker}", "long": f"23505\n{marker}"}[which]
         raise RuntimeError("response already started") from IntegrityError(
             f"INSERT {marker}", {"v": marker}, DriverError(sqlstate)
         )
@@ -260,7 +260,12 @@ async def test_the_log_names_the_cause_by_type(
 
 
 @pytest.mark.parametrize(
-    ("which", "named"), [("unique", "IntegrityError, SQLSTATE 23505"), ("odd", "IntegrityError")]
+    ("which", "named"),
+    [
+        ("unique", "IntegrityError, SQLSTATE 23505"),
+        ("odd", "IntegrityError"),
+        ("long", "IntegrityError"),  # five valid characters, then more
+    ],
 )
 async def test_a_database_cause_adds_its_sqlstate(
     app: FastAPI,

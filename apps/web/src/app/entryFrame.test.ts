@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 // main.tsx, the entry module: inside a frame it shows the notice (framed.ts) and the app never
-// starts; in its own window the app starts and no notice is shown.
+// starts; in its own window the app starts and no notice is shown. The first import of main.tsx
+// transforms its whole static import graph, which can take a while on a busy machine.
+const IMPORT_TIMEOUT_MS = 20_000
 
 const state = vi.hoisted(() => ({
   framed: false,
@@ -36,7 +38,7 @@ describe('the entry module', () => {
       window.location.href,
     )
     expect(state.createRoot).not.toHaveBeenCalled()
-  })
+  }, IMPORT_TIMEOUT_MS)
 
   it('in its own window starts the app and shows no notice', async () => {
     state.framed = false
@@ -45,5 +47,5 @@ describe('the entry module', () => {
     expect(state.createRoot).toHaveBeenCalledWith(document.getElementById('root'))
     expect(state.render).toHaveBeenCalledOnce()
     expect(state.showFramedNotice).not.toHaveBeenCalled()
-  })
+  }, IMPORT_TIMEOUT_MS)
 })
