@@ -1163,6 +1163,35 @@ async def test_a_run_cut_off_tries_only_the_month_it_was_reading(
     assert await stale(tenant, conn) == []
 
 
+async def test_tries_left_of_a_run_cut_off_are_the_month_it_was_reading(
+    client: AsyncClient, login, owner_sql, s3, monkeypatch, deferred
+) -> None:  # type: ignore[no-untyped-def]
+    """N5 on the page: a run cut off in August, set out to reload August and September, shows
+    August's tries left (2), not September's (3, never tried)."""
+    tenant, conn, headers = await connected(client, login, owner_sql)
+    for period in (AUG, SEPT):
+        s3.put(period, generate(period).table)
+    await load_under_cur2_focus_1(tenant, conn, monkeypatch)
+    real = reload.load_export
+
+    def cut_off_in_august(source: Any, manifest: Any, *args: Any, **kwargs: Any) -> Any:
+        if manifest.billing_period == AUG.start.date():
+            raise RuntimeError("cut off")
+        return real(source, manifest, *args, **kwargs)
+
+    monkeypatch.setattr(reload, "load_export", cut_off_in_august)
+    assert await reload.queue_mapping_reload(uuid.UUID(tenant), uuid.UUID(conn))
+    with pytest.raises(RuntimeError):
+        await jobs.reload(tenant, conn, "", reason=reload.MAPPING_CHANGE)
+    earlier(owner_sql, conn, hours=3)  # still shown running past STALE_AFTER: cut off
+    [(scope_row,)] = owner_sql(
+        "SELECT scope FROM sync_run WHERE connection_id = %s AND job_type = 'cur.reload'", conn
+    )
+    assert (scope_row["stale"], scope_row["attempted"]) == (["2026-08", "2026-09"], ["2026-08"])
+    status = await reload_status(client, tenant, conn, headers)
+    assert (status["status"], status["triesLeft"]) == ("failed", 2)
+
+
 async def test_a_run_that_never_started_is_no_try(
     client: AsyncClient, login, owner_sql, s3, monkeypatch, deferred
 ) -> None:  # type: ignore[no-untyped-def]
