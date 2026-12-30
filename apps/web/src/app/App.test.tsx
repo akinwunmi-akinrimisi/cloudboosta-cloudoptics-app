@@ -192,8 +192,8 @@ describe('Cloudoptics web app', () => {
 
     // Revoked afterwards (through the API), it ends only the session: the connection still shows.
     const sender = new DemoApi(0)
-    const [{ tenantId }] = (await sender.me()).memberships
-    const [invite] = await sender.listConnectInvites(tenantId)
+    const tenantId = (await sender.me()).memberships[0]!.tenantId
+    const invite = (await sender.listConnectInvites(tenantId))[0]!
     await sender.revokeConnectInvite(tenantId, invite.id)
     renderWith(new DemoApi(0), '/settings/connections')
     const still = await screen.findByRole('region', { name: 'Sent to cloud admins' })
