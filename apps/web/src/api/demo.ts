@@ -3301,7 +3301,7 @@ export class DemoApi implements Api {
         usageType, usageTypeChangeUsd: change,
         // This month's days less last month's, each day at its own rate, rounded once (CUR AC7).
         changeShown: this.shownDays(tenantId, [[prevTo, String(-before)], [to, String(cur)]]),
-        sentence: `${where} ${change > 0 ? 'rose' : 'fell'} USD ${Math.abs(change).toFixed(2)} (${pct > 0 ? '+' : ''}${pct.toFixed(0)}%) mainly due to ${usageType}.`,
+        sentence: `${where} ${change > 0 ? 'rose' : 'fell'} USD ${Math.abs(change).toFixed(2)} (${Math.abs(pct) < 1 ? 'under 1%' : `${pct > 0 ? '+' : ''}${pct.toFixed(0)}%`}) mainly due to ${usageType}.`,
       }
     }
     const rises = [

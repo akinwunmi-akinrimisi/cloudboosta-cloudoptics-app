@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ExternalLink, Plus, RefreshCw } from 'lucide-react'
 import { Suspense, lazy, useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 
+import type { Api } from '../api/types'
 import { useApi, useCurrentTenantId, useMe } from '../app/context'
 import type {
   Connection,
@@ -22,7 +23,7 @@ import { CopyValue } from './Onboarding'
 import { DeleteConnectionData, verificationSummary } from './DataDeletion'
 import { SettingsLayout } from './SettingsNav'
 import { GuardrailNotice } from './Guardrails'
-import { WhatChanged } from './Forecast'
+import { WhatChanged, changesQuery } from './Forecast'
 import { ReloadBills } from './ReloadBills'
 import type { RateBasis, RateView, ViewCurrency } from '../lib/currency'
 import { BASIS_LABEL } from '../lib/currency'
@@ -324,11 +325,20 @@ export function Overview() {
     queryFn: () => api.recommendationSummary(tenantId as string),
     enabled: tenantId !== null,
   })
+  // The chart, "What changed" and top spend go on the page once the summary says there are
+  // bills. Their data is asked for now, alongside it: asked for after it, they land a round
+  // trip behind the tiles. Same keys as the cards, which read the answers. The order counts
+  // on HTTP/1.1, where a browser has six connections to an origin and what is asked last
+  // waits for one: the chart and the change sentences go ahead of credits and top spend.
+  const asked = { enabled: tenantId !== null }
+  useQuery({ ...dailyQuery(api, tenantId as string), ...asked })
+  useQuery({ ...changesQuery(api, tenantId as string, null), ...asked })
   const credits = useQuery({
     queryKey: ['credits', tenantId],
     queryFn: () => api.getCredits(tenantId as string),
     enabled: tenantId !== null,
   })
+  useQuery({ ...breakdownQuery(api, tenantId as string, 'service'), ...asked })
   const waiting = summary.data?.status === 'waiting'
   const words = cloudWords(workspaceProviders(connections.data ?? []))
 
@@ -418,13 +428,18 @@ export function useDailyBars(points: DayAmount[]): { bars: DailyBar[]; total: st
   return { bars, total: sum(points), currency: missing ? 'USD' : (sumShown(points)?.currency ?? currency), missing }
 }
 
+function dailyQuery(api: Api, tenantId: string) {
+  return { queryKey: ['cost-daily', tenantId], queryFn: () => api.costDaily(tenantId) }
+}
+
+function breakdownQuery(api: Api, tenantId: string, dimension: CostDimension) {
+  return { queryKey: ['cost-breakdown', tenantId, dimension], queryFn: () => api.costBreakdown(tenantId, dimension) }
+}
+
 function SpendTrend({ tenantId }: { tenantId: string }) {
   const api = useApi()
   const { currency } = useMoney()
-  const daily = useQuery({
-    queryKey: ['cost-daily', tenantId],
-    queryFn: () => api.costDaily(tenantId),
-  })
+  const daily = useQuery(dailyQuery(api, tenantId))
   const points = daily.data?.points ?? []
   const shown = useDailyBars(points)
   return (
@@ -454,10 +469,7 @@ function TopSpend({ tenantId, words }: { tenantId: string; words: CloudWords }) 
   const api = useApi()
   const { show, currency } = useMoney()
   const [dimension, setDimension] = useState<CostDimension>('service')
-  const breakdown = useQuery({
-    queryKey: ['cost-breakdown', tenantId, dimension],
-    queryFn: () => api.costBreakdown(tenantId, dimension),
-  })
+  const breakdown = useQuery(breakdownQuery(api, tenantId, dimension))
   // Each item day by day, converted and rounded once by the API (CUR AC7, review B2).
   const items = (breakdown.data?.items ?? []).map((i) => ({ ...i, text: show(i.shown) }))
   const missing = items.some((i) => i.shown?.noRate)
