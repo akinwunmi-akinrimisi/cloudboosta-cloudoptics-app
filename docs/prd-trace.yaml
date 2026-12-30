@@ -1659,6 +1659,7 @@ items:
       - "apps/api/tests/test_review.py::test_rev_ac1_off_by_default_and_no_deployment_turns_it_on"
       - "apps/api/tests/test_review.py::test_rev_ac1_switch_off_the_weekly_job_sends_todays_digest"
       - "apps/api/tests/test_review.py::test_rev_ac1_on_one_review_per_person_per_monday_never_both_across_a_retry"
+      - "apps/api/tests/test_review.py::test_rev_ac1_a_job_that_read_the_log_before_another_claimed_sends_nothing"
       - "apps/api/tests/test_review.py::test_rev_ac1_due_on_monday_from_seven_in_lagos_and_in_utc_minus_five"
       - "apps/api/tests/test_review.py::test_rev_ac1_the_week_is_the_workspaces_own_in_utc_minus_five"
       - "apps/api/tests/test_review_migration.py::test_0094_tables_checks_and_round_trip_as_a_plain_owner"

@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 import yaml
 from httpx import AsyncClient
+from sqlalchemy import text
 from test_anomalies import cost
 from test_budgets import ACCOUNT, workspace
 from test_crd import bills
@@ -193,6 +194,31 @@ async def test_rev_ac1_on_one_review_per_person_per_monday_never_both_across_a_r
         assert [m.tag for m in working.sent[3:]] == ["weekly-digest"] * 4
     finally:
         set_mailer(None)
+
+
+@pytest.mark.usefixtures("switched_on")
+async def test_rev_ac1_a_job_that_read_the_log_before_another_claimed_sends_nothing(
+    client: AsyncClient,
+    login,
+    owner_sql,
+    outbox: Outbox,  # noqa: F811
+    monkeypatch,
+) -> None:
+    """Two runs of the job at once both find nobody served yet; the claim keeps it to one email:
+    a line already sent or being sent is not claimed again, only a failed one."""
+    tenant, _, connection = await workspace(client, login, owner_sql)
+    tid = tenant["id"]
+    owner_sql("UPDATE tenant SET time_zone = 'Africa/Lagos' WHERE id = %s", tid)
+    two_weeks(owner_sql, tenant, connection)
+    recommendation(owner_sql, tenant, "Delete volume build-cache", 40, MONDAY)
+    assert await send(tid) == 1
+    # The second run read the email log before the first run's claim was committed.
+    monkeypatch.setattr(review, "DONE", text("SELECT NULL AS dedupe_key WHERE false"))
+    assert await send(tid, MONDAY + timedelta(minutes=5)) == 0
+    owner_sql("UPDATE notification SET status = 'sending' WHERE tenant_id = %s", tid)
+    assert await send(tid, MONDAY + timedelta(minutes=10)) == 0
+    assert len(outbox.sent) == 1
+    assert [s for _, s, _ in lines(owner_sql, tid)] == ["sending"]
 
 
 @pytest.mark.usefixtures("switched_on")

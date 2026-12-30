@@ -281,7 +281,7 @@ done 4, gated 1, partial 0, todo 0, owner 0, phase7 0
 
 done 0, gated 5, partial 0, todo 0, owner 0, phase7 0
 
-- `REV-AC1` gated (7 tests): Replaces the current weekly digest. Sent Monday morning, workspace time zone.
+- `REV-AC1` gated (8 tests): Replaces the current weekly digest. Sent Monday morning, workspace time zone.
 - `REV-AC2` gated (4 tests): One page: spend last week versus the week before, month-end forecast, guardrail status, credits status, and at most five actions.
 - `REV-AC3` gated (2 tests): Each action has an owner (assignable), the saving, the risk and the exact steps.
 - `REV-AC4` gated (11 tests): Each action can be marked done or "not relevant" from the email or the app; dismissed items feed recommendation ranking.
