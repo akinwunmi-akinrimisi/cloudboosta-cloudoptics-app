@@ -302,6 +302,11 @@ async def run_analysis(
         result = await store(session, tenant_id, scored, generation)
         # Rows this run did not produce are checked: fixed, gone or changed elsewhere.
         checked = await verify(
-            session, tenant_id, datetime.now(UTC), generation=generation, settings=ctx.settings
+            session,
+            tenant_id,
+            datetime.now(UTC),
+            generation=generation,
+            settings=ctx.settings,
+            bill_ends=bill_ends,
         )
         return {**result, **checked}

@@ -23,9 +23,14 @@ scan saw it:
   with gp3 billed instead, the bucket's data moved into S3 Standard), both days are known
   (the account has bill lines in the Region that day: a missing day is a late bill, not a
   stop) and the newest day, still filling, shows no hours or IOPS (review of #224, round 3:
-  B1, B2, S2). A rule that stops finding one for another reason (the resource got busier,
-  newer than the window, or its IOPS went up) is no fix: the row is ``expired``, and the
-  next run reopens it if the rule finds it again (review of #224, round 2: S1).
+  B1, B2, S2). The S3 move counts only on bill days up to 10 days after the row was marked
+  done (72 hours, then 7 more): S3 Standard also grows from the bucket's other writes, so
+  later a deleted class could pass for a moved one (review of #224, round 4: S-r4-1).
+  A Region with no other bill lines is never known, so such a fix shows as expired, never
+  as verified (fails safe). A rule that stops finding one for another reason (the resource
+  got busier, newer than the window, or its IOPS went up) is no fix: the row is
+  ``expired``, and the next run reopens it if the rule finds it again (review of #224,
+  round 2: S1).
 
 Realised savings (``measure``): once the bills cover 7 days after the change, the
 resource's average daily cost in the 30 days before the change day against the days after
@@ -197,6 +202,10 @@ BILLED_SERVICE: dict[str, str] = {}
 # copies up to 5 GB) and Intelligent-Tiering objects under 128 KiB. Up to this share of the
 # GB the rule saw still counts as moved.
 LEFT_BEHIND_SHARE = 0.1
+# S3 Standard grows from other writes too (uploads, logs), so its growth is read only on bill
+# days up to this long after the row was marked done: the 72 hours to not verified and 7
+# more days. Later the row stays not verified (review of #224, round 4: S-r4-1).
+GROWTH_READ_FOR = timedelta(days=7)
 _STANDARD_STORAGE = "TimedStorage-ByteHrs"
 
 
@@ -282,7 +291,14 @@ def _moved_to_standard(item: Item, billed: dict[str, float], day: date,
     """The bucket's GB still in the class is at most LEFT_BEHIND_SHARE of the GB the rule
     saw (``averageGb``), and its S3 Standard GB grew by at least the rest since the rule
     found it (``standardGb``): the objects were moved, not deleted. Without the Standard GB
-    of then, the growth cannot be told: not moved (review of #224, round 3: S2)."""
+    of then, the growth cannot be told: not moved (review of #224, round 3: S2). A row
+    marked done is read this way only on bill days up to VERIFY_WITHIN + GROWTH_READ_FOR
+    after it was marked done: later, the bucket's other writes alone could pass for the
+    move (review of #224, round 4: S-r4-1)."""
+    if item.done_at is not None:
+        last = (item.done_at + VERIFY_WITHIN + GROWTH_READ_FOR).astimezone(UTC).date()
+        if day > last:
+            return False
     before = item.current_config.get("averageGb")
     standard_then = item.current_config.get("standardGb")
     if not isinstance(before, int | float) or before <= 0:
@@ -847,16 +863,19 @@ async def verify(
     *,
     generation: int | None = None,
     settings: RuleSettings | None = None,
+    bill_ends: dict[str, date] | None = None,
 ) -> dict[str, int]:
     """Check every open, done and not verified recommendation, then measure realised
     savings. ``generation`` is the analysis run just stored, when called after one: rows
-    from older runs are no longer found by their rule. Inside a tenant-scoped
-    transaction."""
+    from older runs are no longer found by their rule; ``bill_ends`` is that run's
+    ``newest_bill_days`` (AWS), so the bill is read on the rules' own days and the newest
+    days are read once per analysis (review of #224, round 4: S-r4-2). Inside a
+    tenant-scoped transaction."""
     now = now or datetime.now(UTC)
     settings = settings or await load_rule_settings(session)
     rows = (await session.execute(LOAD, {"statuses": [*OPEN, *CHECKED]})).all()
     counts = {"verified": 0, "not_verified": 0, "resolved": 0, "expired": 0}
-    newest: dict[str, dict[str, date]] = {}
+    newest: dict[str, dict[str, date]] = {} if bill_ends is None else {"aws": bill_ends}
     for row in rows:
         item = _item(row, generation, settings)
         if item.rule_id in BILLED_RULES:

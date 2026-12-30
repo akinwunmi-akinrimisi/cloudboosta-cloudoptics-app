@@ -170,26 +170,26 @@ def evidence_value(item: dict[str, Any], words: Wording) -> str:
         return "not known"
     days = f" over {item['days']} days" if _number(item.get("days")) else ""
     if kind in PERCENT and _number(v):
-        return f"{v}%{days}"
+        return f"{_js(v)}%{days}"
     if kind in MONEY and _number(v):
         return f"{words.latest(v)} a month"
     if kind in MONEY_WINDOW and _number(v):
         return f"{words.latest(v)}{days}"
     if kind in ("billedDays", "feeDays") and _number(item.get("days")):
-        return f"{v} of the last {item['days']}"
+        return f"{_js(v)} of the last {item['days']}"
     if kind == "paybackMonths" and _number(v):
-        return f"{v} months"
+        return f"{_js(v)} months"
     if kind == "monitoredObjects" and _number(v):
         return _grouped(v)
     if kind == "bucketVersioning" and v == "unknown":
         return "Not on the bill: the first step checks it"
     # Hourly prices AWS sets in USD stay in USD, labelled (CUR AC4 exception).
     if kind in MONEY_HOUR and _number(v):
-        return f"USD {v} an hour{days}"
+        return f"USD {_js(v)} an hour{days}"
     if kind == "busiestDayNetworkMb" and _number(v):
-        return f"{v} MB{days}"
+        return f"{_js(v)} MB{days}"
     if kind == "scheduledHoursPerWeek" and _number(v):
-        return f"{v} hours a week"
+        return f"{_js(v)} hours a week"
     if kind == "hoursOffPerMonth" and _number(v):
         return f"{round(v)} hours a month"
     # A unit price the API sends unrounded: rounded, once, to 6 decimal places.
@@ -202,7 +202,8 @@ def evidence_value(item: dict[str, Any], words: Wording) -> str:
     if kind == "computeOptimizer":
         return re.sub(r"([a-z])([A-Z])", r"\1 \2", str(v)).lower()
     since = f" for {round(item['sinceDays'])} days" if _number(item.get("sinceDays")) else ""
-    return f"{v}{days}{since}"
+    # Numbers as JavaScript writes them: 2040.0 is "2040" (review of #224, round 4: N-r4-1).
+    return f"{_js(v) if _number(v) else v}{days}{since}"
 
 
 def steps(fix: dict[str, Any]) -> list[str]:

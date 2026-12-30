@@ -82,6 +82,16 @@ def money() -> Any:
         ({"kind": "iopsUsdMonth", "value": 200}, "$200.00 a month"),
         ({"kind": "feeDays", "value": 22, "days": 30}, "22 of the last 30"),
         ({"kind": "paybackMonths", "value": 1.4}, "1.4 months"),
+        # Whole floats as JavaScript writes them (review of #224, round 4: N-r4-1).
+        ({"kind": "paybackMonths", "value": 3.0}, "3 months"),
+        ({"kind": "storedGb", "value": 2040.0}, "2040"),
+        ({"kind": "storedGb", "value": 2040.5}, "2040.5"),
+        ({"kind": "lowerTierGb", "value": 0.0, "days": 30}, "0 over 30 days"),
+        ({"kind": "peakCpuPercent", "value": 12.0, "days": 14}, "12% over 14 days"),
+        ({"kind": "feeDays", "value": 22.0, "days": 30}, "22 of the last 30"),
+        ({"kind": "baselineP10UsdHour", "value": 2.0}, "USD 2 an hour"),
+        ({"kind": "busiestDayNetworkMb", "value": 5.0, "days": 14}, "5 MB over 14 days"),
+        ({"kind": "scheduledHoursPerWeek", "value": 65.0}, "65 hours a week"),
         ({"kind": "monitoredObjects", "value": 8000000}, "8,000,000"),
         (
             {"kind": "bucketVersioning", "value": "unknown"},

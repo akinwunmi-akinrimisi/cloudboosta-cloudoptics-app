@@ -101,12 +101,29 @@ _RDS_ENGINES = {
 }
 
 
-# Each account's newest bill day: the newest day of any of its lines, whatever the service.
-# The rules' windows and the days the verification reads both count from it (review of
-# #224, round 3: B2).
+# Each account's newest bill day: the newest day of any of its lines, whatever the service,
+# over its connections that are not disconnected (as LOAD_BILLING). The rules' windows and
+# the days the verification reads both count from it (review of #224, round 3: B2). Read
+# from cost_resource_daily_newest_day_idx (0093): the recursive part walks the distinct
+# account and connection pairs, each the first row after the last pair, and each pair's
+# newest day is the end of its range, so the query reads a few index rows a pair, not every
+# bill line (review of #224, round 4: S-r4-2). The tenant comes from row-level security.
 NEWEST_BILL_DAYS = text(
-    "SELECT provider_account_id, max(usage_date) FROM cost_resource_daily "
-    "WHERE provider = :p GROUP BY provider_account_id"
+    "WITH RECURSIVE pair AS ("
+    "(SELECT provider_account_id AS account, connection_id FROM cost_resource_daily "
+    "WHERE provider = :p ORDER BY provider_account_id, connection_id LIMIT 1) "
+    "UNION ALL "
+    "SELECT n.account, n.connection_id FROM pair CROSS JOIN LATERAL ("
+    "SELECT provider_account_id AS account, connection_id FROM cost_resource_daily "
+    "WHERE provider = :p "
+    "AND (provider_account_id, connection_id) > (pair.account, pair.connection_id) "
+    "ORDER BY provider_account_id, connection_id LIMIT 1) AS n) "
+    "SELECT pair.account, max(last.day) FROM pair "
+    "JOIN cloud_connection k ON k.id = pair.connection_id AND k.status <> 'disconnected' "
+    "CROSS JOIN LATERAL (SELECT max(usage_date) AS day FROM cost_resource_daily "
+    "WHERE provider = :p AND provider_account_id = pair.account "
+    "AND connection_id = pair.connection_id) AS last "
+    "GROUP BY pair.account"
 )
 # The lines the rules read: each account's last WINDOW_DAYS up to its own newest day
 # (HISTORY_DAYS for S3 Intelligent-Tiering).
@@ -129,10 +146,11 @@ LOAD_BILLING = text(
 
 async def newest_bill_days(session: AsyncSession, provider: str = "aws") -> dict[str, date]:
     """Each account's newest bill day in ``cost_resource_daily``, over all of its lines (any
-    service, any connection), inside a tenant-scoped transaction. A resource's charges are
-    read against its own account's newest day: accounts can be days apart (another
-    connection, exports that arrive sooner), and a newer day of another account says nothing
-    about this one. The engine (for the rules) and the verification both call it."""
+    service, any connection that is not disconnected), inside a tenant-scoped transaction.
+    A resource's charges are read against its own account's newest day: accounts can be days
+    apart (another connection, exports that arrive sooner), and a newer day of another
+    account says nothing about this one. The engine calls it once per analysis, for the rules
+    and the verification that follows; the daily verification job calls it itself."""
     rows = await session.execute(NEWEST_BILL_DAYS, {"p": provider})
     return {str(account).strip(): day for account, day in rows}
 

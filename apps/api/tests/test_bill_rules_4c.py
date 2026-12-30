@@ -13,6 +13,7 @@ S3 and VPC Price List offers; ADR-031 Sources), read through the real ingestion 
 import dataclasses
 import json
 import re
+import secrets
 import shlex
 import uuid
 from collections.abc import Iterable
@@ -1767,6 +1768,128 @@ async def test_a_deleted_bucket_is_not_moved_whatever_is_named_like_it(
     insert_lines(owner_sql, tenant, connection, more)
     await engine.run_analysis(uuid.UUID(tenant), now=datetime(2026, 10, 3, 12, tzinfo=UTC))
     assert owner_sql(query, tenant, IA) == [("expired", "unchanged")]
+
+
+# --- review round 4 ------------------------------------------------------------------------
+
+
+def test_a_move_counts_only_within_ten_days_of_being_marked_done() -> None:
+    """Review round 4 S-r4-1 (probe r1). A row marked done is checked after every run until
+    it is verified. The S3 rules' check needs S3 Standard to grow by the GB that left the
+    class, and a bucket's Standard data also grows from other writes: after the Standard-IA
+    data was deleted, not moved, enough days of uploads would pass for the move. So the
+    growth counts only on bill days up to 10 days after the row was marked done (72 hours to
+    not verified, then 7 more); after that the row stays not verified. 100 GB in the class,
+    1,000 GB in Standard, then 1,092 and 1,095 GB in Standard on 30 Sep and 1 Oct."""
+    ia = {"storageClass": "S3 Standard-IA", "averageGb": 100.0, "standardGb": 1000.0}
+    it = {"storageClass": "INTELLIGENT_TIERING", "averageGb": 100.0, "standardGb": 1000.0}
+    grown = {"TimedStorage-ByteHrs": 1095 / 31}
+    before = {"TimedStorage-ByteHrs": 1092 / 30}
+
+    def checked(rule: str, current: dict[str, Any], done_at: datetime) -> tuple[Any, ...]:
+        item = billed_item(rule, grown, previous=before, current=current)
+        return outcome(dataclasses.replace(item, status="not_verified", stale=False,
+                                           done_at=done_at))  # fmt: skip
+
+    moved = ("implemented", "s3_class_not_billed", "verified")
+    stays = ("not_implemented", "unchanged", None)
+    for rule, current in ((IA, ia), (INT, it)):
+        # Probe r1: marked done on 1 Sep, a month of uploads before these two days.
+        assert checked(rule, current, datetime(2026, 9, 1, tzinfo=UTC)) == stays
+        # Marked done on 21 Sep: 1 Oct is the 10th day after, still read.
+        assert checked(rule, current, datetime(2026, 9, 21, 10, tzinfo=UTC)) == moved
+        # Late on 20 Sep: 1 Oct is the 11th day after.
+        assert checked(rule, current, datetime(2026, 9, 20, 23, tzinfo=UTC)) == stays
+    # An open row (never marked done) has no such limit: it is checked once, at the run after
+    # the rule stops finding it (stale and not moved expires it).
+    assert outcome(billed_item(IA, grown, previous=before, current=ia)) == moved
+    # Only the growth check stops: the charge itself stopping still verifies any time.
+    nat = dataclasses.replace(billed_item("R10_idle_nat", {}), status="not_verified",
+                              stale=False, done_at=datetime(2026, 6, 1, tzinfo=UTC))  # fmt: skip
+    assert outcome(nat) == ("implemented", "nat_gateway_not_billed", "verified")
+
+
+def int_without_the_complete_day_fee(rate: float) -> list[rules.BilledUsage]:
+    """app-uploads in Intelligent-Tiering, August and September, at ``rate`` times the list
+    monitoring fee, with no fee line on the complete day (29 Sep; 30 Sep is still filling)."""
+    lines = [dataclasses.replace(x, rate=x.rate * rate)
+             if x.usage_type.endswith("Monitoring-Automation-INT") else x
+             for x in int_bucket()]  # fmt: skip
+    return [x for x in aug_sep(lines)
+            if not (x.day == date(2026, 9, 29) and "Monitoring" in x.usage_type)]  # fmt: skip
+
+
+def test_intelligent_tiering_without_a_fee_line_on_the_complete_day_is_left_alone() -> None:
+    """Review round 4 N-r4-3 (probe r7b). Without a monitoring-fee line on the complete day
+    the number of objects now is not known, so nothing is found, even at 20 times the list
+    fee, where the move would pay back if the objects were counted over every fee day of the
+    window. With the fee line there, the same bill at 20 times the fee is found."""
+    for rate in (1.0, 20.0):
+        assert found(run(int_without_the_complete_day_fee(rate)), INT) == [], rate
+    pricey = [dataclasses.replace(x, rate=x.rate * 20)
+              if x.usage_type.endswith("Monitoring-Automation-INT") else x
+              for x in int_bucket()]  # fmt: skip
+    assert evidence(one(run(aug_sep(pricey)), INT))["monitoredObjects"] == 8_000_000
+
+
+async def test_an_analysis_reads_the_newest_bill_days_once(
+    client: AsyncClient, login: Any, owner_sql: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review round 4 S-r4-2. The engine reads each account's newest bill day once and hands
+    it to the rules and to the verification that follows; the daily job, which runs no
+    analysis, reads it itself."""
+    tenant, connection = await without_r8(client, login, owner_sql)
+    insert_lines(owner_sql, tenant, connection, bill(idle_nat()))
+    await engine.run_analysis(uuid.UUID(tenant), now=datetime(2026, 10, 1, 6, tzinfo=UTC))
+    calls: list[str] = []
+    real = billing.newest_bill_days
+
+    async def counted(session: Any, provider: str = "aws") -> dict[str, date]:
+        calls.append(provider)
+        return await real(session, provider)
+
+    monkeypatch.setattr(engine, "newest_bill_days", counted)
+    monkeypatch.setattr(verification, "newest_bill_days", counted)
+    await engine.run_analysis(uuid.UUID(tenant), now=datetime(2026, 10, 1, 7, tzinfo=UTC))
+    query = "SELECT status FROM recommendation WHERE tenant_id = %s AND rule_id = 'R10_idle_nat'"
+    assert owner_sql(query, tenant) == [("new",)]  # its bill was read: still billed
+    assert calls == ["aws"]
+    calls.clear()
+    await daily_verify(tenant, datetime(2026, 10, 1, 12, tzinfo=UTC))
+    assert calls == ["aws"]
+
+
+async def test_a_disconnected_connection_s_bill_does_not_move_the_newest_day(
+    client: AsyncClient, login: Any, owner_sql: Any
+) -> None:
+    """Review round 4 N-r4-4. PROD's NAT gateway is billed through three connections: A (to
+    30 Sep), C (to 2 Oct) and B, disconnected (to 5 Oct). DEV only through B. As
+    LOAD_BILLING, the newest bill days leave B out: PROD's is 2 Oct (the newest of its
+    connected connections) and DEV has none. Before, B's 5 Oct made 4 Oct PROD's complete
+    day, a day A and C had not billed yet."""
+    tenant, a, headers = await connected(client, login, owner_sql)
+
+    async def another(status: str) -> str:
+        account = "".join(secrets.choice("0123456789") for _ in range(12))
+        r = await client.post(f"/v1/tenants/{tenant}/connections",
+                              json={"awsAccountId": account}, headers=headers)  # fmt: skip
+        assert r.status_code == 201, r.text
+        conn = str(r.json()["connection"]["id"])
+        owner_sql("UPDATE cloud_connection SET status = %s WHERE id = %s", status, conn)
+        return conn
+
+    b, c = await another("disconnected"), await another("healthy")
+    prod, dev = bill(idle_nat("nat-0prod00000000001")), bill(box(DEV, "i-0dev00000000002"))
+    insert_lines(owner_sql, tenant, a, prod)
+    insert_lines(owner_sql, tenant, c, later(prod, (1, 2)))
+    insert_lines(owner_sql, tenant, b, prod + later(prod, (1, 2, 3, 4, 5)) + dev)
+    async with get_sessionmaker()() as session, session.begin():
+        await scope(session, tenant_id=uuid.UUID(tenant))
+        ends = await billing.newest_bill_days(session)
+        loaded = await billing.load_billing(session, {PROD[0]: date(2026, 10, 5)})
+    assert ends == {PROD[0]: date(2026, 10, 2)}
+    # The loader leaves B out too: none of B's NAT gateway hours of 3 to 5 Oct is read.
+    assert max(x.day for x in loaded) <= date(2026, 10, 2)
 
 
 # --- every new rule ------------------------------------------------------------------------

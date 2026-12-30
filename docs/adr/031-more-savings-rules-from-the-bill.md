@@ -419,6 +419,56 @@ real ingestion path. They are not exports recorded from an AWS account. The PRD 
 "New rules each tested against real or recorded bills" is therefore only partly met: a run
 on a recorded export from the pilot tenant is still owed (founder decision 4).
 
+## Review of PR #224, round 4 (30 Dec 2026)
+
+The fourth review found the pull request ready with nits. Each fix has a test that failed on
+the reviewed code (RED) where the nit was a behaviour, and the record is in the pull request.
+
+| Finding | Fix | Tests |
+|---|---|---|
+| S-r4-1: a row marked done was checked for the S3 move with no end, so a bucket whose old class was deleted could later pass on S3 Standard growing from other writes | The growth is read only on bill days up to 10 days after the row was marked done (`VERIFY_WITHIN`, 72 hours, then `GROWTH_READ_FOR`, 7 days); later the row stays `not_verified` | `test_a_move_counts_only_within_ten_days_of_being_marked_done` (probe r1) |
+| S-r4-2: `newest_bill_days` read every bill line of the workspace, twice per analysis | Read once per analysis (the engine passes its `bill_ends` to `verify`; the daily job reads it itself), from a new index, `cost_resource_daily_newest_day_idx` (migration 0093, built concurrently) | `test_an_analysis_reads_the_newest_bill_days_once`, `test_newest_bill_days_are_the_grouped_ones`, `test_newest_bill_days_read_the_index`, `test_0093_round_trip`, `test_a_rerun_of_0093_rebuilds_an_invalid_index` |
+| N-r4-1: the Jira issue wrote whole numbers as "3.0 months" and "2040.0" | Numbers as JavaScript writes them (`_js`), as the web page does | `test_evidence_values_read_as_on_the_page` (probe r4) |
+| N-r4-2: a Region with no other bill lines | Recorded below | probe r2 |
+| N-r4-3: mutant B1-7 was called equivalent | It is equivalent only at real prices: at 20 times the list monitoring fee it finds a bucket whose objects now are not known. A test at that rate now kills it | `test_intelligent_tiering_without_a_fee_line_on_the_complete_day_is_left_alone` (probe r7b) |
+| N-r4-4: the newest days counted disconnected connections | Left out, as `LOAD_BILLING` does | `test_a_disconnected_connection_s_bill_does_not_move_the_newest_day` |
+
+### Verification from the bill, as of round 4
+
+- **How long the S3 move is read.** Both S3 rules verify a move by S3 Standard growing by the
+  GB that left the class, against `standardGb` stored when the row was marked done. A bucket's
+  Standard data also grows from its other writes, so the longer after the fix the bill is
+  read, the more the growth says nothing about the move. The growth therefore counts only on
+  bill days up to 10 days after the row was marked done: the 72 hours a fix has before it is
+  `not_verified`, then 7 more days for a late bill or a slow copy. After that the row stays
+  `not_verified`, never `verified`. The stop of a charge (R10, R15, R3b) has no such limit:
+  a charge that stopped is a fix whenever it is seen. An open row (never marked done) is
+  checked once, at the run after the rule stops finding it, so it needs no limit.
+- **Why not "growth only across the days the class left".** That was the review's first
+  choice. Taking the bill day the class was last billed as the start still leaves the end
+  open: the complete days move on every day while the start stays fixed, so a deleted class
+  could pass on later uploads just the same. A copy that runs over midnight leaves the class
+  on that day's bill, so Standard on that day already holds moved data and the growth from it
+  under-counts the move. And it needs more bill history per row than the three days read now.
+  The 10-day limit bounds the window directly.
+- **A Region with no other bill lines.** A Region with no other bill lines is never "known",
+  so such a fix shows as expired, never verified (fails safe). For example, a NAT gateway
+  that was the account's only line in its Region and is deleted: no line in the Region on
+  either complete day, so nothing absent counts.
+- **The newest days, once and from an index.** The engine reads each account's newest bill
+  day once, gives it to the rules and the loader, and to the verification that follows in
+  the same transaction, so the rules and the check read the same days. The daily job, which
+  runs no analysis, reads it itself. The query leaves out disconnected connections, as the
+  loader does: a disconnected connection's newer days would make a day the other connections
+  have not billed yet the "complete" day. It walks the distinct account and connection pairs
+  on `cost_resource_daily_newest_day_idx` (tenant, provider, account, connection, day) and
+  reads each pair's newest day from the end of its range. `cost_daily`'s index by account
+  and day was not used: `cost_daily` holds every bill line, while `cost_resource_daily` holds
+  only usage lines with a resource ID and an account, so an account's newest day can differ
+  between the two. Migration 0093 builds the index concurrently outside the migration's
+  transaction (Alembic's autocommit block), with the 15-minute build timeout of 0070, and a
+  re-run drops and rebuilds an index a cancelled build left invalid.
+
 ## Check with moves (not built)
 
 | Rule id | Plain title | Why not built |
@@ -545,3 +595,14 @@ All read 25 Dec 2026, except where another date is given.
   retrieval, requests and Batch Operations), AmazonRDS version
   20261218175724 (2026-12-18T17:57:24Z), AmazonVPC us-east-1 version 20261214171413
   (2026-12-14T17:14:13Z).
+- Alembic, Runtime Objects, `MigrationContext.autocommit_block`, read 30 Dec 2026 ("This
+  special directive is intended to support the occasional database DDL or system operation
+  that specifically has to be run outside of any kind of transaction block"):
+  https://alembic.sqlalchemy.org/en/latest/api/runtime.html
+- PostgreSQL 16, CREATE INDEX, Building Indexes Concurrently, read 30 Dec 2026 ("If a problem
+  arises while scanning the table ... the CREATE INDEX command will fail but leave behind an
+  "invalid" index"; "The recommended recovery method in such cases is to drop the index and
+  try again to perform CREATE INDEX CONCURRENTLY"):
+  https://www.postgresql.org/docs/16/sql-createindex.html
+- PostgreSQL 16, WITH Queries, Recursive Queries, read 30 Dec 2026 ("Using RECURSIVE, a WITH
+  query can refer to its own output"): https://www.postgresql.org/docs/16/queries-with.html
