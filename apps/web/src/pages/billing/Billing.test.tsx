@@ -13,7 +13,7 @@ import { DemoApi } from '../../api/demo'
 import type { Billing as BillingView, Invoice, PlanPreview, Role } from '../../api/types'
 import { ApiProvider } from '../../app/context'
 import { createAppRouter } from '../../app/router'
-import { FEATURE_NAMES, UNAVAILABLE, bandNotice, changeLines, isCheckoutPage, planLines } from './Billing'
+import { FEATURE_NAMES, UNAVAILABLE, bandNotice, changeLines, isCheckoutPage, planLines } from './words'
 
 const FREE = free as BillingView
 const PAID = summary as BillingView
@@ -103,6 +103,13 @@ describe('plan and billing page', () => {
     expect(await screen.findByRole('button', { name: 'Keep my plan' })).toBeTruthy()
     // The plan you have cannot be bought again.
     expect(screen.getByText('Your plan')).toBeTruthy()
+  })
+
+  it('a yearly subscriber sees the plans at yearly prices, with no period to choose', async () => {
+    await mount({ view: { ...PAID, interval: 'year' } })
+    expect(await screen.findByText('$20.00 a year')).toBeTruthy()
+    expect(screen.queryByText('$2.00 a month')).toBeNull()
+    expect(screen.queryByRole('radio', { name: 'Monthly' })).toBeNull()
   })
 
   it('a change is confirmed with the server’s preview before it is made, and can be taken back', async () => {
