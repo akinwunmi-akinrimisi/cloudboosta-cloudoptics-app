@@ -8,8 +8,9 @@ mcr.microsoft.com/playwright, which holds the browsers and their system packages
 What these tests hold e2e.yml to: the image's tag is the one version of @playwright/test,
 playwright and playwright-core in pnpm-lock.yaml (an image of another version has other browser
 builds, which that version cannot find), pinned by digest; no step installs a browser or runs apt;
-the container runs as the runner's user with the flags Playwright's docs give; PostgreSQL is
-reached by its service label; both suites still run; the job keeps its 25-minute limit.
+the container runs as the runner's user with the flags Playwright's docs give, and reads the
+runner's timezone database; PostgreSQL is reached by its service label; both suites still run;
+the job keeps its 25-minute limit.
 """
 
 from __future__ import annotations
@@ -138,6 +139,15 @@ def test_the_container_runs_as_the_runners_user_with_playwrights_flags() -> None
         # A container's steps would run in sh otherwise; bash runs them with pipefail.
         assert job["defaults"] == {"run": {"shell": "bash"}}, job_id
         assert not any("shell" in s for s in job["steps"]), job_id
+
+
+def test_the_container_reads_the_runners_timezone_database() -> None:
+    """The image has no /usr/share/zoneinfo, and Arrow on Linux reads the OS's timezone database
+    for the bills' UTC timestamps: without it the test API's bill loader fails every month with
+    ArrowInvalid (first run of this job in the image, 30 Dec 2026). The runner lends its own,
+    read-only, in place of an apt install."""
+    for job_id, job in playwright_jobs(flow()["jobs"]).items():
+        assert job["container"]["volumes"] == ["/usr/share/zoneinfo:/usr/share/zoneinfo:ro"], job_id
 
 
 def test_postgresql_is_reached_by_its_service_label_from_the_container() -> None:

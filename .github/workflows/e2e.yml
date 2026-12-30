@@ -33,6 +33,11 @@ jobs:
       # root, so no step can install with apt. --init reaps the servers Playwright starts;
       # --ipc=host keeps Chromium from running out of shared memory (playwright.dev/docs/docker).
       options: --user 1001 --init --ipc=host
+      # The image has no timezone database (Ubuntu's base image leaves tzdata out), and the API's
+      # bill loader needs one: on Linux, Arrow reads the OS's (arrow.apache.org/docs/python/
+      # install.html), and without it every month fails with ArrowInvalid. The runner's, read-only.
+      volumes:
+        - /usr/share/zoneinfo:/usr/share/zoneinfo:ro
     defaults:
       run:
         # A container job's steps run in sh by default: bash, as on the runner, with pipefail.
