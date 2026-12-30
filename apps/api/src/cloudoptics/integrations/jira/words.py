@@ -33,6 +33,10 @@ RULES: dict[str, str] = {
     "R7_schedule_rds": "Office-hours schedule (database)",
     "R6b_extended_support": "Extended Support charge",
     "R10_idle_nat": "Idle NAT gateway",
+    "R3b_rds_piops_gp3": "Database storage to gp3",
+    "R14_s3_ia_reads": "S3 data read too often for its class",
+    "R14_s3_int_frequent": "S3 Intelligent-Tiering with nothing to tier",
+    "R15_idle_vpc_endpoint": "Unused VPC endpoint",
     "R8_savings_plan": "Savings Plan",
     "DO1_unattached_volume": "Unattached volume (DigitalOcean)",
     "DO2_unassigned_reserved_ip": "Unassigned reserved IP (DigitalOcean)",
@@ -73,6 +77,23 @@ EVIDENCE: dict[str, str] = {
     "scheduledHoursPerWeek": "Running on the schedule",
     "hoursOffPerMonth": "Off on the schedule",
     "hourlyRateUsd": "Costs per hour (USD)",
+    "storageClass": "Storage class",
+    "storedGb": "Average data stored (GB)",
+    "retrievalUsd": "Charged for reading it",
+    "earlyDeleteUsd": "Charged for deleting early",
+    "feeDays": "Days with read or early-delete charges",
+    "standardUsdGbMonth": "Your S3 Standard price (a GB a month)",
+    "monitoringUsd": "Intelligent-Tiering monitoring fee",
+    "monitoredObjects": "Objects charged the monitoring fee",
+    "lowerTierGb": "Data in cheaper tiers (GB)",
+    "oneOffUsd": "One-off cost to move the objects, at most",
+    "paybackMonths": "Paid back by the saving in",
+    "bucketVersioning": "Bucket versioning",
+    "provisionedIops": "Provisioned IOPS (highest)",
+    "gp3IncludedIops": "IOPS gp3 includes",
+    "iopsUsdMonth": "IOPS charge",
+    "endpointBytes": "Data processed (GB)",
+    "availabilityZones": "Availability Zones",
     "extendedSupportUsd": "Extended Support charge",
     "billedDays": "Days billed",
     "billedThrough": "Bill read up to",
@@ -99,7 +120,11 @@ PERCENT = frozenset(
         "usageDeclineTolerancePercent",
     }
 )
-MONEY = frozenset({"stopSavesUsdMonth", "volumesUsdMonth", "nettedSavingsUsdMonth"})
+MONEY = frozenset({"stopSavesUsdMonth", "volumesUsdMonth", "nettedSavingsUsdMonth", "iopsUsdMonth"})
+# Amounts over the window shown (or once, without days).
+MONEY_WINDOW = frozenset(
+    {"extendedSupportUsd", "retrievalUsd", "earlyDeleteUsd", "monitoringUsd", "oneOffUsd"}
+)
 MONEY_HOUR = frozenset({"eligibleOnDemandUsdHour", "baselineP10UsdHour", "awsHourlyCommitmentUsd"})
 DATES = frozenset({"created", "lastSnapshot", "started", "billedThrough"})
 
@@ -120,6 +145,16 @@ def _number(value: Any) -> bool:
     return isinstance(value, int | float) and not isinstance(value, bool)
 
 
+def _js(value: float) -> str:
+    """A number as JavaScript's ``String(n)`` writes it: 1.0 is "1"."""
+    return str(int(value)) if float(value).is_integer() else repr(float(value))
+
+
+def _grouped(value: float) -> str:
+    """``toLocaleString('en-GB')``: thousands grouped, at most three decimal places."""
+    return f"{value:,.3f}".rstrip("0").rstrip(".")
+
+
 def _day(value: str) -> str:
     try:
         d = date.fromisoformat(value[:10])
@@ -138,10 +173,16 @@ def evidence_value(item: dict[str, Any], words: Wording) -> str:
         return f"{v}%{days}"
     if kind in MONEY and _number(v):
         return f"{words.latest(v)} a month"
-    if kind == "extendedSupportUsd" and _number(v):
+    if kind in MONEY_WINDOW and _number(v):
         return f"{words.latest(v)}{days}"
-    if kind == "billedDays" and _number(item.get("days")):
+    if kind in ("billedDays", "feeDays") and _number(item.get("days")):
         return f"{v} of the last {item['days']}"
+    if kind == "paybackMonths" and _number(v):
+        return f"{v} months"
+    if kind == "monitoredObjects" and _number(v):
+        return _grouped(v)
+    if kind == "bucketVersioning" and v == "unknown":
+        return "Not on the bill: the first step checks it"
     # Hourly prices AWS sets in USD stay in USD, labelled (CUR AC4 exception).
     if kind in MONEY_HOUR and _number(v):
         return f"USD {v} an hour{days}"
@@ -151,8 +192,9 @@ def evidence_value(item: dict[str, Any], words: Wording) -> str:
         return f"{v} hours a week"
     if kind == "hoursOffPerMonth" and _number(v):
         return f"{round(v)} hours a month"
-    if kind == "hourlyRateUsd" and _number(v):
-        return f"USD {v}"
+    # A unit price the API sends unrounded: rounded, once, to 6 decimal places.
+    if kind in ("hourlyRateUsd", "standardUsdGbMonth") and _number(v):
+        return f"USD {_js(round(v, 6))}"
     if kind == "nonProduction" and isinstance(v, str):
         return re.sub(r"^name ", "named ", re.sub(r"^tag ", "tagged ", v))
     if kind in DATES and isinstance(v, str):
