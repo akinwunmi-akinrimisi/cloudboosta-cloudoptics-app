@@ -37,6 +37,7 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 import pytest
+from botocore.exceptions import ClientError
 from httpx import AsyncClient
 from sqlalchemy import text
 from test_ingestion import connected
@@ -44,6 +45,7 @@ from test_ingestion import connected
 from cloudoptics.ingestion import focus, jobs, pipeline, reload, service
 from cloudoptics.ingestion.aggregate import DailyAggregator
 from cloudoptics.platform.db import get_sessionmaker, scope
+from cloudoptics.platform.settings import get_settings
 from cur_fixture import BillingPeriod, generate
 
 Sql = Any
@@ -131,6 +133,15 @@ class MemoryBucket:
         data = self.objects[key]
         dest.write_bytes(data)
         return hashlib.sha256(data).hexdigest(), len(data)
+
+
+@pytest.fixture(autouse=True)
+def automatic_reload_on(monkeypatch):  # type: ignore[no-untyped-def]
+    """The automatic reload is off by default (``CLOUDOPTICS_MAPPING_RELOAD_ENABLED``); this
+    file switches it on, and the tests of the switch turn it off again."""
+    from cloudoptics.platform.settings import get_settings
+
+    monkeypatch.setattr(get_settings(), "mapping_reload_enabled", True)
 
 
 @pytest.fixture
@@ -623,8 +634,12 @@ async def test_a_requested_reload_chains_the_same_follow_ups(
     assert tried(owner_sql, conn)[0][1] == "requested"
 
 
-async def test_the_cost_run_a_reload_queues_queues_the_s5b_reports(monkeypatch, deferred) -> None:  # type: ignore[no-untyped-def]
-    """Queued: the cost run (``costmap.cost``) queues each confirmed application's report."""
+async def test_the_cost_run_after_a_reload_queues_the_s5b_reports(monkeypatch, deferred) -> None:  # type: ignore[no-untyped-def]
+    """Queued, the chain is reload -> ``_after_new_bills`` -> ``costmap.cost`` -> ``cost_run``
+    -> the reports. ``test_mapping_reload_end_to_end`` (automatic) and
+    ``test_a_requested_reload_chains_the_same_follow_ups`` (requested) assert that a reload
+    queues ``costmap.cost``; this test asserts the last step: the cost run queues each
+    confirmed application's report."""
     from cloudoptics.costmap import costs as map_costs
     from cloudoptics.costmap import deploy_jobs, split_data
     from cloudoptics.costmap import jobs as costmap_jobs
@@ -721,3 +736,347 @@ async def test_a_failed_report_queue_does_not_stop_the_inline_reload(monkeypatch
     assert await costmap_jobs.cost_after_reload_inline(uuid.uuid4(), connection) == "costed"
     assert str(connection) in caplog.text and "RuntimeError" in caplog.text
     assert "secret-customer-detail" not in caplog.text
+
+
+# --- review #240 round 1 --------------------------------------------------------------------
+#
+# Sources (read 30 Dec 2026): Procrastinate "Ensure tasks don't accumulate in the queue"
+# (queueing locks): "``queueing_lock`` allows a single job in ``todo`` status. Meanwhile, it
+# allows multiple jobs to be in ``doing`` status", and deferring while one waits "will result in
+# an ``AlreadyEnqueued`` exception". Amazon S3 API Reference, ``Error`` (the error codes; the old
+# ErrorResponses.html now redirects there): NoSuchKey "The specified key does not exist." 404;
+# SlowDown "Reduce your request rate." 503; InternalError "We encountered an internal error.
+# Please try again." 500; AccessDenied 403. RFC 9110 §15.5.10: 409 "a conflict with the current
+# state of the target resource ... the user might be able to resolve the conflict and resubmit".
+
+
+def _client_error(code: str, op: str) -> ClientError:
+    """What botocore raises for an S3 error response."""
+    return ClientError({"Error": {"Code": code, "Message": code}}, op)
+
+
+def runs(owner_sql: Sql, conn: str) -> list[tuple[Any, ...]]:
+    """The connection's reloads: status, error code, reason and month asked for."""
+    return owner_sql(
+        "SELECT status, error_code, scope->>'reason', scope->>'period' FROM sync_run "
+        "WHERE connection_id = %s AND job_type = 'cur.reload' ORDER BY started_at",
+        conn,
+    )
+
+
+def waiting(owner_sql: Sql, conn: str) -> list[dict[str, Any]]:
+    """The connection's reload jobs waiting in the real Procrastinate queue."""
+    return [
+        args
+        for (args,) in owner_sql(
+            "SELECT args FROM procrastinate_jobs WHERE status = 'todo' "
+            "AND task_name = 'ingestion:cur.reload' AND args->>'connection_id' = %s ORDER BY id",
+            conn,
+        )
+    ]
+
+
+async def reload_status(client: AsyncClient, tenant: str, conn: str, headers: Any) -> Any:
+    return (
+        await client.get(f"/v1/tenants/{tenant}/connections/{conn}/reload", headers=headers)
+    ).json()
+
+
+@pytest.mark.parametrize("asked", ["2026-03", None], ids=["one month", "all months"])
+async def test_a_request_while_the_automatic_reload_waits_is_refused_not_folded(
+    client: AsyncClient, login, owner_sql, s3, monkeypatch, asked: str | None
+) -> None:  # type: ignore[no-untyped-def]
+    """B1: the automatic reload waits in the queue past the hour (the worker busy, or behind the
+    connection's ingest). An admin's request cannot be queued beside it: it is refused (409),
+    nothing is recorded for it, and the waiting job runs as itself (on the real queue)."""
+    tenant, conn, headers = await connected(client, login, owner_sql)
+    for period in (MARCH, AUG, SEPT):
+        s3.put(period, generate(period).table)
+    await load_under_cur2_focus_1(tenant, conn, monkeypatch)
+    monkeypatch.setattr(get_settings(), "jobs_mode", "queue")
+    assert await reload.queue_mapping_reload(uuid.UUID(tenant), uuid.UUID(conn))
+    earlier(owner_sql, conn, hours=2)
+
+    body = {"period": asked} if asked else None
+    r = await client.post(
+        f"/v1/tenants/{tenant}/connections/{conn}/reload", json=body, headers=headers
+    )
+    assert r.status_code == 409, r.text
+    assert r.json()["code"] == "reload_queued"
+    assert "already queued" in r.json()["title"]
+    assert runs(owner_sql, conn) == [("running", None, "mapping_change", None)]
+    assert owner_sql(
+        "SELECT count(*) FROM audit_log WHERE tenant_id = %s "
+        "AND action = 'ingestion.reload_requested'",
+        tenant,
+    ) == [(0,)]
+    [args] = waiting(owner_sql, conn)
+    assert args["reason"] == reload.MAPPING_CHANGE
+
+    assert await jobs.reload(**args) == "succeeded"
+    assert runs(owner_sql, conn) == [("succeeded", None, "mapping_change", None)]
+    status = await reload_status(client, tenant, conn, headers)
+    assert (status["reason"], status["period"]) == ("mapping_change", None)
+
+
+async def test_a_job_takes_over_only_the_row_of_its_own_request(
+    client: AsyncClient, login, owner_sql, s3, monkeypatch, deferred
+) -> None:  # type: ignore[no-untyped-def]
+    """B1: a job takes over a queued row only when the reason and the month match. The
+    automatic job, and an admin's reload of another month, leave an admin's queued request
+    alone, which then runs as asked."""
+    tenant, conn, _ = await connected(client, login, owner_sql)
+    for period in (MARCH, AUG, SEPT):
+        s3.put(period, generate(period).table)
+    await load_under_cur2_focus_1(tenant, conn, monkeypatch)
+    t, c = uuid.UUID(tenant), uuid.UUID(conn)
+    async with get_sessionmaker()() as session, session.begin():
+        await scope(session, tenant_id=t)
+        await reload.queue_run(session, t, c, MARCH.start.date())  # an admin asked for March
+
+    assert await jobs.reload(tenant, conn, "", reason=reload.MAPPING_CHANGE) == "succeeded"
+    assert runs(owner_sql, conn) == [
+        ("running", None, "requested", "2026-03"),
+        ("succeeded", None, "mapping_change", None),
+    ]
+    assert await jobs.reload(tenant, conn, "2026-09") == "succeeded"  # unchanged by now
+    assert runs(owner_sql, conn) == [
+        ("running", None, "requested", "2026-03"),
+        ("succeeded", None, "mapping_change", None),
+        ("succeeded", None, "requested", "2026-09"),
+    ]
+    assert await jobs.reload(tenant, conn, "2026-03") == "succeeded"
+    assert runs(owner_sql, conn) == [
+        ("succeeded", None, "requested", "2026-03"),
+        ("succeeded", None, "mapping_change", None),
+        ("succeeded", None, "requested", "2026-09"),
+    ]
+    assert state(owner_sql, conn, MARCH)["mapping"] == NEW
+
+
+async def test_the_job_is_queued_after_its_running_row_commits(
+    client: AsyncClient, login, owner_sql, s3, monkeypatch, deferred
+) -> None:  # type: ignore[no-untyped-def]
+    """N3: the worker may start a job as soon as it is queued, so its ``running`` row is
+    committed first (the poll and the route); a queue that fails leaves no row running."""
+    from cloudoptics.platform.jobs import JobQueueBusyError
+
+    tenant, conn, headers = await connected(client, login, owner_sql)
+    s3.put(SEPT, generate(SEPT).table)
+    await load_under_cur2_focus_1(tenant, conn, monkeypatch)
+    t, c = uuid.UUID(tenant), uuid.UUID(conn)
+    fake = jobs.defer_once
+    seen: list[list[tuple[Any, ...]]] = []
+
+    async def watching(app, name, lock, run_lock=None, **kwargs):  # type: ignore[no-untyped-def]
+        if name == jobs.RELOAD_TASK:
+            seen.append(runs(owner_sql, conn))  # another connection: committed rows only
+        return await fake(app, name, lock, run_lock, **kwargs)
+
+    monkeypatch.setattr(jobs, "defer_once", watching)
+    assert await reload.queue_mapping_reload(t, c)
+    earlier(owner_sql, conn, hours=2)
+    base = f"/v1/tenants/{tenant}/connections/{conn}/reload"
+    assert (await client.post(base, json={"period": "2026-09"}, headers=headers)).status_code == 202
+    assert seen == [
+        [("running", None, "mapping_change", None)],
+        [("running", None, "mapping_change", None), ("running", None, "requested", "2026-09")],
+    ]
+
+    async def busy(*_: Any, **__: Any) -> bool:
+        raise JobQueueBusyError
+
+    monkeypatch.setattr(jobs, "defer_once", busy)
+    owner_sql("DELETE FROM sync_run WHERE connection_id = %s", conn)
+    with pytest.raises(JobQueueBusyError):
+        await reload.queue_mapping_reload(t, c)
+    assert runs(owner_sql, conn) == [("failed", "not_queued", "mapping_change", None)]
+    earlier(owner_sql, conn, hours=2)
+    r = await client.post(base, json={"period": "2026-09"}, headers=headers)
+    assert r.status_code == 503 and r.json()["code"] == "busy"
+    assert runs(owner_sql, conn)[-1] == ("failed", "not_queued", "requested", "2026-09")
+
+
+async def test_a_manifest_that_could_not_be_read_is_failed_and_tried_again(
+    client: AsyncClient, login, owner_sql, s3, monkeypatch, deferred
+) -> None:  # type: ignore[no-untyped-def]
+    """S1: S3 answers SlowDown for September's manifest once. The month is ``failed`` with the
+    code, not ``not_in_bucket`` (final for the mapping): a day later it is reloaded."""
+    tenant, conn, _ = await connected(client, login, owner_sql)
+    for period in (AUG, SEPT):
+        s3.put(period, generate(period).table)
+    await load_under_cur2_focus_1(tenant, conn, monkeypatch)
+    t, c = uuid.UUID(tenant), uuid.UUID(conn)
+    real = s3.read_text
+
+    def slow_down(key: str) -> str:
+        if "BILLING_PERIOD=2026-09" in key and key.endswith("Manifest.json"):
+            raise _client_error("SlowDown", "GetObject")
+        return real(key)
+
+    monkeypatch.setattr(s3, "read_text", slow_down)
+    assert await reload.queue_mapping_reload(t, c)
+    assert await jobs.reload(tenant, conn, "", reason=reload.MAPPING_CHANGE) == "partial"
+    [run] = tried(owner_sql, conn)
+    assert [(p["period"], p["outcome"], p["detail"]) for p in run[3]] == [
+        ("2026-08", "reloaded", None),
+        ("2026-09", "failed", "Could not read the export's manifest (SlowDown)"),
+    ]
+
+    monkeypatch.setattr(s3, "read_text", real)  # S3 answers again
+    earlier(owner_sql, conn, hours=2)
+    assert await stale(tenant, conn) == []  # within the day: not yet
+    earlier(owner_sql, conn, hours=24)
+    assert await stale(tenant, conn) == months(SEPT)
+    assert await reload.queue_mapping_reload(t, c)
+    assert await jobs.reload(tenant, conn, "", reason=reload.MAPPING_CHANGE) == "succeeded"
+    assert state(owner_sql, conn, SEPT)["mapping"] == NEW
+
+
+async def test_a_data_file_that_could_not_be_read_is_tried_again(
+    client: AsyncClient, login, owner_sql, s3, monkeypatch, deferred
+) -> None:  # type: ignore[no-untyped-def]
+    """The control for S1: a data file S3 could not give is ``failed`` and tried again."""
+    tenant, conn, _ = await connected(client, login, owner_sql)
+    s3.put(SEPT, generate(SEPT).table)
+    await load_under_cur2_focus_1(tenant, conn, monkeypatch)
+    real = s3.download
+
+    def slow_down(key: str, dest: Any, max_bytes: int | None = None) -> Any:
+        raise _client_error("SlowDown", "GetObject")
+
+    monkeypatch.setattr(s3, "download", slow_down)
+    assert await reload.queue_mapping_reload(uuid.UUID(tenant), uuid.UUID(conn))
+    assert await jobs.reload(tenant, conn, "", reason=reload.MAPPING_CHANGE) == "failed"
+    [run] = tried(owner_sql, conn)
+    assert [(p["period"], p["outcome"]) for p in run[3]] == [("2026-09", "failed")]
+    monkeypatch.setattr(s3, "download", real)
+    earlier(owner_sql, conn, hours=26)
+    assert await stale(tenant, conn) == months(SEPT)
+
+
+@pytest.mark.parametrize(
+    ("code", "outcome"),
+    [
+        ("SlowDown", "failed"),
+        ("InternalError", "failed"),
+        ("AccessDenied", "failed"),
+        ("NoSuchKey", "not_in_bucket"),
+    ],
+)
+@pytest.mark.parametrize("asked", [SEPT.start.date(), None], ids=["one month", "all months"])
+async def test_only_a_manifest_that_is_gone_is_not_in_the_bucket(
+    client: AsyncClient,
+    login,
+    owner_sql,
+    s3,
+    monkeypatch,
+    code: str,
+    outcome: str,
+    asked: date | None,
+) -> None:  # type: ignore[no-untyped-def]
+    """S1 on the admin's path too: only NoSuchKey (404, the key does not exist) means the
+    month's export is gone; any other answer is a failure of this read, with its code."""
+    tenant, conn, _ = await connected(client, login, owner_sql)
+    s3.put(SEPT, generate(SEPT).table)
+    await load_under_cur2_focus_1(tenant, conn, monkeypatch)
+
+    def refuse(key: str) -> str:
+        raise _client_error(code, "GetObject")
+
+    monkeypatch.setattr(s3, "read_text", refuse)
+    result = await reload.reload_connection(uuid.UUID(tenant), uuid.UUID(conn), asked)
+    assert [(p.period, p.outcome) for p in result.periods] == [(SEPT.start.date(), outcome)]
+    if outcome == "failed":
+        assert result.periods[0].detail == f"Could not read the export's manifest ({code})"
+
+
+async def test_a_bucket_that_cannot_be_listed_is_tried_three_times(
+    client: AsyncClient, login, owner_sql, s3, monkeypatch, deferred
+) -> None:  # type: ignore[no-untyped-def]
+    """S2: a listing refused (the bucket policy changed) fails before any month is read. The
+    run counts as a try of each month it was queued for: a day apart, three times, then the
+    automatic reload stops for this mapping and the page says so."""
+    tenant, conn, headers = await connected(client, login, owner_sql)
+    s3.put(SEPT, generate(SEPT).table)
+    await load_under_cur2_focus_1(tenant, conn, monkeypatch)
+    t, c = uuid.UUID(tenant), uuid.UUID(conn)
+
+    def denied(prefix: str) -> list[str]:
+        raise _client_error("AccessDenied", "ListObjectsV2")
+
+    monkeypatch.setattr(s3, "list_keys", denied)
+    left: list[int | None] = []
+    for _ in range(16):  # four days of 6-hourly polls
+        if await reload.queue_mapping_reload(t, c):
+            assert await jobs.reload(tenant, conn, "", reason=reload.MAPPING_CHANGE) == "failed"
+            status = await reload_status(client, tenant, conn, headers)
+            assert (status["status"], status["periods"]) == ("failed", [])
+            left.append(status["triesLeft"])
+        earlier(owner_sql, conn, hours=6)
+    assert left == [2, 1, 0]
+    assert [r[0] for r in tried(owner_sql, conn)] == ["failed"] * reload.MAX_TRIES
+    assert await stale(tenant, conn) == []
+
+
+async def test_tries_left_counts_the_failed_months_only(
+    client: AsyncClient, login, owner_sql, s3, monkeypatch, deferred
+) -> None:  # type: ignore[no-untyped-def]
+    tenant, conn, headers = await connected(client, login, owner_sql)
+    s3.put(SEPT, generate(SEPT).table)
+    await load_under_cur2_focus_1(tenant, conn, monkeypatch)
+    assert await reload.queue_mapping_reload(uuid.UUID(tenant), uuid.UUID(conn))
+    assert await jobs.reload(tenant, conn, "", reason=reload.MAPPING_CHANGE) == "succeeded"
+    assert (await reload_status(client, tenant, conn, headers))["triesLeft"] is None
+    # An admin's failed reload is not retried on its own.
+    owner_sql("DELETE FROM sync_run WHERE connection_id = %s", conn)
+    s3.remove(SEPT)
+    s3.put(SEPT, generate(SEPT).table, version="v9")
+    manifest = next(k for k in s3.objects if k.endswith("Manifest.json"))
+    body = json.loads(s3.objects[manifest])
+    body["numRows"] += 1
+    s3.objects[manifest] = json.dumps(body).encode()
+    assert await jobs.reload(tenant, conn, "2026-09") == "failed"
+    assert (await reload_status(client, tenant, conn, headers))["triesLeft"] is None
+
+
+async def test_the_switch_off_leaves_the_bills_alone(
+    client: AsyncClient, login, owner_sql, s3, monkeypatch, deferred
+) -> None:  # type: ignore[no-untyped-def]
+    """S4: ``CLOUDOPTICS_MAPPING_RELOAD_ENABLED`` is off by default. Off, the poll queues no
+    automatic reload, and one queued before it went off reloads nothing; an admin's Reload
+    bills works either way."""
+    from cloudoptics.platform.settings import Settings
+
+    assert Settings.model_fields["mapping_reload_enabled"].default is False
+    monkeypatch.setattr(get_settings(), "mapping_reload_enabled", False)
+    tenant, conn, headers = await connected(client, login, owner_sql)
+    s3.put(SEPT, generate(SEPT).table)
+    await load_under_cur2_focus_1(tenant, conn, monkeypatch)
+    t, c = uuid.UUID(tenant), uuid.UUID(conn)
+    monkeypatch.setattr(jobs, "_connections", _only(tenant, conn))
+    assert await jobs.poll(0) == 1
+    assert [d["name"] for d in deferred] == [jobs.INGEST_TASK]
+    assert not await reload.queue_mapping_reload(t, c)
+    assert tried(owner_sql, conn) == []
+
+    # Queued while it was on, run after it went off: nothing is reloaded, nor counted.
+    monkeypatch.setattr(get_settings(), "mapping_reload_enabled", True)
+    assert await reload.queue_mapping_reload(t, c)
+    monkeypatch.setattr(get_settings(), "mapping_reload_enabled", False)
+    assert await jobs.reload(tenant, conn, "", reason=reload.MAPPING_CHANGE) == "skipped"
+    assert state(owner_sql, conn)["mapping"] == OLD
+    assert runs(owner_sql, conn) == [("failed", "switched_off", "mapping_change", None)]
+    status = await reload_status(client, tenant, conn, headers)
+    assert status["error"] == "Automatic reloads are switched off: nothing was reloaded."
+    assert status["nextAllowedAt"] is None  # it read no bill
+    async with get_sessionmaker()() as session, session.begin():
+        await scope(session, tenant_id=t)
+        tries = await reload.stale_periods(session, c, date(2026, 12, 26))
+    assert tries == months(SEPT)  # not counted as a try
+
+    # The admin's Reload bills.
+    base = f"/v1/tenants/{tenant}/connections/{conn}/reload"
+    assert (await client.post(base, json={"period": "2026-09"}, headers=headers)).status_code == 202
+    assert await jobs.reload(tenant, conn, "2026-09") == "succeeded"
+    assert state(owner_sql, conn)["mapping"] == NEW

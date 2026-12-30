@@ -670,6 +670,11 @@ export interface ReloadStatus {
   nextAllowedAt: string | null
   /** mapping_change: Cloudoptics reloaded, on its own, the months it read before a change in how it reads bills. */
   reason: 'requested' | 'mapping_change'
+  /**
+   * An automatic reload that failed or partly failed: how many more times Cloudoptics tries the failed months
+   * on its own, a day apart (0: it stopped, and Reload bills is the way). Null otherwise.
+   */
+  triesLeft: number | null
 }
 
 export interface DailyCosts {

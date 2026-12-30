@@ -83,11 +83,16 @@ class IngestResult:
     loaded_periods: list[date] = field(default_factory=list)
 
 
-def _discover(source: ExportSource, conn: Any) -> tuple[list[Manifest], list[str]]:
+def discover(
+    source: ExportSource, conn: Any
+) -> tuple[list[Manifest], dict[date, tuple[str, Exception]]]:
+    """The newest manifest of each billing period in the bucket and, per period, the manifest
+    key that could not be read and why (listing errors are raised)."""
     prefix = (conn.cur_prefix or "").strip("/")
     keys = manifest_keys(source.list_keys(f"{prefix}/" if prefix else ""))
-    manifests, errors = [], []
-    for _, key in sorted(keys.items()):
+    manifests: list[Manifest] = []
+    unreadable: dict[date, tuple[str, Exception]] = {}
+    for period, key in sorted(keys.items()):
         try:
             manifests.append(
                 parse_manifest(
@@ -98,8 +103,13 @@ def _discover(source: ExportSource, conn: Any) -> tuple[list[Manifest], list[str
                 )
             )
         except LOAD_ERRORS as exc:
-            errors.append(f"{key}: {exc}")
-    return manifests, errors
+            unreadable[period] = (key, exc)
+    return manifests, unreadable
+
+
+def _discover(source: ExportSource, conn: Any) -> tuple[list[Manifest], list[str]]:
+    manifests, unreadable = discover(source, conn)
+    return manifests, [f"{key}: {exc}" for _, (key, exc) in sorted(unreadable.items())]
 
 
 def _error_code(exc: Exception) -> str:
@@ -108,6 +118,20 @@ def _error_code(exc: Exception) -> str:
     if isinstance(exc, ClientError):
         return str(exc.response.get("Error", {}).get("Code", "ClientError"))
     return type(exc).__name__
+
+
+#: The S3 answers that mean an object is not there (Amazon S3 API Reference, ``Error``, read
+#: 30 Dec 2026: NoSuchKey, "The specified key does not exist.", 404). Any other answer, such as
+#: SlowDown (503, "Reduce your request rate.") or InternalError (500, "Please try again."), is a
+#: failure of that read, not a sign the object is gone.
+ABSENT = frozenset({"NoSuchKey"})
+
+
+def is_absent(exc: Exception) -> bool:
+    """The object read is not there (a folder source: the file does not exist)."""
+    if isinstance(exc, ClientError):
+        return _error_code(exc) in ABSENT
+    return isinstance(exc, FileNotFoundError)
 
 
 async def ingest_connection(tenant_id: uuid.UUID, connection_id: uuid.UUID) -> IngestResult:

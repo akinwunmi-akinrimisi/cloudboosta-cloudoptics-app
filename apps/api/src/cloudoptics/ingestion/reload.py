@@ -11,7 +11,9 @@ as ``superseded``). It is how months loaded before a mapping change (for example
 Per period the outcome is ``reloaded`` (stored again), ``unchanged`` (the same version gave
 the same figures under the same mapping, nothing written), ``failed`` (could not be read, or
 failed the checks; the previous data stays) or ``not_in_bucket`` (no export for it: months
-before the export was created need AWS to backfill it through a support case).
+before the export was created need AWS to backfill it through a support case). A manifest S3
+did not give (SlowDown, InternalError, AccessDenied, a bad file) is ``failed`` with its code;
+only one that is gone (NoSuchKey, ``service.is_absent``) is ``not_in_bucket``.
 
 **"The same figures"** (``_Figures``): the export version, the mapping version of the period's
 latest good batch (``ingest_batch.mapping_version``) against the current ``MAPPING_VERSION``,
@@ -22,27 +24,36 @@ quantities (review #227 round 3).
 
 **After a mapping change** the 6-hourly poll (``jobs.poll``) queues, per AWS connection, an
 automatic reload (``reason`` ``mapping_change``) of the months whose latest good batch was loaded
-under another mapping (``stale_periods``), bounded:
+under another mapping (``stale_periods``). It is off until the owner turns it on
+(``CLOUDOPTICS_MAPPING_RELOAD_ENABLED``, default false: it rewrites stored bill rows); off, the
+poll queues none and a job queued before reloads nothing. Bounded:
 
 - once an hour per connection, counted with the admins' reloads (``RELOAD_EVERY``), never while
   a manual reload request holds the connection's reload lock, and in the worker never at the
   same time as a load of the connection (the ``bills:<connection>`` run lock of ``cur.ingest``
   and ``cur.reload``);
 - only months still in the bucket (the others read ``not_in_bucket`` and are not tried again for
-  that mapping); a month that failed is tried again a day later, at most ``MAX_TRIES`` times;
+  that mapping); a month that failed is tried again a day later, at most ``MAX_TRIES`` times. A
+  run tries each month it set out to reload (``scope.stale``), so a run that failed before it
+  read any month (the bucket could not be listed) counts for each of them;
 - only months from ``LOOKBACK_DAYS`` before the connection's last bill day: the longest window
   any job reads bills over (``lookback_start``; a test holds it to the readers' own constants).
   Older months, which only on-demand views (Cost Explorer months, exports) read, keep their
   figures until an admin reloads them.
 
 A reload is recorded in ``sync_run`` (``cur.reload``, ``scope.reason`` ``requested`` or
-``mapping_change``, ``scope.mapping``): ``running`` from the request (a queued one is taken over
-by the worker), then the outcome per period in ``scope``. At most one an hour per connection
-(``RELOAD_EVERY``). A reload counts while it runs and once it read a bill (a period with an
-outcome other than ``not_in_bucket``), even if it failed: the customer writes the bucket and
-could otherwise make every reload fail after the full read and ask again at once. A reload that
-read no bill (the connection was not working, the bucket could not be listed, or an automatic
-one found nothing left to reload) does not count.
+``mapping_change``, ``scope.mapping``): ``running`` from the request, committed before the job is
+queued (the worker may start it at once), then the outcome per period in ``scope``. The job takes
+over the row of the same request only (the same reason and month): when the queue already holds a
+reload of the connection (Procrastinate keeps one waiting per queueing lock), a new request is not
+queued, its row is removed and the admin is answered 409, never folded into the other.
+
+At most one an hour per connection (``RELOAD_EVERY``). A reload counts while it runs and once it
+read a bill (a period with an outcome other than ``not_in_bucket``), even if it failed: the
+customer writes the bucket and could otherwise make every reload fail after the full read and
+ask again at once. A reload that read no bill (the connection was not working, the bucket could
+not be listed, the switch was off, or an automatic one found nothing left to reload) does not
+count.
 """
 
 from __future__ import annotations
@@ -93,6 +104,8 @@ RunStatus = Literal["skipped", "succeeded", "partial", "failed"]
 Reason = Literal["requested", "mapping_change"]
 REQUESTED: Reason = "requested"
 MAPPING_CHANGE: Reason = "mapping_change"
+#: ``sync_run.error_code`` of an automatic run that found the switch off when it started.
+SWITCHED_OFF = "switched_off"
 
 
 @dataclass
@@ -121,6 +134,10 @@ class ReloadResult:
     reason: Reason = REQUESTED
     #: The mapping the run loaded with (AWS; other clouds keep their own).
     mapping: str | None = None
+    #: An automatic run: the months it set out to reload (``stale_periods`` when it started).
+    stale: list[date] | None = None
+    #: Why a run that did not start stopped (``sync_run.error_code``), when not the default.
+    code: str | None = None
 
     @property
     def reloaded(self) -> list[date]:
@@ -176,33 +193,91 @@ async def queue_run(
     connection_id: uuid.UUID,
     period: date | None,
     reason: Reason = REQUESTED,
-) -> None:
-    """Show a queued reload as running at once (in the request's transaction)."""
+    stale: list[date] | None = None,
+) -> uuid.UUID:
+    """Show a queued reload as running at once. The caller commits it before it queues the
+    job (the worker may start the job at once, and takes this row over), then removes it if
+    the job was not queued (``drop_queued``, ``not_queued``)."""
+    run_id = uuid7()
     await session.execute(
         text(
             "INSERT INTO sync_run (id, tenant_id, connection_id, job_type, scope, status, "
             "started_at) VALUES (:id, :t, :c, :job, CAST(:scope AS jsonb), 'running', now())"
         ),
         {
-            "id": uuid7(),
+            "id": run_id,
             "t": tenant_id,
             "c": connection_id,
             "job": JOB_TYPE,
-            "scope": json.dumps({"queued": True, **_why(period, reason)}),
+            "scope": json.dumps({"queued": True, **_why(period, reason, stale=stale)}),
         },
     )
+    return run_id
+
+
+DROP_QUEUED_SQL = "DELETE FROM sync_run WHERE id = :id AND status = 'running'"
+NOT_QUEUED_SQL = (
+    "UPDATE sync_run SET status = 'failed', finished_at = now(), records = 0, "
+    "error_code = 'not_queued' WHERE id = :id AND status = 'running'"
+)
+
+
+async def drop_queued(session: AsyncSession, run_id: uuid.UUID) -> None:
+    """Another reload of the connection already waits in the queue, so this one was not
+    queued (Procrastinate allows one job per queueing lock in ``todo``): nothing of it stays."""
+    await session.execute(text(DROP_QUEUED_SQL), {"id": run_id})
+
+
+async def not_queued(session: AsyncSession, run_id: uuid.UUID) -> None:
+    """Queueing the job failed: the row is not left ``running``."""
+    await session.execute(text(NOT_QUEUED_SQL), {"id": run_id})
 
 
 def _month(period: date | None) -> str | None:
     return None if period is None else f"{period:%Y-%m}"
 
 
-def _why(period: date | None, reason: Reason, mapping: str | None = None) -> dict[str, Any]:
+def _why(
+    period: date | None,
+    reason: Reason,
+    mapping: str | None = None,
+    stale: list[date] | None = None,
+) -> dict[str, Any]:
     """The run's ``scope``: the month asked for (None: every month), and why it ran. An
-    automatic reload records the mapping it reloads for (``stale_periods`` counts its tries)."""
+    automatic reload records the mapping it reloads for and the months it set out to reload
+    (``stale``): ``stale_periods`` counts its tries from them."""
     if reason == MAPPING_CHANGE:
         mapping = mapping or MAPPING_VERSION
-    return {"period": _month(period), "reason": reason, "mapping": mapping}
+    why: dict[str, Any] = {"period": _month(period), "reason": reason, "mapping": mapping}
+    if stale is not None:
+        why["stale"] = [_month(p) for p in sorted(stale)]
+    return why
+
+
+# The newest queued row of the same request: the same reason (a row queued before reasons were
+# recorded was an admin's) and the same month (null: every month).
+TAKE_OVER_SQL = (
+    "UPDATE sync_run SET scope = CAST(:scope AS jsonb) WHERE id = (SELECT id "
+    "FROM sync_run WHERE connection_id = :c AND job_type = :job AND "
+    "status = 'running' AND scope->>'queued' = 'true' "
+    "AND coalesce(scope->>'reason', 'requested') = :reason "
+    "AND scope->>'period' IS NOT DISTINCT FROM CAST(:period AS text) "
+    "ORDER BY started_at DESC LIMIT 1) RETURNING id"
+)
+START_SQL = (
+    "INSERT INTO sync_run (id, tenant_id, connection_id, job_type, scope, status, "
+    "started_at) VALUES (:id, :t, :c, :job, CAST(:scope AS jsonb), 'running', now())"
+)
+# A run a worker started (no longer queued) that is still running did not finish: one reload of
+# a connection runs at a time (the bills run lock). A queued row is another request, whose job
+# may still wait in the queue: left alone, unless it is older than STALE_AFTER (its job then
+# adds a row of its own when it starts).
+INTERRUPTED_SQL = (
+    "UPDATE sync_run SET status = 'failed', finished_at = now(), records = 0, "
+    "error_code = 'interrupted' WHERE connection_id = :c AND job_type = :job "
+    "AND status = 'running' AND id <> :id AND (scope->>'queued' IS DISTINCT FROM 'true' "
+    "OR started_at < now() - :stale_after)"
+)
 
 
 async def _start_run(
@@ -211,38 +286,32 @@ async def _start_run(
     conn_id: uuid.UUID,
     period: date | None,
     reason: Reason = REQUESTED,
+    stale: list[date] | None = None,
 ) -> uuid.UUID:
-    """Take over the row a queued request added, else add one. Any other reload of the
-    connection still marked running did not finish."""
-    scope_json = json.dumps(_why(period, reason))
+    """Take over the row the same request added when it was queued (same reason, same month),
+    else add one: a job never relabels another request (review #240 B1)."""
+    scope_json = json.dumps(_why(period, reason, stale=stale))
     run_id: uuid.UUID | None = (
         await session.execute(
-            text(
-                "UPDATE sync_run SET scope = CAST(:scope AS jsonb) WHERE id = (SELECT id "
-                "FROM sync_run WHERE connection_id = :c AND job_type = :job AND "
-                "status = 'running' AND scope->>'queued' = 'true' "
-                "ORDER BY started_at DESC LIMIT 1) RETURNING id"
-            ),
-            {"c": conn_id, "job": JOB_TYPE, "scope": scope_json},
+            text(TAKE_OVER_SQL),
+            {
+                "c": conn_id,
+                "job": JOB_TYPE,
+                "scope": scope_json,
+                "reason": reason,
+                "period": _month(period),
+            },
         )
     ).scalar_one_or_none()
     if run_id is None:
         run_id = uuid7()
         await session.execute(
-            text(
-                "INSERT INTO sync_run (id, tenant_id, connection_id, job_type, scope, status, "
-                "started_at) VALUES (:id, :t, :c, :job, CAST(:scope AS jsonb), 'running', "
-                "now())"
-            ),
+            text(START_SQL),
             {"id": run_id, "t": tenant_id, "c": conn_id, "job": JOB_TYPE, "scope": scope_json},
         )
     await session.execute(
-        text(
-            "UPDATE sync_run SET status = 'failed', finished_at = now(), records = 0, "
-            "error_code = 'interrupted' WHERE connection_id = :c AND job_type = :job "
-            "AND status = 'running' AND id <> :id"
-        ),
-        {"c": conn_id, "job": JOB_TYPE, "id": run_id},
+        text(INTERRUPTED_SQL),
+        {"c": conn_id, "job": JOB_TYPE, "id": run_id, "stale_after": STALE_AFTER},
     )
     return run_id
 
@@ -266,13 +335,16 @@ async def _finish_run(
                 "records": result.records,
                 "scope": json.dumps(
                     {
-                        **_why(result.period, result.reason, result.mapping),
+                        **_why(result.period, result.reason, result.mapping, result.stale),
                         "periods": [p.as_json() for p in result.periods],
                     }
                 ),
-                "code": "not_ingestable"
-                if result.status == "skipped"
-                else ("reload_failed" if result.errors or failed else None),
+                "code": result.code
+                or (
+                    "not_ingestable"
+                    if result.status == "skipped"
+                    else ("reload_failed" if result.errors or failed else None)
+                ),
                 "detail": "; ".join(result.errors)[:2000] or None,
             },
         )
@@ -287,6 +359,17 @@ class RunView:
     periods: list[dict[str, Any]]
     error: str | None
     reason: Reason = REQUESTED
+    #: A failed or partial automatic run: how many more times the automatic reload tries the
+    #: months that failed (0: it stopped, an admin's Reload bills is the way); else None.
+    tries_left: int | None = None
+
+
+#: Why a reload did not run, as the admin reads it (``sync_run.error_code``).
+ERRORS = {
+    "not_ingestable": "The connection is not working, or has no export. Check it first.",
+    SWITCHED_OFF: "Automatic reloads are switched off: nothing was reloaded.",
+    "not_queued": "The reload could not be queued. Try again.",
+}
 
 
 async def latest_run(session: AsyncSession, connection_id: uuid.UUID) -> RunView | None:
@@ -307,8 +390,8 @@ async def latest_run(session: AsyncSession, connection_id: uuid.UUID) -> RunView
     error = row.error_detail
     if status == "running" and datetime.now(UTC) - row.started_at > STALE_AFTER:
         status, error = "failed", "The reload did not finish. Try again."
-    elif row.error_code == "not_ingestable":
-        error = "The connection is not working, or has no export. Check it first."
+    elif row.error_code in ERRORS:
+        error = ERRORS[row.error_code]
     return RunView(
         status=status,
         period=parse_month(body["period"]) if body.get("period") else None,
@@ -317,7 +400,54 @@ async def latest_run(session: AsyncSession, connection_id: uuid.UUID) -> RunView
         periods=list(body.get("periods", [])),
         error=error,
         reason=MAPPING_CHANGE if body.get("reason") == MAPPING_CHANGE else REQUESTED,
+        tries_left=await _tries_left(session, connection_id, status, body),
     )
+
+
+# How many finished automatic runs for a mapping set out to reload a month, or read it (as
+# STALE_SQL counts them).
+TRIES_SQL = (
+    "SELECT count(*) FROM sync_run r WHERE r.connection_id = :c AND r.job_type = :job "
+    "AND r.status <> 'running' AND r.scope->>'reason' = :reason AND r.scope->>'mapping' = :mapping "
+    "AND (r.scope->'stale' @> jsonb_build_array(CAST(:m AS text)) "
+    "OR r.scope->'periods' @> jsonb_build_array(jsonb_build_object('period', CAST(:m AS text))))"
+)
+
+
+async def _tries_left(
+    session: AsyncSession, connection_id: uuid.UUID, status: str, body: dict[str, Any]
+) -> int | None:
+    """For a failed or partial automatic run: the tries the automatic reload has left for the
+    months that failed (those it read and failed, or, when it read none, those it set out to
+    reload), as ``stale_periods`` counts them. 0 while the switch is off."""
+    if body.get("reason") != MAPPING_CHANGE or status not in ("failed", "partial"):
+        return None
+    periods = body.get("periods") or []
+    months = [p["period"] for p in periods if p.get("outcome") == "failed"]
+    if not periods:
+        months = list(body.get("stale") or [])
+    if not months:
+        return None
+    if not get_settings().mapping_reload_enabled:
+        return 0
+    tries: list[int] = [
+        int(
+            (
+                await session.execute(
+                    text(TRIES_SQL),
+                    {
+                        "c": connection_id,
+                        "job": JOB_TYPE,
+                        "reason": MAPPING_CHANGE,
+                        "mapping": body.get("mapping") or MAPPING_VERSION,
+                        "m": month,
+                    },
+                )
+            ).scalar_one()
+        )
+        for month in months
+    ]
+    return max(0, MAX_TRIES - min(tries))
 
 
 # --- the reload ---------------------------------------------------------------------------
@@ -449,23 +579,28 @@ async def _stored_figures(session: AsyncSession, conn_id: uuid.UUID, period: dat
 LAST_BILL_DAY_SQL = "SELECT max(usage_date) FROM cost_daily WHERE connection_id = :c"
 # The months whose latest good batch was loaded under another mapping, from :since. Left out: a
 # month an automatic reload for this mapping found gone from the bucket, tried MAX_TRIES times,
-# or tried within RETRY_AFTER (a tenant-scoped read: ingest_batch and sync_run have no
-# cross-workspace policy, and get none).
+# or tried within RETRY_AFTER. A finished run tried a month when it set out to reload it
+# (``stale``) or read it (``periods``): one that failed before reading any month (the bucket
+# could not be listed) counts for each month it set out to reload. A run still ``running`` is
+# not a try yet (the worker reads this before it takes its own queued row over); while it runs
+# the hourly limit holds the next one. A tenant-scoped read: ingest_batch and sync_run have no
+# cross-workspace policy, and get none.
 STALE_SQL = (
     "SELECT b.billing_period FROM (SELECT DISTINCT ON (billing_period) billing_period, "
     "mapping_version FROM ingest_batch WHERE connection_id = :c AND status = 'succeeded' "
     "ORDER BY billing_period, created_at DESC) b "
+    "CROSS JOIN LATERAL (SELECT to_char(b.billing_period, 'YYYY-MM') AS m) mo "
     "WHERE b.mapping_version <> :mapping AND b.billing_period >= :since "
     # MAPPING_VERSION is the CUR mapping: other clouds' months are never stale here.
     "AND EXISTS (SELECT 1 FROM cloud_connection k WHERE k.id = :c AND k.provider = 'aws') "
-    "AND NOT EXISTS (SELECT 1 FROM sync_run r CROSS JOIN LATERAL jsonb_array_elements("
-    "CASE WHEN jsonb_typeof(r.scope->'periods') = 'array' THEN r.scope->'periods' "
-    "ELSE CAST('[]' AS jsonb) END) AS p "
-    "WHERE r.connection_id = :c AND r.job_type = :job AND r.scope->>'reason' = :reason "
-    "AND r.scope->>'mapping' = :mapping "
-    "AND p->>'period' = to_char(b.billing_period, 'YYYY-MM') "
-    "HAVING bool_or(p->>'outcome' = 'not_in_bucket') OR count(*) >= :tries "
-    "OR max(r.started_at) > now() - :retry) "
+    "AND NOT EXISTS (SELECT 1 FROM sync_run r "
+    "WHERE r.connection_id = :c AND r.job_type = :job AND r.status <> 'running' "
+    "AND r.scope->>'reason' = :reason AND r.scope->>'mapping' = :mapping "
+    "AND (r.scope->'stale' @> jsonb_build_array(mo.m) "
+    "OR r.scope->'periods' @> jsonb_build_array(jsonb_build_object('period', mo.m))) "
+    "HAVING bool_or(coalesce(r.scope->'periods' @> jsonb_build_array(jsonb_build_object("
+    "'period', mo.m, 'outcome', 'not_in_bucket')), false)) "
+    "OR count(*) >= :tries OR max(r.started_at) > now() - :retry) "
     "ORDER BY b.billing_period"
 )
 
@@ -502,42 +637,48 @@ async def stale_periods(
     return [r.billing_period for r in rows]
 
 
-class _AlreadyQueuedError(Exception):
-    """A reload of the connection already waits in the queue: it runs instead."""
-
-
 async def queue_mapping_reload(
     tenant_id: uuid.UUID, connection_id: uuid.UUID, today: date | None = None
 ) -> bool:
     """The poll's step after a mapping change: queue an automatic reload of the connection's
-    ``stale_periods``, shown as running at once like an admin's queued reload. Nothing while a
-    reload request holds the connection's lock, within ``RELOAD_EVERY`` of the last reload that
-    counts, or when no month is stale. True when it queued one."""
+    ``stale_periods``, shown as running at once like an admin's queued reload. Nothing while
+    the switch is off (``mapping_reload_enabled``), when no month is stale, while a reload
+    request holds the connection's lock, or within ``RELOAD_EVERY`` of the last reload that
+    counts. True when it queued one."""
+    if not get_settings().mapping_reload_enabled:
+        return False
     from cloudoptics.ingestion.jobs import defer_reload
     from cloudoptics.platform.jobs import get_job_app
 
+    maker = get_sessionmaker()
+    async with maker() as session, session.begin():
+        await scope(session, tenant_id=tenant_id)
+        # Stale first: most connections (and every other cloud's) have none, and then the poll
+        # never takes the lock an admin's request would wait for.
+        stale = await stale_periods(session, connection_id, today)
+        if not stale:
+            return False
+        if not await try_lock(session, connection_id):
+            return False
+        last = await last_request(session, connection_id)
+        if last is not None and datetime.now(UTC) < last + RELOAD_EVERY:
+            return False
+        run_id = await queue_run(session, tenant_id, connection_id, None, MAPPING_CHANGE, stale)
+    # Committed before the job is queued: the worker may start it at once (review #240 N3).
     try:
-        async with get_sessionmaker()() as session, session.begin():
+        queued = await defer_reload(
+            get_job_app(), str(tenant_id), str(connection_id), None, MAPPING_CHANGE
+        )
+    except Exception:
+        async with maker() as session, session.begin():
             await scope(session, tenant_id=tenant_id)
-            # Stale first: most connections (and every other cloud's) have none, and then the
-            # poll never takes the lock an admin's request would wait for.
-            if not await stale_periods(session, connection_id, today):
-                return False
-            if not await try_lock(session, connection_id):
-                return False
-            last = await last_request(session, connection_id)
-            if last is not None and datetime.now(UTC) < last + RELOAD_EVERY:
-                return False
-            await queue_run(session, tenant_id, connection_id, None, MAPPING_CHANGE)
-            # Queued while the lock and this transaction hold, as the route does.
-            queued = await defer_reload(
-                get_job_app(), str(tenant_id), str(connection_id), None, MAPPING_CHANGE
-            )
-            if not queued:
-                raise _AlreadyQueuedError  # rolls the running row back
-    except _AlreadyQueuedError:
-        return False
-    return True
+            await not_queued(session, run_id)
+        raise
+    if not queued:
+        async with maker() as session, session.begin():
+            await scope(session, tenant_id=tenant_id)
+            await drop_queued(session, run_id)
+    return queued
 
 
 def _status(result: ReloadResult, requested: date | None) -> RunStatus:
@@ -569,8 +710,12 @@ async def reload_connection(
 
     ``reason`` ``mapping_change`` (the poll's automatic reload, ``period`` None): the
     ``stale_periods`` instead, read when the run starts (an ingest that ran first may have
-    loaded some under the new mapping already)."""
+    loaded some under the new mapping already), and nothing when the switch is off.
+
+    A month whose manifest could not be read is ``failed`` with the error code; only one that
+    is gone (``service.is_absent``) is ``not_in_bucket`` (review #240 S1)."""
     maker = get_sessionmaker()
+    switched_off = reason == MAPPING_CHANGE and not get_settings().mapping_reload_enabled
     async with maker() as session, session.begin():
         await scope(session, tenant_id=tenant_id)
         conn = await get_connection(session, connection_id)
@@ -586,11 +731,19 @@ async def reload_connection(
         }
         stale = (
             set(await stale_periods(session, connection_id, today))
-            if reason == MAPPING_CHANGE
+            if reason == MAPPING_CHANGE and not switched_off
             else None
         )
-        run_id = await _start_run(session, tenant_id, connection_id, period, reason)
-    result = ReloadResult("succeeded", period=period, reason=reason, mapping=MAPPING_VERSION)
+        months = None if stale is None else sorted(stale)
+        run_id = await _start_run(session, tenant_id, connection_id, period, reason, months)
+    result = ReloadResult(
+        "succeeded", period=period, reason=reason, mapping=MAPPING_VERSION, stale=months
+    )
+    if switched_off:
+        # Queued before the switch went off: nothing is read, and it counts as no try.
+        result.status, result.code = "skipped", SWITCHED_OFF
+        await _finish_run(maker, tenant_id, run_id, result)
+        return result
     # The automatic reload reads CUR buckets only (other clouds keep their own mapping).
     other_cloud = stale is not None and conn.provider != "aws"
     if conn.status not in service.INGESTABLE or not conn.cur_bucket or other_cloud:
@@ -604,7 +757,7 @@ async def reload_connection(
 
     try:
         source = await run_in_threadpool(service._source_factory, conn, tenant_id)
-        manifests, result.errors = await run_in_threadpool(service._discover, source, conn)
+        manifests, unreadable = await run_in_threadpool(service.discover, source, conn)
     except service.LOAD_ERRORS as exc:
         result.status = "failed"
         result.errors.append(service._error_code(exc))
@@ -612,15 +765,29 @@ async def reload_connection(
         return result
 
     in_bucket = {m.billing_period for m in manifests}
+    # A manifest S3 did not give (SlowDown, InternalError, AccessDenied, a bad file) is a
+    # failure of this read, tried again like a data file; only a gone one is not in the bucket.
+    unread = {
+        p: service._error_code(exc)
+        for p, (_, exc) in unreadable.items()
+        if not service.is_absent(exc)
+    }
     if period is not None:
         manifests = [m for m in manifests if m.billing_period == period]
-        missing = set() if period in in_bucket else {period}
+        wanted = {period}
     elif stale is not None:
         manifests = [m for m in manifests if m.billing_period in stale]
-        missing = stale - in_bucket
+        wanted = set(stale)
     else:
-        # Months loaded before whose export is gone from the bucket.
-        missing = {p for p, _ in loaded_before} - in_bucket
+        # Every month: those loaded before (a gone one is "not in the bucket") and those the
+        # bucket lists.
+        wanted = {p for p, _ in loaded_before} | set(unread)
+    unread = {p: code for p, code in unread.items() if p in wanted}
+    missing = wanted - in_bucket - set(unread)
+    result.periods.extend(
+        PeriodResult(p, "failed", None, f"Could not read the export's manifest ({code})")
+        for p, code in unread.items()
+    )
     settings = get_settings()
     norm_base = (
         Path(settings.normalised_dir) / f"tenant={tenant_id}" if settings.normalised_dir else None

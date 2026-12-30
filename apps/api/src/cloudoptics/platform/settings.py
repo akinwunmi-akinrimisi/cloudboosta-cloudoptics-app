@@ -223,6 +223,11 @@ class Settings(BaseSettings):
     cur_max_data_files: int = 500
     cur_max_period_bytes: int = 8 * 1024**3
     cur_max_period_rows: int = 20_000_000
+    # The poll's automatic reload of the months loaded under an older bill mapping (MAP-RELOAD,
+    # ADR-035): off until the owner turns it on, because it rewrites stored bill rows. Off, the
+    # poll queues none and a queued one reloads nothing; an admin's Reload bills works either
+    # way. Env CLOUDOPTICS_MAPPING_RELOAD_ENABLED.
+    mapping_reload_enabled: bool = False
     # Bill-only accounts (in the bills, not seen in the Organization) scanned per connection.
     max_bill_only_accounts: int = 100
 

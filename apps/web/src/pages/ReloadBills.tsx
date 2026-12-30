@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
 
 import { useApi } from '../app/context'
-import type { Connection, PeriodReload, ReloadStatus } from '../api/types'
+import { ApiError, type Connection, type PeriodReload, type ReloadStatus } from '../api/types'
 import { useEscapeToClose } from '../components/overlay'
 import { Alert, Button } from '../components/ui'
 import type { Provider } from '../lib/providers'
@@ -168,7 +168,12 @@ export function ReloadBills({ connection: c, tenantId }: { connection: Connectio
           {waitUntil && <p className="text-xs text-muted">You can reload again after {timeOf(waitUntil)}.</p>}
         </div>
       )}
-      {reload.error && <Alert tone="error">{reload.error.message}</Alert>}
+      {reload.error && (
+        // Another reload already waits in the queue: nothing the admin did wrong.
+        <Alert tone={reload.error instanceof ApiError && reload.error.code === 'reload_queued' ? 'info' : 'error'}>
+          {reload.error.message}
+        </Alert>
+      )}
       {s && s.status !== 'none' && <ReloadResult status={s} aws={providerOf(c.provider) === 'aws'} />}
     </div>
   )
@@ -177,9 +182,25 @@ export function ReloadBills({ connection: c, tenantId }: { connection: Connectio
 /** An automatic reload: the months read before Cloudoptics changed how it reads bills. */
 const AUTOMATIC = 'the months Cloudoptics read before it changed how it reads bills'
 
+/** What an automatic reload's result asks of the admin: nothing, or (after its last try) Reload bills. */
+function automaticNote(s: ReloadStatus): string | null {
+  if (s.reason !== 'mapping_change') return null
+  if (s.status === 'succeeded') {
+    return s.periods.length > 0
+      ? 'Cloudoptics did this on its own. There is nothing for you to do.'
+      : 'Nothing was left to reload: newer bills had already replaced those months.'
+  }
+  if (s.triesLeft === null) return null
+  if (s.triesLeft > 0) {
+    return `Cloudoptics tries the months that failed again a day later, up to ${s.triesLeft} more ${s.triesLeft === 1 ? 'time' : 'times'}. There is nothing for you to do yet.`
+  }
+  return 'Cloudoptics has stopped trying on its own. Check that Cloudoptics can read the export bucket, then use Reload bills for these months.'
+}
+
 function ReloadResult({ status: s, aws }: { status: ReloadStatus; aws: boolean }) {
   const automatic = s.reason === 'mapping_change'
   const what = s.period ? monthName(s.period) : automatic ? AUTOMATIC : 'all months in the export'
+  const note = automaticNote(s)
   if (running(s)) {
     return (
       <p role="status" className="text-secondary">
@@ -201,13 +222,7 @@ function ReloadResult({ status: s, aws }: { status: ReloadStatus; aws: boolean }
         {title}: {what}
         {s.finishedAt && `, ${new Date(s.finishedAt).toLocaleString()}`}.
       </p>
-      {automatic && (
-        <p>
-          {s.periods.length > 0
-            ? 'Cloudoptics did this on its own. There is nothing for you to do.'
-            : 'Nothing was left to reload: newer bills had already replaced those months.'}
-        </p>
-      )}
+      {note && <p>{note}</p>}
       {s.error && <p>{s.error}</p>}
       {s.periods.length > 0 && (
         <ul className="mt-1 flex flex-col gap-0.5">

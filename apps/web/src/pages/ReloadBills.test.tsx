@@ -1,8 +1,9 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it } from 'vitest'
 
-import type { Api, Connection, ReloadStatus } from '../api/types'
+import { ApiError, type Api, type Connection, type ReloadStatus } from '../api/types'
 import { ApiProvider } from '../app/context'
 import { ReloadBills } from './ReloadBills'
 
@@ -22,12 +23,13 @@ function status(overrides: Partial<ReloadStatus>): ReloadStatus {
     error: null,
     nextAllowedAt: null,
     reason: 'requested',
+    triesLeft: null,
     ...overrides,
   }
 }
 
-function show(s: ReloadStatus) {
-  const api = { reloadStatus: async () => s } as unknown as Api
+function show(s: ReloadStatus, more: Partial<Api> = {}) {
+  const api = { reloadStatus: async () => s, ...more } as unknown as Api
   render(
     <ApiProvider api={api}>
       <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
@@ -70,5 +72,98 @@ describe('ReloadBills result', () => {
   it('names an automatic reload while it runs', async () => {
     show(status({ status: 'running', finishedAt: null, reason: 'mapping_change' }))
     expect(await screen.findByText(/Reloading the months Cloudoptics read before it changed how it reads bills/)).toBeTruthy()
+  })
+})
+
+// Review #240 S3 and B1: what an admin reads after automatic reloads fail, and when a reload already waits.
+describe('ReloadBills after an automatic reload fails', () => {
+  afterEach(cleanup)
+
+  it('a bucket that could not be listed: says it tries again, never that nothing was left', async () => {
+    show(status({ reason: 'mapping_change', status: 'failed', periods: [], error: 'AccessDenied', triesLeft: 2 }))
+    expect(await screen.findByText(/The reload did not finish/)).toBeTruthy()
+    expect(screen.queryByText(/Nothing was left to reload/)).toBeNull()
+    expect(screen.queryByText(/There is nothing for you to do\.$/)).toBeNull()
+    expect(
+      screen.getByText(
+        'Cloudoptics tries the months that failed again a day later, up to 2 more times. There is nothing for you to do yet.',
+      ),
+    ).toBeTruthy()
+    expect(screen.getByText('AccessDenied')).toBeTruthy()
+  })
+
+  it('after the last try: says it stopped, and that Reload bills is the way', async () => {
+    show(
+      status({
+        reason: 'mapping_change',
+        status: 'failed',
+        periods: [{ period: '2026-09', outcome: 'failed', version: '2026-09-v1', detail: 'Failed the checks: completeness' }],
+        triesLeft: 0,
+      }),
+    )
+    expect(await screen.findByText(/The reload did not finish/)).toBeTruthy()
+    expect(screen.queryByText(/There is nothing for you to do/)).toBeNull()
+    expect(
+      screen.getByText(
+        'Cloudoptics has stopped trying on its own. Check that Cloudoptics can read the export bucket, then use Reload bills for these months.',
+      ),
+    ).toBeTruthy()
+  })
+
+  it('a manifest S3 did not give: a failed month to try again, not a support case', async () => {
+    show(
+      status({
+        reason: 'mapping_change',
+        status: 'partial',
+        periods: [
+          { period: '2026-08', outcome: 'reloaded', version: '2026-08-v1', detail: null },
+          { period: '2026-09', outcome: 'failed', version: null, detail: "Could not read the export's manifest (SlowDown)" },
+        ],
+        triesLeft: 2,
+      }),
+    )
+    expect(await screen.findByText(/Bills partly reloaded/)).toBeTruthy()
+    expect(screen.getByText(/September 2026: Failed \(Could not read the export's manifest \(SlowDown\)\)/)).toBeTruthy()
+    expect(screen.queryByText(/support case/)).toBeNull()
+    expect(screen.getByText(/again a day later, up to 2 more times/)).toBeTruthy()
+  })
+
+  it('one try left reads in the singular', async () => {
+    show(status({ reason: 'mapping_change', status: 'failed', periods: [], triesLeft: 1 }))
+    expect(await screen.findByText(/up to 1 more time\. /)).toBeTruthy()
+  })
+
+  it('switched off: shows the reason only', async () => {
+    show(
+      status({
+        reason: 'mapping_change',
+        status: 'failed',
+        periods: [],
+        error: 'Automatic reloads are switched off: nothing was reloaded.',
+      }),
+    )
+    expect(await screen.findByText('Automatic reloads are switched off: nothing was reloaded.')).toBeTruthy()
+    expect(screen.queryByText(/Nothing was left to reload|tries the months|stopped trying/)).toBeNull()
+  })
+
+  it('a reload already queued: says so as information, not as an error', async () => {
+    const user = userEvent.setup()
+    const queued = new ApiError(
+      409,
+      'A reload of this connection is already queued. Try again when it finishes.',
+      [],
+      'reload_queued',
+    )
+    show(status({ status: 'running', finishedAt: null, reason: 'mapping_change' }), {
+      reloadStatus: async () => status({ status: 'succeeded', reason: 'mapping_change' }),
+      reloadBills: async () => {
+        throw queued
+      },
+    })
+    await user.click(await screen.findByRole('button', { name: 'Reload bills…' }))
+    await user.click(screen.getByRole('button', { name: 'Reload' }))
+    const note = await screen.findByText(queued.message)
+    expect(note.closest('[role]')?.getAttribute('role')).toBe('status')
+    expect(screen.queryByRole('alert')).toBeNull()
   })
 })
