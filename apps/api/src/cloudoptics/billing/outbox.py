@@ -294,6 +294,7 @@ async def _failed(kind: str, provider: str, ref: str, checkout_id: uuid.UUID | N
     """A call that could not be made: staff are told (an alert that fails is only logged)."""
     if kind == "alert":
         return
+    reason, about = "task_failed", f"{kind}:{ref}"
     if kind == "change_plan" and checkout_id is not None:
         from cloudoptics.billing import changes
 
@@ -301,13 +302,16 @@ async def _failed(kind: str, provider: str, ref: str, checkout_id: uuid.UUID | N
             outcome = await changes.abandon(checkout_id, provider, ref)
         except Exception as exc:  # not closed: staff are told below
             log.warning("billing: a change was not abandoned (%s)", type(exc).__name__)
+            # Never "make it in the dashboard": a change made by hand beside one Paystack may
+            # have made charges twice. Staff check both subscriptions (review round 4, nit).
+            reason, about = "change_unknown", ref
         else:
             # Closed as its last attempt would have been: staff were told what to do, if
             # anything. A change is never made by hand: that could charge twice (round 3, F1).
             log.warning("billing: change task closed on %s (%s)", ref, outcome)
             return
     async with get_sessionmaker()() as session, session.begin():
-        await alert(session, "task_failed", provider, f"{kind}:{ref}", checkout_id=checkout_id)
+        await alert(session, reason, provider, about, checkout_id=checkout_id)
         queued = take(session)
     await kick(queued)
 

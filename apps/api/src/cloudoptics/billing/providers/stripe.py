@@ -36,7 +36,7 @@ from __future__ import annotations
 import json
 import re
 import uuid
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import quote, urlsplit
@@ -426,6 +426,7 @@ class Stripe:
         since: datetime | None = None,
         final: bool = False,
         starts_at: datetime | None = None,
+        exclude: Collection[str] = (),
     ) -> PlanChange:
         if current.item_ref is None:
             raise ProviderError("the Stripe subscription has no item", retry=False)

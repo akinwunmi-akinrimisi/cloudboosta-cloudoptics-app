@@ -15,6 +15,10 @@ no superuser, no BYPASSRLS, so FORCE ROW LEVEL SECURITY binds it too.
 - ``billing_owner`` is SECURITY DEFINER with a fixed ``search_path``, not executable by PUBLIC,
   and still finds a subscription's workspace when its owner is a plain role (the owner's
   SELECT policies).
+- The stray lookups (PR #228 review rounds 3 and 4) are definers like it, owned with the
+  tables and the app role's alone: ``billing_change_for`` names at most two alike changes
+  (two are not ours to choose between), and ``billing_payment_pending`` says whether a payment
+  of the customer, or of a payer not known yet, could still bind a subscription.
 - One open checkout per workspace (the partial UNIQUE index).
 """
 
@@ -52,6 +56,18 @@ CHECKOUT = (
     "plan, price_ref, amount_minor, status) "
     "VALUES (%s, %s, 'checkout', 'stripe', 'USD', 'month', 'starter', 'price_1', 100, 'open')"
 )
+CHANGE = (
+    "INSERT INTO billing_checkout (id, tenant_id, kind, provider, currency, billing_interval, "
+    "plan, price_ref, amount_minor, status, starts_at, created_at) VALUES (%s, %s, 'change', "
+    "'paystack', 'NGN', 'month', 'growth', 'PLN_g', 100, 'scheduled', '2027-01-28 07:00Z', %s)"
+)
+PAYMENT = (
+    "INSERT INTO billing_checkout (id, tenant_id, kind, provider, currency, billing_interval, "
+    "plan, price_ref, amount_minor, status, customer_ref, created_at) VALUES (%s, %s, "
+    "'checkout', 'paystack', 'NGN', 'month', 'growth', 'PLN_g', 100, 'paid', 'CUS_1', "
+    "'2026-12-30 09:00Z')"
+)
+LOOKUPS = ("billing_change_for", "billing_payment_pending")
 
 
 def shape(conn: psycopg.Connection) -> tuple[object, ...]:
@@ -173,6 +189,7 @@ def test_0085_round_trip_as_a_plain_owner() -> None:
             conn.execute(TENANT, (stripe_again,))
             with pytest.raises(psycopg.errors.UniqueViolation):
                 conn.execute(ACCOUNT.replace("'sub_1'", "'sub_2'"), (stripe_again,))
+            lookups(conn, naira)
 
             command.downgrade(cfg, before)
             down = shape(conn)
@@ -188,5 +205,100 @@ def test_0085_round_trip_as_a_plain_owner() -> None:
                 None,
                 before,
             )
+            assert conn.execute(
+                "SELECT count(*) FROM pg_proc WHERE proname = ANY(%s)", (list(LOOKUPS),)
+            ).fetchone() == (0,)
             command.upgrade(cfg, REVISION)
             assert shape(conn) == up
+
+
+def lookups(conn: psycopg.Connection, naira: list[uuid.UUID]) -> None:
+    """The stray lookups (review rounds 3 and 4), as the app role with no workspace scope."""
+    for name in LOOKUPS:
+        assert conn.execute(
+            "SELECT prosecdef, array_to_string(proconfig, ';'), "
+            "has_function_privilege('public', p.oid, 'EXECUTE'), "
+            "has_function_privilege('cloudoptics_app', p.oid, 'EXECUTE'), "
+            "pg_get_userbyid(p.proowner) = (SELECT tableowner FROM pg_tables "
+            "  WHERE schemaname = 'public' AND tablename = 'billing_checkout') "
+            "FROM pg_proc p WHERE proname = %s",
+            (name,),
+        ).fetchone() == (True, "search_path=pg_catalog, public, pg_temp", False, True, True)
+    # One payer's three workspaces each scheduled the same change, for the same renewal day.
+    third = uuid.uuid4()
+    conn.execute(TENANT, (third,))
+    conn.execute(PAYSTACK_ACCOUNT, (third, "SUB_2"))
+    changes = []
+    for n, tenant in enumerate([*naira, third]):
+        change = uuid.uuid4()
+        conn.execute(CHANGE, (change, tenant, f"2026-12-30 0{n + 1}:00Z"))
+        changes.append((tenant, change))
+    # A payment of workspace ``third``: paid by CUS_1, its subscription not bound yet.
+    payment = uuid.uuid4()
+    conn.execute(PAYMENT, (payment, third))
+    change_for = "SELECT * FROM billing_change_for('paystack', 'CUS_1', %s, %s, %s)"
+    pending = "SELECT billing_payment_pending(%s, %s, %s, %s)"
+    conn.execute("SET ROLE cloudoptics_app")
+    try:
+        # Two alike changes are reported as two (never one of them): at most two, the oldest.
+        made = "2026-12-30 10:00Z"
+        rows = conn.execute(change_for, ("PLN_g", "2027-01-28 07:00:30Z", made)).fetchall()
+        assert rows == changes[:2]
+        assert conn.execute(change_for, ("PLN_g", "2027-01-28 07:01Z", made)).fetchall() == []
+        assert conn.execute(change_for, ("PLN_s", "2027-01-28 07:00Z", made)).fetchall() == []
+        early = "2026-12-30 01:30Z"  # made before all but the first change began
+        assert conn.execute(change_for, ("PLN_g", "2027-01-28 07:00Z", early)).fetchall() == [
+            changes[0]
+        ]
+        assert (
+            conn.execute(
+                "SELECT * FROM billing_change_for('paystack', 'CUS_2', 'PLN_g', "
+                "'2027-01-28 07:00Z', %s)",
+                (made,),
+            ).fetchall()
+            == []
+        )
+        assert conn.execute(pending, ("paystack", "CUS_1", "PLN_g", made)).fetchone() == (True,)
+        for case in (
+            ("paystack", "CUS_2", "PLN_g", made),  # another payer's payment
+            ("paystack", "CUS_1", "PLN_s", made),  # another plan
+            ("paystack", "CUS_1", "PLN_g", "2026-12-30 08:59Z"),  # made before the payment
+            ("stripe", "CUS_1", "PLN_g", made),
+        ):
+            assert conn.execute(pending, case).fetchone() == (False,), case
+    finally:
+        conn.execute("RESET ROLE")
+    reset = (
+        "UPDATE billing_checkout SET kind = 'checkout', status = 'paid', customer_ref = 'CUS_1', "
+        "subscription_ref = NULL WHERE id = %s"
+    )
+    for update, waits in (
+        # Bound: nothing to wait for.
+        ("UPDATE billing_checkout SET subscription_ref = 'SUB_9' WHERE id = %s", (False, False)),
+        # Not paid yet, its payer not known: any payer's subscription may be its.
+        (
+            "UPDATE billing_checkout SET status = 'open', customer_ref = NULL WHERE id = %s",
+            (True, True),
+        ),
+        (
+            "UPDATE billing_checkout SET status = 'expired', customer_ref = NULL WHERE id = %s",
+            (False, False),
+        ),
+        ("UPDATE billing_checkout SET status = 'refused' WHERE id = %s", (False, False)),
+        (
+            "UPDATE billing_checkout SET kind = 'change', status = 'failed' WHERE id = %s",
+            (False, False),
+        ),
+    ):
+        conn.execute(reset, (payment,))
+        conn.execute(update, (payment,))
+        conn.execute("SET ROLE cloudoptics_app")
+        try:
+            got = []
+            for customer in ("CUS_1", "CUS_2"):
+                row = conn.execute(pending, ("paystack", customer, "PLN_g", made)).fetchone()
+                assert row is not None
+                got.append(row[0])
+        finally:
+            conn.execute("RESET ROLE")
+        assert tuple(got) == waits, update

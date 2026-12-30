@@ -52,17 +52,26 @@ def _code(prefix: str) -> str:
     return f"{prefix}_{secrets.token_hex(8)}"
 
 
+#: The time of day Paystack's documented subscriptions are next charged at, whatever time
+#: they were made: Fetch Subscription's example, "createdAt": "2016-03-30T00:01:04.000Z",
+#: "next_payment_date": "2016-04-28T07:00:00.000Z" (docs-v2.paystack.com/docs/api/subscription,
+#: read 30 Dec 2026). So one payer's subscriptions due on the same day share one next payment
+#: to the second (PR #228 review round 4).
+CHARGED_AT = {"hour": 7, "minute": 0, "second": 0, "microsecond": 0}
+
+
 def next_payment(created: datetime, interval: str) -> datetime:
     """When a subscription created at ``created`` is next charged: "billed on the same day,
     every month"; one "created on or between the 29th - 31st, will get billed on the 28th of
     every subsequent month" (docs-v2.paystack.com/docs/payments/subscriptions, read 26 Dec
-    2026). A year: the same day a year later (29 February: the 28th)."""
+    2026). A year: the same day a year later (29 February: the 28th). At ``CHARGED_AT`` UTC."""
+    created = created.astimezone(UTC)
     if interval == "annually":
         day = min(created.day, 28) if created.month == 2 else created.day
-        return created.replace(year=created.year + 1, day=day)
+        return created.replace(year=created.year + 1, day=day, **CHARGED_AT)
     month = created.month % 12 + 1
     year = created.year + (created.month == 12)
-    return created.replace(year=year, month=month, day=min(created.day, 28))
+    return created.replace(year=year, month=month, day=min(created.day, 28), **CHARGED_AT)
 
 
 def plan_object(price: catalogue.Price, plan_id: int) -> dict[str, Any]:

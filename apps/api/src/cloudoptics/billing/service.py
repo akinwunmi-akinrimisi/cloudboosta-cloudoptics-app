@@ -69,6 +69,8 @@ OWNER = text("SELECT billing_owner(:provider, :kind, :ref)")
 CHANGE_FOR = text(
     "SELECT tenant_id, id FROM billing_change_for(:provider, :customer, :price, :starts, :created)"
 )
+#: Whether a payment could still bind a Paystack subscription (``billing_payment_pending``).
+PAYMENT_PENDING = text("SELECT billing_payment_pending(:provider, :customer, :price, :created)")
 CHECKOUT = text(
     "SELECT id, kind, provider, currency, billing_interval, plan, price_ref, amount_minor, "
     "partner, status, session_ref, checkout_url, customer_ref, subscription_ref, starts_at, "
@@ -639,32 +641,66 @@ async def apply_reading(
     return Applied(owner, outcome)
 
 
+async def changes_like(
+    session: AsyncSession, provider: str, sub: SubscriptionReading
+) -> list[tuple[uuid.UUID, uuid.UUID]]:
+    """The plan changes (workspace id, change id) a Paystack subscription no workspace holds
+    may be a stray of, by the rules a change reuses by (``billing_change_for``): at most two,
+    since two alike are not ours to choose between."""
+    if sub.period_end is None or sub.created_at is None:
+        return []
+    rows = await session.execute(
+        CHANGE_FOR,
+        {
+            "provider": provider,
+            "customer": sub.customer_ref,
+            "price": sub.price.provider_ref,
+            "starts": sub.period_end,
+            "created": sub.created_at,
+        },
+    )
+    return [(uuid.UUID(str(t)), uuid.UUID(str(c))) for t, c in rows]
+
+
+async def payment_may_bind(session: AsyncSession, provider: str, sub: SubscriptionReading) -> bool:
+    """Whether a payment could still bind this Paystack subscription (PR #228 review round 4,
+    P5): a checkout on its plan, open (its payer not known yet) or paid by its customer, with
+    no subscription yet and started before it was made. Paystack makes a paid checkout's
+    subscription after the charge and charges every subscription at one time of day, so a
+    payer's new purchase made on a change's start day looks like that change's stray until
+    the payment binds it. Never a stray meanwhile: the event is tried again, the sweep looks
+    again. Unknown (no creation time): it may."""
+    if sub.created_at is None:
+        return True
+    found = await session.execute(
+        PAYMENT_PENDING,
+        {
+            "provider": provider,
+            "customer": sub.customer_ref,
+            "price": sub.price.provider_ref,
+            "created": sub.created_at,
+        },
+    )
+    return bool(found.scalar())
+
+
 async def _stray_of_change(
     session: AsyncSession, provider: str, sub: SubscriptionReading
 ) -> str | None:
     """A Paystack subscription no workspace holds that a plan change made late (review round
     3, F2(c)): the same customer as the workspace's plan, on the change's plan, starting
     within a minute of its start date and created since it began (the rules the change itself
-    reuses by), and exactly one change so (two of one payer's workspaces alike are not ours to
-    choose between). A recorded change keeps its own subscription and this one is ended; so
-    is a failed change's while the workspace's plan renews; if that plan will end, staff are
-    told to check both. ``None``: not a stray, or its change is still being made (the event is
-    tried again)."""
-    if sub.period_end is None or sub.created_at is None:
-        return None
-    rows = (
-        await session.execute(
-            CHANGE_FOR,
-            {
-                "provider": provider,
-                "customer": sub.customer_ref,
-                "price": sub.price.provider_ref,
-                "starts": sub.period_end,
-                "created": sub.created_at,
-            },
-        )
-    ).all()
+    reuses by), and exactly one change so (two of one payer's changes alike are not ours to
+    choose between: the event is tried again and finally reported, ``event_failed``). A
+    recorded change keeps its own subscription and this one is ended; so is a failed
+    change's while the workspace's plan renews; if that plan will end, staff are told to
+    check both. ``None``: not a stray, its change is still being made, or a payment could
+    still bind it (review round 4, P5); the event is tried again."""
+    rows = await changes_like(session, provider, sub)
     if len(rows) != 1:
+        return None
+    if await payment_may_bind(session, provider, sub):
+        log.warning("billing: a %s subscription a payment may still bind is left to it", provider)
         return None
     tenant_id, checkout_id = rows[0]
     await scope(session, tenant_id=tenant_id)

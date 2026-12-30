@@ -1,6 +1,6 @@
 """PRD v2 4a (ADR-032): plans and billing, in the payment providers' test modes.
 
-Expand only: six new tables and two lookup functions; nothing existing changes.
+Expand only: six new tables and three lookup functions; nothing existing changes.
 
 - ``billing_account``: one row per workspace that has started a checkout, holding the state
   machine's state (``billing/state.py``) and the provider's references (customer, subscription,
@@ -42,6 +42,13 @@ Expand only: six new tables and two lookup functions; nothing existing changes.
   customer's, the change is to that plan, starts within a minute of that date and began by
   then. SECURITY DEFINER like ``billing_owner``; it returns the workspace's and the change's
   ids only, at most two (two alike are not ours to choose between).
+- ``billing_payment_pending(provider, customer, price, created)``: whether a payment could
+  still bind a Paystack subscription (PR #228 review round 4, P5). Paystack makes a paid
+  checkout's subscription after the charge and charges every subscription at one time of day,
+  so a payer's new purchase made on a change's start day looks like that change's stray until
+  the payment binds it: a checkout on that plan, open (its customer not known yet) or paid by
+  that customer, with no subscription yet and started by then. SECURITY DEFINER like the
+  others; it returns a boolean only.
 
 Revision ID: 0085
 Revises: 0086
@@ -242,6 +249,22 @@ REVOKE ALL ON FUNCTION billing_change_for(text, text, text, timestamptz, timesta
 GRANT EXECUTE ON FUNCTION billing_change_for(text, text, text, timestamptz, timestamptz)
   TO {APP_ROLE};
 
+CREATE FUNCTION billing_payment_pending(p_provider text, p_customer text, p_price text,
+                                        p_created timestamptz)
+RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+  SELECT EXISTS (
+    SELECT 1 FROM public.billing_checkout c
+    WHERE c.provider = p_provider AND c.kind = 'checkout' AND c.price_ref = p_price
+      AND c.status IN ('open', 'paid') AND c.subscription_ref IS NULL
+      AND (c.customer_ref IS NULL OR c.customer_ref = p_customer)
+      AND date_trunc('second', c.created_at) <= p_created
+  )
+$$;
+REVOKE ALL ON FUNCTION billing_payment_pending(text, text, text, timestamptz) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION billing_payment_pending(text, text, text, timestamptz)
+  TO {APP_ROLE};
+
 -- FORCE row-level security binds the owner too (doadmin on staging is not a superuser): the
 -- function, running as the owner, must see every account and checkout to find one's workspace.
 DO $$
@@ -251,6 +274,8 @@ BEGIN
   EXECUTE format('ALTER FUNCTION billing_owner(text, text, text) OWNER TO %I', owner_name);
   EXECUTE format('ALTER FUNCTION billing_change_for(text, text, text, timestamptz, '
                  'timestamptz) OWNER TO %I', owner_name);
+  EXECUTE format('ALTER FUNCTION billing_payment_pending(text, text, text, timestamptz) '
+                 'OWNER TO %I', owner_name);
   EXECUTE format('CREATE POLICY billing_account_owner ON billing_account FOR SELECT TO %I '
                  'USING (true)', owner_name);
   EXECUTE format('CREATE POLICY billing_checkout_owner ON billing_checkout FOR SELECT TO %I '
@@ -259,6 +284,7 @@ END $$;
 """
 
 DOWNGRADE = """
+DROP FUNCTION IF EXISTS billing_payment_pending(text, text, text, timestamptz);
 DROP FUNCTION IF EXISTS billing_change_for(text, text, text, timestamptz, timestamptz);
 DROP FUNCTION IF EXISTS billing_owner(text, text, text);
 DROP TABLE IF EXISTS billing_tombstone;

@@ -9,7 +9,7 @@ read. Readings carry no personal data: no names, emails, card details or address
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal, Protocol
@@ -165,6 +165,9 @@ class PlanChange:
     reading: SubscriptionReading | None
     scheduled_ref: str | None = None
     starts_at: datetime | None = None
+    #: Paystack: ``scheduled_ref`` is one found that this change already made (a retry, or a
+    #: create whose answer was lost), not one it created just now.
+    reused: bool = False
 
 
 @dataclass(frozen=True)
@@ -219,6 +222,7 @@ class Subscriptions(Protocol):
         since: datetime | None = None,
         final: bool = False,
         starts_at: datetime | None = None,
+        exclude: Collection[str] = (),
     ) -> PlanChange: ...
 
     async def made_by_change(

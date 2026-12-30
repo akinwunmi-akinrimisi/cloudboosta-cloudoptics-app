@@ -39,7 +39,7 @@ import hashlib
 import json
 import re
 import uuid
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import quote, urlsplit
@@ -492,11 +492,14 @@ class Paystack:
         since: datetime | None = None,
         final: bool = False,
         starts_at: datetime | None = None,
+        exclude: Collection[str] = (),
     ) -> PlanChange:
         """Disable the current subscription, then create the new one from its next payment
         date (``starts_at``: the date the change kept at its first attempt, so a retry never
         reads it from a subscription already disabled, PR #228 review round 2, R2). Safe to
-        run again: a subscription this change already made is reused. When
+        run again: a subscription this change already made is reused (``reused``), never one
+        in ``exclude`` (the caller's: another workspace holds it, or a payment may still bind
+        it, review round 4, P6). When
         creating fails for certain (a 4xx), or on the ``final`` attempt, the old one is enabled
         again (``ProviderError.undone`` says whether that worked); when the outcome is unknown
         (no answer, a 5xx) the old one stays disabled and the caller tries again, so the two
@@ -514,9 +517,9 @@ class Paystack:
         if sub.get("status") in CHARGING:
             # Disabled first (D6): the customer is never charged twice.
             await _post("/subscription/disable", toggle)
-        made = await self._made_for(sub, price, starts, since)
+        made = await self._made_for(sub, price, starts, since, exclude)
         if made is not None:
-            return PlanChange(reading=None, scheduled_ref=made, starts_at=starts)
+            return PlanChange(reading=None, scheduled_ref=made, starts_at=starts, reused=True)
         try:
             created = await _post(
                 "/subscription",
@@ -529,9 +532,9 @@ class Paystack:
             )
         except ProviderError as exc:
             # Created after all (the answer was lost)? Then it is the change.
-            made = await self._made_for(sub, price, starts, since)
+            made = await self._made_for(sub, price, starts, since, exclude)
             if made is not None:
-                return PlanChange(reading=None, scheduled_ref=made, starts_at=starts)
+                return PlanChange(reading=None, scheduled_ref=made, starts_at=starts, reused=True)
             if exc.retry and not final:
                 raise  # unknown: tried again later, the old one still disabled
             # The old one was disabled for this change: enable it again.
@@ -554,10 +557,17 @@ class Paystack:
         price: catalogue.Price,
         starts: datetime,
         since: datetime | None,
+        exclude: Collection[str] = (),
     ) -> str | None:
-        """A subscription this change already created (``_made``), the oldest."""
+        """A subscription this change already created (``_made``), the oldest, not one in
+        ``exclude``."""
         made = await self._made(sub.get("customer"), price, starts, since)
-        made = [m for m in made if m.get("subscription_code") != sub.get("subscription_code")]
+        made = [
+            m
+            for m in made
+            if m.get("subscription_code") != sub.get("subscription_code")
+            and m.get("subscription_code") not in exclude
+        ]
         return (
             _match(_SUBSCRIPTION, made[0].get("subscription_code"), "subscription")
             if made
