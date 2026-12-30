@@ -44,13 +44,13 @@ Expand only: six new tables and two lookup functions; nothing existing changes.
   ids only, at most two (two alike are not ours to choose between).
 
 Revision ID: 0085
-Revises: 0088
+Revises: 0086
 """
 
 from cloudoptics.platform.migration_sql import run_sql
 
 revision = "0085"
-down_revision = "0088"
+down_revision = "0086"
 branch_labels = None
 depends_on = None
 
