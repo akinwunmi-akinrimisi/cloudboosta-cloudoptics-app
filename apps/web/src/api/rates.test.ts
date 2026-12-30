@@ -18,13 +18,14 @@ const RATE: Shape = {
   workingDaysSinceUpdate: 'number',
   stale: 'boolean',
 }
-const RATES: Shape = { today: 'string', staleAfter: 'number', rates: [RATE] }
+const RATES: Shape = { today: 'string', staleAfter: 'number', rates: [RATE], futureOnly: 'number' }
 
 describe('FX-STALE the staff rates capture and the demo', () => {
   it('FX-STALE the capture is the declared type, and the demo answers the same shape', () => {
     expect(mismatch(staffRates, RATES)).toBeNull()
     const typed: StaffRates = staffRates as StaffRates
     expect(typed.staleAfter).toBe(STALE_AFTER)
+    expect(typed.futureOnly).toBe(1)
     // One row per currency and basis: XSM's fresh official rate does not hide its stale market rate.
     expect(typed.rates.map((c) => [c.currency, c.basis, c.workingDaysSinceUpdate, c.stale])).toEqual([
       ['XSL', 'official', 5, true],

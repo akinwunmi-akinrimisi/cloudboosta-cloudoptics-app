@@ -130,6 +130,7 @@ items:
       - "apps/api/tests/test_fx_stale.py::test_fx_stale_rate_owners_first_else_every_staff_address"
       - "apps/api/tests/test_fx_stale.py::test_fx_stale_a_failed_send_writes_no_audit_row_and_names_no_address"
       - "apps/api/tests/test_fx_stale.py::test_fx_stale_one_bad_address_does_not_block_the_others"
+      - "apps/api/tests/test_fx_stale.py::test_fx_stale_out_of_time_stops_sending_and_still_writes_the_audit_row"
       - "apps/api/tests/test_fx_stale.py::test_fx_stale_job_is_registered_once_per_working_day_at_0815_lagos"
       - "apps/api/tests/test_fx_stale.py::test_fx_stale_staff_rates_show_working_days_and_the_stale_flag"
       - "apps/api/tests/test_fx_stale.py::test_fx_stale_staff_rates_are_for_staff_with_mfa_only"

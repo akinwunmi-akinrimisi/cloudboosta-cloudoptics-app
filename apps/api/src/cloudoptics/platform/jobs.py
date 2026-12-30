@@ -106,7 +106,8 @@ TASK_TIMEOUTS: dict[str, int] = {
     # Lists due and stale issue links (ids only) and queues them: no Atlassian calls.
     "integrations:jira.sweep": 5 * 60,
     # One read of the rates in force, one email per rate owner (each at most 8 s,
-    # notifications.email) and one audit row.
+    # notifications.email) and one audit row. The sends stop themselves after
+    # fx.stale.SEND_BUDGET_S (4 minutes), so the audit row is always written in time.
     "fx:fx.stale_alert": 5 * 60,
 }
 #: A worker with no heartbeat for this long is gone (it beats every 10 s).

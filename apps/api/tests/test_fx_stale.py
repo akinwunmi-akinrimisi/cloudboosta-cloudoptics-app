@@ -239,6 +239,7 @@ async def test_fx_stale_a_future_dated_rate_does_not_hide_the_rate_in_force(  # 
     r = await client.get("/v1/admin/fx/rates", params={"today": "2027-01-11"}, headers=staff)
     rows = {(c["currency"], c["basis"]): c for c in r.json()["rates"]}
     assert [k for k in rows if k[0] in ("XSR", "XSW")] == [("XSR", "official")]
+    assert r.json()["futureOnly"] == 1  # XSW market: the page says none is in force yet
     xsr = rows["XSR", "official"]
     assert (xsr["rateDate"], xsr["workingDaysSinceUpdate"], xsr["stale"]) == ("2027-01-04", 5, True)
     # On its date the planned rate is in force, and fresh.
@@ -249,6 +250,7 @@ async def test_fx_stale_a_future_dated_rate_does_not_hide_the_rate_in_force(  # 
         0,
         False,
     )
+    assert r.json()["futureOnly"] == 0  # XSW is in force from its date
 
 
 async def test_fx_stale_age_comes_from_the_effective_date_not_the_entry_time(  # type: ignore[no-untyped-def]
@@ -408,6 +410,29 @@ async def test_fx_stale_one_bad_address_does_not_block_the_others(  # type: igno
     assert "fx stale-rate alert for 2027-01-11: 1 of 2 emails sent" in caplog.text
 
 
+async def test_fx_stale_out_of_time_stops_sending_and_still_writes_the_audit_row(  # type: ignore[no-untyped-def]
+    owner_sql,
+    outbox: Outbox,
+    alerts_on: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The sends stop themselves before the job's time limit (``SEND_BUDGET_S``), so the audit
+    row records what went and nobody is emailed twice; those not tried wait for the next working
+    day. Here the budget is spent after the first email."""
+    manual(owner_sql, ("XSZ", date(2026, 12, 1)))
+    monkeypatch.setattr(stale, "SEND_BUDGET_S", 0)
+    before = alert_rows(owner_sql)
+    with caplog.at_level(logging.WARNING, logger="cloudoptics.fx.stale"):
+        done = await stale.run(MON)
+    assert (done.status, done.sent) == ("sent", 1)
+    assert [m.to for m in outbox.sent] == [["other.staff@cloudoptics.example"]]
+    [row] = alert_rows(owner_sql)[len(before) :]
+    assert (row[4]["recipients"], row[4]["sent"]) == (2, 1)
+    assert "fx stale-rate alert for 2027-01-11: out of time after 1 of 2 emails" in caplog.text
+    assert "@" not in caplog.text
+
+
 async def test_fx_stale_no_alert_on_a_lagos_weekend(  # type: ignore[no-untyped-def]
     owner_sql, outbox: Outbox, alerts_on: Settings
 ) -> None:
@@ -442,6 +467,8 @@ def test_fx_stale_job_is_registered_once_per_working_day_at_0815_lagos(app) -> N
     assert datetime.fromtimestamp(first, UTC) == datetime(2027, 1, 8, 7, 15, tzinfo=UTC)
     assert datetime.fromtimestamp(second, UTC) == datetime(2027, 1, 11, 7, 15, tzinfo=UTC)
     assert jobs.task_timeout("fx:fx.stale_alert") == 5 * 60
+    # The sends stop in time for one more send (8 s at most) and the audit row.
+    assert jobs.task_timeout("fx:fx.stale_alert") >= stale.SEND_BUDGET_S + 60
 
 
 async def test_fx_stale_each_scheduled_time_is_deferred_once(app, owner_sql) -> None:  # type: ignore[no-untyped-def]
@@ -502,6 +529,7 @@ async def test_fx_stale_staff_rates_show_working_days_and_the_stale_flag(  # typ
     assert (body["today"], body["staleAfter"]) == ("2027-01-11", 3)
     rows = {(c["currency"], c["basis"]): c for c in body["rates"]}
     assert ("XSP", "market") not in rows and ("XSQ", "market") not in rows
+    assert body["futureOnly"] == 1  # XSQ market: dated tomorrow, none in force yet
     assert rows["XSL", "official"] == {
         "currency": "XSL",
         "rate": "1530.250000",

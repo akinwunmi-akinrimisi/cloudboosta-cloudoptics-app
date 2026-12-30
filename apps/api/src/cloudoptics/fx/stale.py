@@ -15,6 +15,8 @@ rate owner if a currency's rate is more than 3 working days old").
 - ``fx.stale_alert`` runs each working day at 08:15 Lagos time. With ``fx_stale_alerts`` on and
   at least one rate stale, it emails each rate owner (``fx_rate_owners``) separately, so one bad
   address cannot block the others, then writes one platform audit row, ``fx_rate.stale_alert``.
+  The sends stop after ``SEND_BUDGET_S``, inside the job's time limit, so the row is always
+  written for what went.
   Off, or nothing stale: nothing is sent and nothing written. The email names currencies, bases,
   dates and ages only: no workspace data.
 """
@@ -23,6 +25,7 @@ from __future__ import annotations
 
 import html
 import logging
+import time
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -57,6 +60,15 @@ IN_FORCE = text(
     "SELECT DISTINCT currency, basis FROM fx_rate "
     "WHERE source = 'manual' AND rate_date <= :today ORDER BY currency, basis"
 )
+#: Each currency and basis whose manual rates are all dated after ``today``: none in force yet.
+FUTURE_ONLY = text(
+    "SELECT count(*) FROM (SELECT 1 FROM fx_rate WHERE source = 'manual' "
+    "GROUP BY currency, basis HAVING min(rate_date) > :today) AS planned"
+)
+#: The alert stops sending after this many seconds, well inside its job time limit
+#: (``platform.jobs.TASK_TIMEOUTS``, 5 minutes), so the loop always ends with its audit row: one
+#: more send (8 s at most) and the audit write still fit. At 8 s a send, about 30 owners.
+SEND_BUDGET_S = 4 * 60
 
 ALERT_SUBJECT = "Exchange rates more than 3 working days old"
 ALERT_TAG = "fx-stale-rates"
@@ -100,10 +112,15 @@ async def ages(session: AsyncSession, today: date) -> list[RateAge]:
     """Every currency and basis with a manual rate in force on ``today``: that rate and its age,
     by currency, then basis."""
     out = []
+    gone = 0
     for pair in (await session.execute(IN_FORCE, {"today": today})).all():
         currency = pair.currency.strip()
         row = await service.manual_in_force(session, currency, today, pair.basis)
-        assert row is not None  # IN_FORCE found one on or before today
+        if row is None:
+            # IN_FORCE saw a rate on or before today; it can only be gone if deleted in between
+            # (nothing in the app deletes a rate). Skipped, and counted in the log.
+            gone += 1
+            continue
         days = working_days_since(row.rate_date, today)
         out.append(
             RateAge(
@@ -115,7 +132,14 @@ async def ages(session: AsyncSession, today: date) -> list[RateAge]:
                 stale=is_stale(days),
             )
         )
+    if gone:
+        log.warning("fx rates for %s: %d currency and basis rates gone between reads", today, gone)
     return out
+
+
+async def future_only(session: AsyncSession, today: date) -> int:
+    """How many currency and basis pairs have manual rates, all dated after ``today``."""
+    return int((await session.execute(FUTURE_ONLY, {"today": today})).scalar_one())
 
 
 def _line(r: RateAge) -> str:
@@ -187,10 +211,21 @@ async def run(now: datetime) -> Alerted:
     # database connection is held while they go (ADR-029 §8); ``deliver`` logs a failure with the
     # error's type only, never the address or the provider's words.
     sent = 0
-    for address in to:
+    deadline = time.monotonic() + SEND_BUDGET_S
+    for tried, address in enumerate(to, start=1):
         email = stale_email(list(stale), [address], settings.app_url)
         status, _ = await deliver(email, what="fx stale-rate", ref=today)
         sent += status == "sent"
+        if tried < len(to) and time.monotonic() >= deadline:
+            # Out of time: stop here and record what went (those not tried wait for the next
+            # working day), rather than be cut off by the job's time limit with no audit row.
+            log.warning(
+                "fx stale-rate alert for %s: out of time after %d of %d emails",
+                today,
+                tried,
+                len(to),
+            )
+            break
     if not sent:
         raise StaleAlertNotSentError(f"fx stale-rate alert for {today} sent to nobody")
     if sent < len(to):

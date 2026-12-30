@@ -23,6 +23,9 @@ export interface StaffRates {
   /** Each currency and basis with a manual rate in force, by currency then basis: a fresh
    * official rate does not hide a stale market rate. */
   rates: StaffRate[]
+  /** Currency and basis pairs whose manual rates are all dated after `today`: none is in force
+   * yet, so they are not in `rates`. */
+  futureOnly: number
 }
 
 export interface RateDeskApi {

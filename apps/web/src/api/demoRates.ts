@@ -50,5 +50,5 @@ export function demoStaffRates(now: Date, rates: Record<string, number>): StaffR
         stale: days > STALE_AFTER,
       }
     })
-  return { today, staleAfter: STALE_AFTER, rates: list }
+  return { today, staleAfter: STALE_AFTER, rates: list, futureOnly: 0 }
 }

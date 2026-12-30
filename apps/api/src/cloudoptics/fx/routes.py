@@ -296,6 +296,9 @@ class StaffRates(ApiModel):
     today: date
     stale_after: int
     rates: list[StaffRate]
+    #: Currency and basis pairs whose manual rates are all dated after ``today``: none is in
+    #: force yet, so they are not in ``rates``.
+    future_only: int
 
 
 @router.get("/admin/fx/rates", response_model=StaffRates)
@@ -321,6 +324,7 @@ async def staff_rates(
             )
             for r in await stale.ages(session, on)
         ],
+        future_only=await stale.future_only(session, on),
     )
 
 

@@ -41,7 +41,7 @@ function RateTable({ rates }: { rates: StaffRates }) {
     <>
       <p className="text-sm text-secondary">{RATES.intro(rates.staleAfter, dayWords(rates.today))}</p>
       {rates.rates.length === 0 ? (
-        <p className="text-sm text-secondary">{RATES.none}</p>
+        <p className="text-sm text-secondary">{rates.futureOnly > 0 ? RATES.noneInForce : RATES.none}</p>
       ) : (
         <Card>
           <div className="flex min-w-0 flex-col gap-2 text-sm">
