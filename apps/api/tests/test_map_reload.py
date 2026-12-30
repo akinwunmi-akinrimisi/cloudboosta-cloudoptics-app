@@ -1108,9 +1108,9 @@ async def test_a_run_cut_off_tries_only_the_month_it_was_reading(
     client: AsyncClient, login, owner_sql, s3, monkeypatch, deferred
 ) -> None:  # type: ignore[no-untyped-def]
     """N5 (the review's probe R4): a run cut off while it reads a month (the job deadline, a
-    worker crash; here an error that is not a load error) is a try of that month only. August
-    stops every run; after its three tries the automatic reload leaves it and reads September,
-    which no run had reached."""
+    worker crash; here an error that is not a load error) is a try of that month only, at once:
+    the next poll, 90 minutes on, leaves August for a day and reloads September, which the run
+    never reached. August then cuts off a run a day for its other two tries, and is left."""
     tenant, conn, headers = await connected(client, login, owner_sql)
     for period in (AUG, SEPT):
         s3.put(period, generate(period).table)
@@ -1125,27 +1125,40 @@ async def test_a_run_cut_off_tries_only_the_month_it_was_reading(
 
     monkeypatch.setattr(reload, "load_export", cut_off_in_august)
     seen: list[str] = []
-    for _ in range(6):  # six days of polls
+
+    async def poll() -> None:
         if await reload.queue_mapping_reload(t, c):
             try:
                 seen.append(await jobs.reload(tenant, conn, "", reason=reload.MAPPING_CHANGE))
             except RuntimeError:
                 seen.append("cut off")
+
+    await poll()
+    assert seen == ["cut off"]
+    owner_sql(
+        "UPDATE sync_run SET started_at = started_at - interval '90 minutes' "
+        "WHERE connection_id = %s",
+        conn,
+    )  # past the hourly limit, within STALE_AFTER: the cut-off run still shows running
+    await poll()
+    assert seen == ["cut off", "succeeded"]
+    assert state(owner_sql, conn, SEPT)["mapping"] == NEW
+    for day in range(4):  # four days of polls
         earlier(owner_sql, conn, hours=25)
-        if len(seen) == 3:
-            # The third run, still shown running a day on, was cut off: August's last try.
+        await poll()
+        if day == 2:
+            # Nothing queued: the run cut off on August's third try, shown running a day on.
             status = await reload_status(client, tenant, conn, headers)
             assert (status["status"], status["triesLeft"]) == ("failed", 0)
-    assert seen == ["cut off", "cut off", "cut off", "succeeded"]
+    assert seen == ["cut off", "succeeded", "cut off", "cut off"]
     assert (
         owner_sql(
             "SELECT scope->'attempted' FROM sync_run WHERE connection_id = %s "
             "AND error_code = 'interrupted' ORDER BY started_at",
             conn,
         )
-        == [(["2026-08"],)] * 3
+        == [(["2026-08"],)] * 2
     )
-    assert state(owner_sql, conn, SEPT)["mapping"] == NEW
     assert state(owner_sql, conn, AUG)["mapping"] == OLD
     assert await stale(tenant, conn) == []
 

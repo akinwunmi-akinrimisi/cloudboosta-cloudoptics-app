@@ -458,16 +458,17 @@ async def latest_run(session: AsyncSession, connection_id: uuid.UUID) -> RunView
 # How many automatic runs for a mapping tried a month, by the predicate STALE_SQL counts with
 # (written out in both, as text() takes no SQL built by concatenation; a test holds the two the
 # same). A try of month ``mo.m`` (reviews #240 S2, N5, N6): only a run a worker started counts,
-# as a row still ``queued`` was not queued or its job never came. It counts once it ended, or
-# still shows ``running`` after STALE_AFTER (it was cut off; INTERRUPTED_SQL marks it when the
-# next reload starts). It tried the months it read (``periods``) or began to read
+# as a row still ``queued`` was not queued or its job never came (and the worker reads this
+# before it takes its own queued row over). A started run counts whether it ended or still
+# shows ``running``: while it runs the hourly limit holds the next reload anyway, and one still
+# running past the job deadline was cut off, which waits a day like any failure (round 2's
+# review, K13). It tried the months it read (``periods``) or began to read
 # (``attempted``, written before each month, so a run cut off tried only those); one that
 # stopped before it began any month (the bucket could not be listed) tried every month it set
 # out to reload (``stale``).
 TRIES_SQL = (
     "SELECT count(*) FROM sync_run r CROSS JOIN (SELECT CAST(:m AS text) AS m) mo WHERE "
     "r.connection_id = :c AND r.job_type = :job "
-    "AND (r.status <> 'running' OR r.started_at < now() - :stale_after) "
     "AND r.scope->>'queued' IS DISTINCT FROM 'true' "
     "AND r.scope->>'reason' = :reason AND r.scope->>'mapping' = :mapping "
     "AND (r.scope->'periods' @> jsonb_build_array(jsonb_build_object('period', mo.m)) "
@@ -509,7 +510,6 @@ async def _tries_left(
                         "reason": MAPPING_CHANGE,
                         "mapping": body.get("mapping") or MAPPING_VERSION,
                         "m": month,
-                        "stale_after": STALE_AFTER,
                     },
                 )
             ).scalar_one()
@@ -648,9 +648,7 @@ async def _stored_figures(session: AsyncSession, conn_id: uuid.UUID, period: dat
 LAST_BILL_DAY_SQL = "SELECT max(usage_date) FROM cost_daily WHERE connection_id = :c"
 # The months whose latest good batch was loaded under another mapping, from :since. Left out: a
 # month an automatic reload for this mapping found gone from the bucket, tried MAX_TRIES times,
-# or tried within RETRY_AFTER (a try as at TRIES_SQL). A run still ``running`` within
-# STALE_AFTER is not a try yet (the worker reads this before it takes its own queued row over);
-# while it runs the hourly limit holds the next one. A tenant-scoped read: ingest_batch and
+# or tried within RETRY_AFTER (a try as at TRIES_SQL). A tenant-scoped read: ingest_batch and
 # sync_run have no cross-workspace policy, and get none.
 STALE_SQL = (
     "SELECT b.billing_period FROM (SELECT DISTINCT ON (billing_period) billing_period, "
@@ -662,7 +660,6 @@ STALE_SQL = (
     "AND EXISTS (SELECT 1 FROM cloud_connection k WHERE k.id = :c AND k.provider = 'aws') "
     "AND NOT EXISTS (SELECT 1 FROM sync_run r WHERE "
     "r.connection_id = :c AND r.job_type = :job "
-    "AND (r.status <> 'running' OR r.started_at < now() - :stale_after) "
     "AND r.scope->>'queued' IS DISTINCT FROM 'true' "
     "AND r.scope->>'reason' = :reason AND r.scope->>'mapping' = :mapping "
     "AND (r.scope->'periods' @> jsonb_build_array(jsonb_build_object('period', mo.m)) "
@@ -704,7 +701,6 @@ async def stale_periods(
             "reason": MAPPING_CHANGE,
             "tries": MAX_TRIES,
             "retry": RETRY_AFTER,
-            "stale_after": STALE_AFTER,
         },
     )
     return [r.billing_period for r in rows]
