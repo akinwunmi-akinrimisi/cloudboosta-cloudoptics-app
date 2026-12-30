@@ -978,7 +978,7 @@ async def test_a_subscription_two_alike_changes_could_have_made_is_left_and_repo
     await paid_paystack(client, paystack, b, headers)
     old_a, old_b = account(owner_sql, a)[2], account(owner_sql, b)[2]
     customer = paystack.subscriptions[old_a]["customer"]
-    assert paystack.subscriptions[old_b]["customer"] == customer
+    assert paystack.subscriptions[old_b]["customer"]["id"] == customer["id"]  # one payer
     for tenant in (a, b):
         r = await client.post(f"{base(tenant)}/change", json={"plan": "growth"}, headers=headers)
         assert r.status_code == 200, r.text
