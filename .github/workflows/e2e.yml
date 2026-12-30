@@ -16,25 +16,53 @@ concurrency:
   group: e2e-${{ github.ref }}
   cancel-in-progress: true
 
-env:
-  # Throwaway database on the runner: trust auth, no password to leak.
-  CLOUDOPTICS_E2E_ADMIN_URL: postgresql://postgres@localhost:5432/postgres
-
 jobs:
   e2e:
     name: E2E (Playwright, axe)
     runs-on: ubuntu-24.04
     timeout-minutes: 25
+    # The job runs in Playwright's official image, at the exact @playwright/test version that
+    # pnpm-lock.yaml installs (pinned by digest too): Chromium, WebKit and their system packages
+    # are in the image, so no step downloads a browser or runs apt (playwright.dev/docs/ci and
+    # /docs/docker). Twice on 30 Dec 2026 `playwright install --with-deps` took 19 and 23 minutes
+    # on a slow mirror (about 50 s as a rule) and the job was cancelled at its limit with its tests
+    # passing. apps/api/tests/test_ci_e2e_browsers.py fails when this tag and the lockfile differ,
+    # and its message gives the new tag and the command that prints its digest.
+    container:
+      image: mcr.microsoft.com/playwright:v1.66.0-noble@sha256:34fd38488e4367bb217f88795119f8f07eb2822ee8684d7f24d3430945319bbe
+      # --user 1001: the runner's user, who owns the checkout (Playwright's CI example), and not
+      # root, so no step can install with apt. --init reaps the servers Playwright starts;
+      # --ipc=host keeps Chromium from running out of shared memory (playwright.dev/docs/docker).
+      options: --user 1001 --init --ipc=host
+      # The image has no timezone database (Ubuntu's base image leaves tzdata out), and the API's
+      # bill loader needs one: on Linux, Arrow reads the OS's (arrow.apache.org/docs/python/
+      # install.html), and without it every month fails with ArrowInvalid. The runner's, read-only.
+      volumes:
+        - /usr/share/zoneinfo:/usr/share/zoneinfo:ro
+    defaults:
+      run:
+        # A container job's steps run in sh by default. bash, as on the runner (whose default was
+        # `bash -e {0}`); naming it also adds pipefail.
+        shell: bash
     services:
       postgres:
         image: postgres:16
         env:
           POSTGRES_HOST_AUTH_METHOD: trust
-        ports: ["5432:5432"]
         options: >-
           --health-cmd "pg_isready -U postgres" --health-interval 5s
           --health-timeout 5s --health-retries 10
+    env:
+      # Throwaway database: trust auth, no password to leak. From a container job the service is
+      # reached by its label, with no port mapping.
+      CLOUDOPTICS_E2E_ADMIN_URL: postgresql://postgres@postgres:5432/postgres
+      # playwright.config.ts sends the test API's output to a file, never to this public log, only
+      # when CI is set (the runner sets it too).
+      CI: "true"
     steps:
+      - name: Timezone database lent by the runner (the bill loader needs one)
+        # Docker mounts an empty folder when the host has none: fail here, not minutes later.
+        run: test -e /usr/share/zoneinfo/Etc/UTC || { echo "::error::No timezone database at /usr/share/zoneinfo (the runner's, mounted read-only)"; exit 1; }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
@@ -48,10 +76,6 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @cloudoptics/e2e typecheck
       - run: pnpm --filter @cloudoptics/e2e lint
-      - name: Playwright browsers (Chromium, WebKit)
-        # WebKit runs onboarding, axe and keyboard on a desktop Safari and the phone layouts on
-        # an emulated iPhone (projects in apps/e2e/playwright.config.ts).
-        run: pnpm --filter @cloudoptics/e2e exec playwright install --with-deps webkit chromium
       - name: Web build pointing at the local API, served under /app/ as on staging
         run: pnpm --filter @cloudoptics/web build
         env:
@@ -60,7 +84,9 @@ jobs:
           # E2E-only build: opens the clouds that are "Incoming feature" in every deployed build.
           VITE_OPEN_PROVIDERS: gcp,azure,digitalocean
       - name: Playwright
-        # Starts the test-only API (apps/e2e/server/serve.py) and `vite preview` itself.
+        # Starts the test-only API (apps/e2e/server/serve.py) and `vite preview` itself. Chromium
+        # and WebKit come from the image: WebKit runs onboarding, axe and keyboard on a desktop
+        # Safari and the phone layouts on an emulated iPhone (apps/e2e/playwright.config.ts).
         # Any axe violation fails (FE-12); the Overview LCP budget (4 s, Fast 3G, CPU 4x) is
         # tests/performance.spec.ts.
         run: pnpm --filter @cloudoptics/e2e test
@@ -109,6 +135,9 @@ jobs:
         options: >-
           --health-cmd "pg_isready -U postgres" --health-interval 5s
           --health-timeout 5s --health-retries 10
+    env:
+      # Throwaway database on the runner: trust auth, no password to leak.
+      CLOUDOPTICS_E2E_ADMIN_URL: postgresql://postgres@localhost:5432/postgres
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
