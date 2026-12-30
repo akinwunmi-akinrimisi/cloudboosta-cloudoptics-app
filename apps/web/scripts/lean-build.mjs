@@ -206,7 +206,9 @@ export function loadedOnDemandOnly(chunkName) {
       if (importers.length) {
         this.error(
           `loadedOnDemandOnly (scripts/lean-build.mjs): ${importers.join(', ')} import(s) the "${chunkName}" chunk ` +
-            'statically, so it downloads with them. Keep includeDependenciesRecursively: false on its group in vite.config.ts.',
+            'statically, so it downloads with them. Check its code-splitting group in vite.config.ts: its test must ' +
+            'still match every page that belongs in the chunk (a page it no longer matches imports the chunk ' +
+            'statically), and includeDependenciesRecursively must stay false.',
         )
       }
     },

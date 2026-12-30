@@ -97,7 +97,8 @@ describe('reactAsEsm', () => {
       expect(missing, entry).toEqual([])
     }
     expect(reactExportNames('react/jsx-runtime').sort()).toEqual(['Fragment', 'jsx', 'jsxs'])
-  })
+    // Reads every .ts/.tsx file under src/: about a second alone, several on a busy machine.
+  }, 60_000)
 
   it('exports React’s own values, the module as default (in Node, production React)', () => {
     const dir = mkdtempSync(join(tmpdir(), 'lean-'))
@@ -277,6 +278,11 @@ describe('loadedOnDemandOnly', () => {
   it('fails the build when a chunk imports it statically, or when it is gone', () => {
     expect(() => run(bundle(chunk('index'), chunk('AzureConnect'), chunk('ConnectInvite', ['assets/AzureConnect-x.js', 'assets/index-x.js'])))).toThrow(
       /ConnectInvite import\(s\) the "AzureConnect" chunk statically/,
+    )
+    // The message names both causes: a group test that stopped matching one of its pages, and the
+    // dependencies setting.
+    expect(() => run(bundle(chunk('index'), chunk('AzureConnect'), chunk('AzureSetupAgain', ['assets/AzureConnect-x.js'])))).toThrow(
+      /AzureSetupAgain import\(s\).*its test must still match every page.*includeDependenciesRecursively must stay false/,
     )
     expect(() => run(bundle(chunk('index'), chunk('ConnectInvite')))).toThrow(/no "AzureConnect" chunk/)
   })
