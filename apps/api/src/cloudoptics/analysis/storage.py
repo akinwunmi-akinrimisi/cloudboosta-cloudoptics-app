@@ -277,7 +277,10 @@ def _s3_fix(r: Resource, from_class: str, copy: str, rule_id: str) -> dict[str, 
         "s3:PutInventoryConfiguration to generate the list; and, for objects encrypted "
         "with a KMS key, kms:Decrypt and kms:GenerateDataKey on that key. Batch Operations "
         "copies objects up to 5 GB: the report it writes under cloudoptics-batch-report/ "
-        "lists any larger ones, to copy one by one with aws s3 cp.",
+        "lists any larger ones, to copy one by one with aws s3 cp. Mark the recommendation "
+        "done once the job has run (the fifth command shows its status as Complete), not "
+        "when you create it: Cloudoptics checks the bill for the move for 10 days from "
+        "then.",
     }  # fmt: skip
 
 
@@ -289,6 +292,12 @@ _VERSIONING_STEP = (
 _REVIEW_STEP = (
     "In Batch Operations the job waits for you: open it, check the number of objects and "
     f"the object list it wrote under {MANIFEST_PREFIX}/, and only then choose Run job."
+)
+# The bill check reads the move for 10 days after the row is marked done (verification
+# GROWTH_READ_FOR): marked done before the copy has run, a late copy is never verified.
+_DONE_STEP = (
+    "Choose Mark as done once the Batch Operations job's status is Complete, not when you "
+    "create it: Cloudoptics checks the bill for the move for 10 days from then."
 )
 
 
@@ -457,6 +466,7 @@ def s3_infrequent_reads(ctx: Context, resources: list[Resource]) -> Iterator[Can
                 "Standard and the same bucket as the destination. Each object is read once to "
                 "do this.",
                 _REVIEW_STEP,
+                _DONE_STEP,
             ],
             fix=_s3_fix(r, names, _batch_copy(key[2], r.account_id, _region_args(r),
                                                [_API_CLASS[c] for c in classes]),
@@ -574,6 +584,7 @@ def s3_intelligent_tiering_frequent(ctx: Context, resources: list[Resource]) -> 
                 "Copy operation with storage class Standard and the same bucket as the "
                 "destination.",
                 _REVIEW_STEP,
+                _DONE_STEP,
             ],
             fix=_s3_fix(r, "S3 Intelligent-Tiering",
                         _batch_copy(name, r.account_id, _region_args(r), ["INTELLIGENT_TIERING"],

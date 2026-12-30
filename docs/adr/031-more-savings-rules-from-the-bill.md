@@ -439,9 +439,16 @@ the reviewed code (RED) where the nit was a behaviour, and the record is in the 
   GB that left the class, against `standardGb` stored when the row was marked done. A bucket's
   Standard data also grows from its other writes, so the longer after the fix the bill is
   read, the more the growth says nothing about the move. The growth therefore counts only on
-  bill days up to 10 days after the row was marked done: the 72 hours a fix has before it is
-  `not_verified`, then 7 more days for a late bill or a slow copy. After that the row stays
-  `not_verified`, never `verified`. The stop of a charge (R10, R15, R3b) has no such limit:
+  bill days (UTC dates, as on the bill) up to 10 days after the row was marked done: the 72
+  hours a fix has before it is `not_verified`, then 7 more days. Ordinary bill lag needs no
+  slack, since each run reads the two newest complete days again. The 7 days cover a copy
+  job run or confirmed late, or a gap in bill delivery. After that the row stays
+  `not_verified`, never `verified`. A copy that finishes on day C shows once C+1 and C+2
+  are complete, so it must finish within about 8 days of the row being marked done; the
+  fix steps (console and commands) therefore say to mark the row done once the Batch
+  Operations job's status is Complete, not when it is created. A copy confirmed later
+  still fails safe: the row stays `not_verified` for a real fix (review of #224, round 5:
+  N-r5-2). The stop of a charge (R10, R15, R3b) has no such limit:
   a charge that stopped is a fix whenever it is seen. An open row (never marked done) is
   checked once, at the run after the rule stops finding it, so it needs no limit.
 - **Why not "growth only across the days the class left".** That was the review's first

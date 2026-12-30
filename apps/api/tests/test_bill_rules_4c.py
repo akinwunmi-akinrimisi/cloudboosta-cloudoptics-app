@@ -20,6 +20,7 @@ from collections.abc import Iterable
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pyarrow as pa
 import pytest
@@ -1800,6 +1801,14 @@ def test_a_move_counts_only_within_ten_days_of_being_marked_done() -> None:
         assert checked(rule, current, datetime(2026, 9, 21, 10, tzinfo=UTC)) == moved
         # Late on 20 Sep: 1 Oct is the 11th day after.
         assert checked(rule, current, datetime(2026, 9, 20, 23, tzinfo=UTC)) == stays
+        # Days are counted on the bill's UTC dates, whatever the zone done_at comes back in
+        # (review of #224, round 5: N-r5-1, mutant D5). 00:30 on 21 Sep in Lagos (UTC+1) is
+        # 23:30 on 20 Sep in UTC: the window ends on 30 Sep, not on 1 Oct.
+        lagos = datetime(2026, 9, 21, 0, 30, tzinfo=ZoneInfo("Africa/Lagos"))
+        assert checked(rule, current, lagos) == stays
+        # 21:00 on 20 Sep in New York (UTC-4) is 01:00 on 21 Sep in UTC: it ends on 1 Oct.
+        new_york = datetime(2026, 9, 20, 21, tzinfo=ZoneInfo("America/New_York"))
+        assert checked(rule, current, new_york) == moved
     # An open row (never marked done) has no such limit: it is checked once, at the run after
     # the rule stops finding it (stale and not moved expires it).
     assert outcome(billed_item(IA, grown, previous=before, current=ia)) == moved

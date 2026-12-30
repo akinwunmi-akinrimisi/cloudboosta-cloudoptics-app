@@ -203,8 +203,11 @@ BILLED_SERVICE: dict[str, str] = {}
 # GB the rule saw still counts as moved.
 LEFT_BEHIND_SHARE = 0.1
 # S3 Standard grows from other writes too (uploads, logs), so its growth is read only on bill
-# days up to this long after the row was marked done: the 72 hours to not verified and 7
-# more days. Later the row stays not verified (review of #224, round 4: S-r4-1).
+# days (UTC dates) up to this long after the row was marked done: the 72 hours to not
+# verified and 7 more days. Ordinary bill lag needs no slack (each run reads the two newest
+# complete days again); the 7 days are for a copy run or confirmed late, or a gap in bill
+# delivery. Later the row stays not verified (review of #224, round 4: S-r4-1; round 5:
+# N-r5-2).
 GROWTH_READ_FOR = timedelta(days=7)
 _STANDARD_STORAGE = "TimedStorage-ByteHrs"
 
