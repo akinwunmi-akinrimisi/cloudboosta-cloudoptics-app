@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import re
 import shlex
+import shutil
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -37,6 +39,15 @@ INSTALLS = re.compile(
 # pnpm-lock.yaml is large: libyaml's safe loader where PyYAML has it, its Python one otherwise.
 LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 SUITES = ("pnpm --filter @cloudoptics/e2e test", "pnpm --filter @cloudoptics/e2e test:demo")
+# The container's options, and nothing else (no --privileged, --cap-add, extra mounts...).
+OPTIONS = ["--user", "1001", "--init", "--ipc=host"]
+# The digest of an image tag, as MCR's registry gives it (the multi-arch index's).
+DIGEST_COMMAND = (
+    "curl -sI -H 'Accept: application/vnd.oci.image.index.v1+json' "
+    "https://mcr.microsoft.com/v2/playwright/manifests/v{version}-noble "
+    "| grep -i docker-content-digest"
+)
+ZONEINFO = "/usr/share/zoneinfo"
 
 
 def flow() -> dict[str, Any]:
@@ -77,9 +88,24 @@ def image_version(job: dict[str, Any]) -> str:
     return match["version"]
 
 
+def mismatch(image: str, locked: str) -> str | None:
+    """What to do when the E2E image's version is not the lockfile's Playwright version."""
+    if image == locked:
+        return None
+    return (
+        f"Playwright is {locked} in pnpm-lock.yaml but the E2E image is v{image}-noble: set the "
+        f"tag to v{locked}-noble and its digest in .github/workflows/e2e.yml (digest: "
+        + DIGEST_COMMAND.format(version=locked)
+        + ")"
+    )
+
+
 def test_the_lockfile_installs_one_playwright_version() -> None:
     versions = locked_versions(LOCK.read_text(encoding="utf-8"))
-    assert len(versions) == 1, versions
+    assert len(versions) == 1, (
+        f"pnpm-lock.yaml installs Playwright {sorted(versions)}: the E2E image holds the browsers "
+        "of one version, so @playwright/test, playwright and playwright-core must agree"
+    )
     assert all(re.fullmatch(r"\d+\.\d+\.\d+", v) for v in versions), versions
 
 
@@ -88,7 +114,22 @@ def test_every_playwright_job_runs_in_the_image_of_the_locked_version() -> None:
     jobs = playwright_jobs(flow()["jobs"])
     assert sorted(jobs) == ["e2e"]
     for job_id, job in jobs.items():
-        assert image_version(job) == version, (job_id, version)
+        problem = mismatch(image_version(job), version)
+        assert problem is None, f"{job_id}: {problem}"
+
+
+def test_a_mismatch_says_how_to_move_the_image() -> None:
+    """A Playwright bump (Dependabot's, say) fails here first: the message names both versions
+    and the edit to make, with the command that prints the new tag's digest."""
+    assert mismatch("1.66.0", "1.66.0") is None
+    problem = mismatch("1.66.0", "1.67.0")
+    assert problem == (
+        "Playwright is 1.67.0 in pnpm-lock.yaml but the E2E image is v1.66.0-noble: set the tag "
+        "to v1.67.0-noble and its digest in .github/workflows/e2e.yml (digest: curl -sI -H "
+        "'Accept: application/vnd.oci.image.index.v1+json' "
+        "https://mcr.microsoft.com/v2/playwright/manifests/v1.67.0-noble "
+        "| grep -i docker-content-digest)"
+    )
 
 
 def test_a_version_apart_from_the_lockfiles_is_caught() -> None:
@@ -135,7 +176,8 @@ def test_the_container_runs_as_the_runners_user_with_playwrights_flags() -> None
         options = shlex.split(job["container"]["options"])
         # Not root: the checkout's owner, as in Playwright's GitHub Actions example.
         assert options[options.index("--user") + 1] == "1001", job_id
-        assert {"--init", "--ipc=host"} <= set(options), job_id
+        # These options and no others: nothing widens what the job's code can reach.
+        assert sorted(options) == sorted(OPTIONS), (job_id, options)
         # A container's steps would run in sh otherwise; bash runs them with pipefail.
         assert job["defaults"] == {"run": {"shell": "bash"}}, job_id
         assert not any("shell" in s for s in job["steps"]), job_id
@@ -148,6 +190,34 @@ def test_the_container_reads_the_runners_timezone_database() -> None:
     read-only, in place of an apt install."""
     for job_id, job in playwright_jobs(flow()["jobs"]).items():
         assert job["container"]["volumes"] == ["/usr/share/zoneinfo:/usr/share/zoneinfo:ro"], job_id
+
+
+def test_a_runner_without_a_timezone_database_fails_the_job_at_once(tmp_path: Path) -> None:
+    """Docker creates an empty folder for a missing host path, and the bill loader would then fail
+    every journey after minutes (ArrowInvalid). The job's first step fails in a line instead. Its
+    script runs here against a folder without, then with, Etc/UTC."""
+    for job_id, job in playwright_jobs(flow()["jobs"]).items():
+        [mount] = job["container"]["volumes"]
+        assert mount.split(":")[1] == ZONEINFO, job_id
+        first = job["steps"][0]
+        assert f"{ZONEINFO}/Etc/UTC" in first.get("run", ""), job_id
+        bash = shutil.which("bash")
+        assert bash, "bash runs the workflow's steps"
+        folder = tmp_path / job_id
+        folder.mkdir()
+        script = first["run"].replace(ZONEINFO, folder.as_posix())
+        for present in (False, True):
+            if present:
+                (folder / "Etc").mkdir()
+                (folder / "Etc" / "UTC").write_bytes(b"TZif2")
+            done = subprocess.run(  # noqa: S603 - the workflow's own step
+                [bash, "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            assert done.returncode == (0 if present else 1), (present, done.stdout, done.stderr)
+            assert ("::error::" in done.stdout) is not present
 
 
 def test_postgresql_is_reached_by_its_service_label_from_the_container() -> None:
@@ -176,6 +246,39 @@ def test_both_suites_still_run_and_the_job_keeps_its_limit() -> None:
     assert steps[SUITES[1]]["if"] == "always()"
     assert steps[SUITES[0]]["env"]["E2E_A11Y_STRICT"] == "1"
     assert steps[SUITES[1]]["env"]["E2E_A11Y_STRICT"] == "1"
+
+
+def test_no_suite_can_be_switched_off_or_have_its_failure_ignored() -> None:
+    """GitHub's workflow syntax: a step's ``continue-on-error`` "Prevents a job from failing when
+    a step fails", a job's lets the run pass when the job fails, and an ``if`` can skip a step or
+    the whole job (a skipped job counts as passed for a required check). None of these may turn
+    the axe or LCP gate into a green tick, as test_ci_backend_shards.py holds the backend jobs."""
+    for job_id, job in playwright_jobs(flow()["jobs"]).items():
+        assert "continue-on-error" not in job, job_id
+        assert "if" not in job, job_id
+        for s in job["steps"]:
+            assert "continue-on-error" not in s, (job_id, s.get("name") or s.get("run"))
+        steps = {s.get("run"): s for s in job["steps"]}
+        # The app suite always runs; the demo suite runs even when the app suite failed.
+        assert "if" not in steps[SUITES[0]], job_id
+        assert steps[SUITES[1]]["if"] == "always()", job_id
+
+
+def test_a_playwright_bump_comes_in_its_own_dependabot_pull_request() -> None:
+    """A Playwright bump needs the E2E image's tag and digest moved with it. Dependabot puts a
+    dependency in "the first group that it matches" (docs.github.com, Dependabot options
+    reference), so Playwright's group comes before npm-minor: a red Playwright bump does not
+    hold back every other npm update."""
+    config = yaml.safe_load((ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8"))
+    [npm] = [u for u in config["updates"] if u["package-ecosystem"] == "npm"]
+    names = list(npm["groups"])
+    matching = [
+        n
+        for n in names
+        if {"@playwright/test", "playwright"} <= set(npm["groups"][n].get("patterns", []))
+    ]
+    assert matching == ["playwright"], names
+    assert names.index("playwright") < names.index("npm-minor"), names
 
 
 def test_the_test_apis_output_stays_out_of_the_public_log() -> None:

@@ -9,6 +9,9 @@ updates:
     directory: /
     schedule: { interval: weekly }
     groups:
+      # Before npm-minor (a dependency goes to the first group it matches): a Playwright bump
+      # also moves the E2E image's tag and digest (.github/workflows/e2e.yml), so it comes alone.
+      playwright: { patterns: ["@playwright/test", "playwright"] }
       npm-minor: { update-types: [minor, patch] }
   - package-ecosystem: github-actions
     directory: /
