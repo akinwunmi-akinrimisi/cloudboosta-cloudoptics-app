@@ -333,7 +333,9 @@ async def test_reload_of_pre_change_month_is_reloaded(
 # purpose: a SavingsPlanNegation line is no usage, so the Savings-Plan-covered instance
 # i-0prodweb000000001 is 24 hours a day, not 48: 60 rows moved in usage quantity only (its 30
 # resource rows and the 30 daily AFS1-BoxUsage:m5.xlarge rows). No row count, no billed,
-# effective or list cost and no split row moved.
+# effective or list cost and no split row moved. FIXTURE-SP (the fixture's negations in AWS's
+# shape: negative usage, no resource ID) moved nothing: the 48 was the old fixture's positive
+# negation read as usage; on the new fixture cur2-focus-1 would read 0 hours, as on AWS's bills.
 BEFORE_DIGEST = "ade88d159a35280e2c1a9935c5b93544be8b8e64ca405988d080d894c15b1d8a"
 
 

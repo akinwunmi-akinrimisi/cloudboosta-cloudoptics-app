@@ -636,9 +636,7 @@ def generate(
                 if group in negations:
                     _join_negation(negations[group], row)
                 else:
-                    negations[group] = _negation(
-                        row, _line_id(res.scenario, "negation", day_start)
-                    )
+                    negations[group] = _negation(row, _line_id(res.scenario, "negation", day_start))
                     rows.append(negations[group])
                 continue
             usage_by_account[res.account[0]] = usage_by_account.get(res.account[0], 0.0) + cost

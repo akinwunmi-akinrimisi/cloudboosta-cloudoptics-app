@@ -1,6 +1,6 @@
 """Guard: every SavingsPlanNegation line the fixture writes has the shape AWS documents.
 
-AWS pages, read 26 Dec 2026:
+AWS pages, read 26 Dec 2026 (the first three again on 30 Dec 2026, unchanged):
 
 - Understanding Savings Plans (CUR guide), https://docs.aws.amazon.com/cur/latest/userguide/cur-sp.html:
   "SavingsPlanNegation line items offset the unblended cost of SavingsPlanCoveredUsage, and
@@ -118,25 +118,27 @@ BILLS = {
     "default, split": lambda: generate(SEPT, split=True).table,
     "default, February": lambda: generate(BillingPeriod(2026, 2)).table,
     # One group, two covered instances (as the guide's 1 + 0.5 hours): one negation a day.
-    "two instances, one group": lambda: generate(
-        NOV, resources=[_web(1), _web(2, daily_amount=12, jitter=0.5)]
-    ).table,
+    "two instances, one group": lambda: (
+        generate(NOV, resources=[_web(1), _web(2, daily_amount=12, jitter=0.5)]).table
+    ),
     # The same group with different tags: still one negation, and it carries no tags.
-    "two instances, two tag sets": lambda: generate(
-        NOV, resources=[_web(1), _web(2, tags={"app": "api"})]
-    ).table,
+    "two instances, two tag sets": lambda: (
+        generate(NOV, resources=[_web(1), _web(2, tags={"app": "api"})]).table
+    ),
     # Another usage type or Availability Zone is another group.
-    "three groups": lambda: generate(
-        NOV,
-        resources=[
-            _web(1),
-            _web(2, az="us-east-1b"),
-            _web(3, usage_type="USE1-BoxUsage:t3.large", operation="RunInstances:0002"),
-        ],
-    ).table,
-    "two functions, no Availability Zone": lambda: generate(
-        NOV, resources=[_lambda(1, 24_000.0), _lambda(2, 1_000.0)]
-    ).table,
+    "three groups": lambda: (
+        generate(
+            NOV,
+            resources=[
+                _web(1),
+                _web(2, az="us-east-1b"),
+                _web(3, usage_type="USE1-BoxUsage:t3.large", operation="RunInstances:0002"),
+            ],
+        ).table
+    ),
+    "two functions, no Availability Zone": lambda: (
+        generate(NOV, resources=[_lambda(1, 24_000.0), _lambda(2, 1_000.0)]).table
+    ),
 }
 
 

@@ -501,12 +501,11 @@ FN = f"arn:aws:lambda:eu-west-2:{ACCT}:function:fn"
 
 def fn_month(*lines: tuple[str, float, bool]) -> pa.Table:
     """A function's November bill from the CUR fixture. ``lines``: (usage type, GB-seconds a
-    day, covered by a Savings Plan). SavingsPlanNegation lines take the shape AWS's CUR guide
-    shows (https://docs.aws.amazon.com/cur/latest/userguide/cur-sp.html, read 26 Dec 2026):
-    negative usage (-1.5 against covered 1 + 0.5), "grouped at the hourly level by
-    SavingsPlanARN, Operation, Usage Type, and Availability Zone", so with no resource ID. The
-    fixture writes them positive on the covered line's resource ID; FIXTURE-SP fixes the
-    fixture, so this reshapes them and leaves the generator alone."""
+    day, covered by a Savings Plan). The fixture writes SavingsPlanNegation lines in the shape
+    AWS's CUR guide shows (https://docs.aws.amazon.com/cur/latest/userguide/cur-sp.html, read
+    26 and 30 Dec 2026): negative usage (-1.5 against covered 1 + 0.5), "grouped at the hourly
+    level by SavingsPlanARN, Operation, Usage Type, and Availability Zone", so with no resource
+    ID (FIXTURE-SP; ``tools/cur-fixture/tests/test_negation_shape.py`` guards it)."""
     billed = [
         Resource(
             f"fn-{i}",
@@ -524,15 +523,7 @@ def fn_month(*lines: tuple[str, float, bool]) -> pa.Table:
         )
         for i, (usage, amount, covered) in enumerate(lines)
     ]
-    table = generate(BillingPeriod(2026, 11), resources=billed).table
-    negation: Any = pc.equal(table["line_item_line_item_type"], "SavingsPlanNegation")
-    for name in ("line_item_usage_amount", "line_item_resource_id"):
-        was: Any = table[name]
-        now = pc.negate(pc.abs(was)) if name.endswith("amount") else pa.scalar("", was.type)
-        table = table.set_column(
-            table.schema.get_field_index(name), name, pc.if_else(negation, now, was)
-        )
-    return table
+    return generate(BillingPeriod(2026, 11), resources=billed).table
 
 
 def lambda_bill(month: pa.Table) -> dict[str, LambdaUse]:
