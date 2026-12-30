@@ -10,13 +10,18 @@ ignored. The expected ``v1`` is the hex HMAC-SHA256 of ``"{t}.{body}"`` keyed wi
 endpoint's ``whsec_`` secret. Only after a signature matches is ``t`` checked against the
 tolerance, which is never zero (Stripe: "Don't use a tolerance value of 0").
 
-Paystack (paystack.com/docs/payments/webhooks, read 25 Dec 2026): ``Paystack-Signature`` holds
-``t`` and one or more ``v1=whk_<key id>:<hex>`` (two during a rotation overlap); the expected
-signature is the hex HMAC-SHA512 of ``t + "." + body`` keyed with the whole ``whsec_`` signing
-secret, and ``t`` must be within 300 s of the server's time either way. Until the integration
-has a signing secret, Paystack sends only the legacy ``x-paystack-signature`` (HMAC-SHA512 of
-the body keyed with the secret key, no timestamp); it is checked only while no signing secret is
-configured, so the timestamped check can never be downgraded to it.
+Paystack (read again 31 Dec 2026, PR #228 review round 6). Paystack signs every webhook with
+the integration's secret key while it has one: ``x-paystack-signature``, the hex HMAC-SHA512 of
+the body, no timestamp (docs-v2.paystack.com/docs/payments/webhooks). A webhook signing secret
+(``whsec_``) is optional: made on the dashboard (API Configuration, Webhook Signing Secrets), it
+adds ``Paystack-Signature: t=<unix seconds>,v1=<key id>:<signature>`` to each webhook, with two
+``v1`` during a rotation, and while the secret key exists both headers are sent (Paystack
+Support, "Restricted API keys and webhook signing secrets"). That signature is the hex
+HMAC-SHA512 of ``t + "." + body`` keyed with the whole signing secret, key ids ``whk_``, ``t``
+within 300 s either way (paystack.com/docs/payments/webhooks, "Signature validation", read 25
+Dec 2026; that site answers 403 to automated reads). With a signing secret configured only
+``Paystack-Signature`` is accepted, so the timestamped check is never downgraded; without one,
+``x-paystack-signature`` is checked with the secret key.
 """
 
 from __future__ import annotations

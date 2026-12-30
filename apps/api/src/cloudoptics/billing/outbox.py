@@ -86,7 +86,8 @@ ALERTS: dict[str, tuple[str, str]] = {
         "Paystack did not say whether the change made a new subscription, or made one late "
         "beside an old plan that will end. Look up the customer's subscriptions in the Paystack "
         "dashboard and check both, the old plan's and the new plan's, before changing either: "
-        "keep exactly one that will charge.",
+        "keep exactly one of this workspace's that will charge. Never end a subscription "
+        "another workspace holds or a payment may still bind (runbook RB-26).",
     ),
     "event_failed": (
         "an event could not be applied",

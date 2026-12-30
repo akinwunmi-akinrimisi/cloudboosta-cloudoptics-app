@@ -803,16 +803,40 @@ async def _without_workspace(session: AsyncSession, provider: str, reading: Read
 
 
 async def _candidate(
-    session: AsyncSession, provider: str, reading: Reading, price_ref: str | None
+    session: AsyncSession,
+    provider: str,
+    reading: Reading,
+    price_ref: str | None,
+    *,
+    to_bind: bool = False,
 ) -> SubscriptionReading | None:
     """Paystack: the subscription a paid checkout created: the first of the payer's candidates
     (created at or after the payment, oldest first) on the checkout's plan that no workspace
     holds yet. One a workspace holds, this one included, was created by another payment: a
-    payment creates a new subscription, and its checkout is complete once it binds one."""
+    payment creates a new subscription, and its checkout is complete once it binds one.
+
+    ``to_bind`` (a payment binding its subscription): also never one that will not charge
+    again, or one a deleted workspace left (its tombstone: ended, or its end still owed, so it
+    may still charge). Paystack makes a payment's subscription ``active``, and every
+    subscription our side ends is disabled (``non-renewing``) or tombstoned first, so a payment
+    never binds one we ended, a deleted workspace's change's among them (review round 6, R6-c).
+    To end a refused or deleted workspace's payment's subscription, those are still named: the
+    first is that payment's own (ending it again does nothing), and passing it over would name
+    another workspace's purchase made after it."""
     for candidate in reading.candidates:
         if price_ref is not None and candidate.price.provider_ref != price_ref:
             continue
-        if await _owner(session, provider, "subscription", candidate.subscription_ref) is None:
+        ref = candidate.subscription_ref
+        if await _owner(session, provider, "subscription", ref) is not None:
+            continue
+        if not to_bind:
+            return candidate
+        if candidate.status not in state.LIVE_STATUSES or candidate.cancel_at_period_end:
+            continue
+        left = await session.execute(
+            TOMBSTONED, {"provider": provider, "sub": ref, "checkout": "", "session": ""}
+        )
+        if left.first() is None:
             return candidate
     return None
 
@@ -853,7 +877,7 @@ async def _apply_checkout(
     now = datetime.now(UTC)
     chosen = None
     if provider == "paystack":
-        chosen = await _candidate(session, provider, reading, row.price_ref)
+        chosen = await _candidate(session, provider, reading, row.price_ref, to_bind=True)
     sub_ref = chosen.subscription_ref if chosen is not None else seen.subscription_ref
     if short:
         # The provider charged something other than the price the server chose.

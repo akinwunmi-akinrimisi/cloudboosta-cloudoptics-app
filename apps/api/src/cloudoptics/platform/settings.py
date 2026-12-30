@@ -396,7 +396,10 @@ class Settings(BaseSettings):
     # CLOUDOPTICS_BILLING_STRIPE_SECRET_KEY (sk_test_/rk_test_),
     # CLOUDOPTICS_BILLING_STRIPE_WEBHOOK_SECRET (whsec_),
     # CLOUDOPTICS_BILLING_PAYSTACK_SECRET_KEY (sk_test_),
-    # CLOUDOPTICS_BILLING_PAYSTACK_WEBHOOK_SECRET (whsec_, the webhook signing secret).
+    # CLOUDOPTICS_BILLING_PAYSTACK_WEBHOOK_SECRET (whsec_, optional: Paystack's webhook signing
+    # secret; without it webhooks are checked with the secret key, the x-paystack-signature
+    # Paystack sends while the integration has one; with it, only Paystack-Signature. ADR-032
+    # section 5, review round 6).
     billing_enabled: bool = False
     billing_catalogue_json: str = ""
     billing_stripe_secret_key: SecretStr = SecretStr("")
@@ -590,13 +593,14 @@ class Settings(BaseSettings):
         """Why billing cannot run in staging or production as configured (empty: it can)."""
         from cloudoptics.billing.catalogue import CatalogueError, parse
 
+        # The Paystack webhook signing secret is optional (ADR-032 section 5): Paystack signs
+        # with the secret key, which is required, until a signing secret is made.
         problems = [
             f"CLOUDOPTICS_{name.upper()} is not set"
             for name in (
                 "billing_stripe_secret_key",
                 "billing_stripe_webhook_secret",
                 "billing_paystack_secret_key",
-                "billing_paystack_webhook_secret",
             )
             if not getattr(self, name).get_secret_value()
         ]

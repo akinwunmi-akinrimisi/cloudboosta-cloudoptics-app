@@ -291,3 +291,19 @@ def test_paystack_comparison_is_constant_time(monkeypatch: pytest.MonkeyPatch) -
     seen.clear()
     check_paystack(None, paystack_legacy(PAYSTACK_KEY), signing="")
     assert len(seen) == 1
+
+
+def test_paystack_the_documented_header_shape_is_read() -> None:
+    """Paystack Support, "Restricted API keys and webhook signing secrets" (read 31 Dec 2026)
+    shows the header as ``t=1730800000,v1=key_id:signature`` (the time Paystack sent it, then
+    the signing secret's id and the signature), with two ``v1`` during a rotation. It gives no
+    secret or body to check a signature against, so the signature here is computed by the rule
+    the webhooks page states (HMAC-SHA512 of ``t.body`` with the whole signing secret)."""
+    t = 1730800000
+    one = f"t={t},v1=whk_3f9a1c2e:{paystack_v1(PAYSTACK_SIGNING, t)}"
+    assert check_paystack(one, now=t) == "paystack-signature"
+    old, new = paystack_v1("whsec_old", t), paystack_v1(PAYSTACK_SIGNING, t)
+    rotating = f"t={t},v1=whk_old:{old},v1=whk_new:{new}"
+    assert check_paystack(rotating, now=t + 299) == "paystack-signature"
+    with pytest.raises(SignatureError, match="outside the tolerance"):
+        check_paystack(one, now=t + 301)

@@ -856,20 +856,62 @@ When a new lead is reported (audit, disclosure, dependency alert): log it privat
 
 Billing is off by default and in test mode (ADR-032 §11). These alerts start only once it is on. They go to `CLOUDOPTICS_PLATFORM_ADMIN_EMAILS`, with the subject "Cloudoptics billing: …". An alert names the provider, a reference and, for a plan change, the checkout id. It never names the customer or carries an event body. Work from the Paystack dashboard of the environment's own Paystack account (test mode on staging). Keep the incident note (RB-10) to subscription codes, event ids and checkout ids: never paste a customer's email or name into GitHub.
 
+**Three queries** (review round 6). Run them as the owner (RB-11's connection) for each subscription in question, with its code, its customer's code and its plan's code (`PLN_…`) from Paystack. They find a workspace through every record that can name it: its plan (R1), its checkouts and changes (R2) and what we hold or did about the subscription (R3). A new workspace whose first payment still waits for its subscription has no plan, so no account names its customer: only R2 shows it.
+
+```sql
+-- R1. The payer's workspaces that have a plan.
+SELECT tenant_id, plan, status, subscription_ref, cancel_at_period_end
+FROM billing_account WHERE provider = 'paystack' AND customer_ref = '<customer code>';
+
+-- R2. Every checkout and change on that plan that may be the payer's: paid by the customer,
+--     made in one of R1's workspaces, or not paid here yet (its payer is not known until it
+--     is). A Paystack payment can be made after its checkout lapsed here ('expired').
+SELECT tenant_id, id, kind, status, customer_ref, subscription_ref, starts_at, created_at
+FROM billing_checkout
+WHERE provider = 'paystack' AND price_ref = '<plan code>'
+  AND (customer_ref = '<customer code>'
+       OR tenant_id IN (SELECT tenant_id FROM billing_account
+                        WHERE provider = 'paystack' AND customer_ref = '<customer code>')
+       OR (kind = 'checkout' AND customer_ref IS NULL AND status IN ('open', 'expired')))
+ORDER BY created_at;
+
+-- R3. What we hold or did about the subscription: the workspace whose plan it is, a checkout
+--     or change that names it, a deleted workspace's tombstone, our calls to end it.
+SELECT 'account' AS found, tenant_id::text AS who, status AS what, updated_at AS at
+FROM billing_account WHERE provider = 'paystack' AND subscription_ref = '<subscription code>'
+UNION ALL
+SELECT 'checkout', tenant_id::text, kind || ' ' || status, created_at
+FROM billing_checkout WHERE provider = 'paystack' AND subscription_ref = '<subscription code>'
+UNION ALL
+SELECT 'tombstone', deletion_id::text, kind, created_at
+FROM billing_tombstone WHERE provider = 'paystack' AND ref = '<subscription code>'
+UNION ALL
+SELECT 'task', kind || ' ' || reason, status, created_at
+FROM billing_task WHERE provider = 'paystack' AND ref = '<subscription code>';
+```
+
+**Whose is it?** Go down this list and stop at the first that applies. **Never end a subscription bound to another workspace, or one a payment may still bind.**
+1. R3 shows `account` or `checkout`: a workspace holds it (its plan, a paid checkout, a refused one or a change). It is that workspace's. Do not end it. Report the event to engineering.
+2. R3 shows `tombstone`, or a `task` `end_subscription`: our side ended it, or owes its end (a deleted workspace's, or a duplicate). In Paystack its status should be `non-renewing`. If it is still `active` and the task is `failed`, end it (below). Nothing else.
+3. R2 shows a `checkout` that is `open` or `paid` with no `subscription_ref`, created before the subscription: a payment may still bind it. **Do not end it.** An `open` one lapses 30 minutes after it was created, so look again then. For an `expired` one created before the subscription, open Paystack's **Transactions** and search its reference `co-<its id>`: if that payment succeeded, it may bind the subscription, so do not end it either; report it to engineering.
+4. In Paystack, open the payments of the customer (**Transactions**, filtered by the customer) and look for a successful one a few seconds before the subscription was created. Its reference `co-<checkout id>` names our checkout, and R2 names that checkout's workspace. If such a payment exists, the subscription is that payment's. Do not end it; report it to engineering.
+5. R2 shows a `change` of one of R1's workspaces to that plan, `starting`, with `starts_at` on the subscription's next payment day: that change is still being made and may take it. Look again in an hour.
+6. Otherwise it is not ours to keep. If R2 shows a `scheduled` change to that plan on the same day with another `subscription_ref`, it is that change's duplicate: **end it** (below). If its first payment was already taken (its next payment date has passed), refund that charge.
+
 **Trigger A: "an event could not be applied"** (`event_failed`). The reference is the event type and id. The event was tried 8 times, 2 minutes apart, and never applied.
 
 - **`subscription.create`**: a subscription no workspace holds, which was not ended as a change's duplicate. That happens when two of one payer's plan changes are alike (the same plan, due the same renewal day: Paystack charges every subscription at one time of day), or when a payment on its plan never bound it.
   1. In Paystack: **Subscriptions** → search or filter (plan, creation date) → open the subscription. Note its code, customer, plan, status, creation time and next payment date. Then **Subscribers** → that customer → **Recent Subscriptions**, for every subscription the payer has.
-  2. In Cloudoptics, as the owner (RB-11's connection), see which workspaces hold which of them. `SELECT tenant_id, plan, status, subscription_ref FROM billing_account WHERE provider = 'paystack' AND customer_ref = '<customer code>';` gives the plans. `SELECT tenant_id, kind, status, plan, subscription_ref, starts_at, created_at FROM billing_checkout WHERE provider = 'paystack' AND tenant_id IN (<those workspaces>) ORDER BY created_at;` gives their checkouts and changes.
-  3. Decide:
-     - Held by a workspace (an account's `subscription_ref`, or a `scheduled` change's): it is that workspace's. Leave it, and report the event to engineering.
-     - Not held, but a `paid` checkout of that customer on that plan has no `subscription_ref`: it is that payment's subscription and the binding failed. Do not end it, and do not bind it by hand in SQL. Report it to engineering, who apply the event again once the cause is fixed.
-     - Not held, no such payment, and the payer already has one that will charge on that plan or a `scheduled` change to it: it is a duplicate. **End it** (below). If its first payment was already taken (its next payment date has passed), refund that charge.
-- **`charge.success`**: a payment whose subscription never arrived, or never bound. In Paystack, look for a subscription of that customer on the paid plan created after the payment. If one exists, report it to engineering (as above). If none exists after a day, refund the payment and tell the customer.
+  2. Run R1, R2 and R3 for it, and go down "Whose is it?". A payment that never bound it (3 or 4) is reported to engineering, who apply the event again once the cause is fixed: never bind it by hand in SQL.
+- **`charge.success`**: a payment whose subscription never arrived, or never bound. In Paystack, look for a subscription of that customer on the paid plan created after the payment. If one exists, run the three queries for it: R3 empty and R2 showing this payment's checkout `paid` with no `subscription_ref` means the binding failed. Report it to engineering. If none exists after a day, refund the payment and tell the customer.
 
-**Trigger B: "a plan change's outcome is not known"** (`change_unknown`). The reference is the workspace's old subscription, and the checkout id is the change's. Paystack did not say whether the change made a new subscription. Open both in Paystack: the old one (by its code), and any subscription of the same customer on the new plan created since the change was requested (Subscribers → the customer → Recent Subscriptions). Keep exactly one that will charge, and never enable the old one while a new one is `active`:
+**Trigger B: "a plan change's outcome is not known"** (`change_unknown`). The reference is the workspace's old subscription, and the checkout id is the change's. Paystack did not say whether the change made a new subscription. Open both in Paystack: the old one (by its code), and every subscription of the same customer on the new plan created since the change was requested (Subscribers → the customer → Recent Subscriptions).
 
-| Old one | New-plan one, made since the change | Do |
+Before the table, find which new-plan subscription is **this change's**. The payer may have bought the same plan in another workspace, due the same renewal day: that is another workspace's purchase, never this change's. Run R1, R2 and R3 for each new-plan subscription and go down "Whose is it?". Strike each that another workspace holds (1), that our side ended (2), or that a payment may bind (3 and 4). Only one left over, with R2 showing this change's row (`kind` `change`, the alert's checkout id), is "the new-plan one" below. If more than one is left, or you cannot tell, change nothing and report it to engineering.
+
+Keep exactly one of this workspace's subscriptions that will charge, and never enable the old one while this change's new one is `active`:
+
+| Old one | This change's new one | Do |
 |---|---|---|
 | `active` | none | Nothing to end: the change was not made. The customer can make it again (Settings → Plan and billing). |
 | `active` | `active` | **End the new one**, or both charge. |
@@ -882,7 +924,7 @@ Billing is off by default and in test mode (ADR-032 §11). These alerts start on
 2. Click **Cancel Subscription** at the bottom of the right side.
 3. Check its status: `non-renewing`, "currently active, but we won't be charging it on the next payment date". Paystack sends `subscription.not_renew` now and `subscription.disable` on the next payment date (Paystack, Subscriptions). Both name a subscription no workspace holds, so each may end in Trigger A again. If the code is the one you ended, note it in the incident and do nothing more.
 
-Sources (read 30 Dec 2026): Paystack Support, "Subscriptions and Plans", https://support.paystack.com/en/articles/2133058; Paystack, Subscriptions (statuses; "Cancelling a subscription will also trigger events"), https://docs-v2.paystack.com/docs/payments/subscriptions/.
+Sources (read 30 Dec 2026): Paystack Support, "Subscriptions and Plans", https://support.paystack.com/en/articles/2133058; Paystack, Subscriptions (statuses; "Cancelling a subscription will also trigger events"), https://docs-v2.paystack.com/docs/payments/subscriptions/. Read again 31 Dec 2026 (review round 6): Paystack, Subscriptions (`non-renewing`: "currently active, but we won't be charging it on the next payment date"; `subscription.create`, then `charge.success` when the subscription came from a payment); the queries above are run against these states by `tests/test_billing_change_outcomes.py` (`test_rb26_…`).
 
 ---
 

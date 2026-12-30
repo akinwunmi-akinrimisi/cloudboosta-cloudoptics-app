@@ -6,6 +6,8 @@ another workspace's webhook, the published-address check, and the plan limits.""
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import time
 import uuid
@@ -426,6 +428,46 @@ async def test_a_signature_with_the_wrong_secret_is_refused(
     ps = {"event": "charge.success", "data": {"reference": "x"}}
     assert (await hook(client, "paystack", ps, secret=wrong)).status_code == 401
     assert event_rows(owner_sql) == []
+
+
+@pytest.mark.parametrize("signing_secret", [False, True])
+async def test_a_paystack_webhook_signed_as_paystacks_sample_is_checked_with_the_secret_key(
+    client: AsyncClient,
+    login: Any,
+    owner_sql: Any,
+    billing: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    signing_secret: bool,
+) -> None:
+    """Review round 6: Paystack's webhook page (docs-v2, read 31 Dec 2026) signs every event with
+    the secret key: its sample computes ``crypto.createHmac('sha512', secret).update(JSON.
+    stringify(req.body)).digest('hex')`` and compares it with ``x-paystack-signature``. It gives
+    no secret, body or signature to check against, so the sample's computation is repeated here
+    on a compact JSON body (what ``JSON.stringify`` writes). With no signing secret configured
+    (it is optional) the webhook is accepted and applied; with one, only ``Paystack-Signature``
+    is, so a webhook carrying only the secret-key header is refused (no downgrade)."""
+    _stripe, paystack = billing
+    if not signing_secret:
+        monkeypatch.setattr(get_settings(), "billing_paystack_webhook_secret", SecretStr(""))
+    tenant, headers = await workspace(client, login, f"Sample Signed {signing_secret} Ltd")
+    started = await checkout(client, tenant, headers, currency="NGN")
+    charge, created = paystack.pay(f"co-{started['checkoutId']}")
+    codes = []
+    for event in (charge, created):
+        body = json.dumps(event, separators=(",", ":")).encode()
+        digest = hmac.new(fake_paystack.SECRET_KEY.encode(), body, hashlib.sha512).hexdigest()
+        r = await client.post(
+            "/v1/billing/webhooks/paystack",
+            content=body,
+            headers={"x-paystack-signature": digest, "Content-Type": "application/json"},
+        )
+        codes.append(r.status_code)
+    if signing_secret:
+        assert codes == [401, 401] and event_rows(owner_sql) == []
+        return
+    assert codes == [200, 200]
+    summary_now = await summary(client, tenant, headers)
+    assert summary_now["plan"] == "starter"
 
 
 async def test_webhooks_only_from_the_published_addresses(

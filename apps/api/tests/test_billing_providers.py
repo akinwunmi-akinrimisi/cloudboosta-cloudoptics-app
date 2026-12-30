@@ -840,6 +840,121 @@ async def test_paystack_change_enables_the_old_plan_again_when_the_new_one_fails
     assert paystack.subscriptions[code]["status"] == "non-renewing"
 
 
+def _older(paystack: fake_paystack.FakePaystack, code: str, n: int) -> None:
+    """``n`` earlier subscriptions of the payer of ``code``, all over (``complete``: Paystack
+    keeps listing them), as a payer with many workspaces and plan changes over the years has.
+    The fake lists a customer's subscriptions in the order they were made."""
+    for i in range(n):
+        sub = dict(paystack.subscriptions[code], status="complete", id=100000 + i)
+        sub["subscription_code"] = f"SUB_older{i:05d}"
+        paystack.subscriptions[sub["subscription_code"]] = sub
+
+
+def _without_meta(paystack: fake_paystack.FakePaystack) -> httpx.MockTransport:
+    """Paystack's answers, with List Subscriptions' ``meta`` left out."""
+
+    def route(request: httpx.Request) -> httpx.Response:
+        answer = paystack.handle(request)
+        if request.method == "GET" and request.url.path == "/subscription":
+            body = answer.json()
+            body.pop("meta", None)
+            return httpx.Response(200, json=body)
+        return answer
+
+    return httpx.MockTransport(route)
+
+
+@pytest.mark.parametrize(
+    ("older", "meta", "read_whole"),
+    [
+        (198, True, True),  # 200 in all: the fourth page is full and the last (pageCount 4)
+        (199, True, False),  # 201: a fifth page, past the pages read
+        (148, False, True),  # 150 and no meta: the third page is short, so the last
+        (198, False, False),  # 200 and no meta: a full fourth page may not be the last
+    ],
+)
+async def test_paystack_a_list_longer_than_the_pages_read_is_unknown_never_none(
+    paystack: fake_paystack.FakePaystack, older: int, meta: bool, read_whole: bool
+) -> None:
+    """Review round 6, R6-b: List Subscriptions is read to ``MAX_PAGES`` pages of ``PER_PAGE``.
+    Paystack documents ``meta.pageCount`` and no order (docs-v2 Subscription API, read 31 Dec
+    2026). When the pages read stop before the last page, what a change made, and what a
+    payment made, are unknown: the read fails and is retried, never answered "none"."""
+    _, events = await _paid_paystack(paystack)
+    code = events[1]["data"]["subscription_code"]
+    subs = registry.get("paystack").subscriptions
+    current = await subs.fetch(code)
+    assert current.period_end is not None
+    starts, since = current.period_end, current.as_of
+    _older(paystack, code, older)
+    customer = paystack.subscriptions[code]["customer"]
+    paystack.clock = since + timedelta(seconds=1)
+    made = paystack._subscription(customer, paystack.plans[GROWTH_NGN.provider_ref], starts)
+    paystack.clock = None
+    if not meta:
+        http.set_transport(_without_meta(paystack))
+    if read_whole:
+        found = await subs.made_by_change(current.customer_ref, GROWTH_NGN, starts, since)
+        assert [r.subscription_ref for r in found] == [made["subscription_code"]]
+        return
+    with pytest.raises(ProviderError) as caught:
+        await subs.made_by_change(current.customer_ref, GROWTH_NGN, starts, since)
+    assert caught.value.retry
+    # The change's own look for one it already made reads the same list: unknown, so nothing
+    # is made (a second would charge beside it) and the old plan is not enabled again (both
+    # would charge); the change is tried again, and its last attempt's outcome is unknown.
+    for final in (False, True):
+        with pytest.raises(ProviderError) as caught:
+            await subs.change(current, GROWTH_NGN, upgrade=True, key="k", since=since, final=final)
+        assert caught.value.retry and caught.value.undone is None
+    creates = [r for r in paystack.requests if r.method == "POST" and r.url.path == "/subscription"]
+    assert creates == []
+    assert paystack.subscriptions[code]["status"] == "non-renewing"
+    pages = [r for r in paystack.requests if r.method == "GET" and r.url.path == "/subscription"]
+    assert {r.url.params["perPage"] for r in pages} == {"50"}
+    assert max(int(r.url.params["page"]) for r in pages) == 4
+
+
+async def test_paystack_a_payment_whose_subscription_is_past_the_pages_read_is_unknown(
+    paystack: fake_paystack.FakePaystack,
+) -> None:
+    """Review round 6, R6-b: a payer with 200 earlier subscriptions pays; the subscription the
+    payment made is on the fifth page. The charge is not read as "no subscription yet": the
+    read fails and the event is tried again, then reported (``event_failed``)."""
+    paystack.subscribe_on_pay = False
+    req, events = await _paid_paystack(paystack)
+    reference = f"co-{req.checkout_id}"
+    first = paystack.create_subscription_for(reference)["data"]["subscription_code"]
+    _older(paystack, first, 200)
+    paystack.subscriptions.pop(first)
+    paystack.create_subscription_for(reference)
+    hooks = registry.get("paystack").webhooks
+    body, headers = fake_paystack.signed(events[0])
+    with pytest.raises(ProviderError) as caught:
+        await hooks.read(hooks.verify(lower(headers), body, int(time.time())))
+    assert caught.value.retry and not isinstance(caught.value, RefusedReadingError)
+
+
+@pytest.mark.parametrize(("status", "named"), [("non-renewing", True), ("complete", False)])
+async def test_paystack_names_a_payments_subscription_with_whether_it_charges_again(
+    paystack: fake_paystack.FakePaystack, status: str, named: bool
+) -> None:
+    """Review round 6, R6-c: a ``non-renewing`` subscription ("currently active, but we won't
+    be charging it on the next payment date", docs-v2 Subscriptions, read 31 Dec 2026) is still
+    named for a payment, marked as ending (``cancel_at_period_end``), so the service can tell:
+    it never binds one to a payment, and a deleted workspace's late payment still names its
+    own. One that is over is never named."""
+    _, events = await _paid_paystack(paystack)
+    code = events[1]["data"]["subscription_code"]
+    paystack.subscriptions[code]["status"] = status
+    hooks = registry.get("paystack").webhooks
+    body, headers = fake_paystack.signed(events[0])
+    reading = await hooks.read(hooks.verify(lower(headers), body, int(time.time())))
+    assert reading.checkout is not None and reading.checkout.status == "paid"
+    named_as = [(c.subscription_ref, c.cancel_at_period_end) for c in reading.candidates]
+    assert named_as == ([(code, True)] if named else [])
+
+
 async def test_an_answer_over_the_cap_is_not_read_whole() -> None:
     """Review nit: the 1 MiB cap holds while the answer streams in (no length sent)."""
     sent = 0

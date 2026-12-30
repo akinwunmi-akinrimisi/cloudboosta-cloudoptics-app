@@ -106,12 +106,24 @@ def test_deployed_billing_refuses_placeholder_prices(env: str) -> None:
         "billing_stripe_secret_key",
         "billing_stripe_webhook_secret",
         "billing_paystack_secret_key",
-        "billing_paystack_webhook_secret",
     ],
 )
 def test_deployed_billing_refuses_a_missing_secret(missing: str) -> None:
     with pytest.raises(ValidationError, match=missing.upper()):
         deployed(**billing_on(**{missing: ""}))
+
+
+@pytest.mark.parametrize("env", ["staging", "production"])
+def test_deployed_billing_runs_without_a_paystack_signing_secret(env: str) -> None:
+    """Review round 6: Paystack signs every webhook with the secret key (the legacy
+    ``x-paystack-signature``) while the integration has one, and with a ``whsec_`` signing
+    secret (``Paystack-Signature``) only once one is made on the dashboard (docs-v2 Webhooks;
+    Paystack Support, "Restricted API keys and webhook signing secrets"; read 31 Dec 2026).
+    The signing secret is optional: without it webhooks are checked with the secret key, which
+    billing needs anyway; with it, only the timestamped header is accepted."""
+    s = deployed(env, **billing_on(billing_paystack_webhook_secret=""))
+    assert s.billing_enabled and s.billing_problems() == []
+    assert deployed(env, **billing_on()).billing_paystack_webhook_secret.get_secret_value()
 
 
 @pytest.mark.parametrize("env", ["staging", "production"])

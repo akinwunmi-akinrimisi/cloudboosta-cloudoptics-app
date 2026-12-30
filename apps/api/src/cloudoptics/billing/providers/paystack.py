@@ -11,11 +11,14 @@ paystack.com/docs answering 403 to automated reads).
   verified charge therefore names its *candidates*: the payer's live subscriptions created at
   or after the payment, made with the payment's card authorization and first charging again
   about one billing period after it (``NEXT_PAYMENT``), oldest first; the service binds the
-  first on the checkout's plan that no other workspace holds (review round 1, B1; round 2,
-  4(a)). A charge that is not one of our checkouts (a
-  renewal) is not read further: the renewal arrives as the subscription's ``invoice.update``.
-- Webhooks: ``Paystack-Signature`` (or, with no signing secret configured, the legacy
-  ``x-paystack-signature``) checked on the raw body (``signatures.verify_paystack``). The body
+  first on the checkout's plan that still charges, that no workspace holds and that no deleted
+  workspace left (review round 1, B1; round 2, 4(a); round 6, R6-c). A charge that is not one
+  of our checkouts (a renewal) is not read further: the renewal arrives as the subscription's
+  ``invoice.update``. The payer's list is read to its last page or not at all: one that runs
+  past ``MAX_PAGES`` is unknown (review round 6, R6-b).
+- Webhooks: with a ``whsec_`` signing secret configured, ``Paystack-Signature`` only; without
+  one, the ``x-paystack-signature`` Paystack sends while the integration has a secret key
+  (``signatures.verify_paystack``; review round 6). Both are checked on the raw body. The body
   only names the object to read: a transaction is checked with Verify Transaction ("verify the
   status and amount of the transaction before you give value"), a subscription is fetched.
 - Plan changes: Paystack has no in-place change; "pass a start_date parameter ... when you
@@ -92,6 +95,7 @@ _INVOICE_STATUS: dict[str, InvoiceStatus] = {
     "attention": "failed",
     "failed": "failed",
 }
+#: Subscriptions still running (``non-renewing``: running to its period end, never charged again).
 LIVE_SUBSCRIPTION = ("active", "non-renewing", "attention")
 #: Subscriptions Paystack will still charge (disabling one makes it non-renewing).
 CHARGING = ("active", "attention")
@@ -300,6 +304,16 @@ def transaction_reading(tx: Mapping[str, Any]) -> tuple[CheckoutReading | None, 
     return checkout, invoice
 
 
+def _last_page(meta: object, page: int, shown: int) -> bool:
+    """Whether List Subscriptions' ``page`` is its last: ``meta.pageCount`` says so (Subscription
+    API, read 31 Dec 2026: ``meta {total, skipped, perPage, page, pageCount}``); with no usable
+    ``meta``, only a page shorter than ``PER_PAGE`` is (a full one may have another after it)."""
+    count = meta.get("pageCount") if isinstance(meta, dict) else None
+    if isinstance(count, int) and not isinstance(count, bool) and count >= 0:
+        return page >= count
+    return shown < PER_PAGE
+
+
 def charges_a_period_after(interval: str, paid_at: datetime, next_payment: datetime) -> bool:
     """Whether a subscription that first charges again at ``next_payment`` is one billing
     period after a payment at ``paid_at`` (``NEXT_PAYMENT``): only such a one may be the
@@ -383,28 +397,37 @@ class Paystack:
         return Reading(invoice=invoice, checkout=checkout, candidates=candidates)
 
     async def _subscriptions_of(self, customer: object) -> list[dict[str, Any]]:
-        """The customer's subscriptions (List Subscriptions, ``customer`` is the customer's
-        integer id), read page by page up to ``MAX_PAGES``."""
+        """Every subscription of the customer (List Subscriptions, ``customer`` is the
+        customer's integer id), read page by page up to ``MAX_PAGES``. The last page is the
+        one ``meta.pageCount`` names (a short page when Paystack sends no ``meta``). A list
+        that runs past the pages read is unknown, never "none": ``ProviderError`` (retried),
+        as is an answer that is not a list (PR #228 review round 6, R6-b)."""
         customer_id = customer.get("id") if isinstance(customer, dict) else None
         if not isinstance(customer_id, int) or isinstance(customer_id, bool):
-            return []
+            raise RefusedReadingError("Paystack answered a customer without an id")
         found: list[dict[str, Any]] = []
         for page in range(1, MAX_PAGES + 1):
             params = {"customer": str(customer_id), "perPage": str(PER_PAGE), "page": str(page)}
-            subs = await _get("/subscription", params=params)
+            answer = await http.call(
+                "paystack", "GET", API + "/subscription", secret=_secret(), params=params
+            )
+            subs = _data(answer)
             if not isinstance(subs, list):
-                break
+                raise ProviderError("Paystack answered no list of subscriptions")
             found.extend(s for s in subs if isinstance(s, dict))
-            if len(subs) < PER_PAGE:
-                break
-        return found
+            if _last_page(answer.get("meta"), page, len(subs)):
+                return found
+        raise ProviderError(f"the payer's subscriptions run past {MAX_PAGES} pages")
 
     async def _candidates(self, tx: Mapping[str, Any]) -> tuple[SubscriptionReading, ...]:
         """The payer's live subscriptions this payment may have created, oldest first: created
         at or after it, charging the card it was paid with, and next charging about one billing
         period after it (a subscription made with a start date, as a plan change makes, is not
         one; review round 2, 4(a)). Only ones on catalogue plans are named (another plan of the
-        payer's is never ours)."""
+        payer's is never ours). A ``non-renewing`` one is named with its end
+        (``cancel_at_period_end``): the service never binds it to a payment (review round 6,
+        R6-c), but a deleted workspace's late payment still names its own, already ended,
+        rather than another workspace's purchase after it."""
         paid_at = _time(tx.get("paid_at"))
         if paid_at is None:
             return ()
@@ -622,8 +645,9 @@ class Paystack:
     ) -> list[SubscriptionReading]:
         """Every subscription a plan change of this customer made (``_made``), as Paystack
         holds it now: the customer is read by its code (Fetch Customer) for the integer id
-        List Subscriptions takes. Raises ``ProviderError`` when Paystack does not answer, so
-        "none found" always means none made (PR #228 review round 3, F1 and F2)."""
+        List Subscriptions takes. Raises ``ProviderError`` when Paystack does not answer, or
+        when the customer's list runs past the pages read, so "none found" always means none
+        made (PR #228 review round 3, F1 and F2; round 6, R6-b)."""
         code = _match(_CUSTOMER, customer_ref, "customer")
         customer = await _get(f"/customer/{quote(code, safe='')}")
         if not isinstance(customer, dict) or customer.get("customer_code") != code:
