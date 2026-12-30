@@ -4,7 +4,7 @@ import type { Plugin } from 'vite'
 import { defineConfig } from 'vitest/config'
 
 import { forbidDemoApi } from './scripts/forbid-demo-api.mjs'
-import { leanBuild } from './scripts/lean-build.mjs'
+import { leanBuild, loadedOnDemandOnly } from './scripts/lean-build.mjs'
 
 // The demo (VITE_API_MODE=demo, served at /demo/ and mirrored on GitHub Pages) is sample data:
 // search engines must not index it (SITE-14).
@@ -29,8 +29,12 @@ const demoNoindex = (): Plugin => ({
 //                without it, and one chunk costs less than two (BUNDLE-2);
 //   area-*       the routes of one area.
 // scripts/check-bundle-size.mjs fails the build if an area chunk is reached from the first load, from a
-// page outside it, or from another area. `includeDependenciesRecursively` stays at its default.
-// Rolldown docs, read 25 Dec 2026: https://rolldown.rs/reference/TypeAlias.CodeSplittingGroup
+// page outside it, or from another area. `includeDependenciesRecursively` stays at its default, except
+// on AzureConnect: there it is false, so the group takes only the two pages and not what they import. A
+// module the Azure pages share with another page (ConnectInvite) then goes to a chunk of its own instead
+// of pulling the Azure chunk into that page, and loadedOnDemandOnly fails the build if any chunk imports
+// the Azure chunk statically, which also keeps it out of any chunk cycle.
+// Rolldown docs, read 25 and 30 Dec 2026: https://rolldown.rs/reference/TypeAlias.CodeSplittingGroup
 const LAZY_AREAS: Record<string, RegExp> = {
   // Cost map and deploy flow: /applications and everything under it.
   applications: /[\\/]src[\\/]pages[\\/](Applications\.tsx|applications[\\/])/,
@@ -99,14 +103,20 @@ export default defineConfig({
   plugins: [react(), tailwindcss(), demoNoindex(), collectSharedModules(), forbidDemoApi()],
   build: {
     rolldownOptions: {
-      // Build-only trims that keep behaviour, wording and markup as they are (scripts/lean-build.mjs).
-      plugins: leanBuild(),
+      // Build-only trims that keep behaviour, wording and markup as they are, and the check that keeps
+      // the Azure chunk loaded on demand (scripts/lean-build.mjs).
+      plugins: [...leanBuild(), loadedOnDemandOnly('AzureConnect')],
       output: {
         codeSplitting: {
           groups: [
             { name: 'initial', tags: ['$initial'], priority: 10 },
             { name: 'lazy-common', priority: 5, test: (id) => sharedByLazyOwners.has(id) },
-            { name: 'AzureConnect', priority: 4, test: /[\\/]src[\\/]pages[\\/](AzureSetupAgain|connect[\\/]AzureConnect)\.tsx$/ },
+            {
+              name: 'AzureConnect',
+              priority: 4,
+              includeDependenciesRecursively: false,
+              test: /[\\/]src[\\/]pages[\\/](AzureSetupAgain|connect[\\/]AzureConnect)\.tsx$/,
+            },
             { name: lazyArea, test: (id) => lazyArea(id) !== null },
           ],
         },
