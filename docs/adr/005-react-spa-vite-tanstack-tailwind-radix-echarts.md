@@ -20,7 +20,7 @@ No AG Grid licence; grouping happens on the server (a pattern confirmed by the F
 - **Planned, not built as of 31 Dec 2026:** Zustand, Radix, TanStack Table, Apache ECharts and openapi-fetch are not dependencies and are not imported.
   - Charts are drawn by hand as SVG (`components/charts.tsx`, `pages/applications/BreakEvenChart.tsx`).
   - Buttons, fields and dialogs are the app's own components (`components/ui.tsx`, `components/overlay.tsx`); tables are plain HTML `<table>` elements.
-  - API types are written by hand (`api/types.ts`, which says generated OpenAPI types replace them once the contract settles), and the client is a small `fetch` wrapper (`api/http.ts`).
+  - API types are written by hand (`api/types.ts`, which says generated OpenAPI types replace them once the contract settles, and per area in files such as `api/costmap.ts` and `api/deploy.ts`), and the client is a `fetch`-based class (`HttpApi` in `api/http.ts`).
 
 ## Alternatives considered
 

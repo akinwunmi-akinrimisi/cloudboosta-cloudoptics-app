@@ -2,6 +2,8 @@
 
 **Status:** Decided 22 Oct 2026 (stakeholder: "App Platform (recommended)"; domain `cloudoptics.cloudboosta.com`; WorkOS for sign-in)
 
+**Note (31 Dec 2026).** "Kubernetes later" no longer holds for production: [ADR-036](036-production-environment.md) (proposed 25 Dec 2026, recording the founder's decision of that day) makes production a second App Platform app in its own DigitalOcean team, not DOKS. The title and the section "When to move to DOKS" are kept as decided.
+
 ## Context
 
 ADR-012 put the demo on GitHub Pages and planned the move to DigitalOcean. ADR-008 chose DOKS + Argo CD + Terraform for the long term. With no customers yet, a Kubernetes cluster (about $75+/month and several days of setup) buys capabilities we do not need yet.
@@ -31,5 +33,7 @@ Staging runs with `environment=staging`, which the settings guard turns into har
 - Until the WorkOS keys are configured, the API answers 503 "Sign-in is not configured yet".
 
 ## When to move to DOKS (ADR-008)
+
+Production follows ADR-036 instead (App Platform, not DOKS); the triggers below are kept as written.
 
 Any of: a customer requires IP pinning; worker load needs queue-based autoscaling; we need the Roles Anywhere sidecar (CC-1) rather than an environment credential.

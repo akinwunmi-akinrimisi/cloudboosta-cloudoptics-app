@@ -7,6 +7,8 @@
 **Inputs (approved):** `05_…`, `06_mvp_prd.md`, `07_…`, `08_…`, `09_architecture_data_and_api_design.md`, `10_security_devops_and_gtm_foundations.md`
 **Status:** Draft for engineering leadership sign-off
 
+**Note (31 Dec 2026):** this document is the Sprint 0 plan (22 Oct 2026) and is not kept up to date. Parts of it were never built (for example DuckDB, ECharts, Radix, Grafana and Sentry); what is built and decided is in [docs/adr/README.md](adr/README.md).
+
 > Version numbers are "minimum major line" targets. Pin exact versions in lockfiles at project start and track them with Renovate. Everything below resolves the open items from Phase 9 Appendix A (O1–O4).
 
 ---
@@ -181,7 +183,7 @@
 
 ## 10. Decision Log (ADRs to create in Sprint 0)
 
-The statuses below date from Sprint 0 (the latest is 22 Oct 2026) and are not kept up to date. The current status of every ADR, and what is built, is in [docs/adr/README.md](adr/README.md).
+The statuses below date from Sprint 0 (the latest is 22 Oct 2026); the current ones are in [docs/adr/README.md](adr/README.md).
 
 | ADR | Decision | Status |
 |---|---|---|
