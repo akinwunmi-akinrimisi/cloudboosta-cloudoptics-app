@@ -323,7 +323,7 @@ twice. No migration: 0094 added `sending`.
 | Credits alert | its own outbox (`credit_alert`, hourly with a backoff) | the per-person check read `status = 'sent'` only, so an unknown outcome, or a worker stopped between the send and the record, was sent again | each person's line is claimed; done is every status but `failed` |
 | Connection alert | the job's retry (`retry=3`), a stalled job | sent inside the transaction that recorded it; a failure was never tried again | claimed, `again=False` |
 | Assignment email | the job's retry (`retry=3`), a stalled job | as the connection alert; with a job queue, the job was queued before the request committed, so it could run first, find no assignment and send nothing | claimed, `again=False`; the email, or its job, goes after the request's commit (`db.after_commit`) |
-| Monthly report | the hourly run on its day, `retry=2` | an unknown outcome was "failed"; an admin's `POST /reports/{month}/send` whose answer never came was `failed` too, so the job's next run that day sent it again | claimed per person (`send_each`); the admin's send stays a deliberate send to everyone, but claims every line with the stored report before Postmark is called (`monthly.claim_again`) and records each outcome as the helper does (`attempt`, `once.record`), so the job does not send it again |
+| Monthly report | the hourly run on its day, `retry=2` | an unknown outcome was "failed"; an admin's `POST /reports/{month}/send` whose answer never came was `failed` too, so the job's next run that day sent it again | claimed per person (`send_each`); the admin's send stays a deliberate send to everyone, but claims each line with the stored report before Postmark is called (`monthly.claim_again`) and records each outcome as the helper does (`attempt`, `once.record`), so the job does not send it again. It never takes a line that is `sending` (the job is sending it, or an earlier send had no clear answer): that email is held back, not sent, and the answer counts it (`heldBack`) with this send's own unknown outcomes, so the Reports page says how many may have it already instead of "nobody gets it by email" |
 | Stale-rate alert (`fx/stale.py`, staff) | the job raises when nobody got it, and runs again 10 minutes later | an unknown outcome counted as not received | `attempt`; it raises only when every send was a certain refusal (no email log line: staff addresses, no workspace). It has no line to claim, so a stalled job run again (`jobs.recover_stalled`) can still send it to staff again, as before |
 | Billing alert (`billing/outbox.py`, staff) | its outbox, every 2 minutes, up to 8 attempts | any error, an unknown outcome included, was tried again | `attempt`: only a certain refusal is tried again; unknown and inactive close the call |
 
@@ -401,9 +401,10 @@ would match ADR-029 §8 inline too.
 - How it reads across workspaces: a counts-only function, not a read policy on
   `notification`. A migration adds `notification_stuck_counts(p_minutes integer)`, returning
   `(kind, lines, workspaces, oldest_age)` from one grouped count over `status = 'sending' AND
-  created_at < now() - make_interval(mins => p_minutes)`. It is `SECURITY DEFINER` with a fixed
-  `search_path` (`pg_catalog, public, pg_temp`), owned by the table's owner, with `EXECUTE`
-  revoked from `PUBLIC` and granted to the app role. FORCE row-level security binds the owner
+  created_at < now() - make_interval(mins => greatest(p_minutes, 1))`: at least one minute, so a
+  zero, negative or null argument cannot count a send still in flight. It is `SECURITY DEFINER`
+  with a fixed `search_path` (`pg_catalog, public, pg_temp`), owned by the table's owner, with
+  `EXECUTE` revoked from `PUBLIC` and granted to the app role. FORCE row-level security binds the owner
   too, so the migration adds an owner-only `FOR SELECT TO <owner> USING (true)` policy, as 0037
   (`audit_platform_head`), 0051 (`connect_invite_lookup`) and 0085 (the billing lookups) do. The
   app role gets no new policy: none of its transactions can read another workspace's lines,
@@ -413,8 +414,11 @@ would match ADR-029 §8 inline too.
 - Who calls it: a staff route (`GET /v1/admin/analytics/...`, `StaffUser`: the platform-admin
   allowlist, a verified email and an MFA session), as the funnel and the map gate are read.
   `test_rls_lint` needs no new entry (an owner-only policy does not bind the app role; rule 5
-  checks the function's fixed `search_path`). Its tests check that the app role still reads no
-  other workspace's line, and that the answer has no `@`.
+  checks the function's fixed `search_path`). Its tests check that the owner-only policy exists
+  (`pg_policies`): the test migrations run as a superuser, who bypasses row-level security, so
+  without that check a missing policy passes the tests and the function counts nothing in
+  production. They also check that the app role still reads no other workspace's line, that the
+  answer has no `@`, and that `p_minutes` 0 counts no line claimed this minute.
 - JS cost: none. No web page reads `/v1/admin/analytics`; staff read it as they read the funnel
   and the map gate (docs/analytics.md), and RB-12 step 6 would say to read it every Monday. A log
   line (the hourly poll counting across workspaces through `scheduler_read`) costs no JS either,

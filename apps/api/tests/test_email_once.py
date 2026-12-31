@@ -16,6 +16,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import re
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, date, datetime, timedelta
@@ -48,7 +49,7 @@ from test_review import runbook_lift
 from cloudoptics.credits import alerts as credits
 from cloudoptics.fx import stale
 from cloudoptics.notifications import jobs as notification_jobs
-from cloudoptics.notifications.email import PostmarkMailer, set_mailer
+from cloudoptics.notifications.email import Email, EmailError, PostmarkMailer, set_mailer
 from cloudoptics.recommendations import jobs as recommendation_jobs
 
 OK = {"ErrorCode": 0, "Message": "OK", "MessageID": "m", "SubmittedAt": "2026-12-31T00:00:00Z"}
@@ -559,7 +560,6 @@ async def test_once_two_runs_sending_one_email_at_the_same_moment_send_it_once(
     """Two runs (two connections) reach the claim of the same email together (a barrier):
     Postmark is called once, and the other run gets nothing."""
     from cloudoptics.notifications import once
-    from cloudoptics.notifications.email import Email
 
     tenant, _, _ = await workspace(client, login, owner_sql)
     tid = uuid.UUID(tenant["id"])
@@ -705,34 +705,137 @@ async def test_once_a_refused_catalogue_email_neither_fails_its_job_nor_logs_pos
 # The monthly report sent again by an admin ----------------------------------------------------
 
 
+async def report_world(client: AsyncClient, login, owner_sql) -> tuple[Any, ...]:  # type: ignore[no-untyped-def]
+    """A workspace with September's bills, its admin's headers and address, and the URL that
+    sends September's report again."""
+    tenant, admin, connection = await workspace(client, login, owner_sql)
+    owner_sql("UPDATE tenant SET time_zone = 'Africa/Lagos' WHERE id = %s", tenant["id"])
+    for i in range(30):
+        anomaly_cost(owner_sql, tenant, connection, REPORT_SEP + timedelta(days=i), 10)
+    url = f"/v1/tenants/{tenant['id']}/reports/{REPORT_SEP:%Y-%m}/send"
+    return tenant, admin, await admin_email(client, admin), url
+
+
+def report_lines(owner_sql, tenant: dict[str, Any]) -> list[tuple[Any, ...]]:  # type: ignore[no-untyped-def]
+    return owner_sql(
+        "SELECT status FROM notification WHERE tenant_id = %s AND kind = 'monthly_report'",
+        tenant["id"],
+    )
+
+
 @pytest.mark.parametrize("then", ["time_out", "stop"])
 async def test_once_an_admins_resend_with_no_clear_answer_is_not_sent_again_by_the_job(
     client: AsyncClient, login, owner_sql, postmark: Postmark, then: str
 ) -> None:
     """An admin sends the month's report again on its day, and the answer never comes (or the
     request stops after Postmark took it): each line was claimed before Postmark was called,
-    so it stays ``sending``, and the job's hourly runs that day do not send it again."""
-    tenant, admin, connection = await workspace(client, login, owner_sql)
-    owner_sql("UPDATE tenant SET time_zone = 'Africa/Lagos' WHERE id = %s", tenant["id"])
-    for i in range(30):
-        anomaly_cost(owner_sql, tenant, connection, REPORT_SEP + timedelta(days=i), 10)
-    me = await admin_email(client, admin)
-    url = f"/v1/tenants/{tenant['id']}/reports/{REPORT_SEP:%Y-%m}/send"
+    so it stays ``sending``, and the job's hourly runs that day do not send it again. The
+    answer says that one may already have it (``heldBack``), not that nobody gets it."""
+    tenant, admin, me, url = await report_world(client, login, owner_sql)
     postmark.then = then
     if then == "stop":
         with pytest.raises(asyncio.CancelledError):
             await client.post(url, headers=admin)
     else:
         r = await client.post(url, headers=admin)
-        assert r.status_code == 200 and r.json()["sentTo"] == 0, r.text
+        assert r.status_code == 200, r.text
+        assert (r.json()["sentTo"], r.json()["heldBack"]) == (0, 1)
     postmark.then = "answer"
     for hour in range(2):
         await monthly_run(tenant["id"], REPORT_DUE + timedelta(hours=hour))
     assert postmark.got(me) == 1, postmark.accepted
-    assert owner_sql(
-        "SELECT status FROM notification WHERE tenant_id = %s AND kind = 'monthly_report'",
-        tenant["id"],
-    ) == [("sending",)]
+    assert report_lines(owner_sql, tenant) == [("sending",)]
+
+
+class GatedMailer:
+    """A mailer whose answers are planned, in order (``then``): "ok", "refused" (a certain
+    refusal, as Postmark's 429) or "lost" (no answer: a read timeout). A held call waits at
+    its gate; calls past the plan are accepted at once."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, list[str]]] = []
+        self.plan: list[tuple[asyncio.Event, str]] = []
+        self.entered: list[asyncio.Event] = []
+
+    def then(self, answer: str, *, hold: bool = False) -> asyncio.Event:
+        gate = asyncio.Event()
+        if not hold:
+            gate.set()
+        self.plan.append((gate, answer))
+        self.entered.append(asyncio.Event())
+        return gate
+
+    async def send(self, email: Email) -> None:
+        i = len(self.calls)
+        gate, answer = self.plan[i] if i < len(self.plan) else (None, "ok")
+        self.calls.append((answer, list(email.to)))
+        if gate is not None:
+            self.entered[i].set()
+            await gate.wait()
+        if answer == "refused":
+            raise EmailError("postmark_429", refused=True)
+        if answer == "lost":
+            raise httpx.ReadTimeout("timed out")
+
+    def got(self, address: str) -> int:
+        """How many emails to the address were accepted."""
+        return sum(answer == "ok" and address in to for answer, to in self.calls)
+
+
+async def test_once_an_admins_resend_holds_back_a_line_whose_earlier_send_is_unknown(
+    client: AsyncClient, login, owner_sql
+) -> None:
+    """The job's send to the reader had no clear answer (its line stays ``sending``), then
+    the admin sends the report again: that reader may have it already, so it is not sent to
+    them again; the answer counts them as held back, and the line stays ``sending``."""
+    tenant, admin, me, url = await report_world(client, login, owner_sql)
+    mailer = GatedMailer()
+    mailer.then("lost")
+    set_mailer(mailer)
+    try:
+        await monthly_run(tenant["id"], REPORT_DUE)
+        assert report_lines(owner_sql, tenant) == [("sending",)]
+        r = await client.post(url, headers=admin)
+    finally:
+        set_mailer(None)
+    assert r.status_code == 200, r.text
+    assert mailer.calls == [("lost", [me])]  # the job's only
+    assert report_lines(owner_sql, tenant) == [("sending",)]
+    assert (r.json()["sentTo"], r.json()["heldBack"]) == (0, 1)
+
+
+async def test_once_an_admins_resend_never_takes_a_line_the_job_is_sending(
+    client: AsyncClient, login, owner_sql
+) -> None:
+    """The job's send to the reader is in flight when the admin sends the report again. The
+    admin's resend holds that line back. The job's certain refusal then makes it ``failed``,
+    and the job's next run sends it: the reader gets one copy. (Taking the job's line, the
+    admin's send went too, its ``sent`` was lost behind the job's ``failed``, and the next run
+    sent a second copy.)"""
+    tenant, admin, me, url = await report_world(client, login, owner_sql)
+    mailer = GatedMailer()
+    job_gate = mailer.then("refused", hold=True)
+    admin_gate = mailer.then("ok", hold=True)
+    set_mailer(mailer)
+    try:
+        job = asyncio.create_task(monthly_run(tenant["id"], REPORT_DUE))
+        await asyncio.wait_for(mailer.entered[0].wait(), 10)
+        post = asyncio.create_task(client.post(url, headers=admin))
+        admin_sends = asyncio.create_task(mailer.entered[1].wait())
+        # The admin's request ends, or its send waits at its gate: the job's refusal first.
+        await asyncio.wait({post, admin_sends}, timeout=10, return_when=asyncio.FIRST_COMPLETED)
+        admin_sends.cancel()
+        job_gate.set()
+        await job
+        admin_gate.set()
+        r = await post
+        await monthly_run(tenant["id"], REPORT_DUE + timedelta(hours=1))
+    finally:
+        set_mailer(None)
+    assert r.status_code == 200, r.text
+    assert mailer.got(me) == 1, mailer.calls
+    assert report_lines(owner_sql, tenant) == [("sent",)]
+    assert (r.json()["sentTo"], r.json()["heldBack"]) == (0, 1)
 
 
 # The assignment email, queued -------------------------------------------------------------------
@@ -766,3 +869,43 @@ async def test_once_an_assignment_email_is_queued_after_the_assignment_commits(
     )
     assert r.status_code == 200, r.text
     assert seen == [[(assignee,)]]
+
+
+async def test_once_an_assignment_email_that_cannot_be_queued_logs_the_runbooks_line(
+    client: AsyncClient, login, owner_sql, monkeypatch, caplog
+) -> None:
+    """The assignment commits, then its email job cannot be queued (the database went away):
+    the change stands, nothing is claimed, and the API logs the line RB-12 names (docs/11g),
+    with ids and the error type only."""
+    from cloudoptics.platform import jobs as platform_jobs
+    from cloudoptics.platform.settings import get_settings
+
+    tenant, admin, _ = await workspace(client, login, owner_sql)
+    to, _ = await member(client, login, owner_sql, tenant, "member")
+    [(assignee,)] = owner_sql("SELECT id::text FROM app_user WHERE email = %s", to)
+    rec = recommendation(owner_sql, tenant, "Delete volume one", 40, datetime.now(UTC))
+
+    async def lost(*_: Any) -> None:
+        raise ConnectionRefusedError(to)
+
+    monkeypatch.setattr(recommendation_jobs, "defer_assignment_email", lost)
+    monkeypatch.setattr(platform_jobs, "get_job_app", lambda: None)
+    monkeypatch.setattr(get_settings(), "jobs_mode", "queue")
+    with caplog.at_level(logging.WARNING):
+        r = await client.patch(
+            f"/v1/tenants/{tenant['id']}/recommendations/{rec}",
+            json={"assigneeId": assignee},
+            headers=admin,
+        )
+    assert r.status_code == 200, r.text
+    assert owner_sql("SELECT assignee_id::text FROM recommendation WHERE id = %s", rec) == [
+        (assignee,)
+    ]
+    assert owner_sql("SELECT 1 FROM notification WHERE tenant_id = %s", tenant["id"]) == []
+    said = [m for m in caplog.messages if "after-commit" in m]
+    assert len(said) == 1 and re.fullmatch(
+        r"after-commit _email_assignee\.<locals>\.send for assignment [0-9a-f-]{36}, "
+        rf"tenant {tenant['id']} not finished: ConnectionRefusedError",
+        said[0],
+    ), said
+    assert "@" not in "".join(caplog.messages)

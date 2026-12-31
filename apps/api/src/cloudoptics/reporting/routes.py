@@ -104,6 +104,10 @@ class ReportSettings(ApiModel):
 
 class SendResult(ApiModel):
     sent_to: int
+    #: Recipients who may have it already, so it is not sent to them again (ADR-038 §8): an
+    #: earlier send to them is in flight or had no clear answer (their line is ``sending``),
+    #: or this send's answer never came.
+    held_back: int
     report: monthly.MonthlyReport
 
 
@@ -211,13 +215,16 @@ async def send_report(
     emails = await monthly.outgoing(session, access.tenant_id, built, again=True)
     # Each email's line is claimed with the stored report (ADR-038 §8), which commits: that
     # releases its row (the upsert's lock) and gives the connection back before Postmark is
-    # called (ADR-029 §8). An email whose answer never came stays ``sending``, so the job's
-    # next run does not send it again. The outcomes and the audit row, which says how many
-    # went out, are written after the send.
-    lines = await monthly.claim_again(session, access.tenant_id, built.month, emails)
+    # called (ADR-029 §8). A line already ``sending`` is held back and its email not sent;
+    # an email whose answer never came stays ``sending``, so the job's next run does not
+    # send it again. The outcomes and the audit row, which says how many went out, are
+    # written after the send.
+    claimed, lines = await monthly.claim_again(session, access.tenant_id, built.month, emails)
     await db.release(session)
-    results = await monthly.attempt_all(emails, access.tenant_id)
+    results = await monthly.attempt_all(claimed, access.tenant_id)
     sent = sum(outcome == "sent" for outcome, _ in results)
+    unknown = sum(outcome == "unknown" for outcome, _ in results)
+    held_back = len(emails) - len(claimed) + unknown
     try:
         await db.resume(session)
         await monthly.record(session, lines, results)
@@ -243,4 +250,4 @@ async def send_report(
             type(exc).__name__,
         )
         await session.rollback()
-    return SendResult(sent_to=sent, report=built)
+    return SendResult(sent_to=sent, held_back=held_back, report=built)

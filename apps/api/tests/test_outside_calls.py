@@ -1588,11 +1588,28 @@ async def test_3a_3_the_monthly_reports_emails_go_out_after_the_report_row_is_re
     task = asyncio.create_task(
         client.post(f"/v1/tenants/{tenant}/reports/2026-09/send", headers=admin)
     )
-    seen = await while_outside(gate, owner_sql, lambda: report_state(owner_sql, tenant))
+    seen = await while_outside(
+        gate,
+        owner_sql,
+        lambda: {
+            **report_state(owner_sql, tenant),
+            "statuses": owner_sql(
+                "SELECT status FROM notification WHERE tenant_id = %s AND kind = 'monthly_report'",
+                tenant,
+            ),
+        },
+    )
     r = await task
-    assert seen == {**NOTHING_HELD, "stored": 1, "logged": 2, "audited": 0}  # claimed
+    # Each email's line is claimed ``sending`` before Postmark is called.
+    assert seen == {
+        **NOTHING_HELD,
+        "stored": 1,
+        "logged": 2,
+        "audited": 0,
+        "statuses": [("sending",), ("sending",)],
+    }
     assert r.status_code == 200, r.text
-    assert r.json()["sentTo"] == 2
+    assert (r.json()["sentTo"], r.json()["heldBack"]) == (2, 0)
     assert report_state(owner_sql, tenant) == {"stored": 1, "logged": 2, "audited": 1}
     [after] = owner_sql(
         "SELECT after FROM audit_log WHERE tenant_id = %s AND action = 'report.sent'", tenant

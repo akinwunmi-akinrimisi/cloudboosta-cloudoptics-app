@@ -781,24 +781,30 @@ async def outgoing(
     return emails
 
 
-# An admin's "send again" (every recipient, whatever their line says): each email's line is
-# claimed ``sending`` before Postmark is called (ADR-038 section 8). Literal; values bound.
+# An admin's "send again": each email's line is claimed ``sending`` before Postmark is called
+# (ADR-038 section 8), whether it was sent, failed or skipped before. A line already
+# ``sending`` is not taken: the job (or another resend) is sending it now, or an earlier send
+# had no clear answer, so the reader may have it. Literal; values bound.
 CLAIM_AGAIN = text(
     "INSERT INTO notification (id, tenant_id, kind, dedupe_key, recipients, subject, status) "
     "VALUES (:id, :t, 'monthly_report', :k, :to, :subject, 'sending') "
     "ON CONFLICT (tenant_id, dedupe_key) DO UPDATE SET recipients = EXCLUDED.recipients, "
     "subject = EXCLUDED.subject, status = 'sending', error = NULL, created_at = now() "
+    "WHERE notification.status <> 'sending' "
     "RETURNING id"
 )
 
 
 async def claim_again(
     session: AsyncSession, tenant_id: uuid.UUID, month: str, emails: list[Email]
-) -> list[uuid.UUID]:
-    """An admin's resend (``POST /reports/{month}/send``): every email's line claimed
+) -> tuple[list[Email], list[uuid.UUID]]:
+    """An admin's resend (``POST /reports/{month}/send``): each email's line claimed
     ``sending`` in the request's transaction, which commits before Postmark is called. A
     request that stops after Postmark took an email leaves its line ``sending``, so the job
-    never sends it again; the ids, in order, for ``record``."""
+    never sends it again. A line that is ``sending`` already is held back (``CLAIM_AGAIN``):
+    its email is not sent, and the line is left to whoever claimed it. The emails to send and
+    their lines' ids, in order, for ``attempt_all`` and ``record``."""
+    claimed: list[Email] = []
     ids: list[uuid.UUID] = []
     for email in emails:
         params = {
@@ -808,8 +814,11 @@ async def claim_again(
             "to": email.to,
             "subject": email.subject,
         }
-        ids.append((await session.execute(CLAIM_AGAIN, params)).scalar_one())
-    return ids
+        line = (await session.execute(CLAIM_AGAIN, params)).scalar_one_or_none()
+        if line is not None:
+            claimed.append(email)
+            ids.append(line)
+    return claimed, ids
 
 
 async def attempt_all(
