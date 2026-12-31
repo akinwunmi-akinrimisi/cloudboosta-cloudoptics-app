@@ -16,7 +16,7 @@ import random
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Literal, get_args
 
 import pyarrow as pa
 
@@ -481,6 +481,12 @@ _NEGATED_COSTS = (
     "line_item_blended_cost",
     "line_item_net_unblended_cost",
 )
+#: Whether a SavingsPlanNegation line carries resource tags. AWS does not document it (cur-sp.html
+#: and the CUR 2.0 line item and resource tag columns, read 30 Dec 2026); a third-party report,
+#: Red Hat COST-5098, says real negation lines have no tags (COST-5148: no resource IDs).
+#: ``shared``: the covered lines' tags when every covered line of the group has the same, else
+#: none (the default). ``none``: an empty ``resource_tags`` map on every negation line.
+NegationTags = Literal["shared", "none"]
 
 
 def _negation(covered: dict[str, Any], line_id: str) -> dict[str, Any]:
@@ -493,7 +499,8 @@ def _negation(covered: dict[str, Any], line_id: str) -> dict[str, Any]:
     SavingsPlanEffectiveCost (it applies to covered usage only), and no resource ID: the line is
     grouped by the columns above, not by resource. The unblended rate stays the covered rate,
     so UnblendedCost = UnblendedRate x UsageAmount holds. Not documented, so kept as before: no
-    public on-demand cost, the covered line's pricing unit, product columns and tags.
+    public on-demand cost, the covered line's pricing unit, product columns and tags (which
+    ``generate(..., negation_tags="none")`` drops: ``NegationTags``).
     """
     cost = covered["line_item_unblended_cost"]
     sku = _line_id(
@@ -571,6 +578,7 @@ def generate(
     tasks: tuple[ContainerTask, ...] = DEFAULT_TASKS,
     nats: tuple[NatAllocation, ...] = DEFAULT_NAT,
     split_from_day: int = 1,
+    negation_tags: NegationTags = "shared",
 ) -> Fixture:
     """Generate one billing period. ``restate=True`` produces version 2 with a refund added.
 
@@ -579,7 +587,12 @@ def generate(
     rows are added from ``split_from_day`` on (AWS prepares them from the opt-in onward; it
     never backfills). The ordinary rows are exactly those of ``split=False``.
     ``resources``: bill these instead of the default scale-up's resources.
+    ``negation_tags``: the tags on SavingsPlanNegation lines (``NegationTags``). ``"none"``
+    writes the same rows with every negation line's ``resource_tags`` empty; nothing else
+    changes. The default, ``"shared"``, is the bill as before.
     """
+    if negation_tags not in get_args(NegationTags):
+        raise ValueError(f"negation_tags must be one of {get_args(NegationTags)}")
     rng = random.Random(seed)  # noqa: S311 - test data, not security
     rows: list[dict[str, Any]] = []
     sp_effective_by_day: dict[datetime, float] = {}
@@ -637,6 +650,8 @@ def generate(
                     _join_negation(negations[group], row)
                 else:
                     negations[group] = _negation(row, _line_id(res.scenario, "negation", day_start))
+                    if negation_tags == "none":
+                        negations[group]["resource_tags"] = []
                     rows.append(negations[group])
                 continue
             usage_by_account[res.account[0]] = usage_by_account.get(res.account[0], 0.0) + cost

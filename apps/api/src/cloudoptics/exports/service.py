@@ -114,7 +114,14 @@ CostGroup = Literal["service", "account", "region", "usage_type", "tag"]
 class CostsExport(ApiModel):
     """Spend between ``start`` and ``end`` (inclusive) by day or month, split by the chosen
     dimensions (``tag`` needs ``tagKey``). Like the Costs page: amortised cost after
-    credits, without tax unless ``includeTax``."""
+    credits, without tax unless ``includeTax``.
+
+    Billed cost by tag: AWS bills usage that a Savings Plan covers at its on-demand price and
+    offsets it with Savings Plan negation lines for the same amount; the Savings Plan's own fee
+    is billed on separate lines. If the negation lines carry the usage's tags, that usage nets
+    to zero under its tag. If they carry none, the tag shows the full on-demand price and the
+    negative offset is on the untagged row. Amortised cost by tag and the totals are the same
+    either way."""
 
     kind: Literal["costs"]
     start: date

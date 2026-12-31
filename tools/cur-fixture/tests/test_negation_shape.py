@@ -39,6 +39,7 @@ pricing_public_on_demand_cost               0                                   
 line_item_blended_cost, _net_unblended      = unblended cost                    not documented
 resource_tags                               the covered lines' tags when they   not documented
                                             all share them, else none
+                                            (``negation_tags="none"``: none)
 ==========================================  =================================  ===============
 
 The blank resource ID follows from the documented grouping, not from the example: a line
@@ -116,37 +117,49 @@ def _lambda(i: int, gb_seconds: float) -> Resource:
     )
 
 
-BILLS = {
-    "default": lambda: generate(SEPT).table,
-    "default, split": lambda: generate(SEPT, split=True).table,
-    "default, February": lambda: generate(BillingPeriod(2026, 2)).table,
+#: Each bill as (period, generate's other arguments); ``_bill`` adds the negation tags shape.
+BILLS: dict[str, tuple[BillingPeriod, dict[str, Any]]] = {
+    "default": (SEPT, {}),
+    "default, split": (SEPT, {"split": True}),
+    "default, February": (BillingPeriod(2026, 2), {}),
     # One group, two covered instances (as the guide's 1 + 0.5 hours): one negation a day.
-    "two instances, one group": lambda: (
-        generate(NOV, resources=[_web(1), _web(2, daily_amount=12, jitter=0.5)]).table
+    "two instances, one group": (
+        NOV,
+        {"resources": [_web(1), _web(2, daily_amount=12, jitter=0.5)]},
     ),
     # The same group with different tags: still one negation, and it carries no tags.
-    "two instances, two tag sets": lambda: (
-        generate(NOV, resources=[_web(1), _web(2, tags={"app": "api"})]).table
+    "two instances, two tag sets": (
+        NOV,
+        {"resources": [_web(1), _web(2, tags={"app": "api"})]},
     ),
     # Each instance differs from web-1 in exactly one grouping key (Availability Zone, usage
     # type, operation, usage account), so each is a group of its own: a grouping that drops any
     # one of those keys merges two of them, and the one-negation-per-group check fails.
-    "one key apart": lambda: (
-        generate(
-            NOV,
-            resources=[
+    "one key apart": (
+        NOV,
+        {
+            "resources": [
                 _web(1),
                 _web(2, az="us-east-1b"),
                 _web(3, usage_type="USE1-BoxUsage:t3.large"),
                 _web(4, operation="RunInstances:0002"),
                 _web(5, account=("777788889999", "other")),
-            ],
-        ).table
+            ]
+        },
     ),
-    "two functions, no Availability Zone": lambda: (
-        generate(NOV, resources=[_lambda(1, 24_000.0), _lambda(2, 1_000.0)]).table
+    "two functions, no Availability Zone": (
+        NOV,
+        {"resources": [_lambda(1, 24_000.0), _lambda(2, 1_000.0)]},
     ),
 }
+#: Whether a negation line carries its covered lines' tags is not documented (see the table),
+#: so the fixture writes both: ``shared`` (the default) and ``none``.
+SHAPES = ("shared", "none")
+
+
+def _bill(name: str, negation_tags: str = "shared") -> pa.Table:
+    period, kwargs = BILLS[name]
+    return generate(period, negation_tags=negation_tags, **kwargs).table
 
 
 def _d(value: float) -> Decimal:
@@ -168,9 +181,10 @@ def _lines(table: pa.Table) -> tuple[dict[Any, list[dict[str, Any]]], list[dict[
     return covered, negations
 
 
+@pytest.mark.parametrize("negation_tags", SHAPES)
 @pytest.mark.parametrize("name", sorted(BILLS))
-def test_negation_lines_have_the_documented_shape(name: str) -> None:
-    covered, negations = _lines(BILLS[name]())
+def test_negation_lines_have_the_documented_shape(name: str, negation_tags: str) -> None:
+    covered, negations = _lines(_bill(name, negation_tags))
     assert negations, "the bill has Savings Plan covered usage, so it has negations"
     # "You'll see a corresponding SavingsPlanNegation for each SavingsPlanCoveredUsage line
     # item", grouped: exactly one negation per group, and none without covered usage.
@@ -210,8 +224,13 @@ def test_negation_lines_have_the_documented_shape(name: str) -> None:
         assert n["pricing_public_on_demand_cost"] == 0.0, key
         assert n["line_item_blended_cost"] == n["line_item_unblended_cost"], key
         assert n["line_item_net_unblended_cost"] == n["line_item_unblended_cost"], key
+        # Not documented either way: ``shared`` keeps the group's tags when every covered line
+        # has the same; ``none`` (what third-party reports describe) is an empty map.
         tag_sets = {tuple(c["resource_tags"]) for c in group}
-        assert tuple(n["resource_tags"]) == (tag_sets.pop() if len(tag_sets) == 1 else ()), key
+        if negation_tags == "shared":
+            assert tuple(n["resource_tags"]) == (tag_sets.pop() if len(tag_sets) == 1 else ()), key
+        else:
+            assert n["resource_tags"] == [], key
         for column in ("line_item_usage_start_date", "line_item_usage_end_date", "pricing_unit"):
             assert {c[column] for c in group} == {n[column]}, (key, column)
 
@@ -226,3 +245,50 @@ def test_negations_net_covered_usage_and_cost_to_zero() -> None:
     assert sum((_d(r["line_item_usage_amount"]) for r in rows), Decimal(0)) == 0
     assert sum((_d(r["line_item_unblended_cost"]) for r in rows), Decimal(0)) == 0
     assert len(negations) == SEPT.days  # one covered instance, one negation a day
+
+
+@pytest.mark.parametrize("name", sorted(BILLS))
+def test_untagged_negations_change_only_the_negation_lines_tags(name: str) -> None:
+    """``negation_tags="none"`` writes the same bill with every SavingsPlanNegation line's
+    ``resource_tags`` an empty map: no row added, dropped or moved, no other column changed,
+    and the covered lines keep their tags. The default is ``shared``, unchanged (the API
+    digests ``MAIN_DIGEST`` and ``BEFORE_DIGEST`` hash it)."""
+    period, kwargs = BILLS[name]
+    default = generate(period, **kwargs).table
+    shared = _bill(name, "shared")
+    none = _bill(name, "none")
+    assert default.equals(shared)
+    assert none.schema == shared.schema
+    assert none.num_rows == shared.num_rows
+    for column in shared.schema.names:
+        if column != "resource_tags":
+            assert none[column].equals(shared[column]), column
+    kinds = shared["line_item_line_item_type"].to_pylist()
+    for kind, before, after in zip(
+        kinds,
+        shared["resource_tags"].to_pylist(),
+        none["resource_tags"].to_pylist(),
+        strict=True,
+    ):
+        assert after == ([] if kind == "SavingsPlanNegation" else before), kind
+
+
+def test_untagged_negations_move_tags_on_a_bill_whose_group_shares_them() -> None:
+    """On the default bill every negation's group shares one tag set, so the two shapes differ
+    there: ``shared`` carries the covered instance's tags, ``none`` carries none."""
+    tags = {
+        "shared": _negation_tags(_bill("default", "shared")),
+        "none": _negation_tags(_bill("default", "none")),
+    }
+    assert tags["shared"] == {(("user_app", "web"), ("user_env", "prod"))}
+    assert tags["none"] == {()}
+
+
+def _negation_tags(table: pa.Table) -> set[tuple[Any, ...]]:
+    _, negations = _lines(table)
+    return {tuple(n["resource_tags"]) for n in negations}
+
+
+def test_an_unknown_negation_tags_shape_is_refused() -> None:
+    with pytest.raises(ValueError, match="negation_tags"):
+        generate(SEPT, negation_tags="kept")  # type: ignore[arg-type]

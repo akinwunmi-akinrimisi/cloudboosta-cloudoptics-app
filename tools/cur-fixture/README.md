@@ -38,10 +38,29 @@ right after the group's first covered line, with:
 | `line_item_line_item_description` | `SavingsPlanNegation used by AccountId : … and UsageSku : …` (an illustrative SKU) | cur-sp example |
 | `pricing_public_on_demand_cost` | 0 | not documented |
 | `line_item_blended_cost`, `line_item_net_unblended_cost` | the unblended cost | not documented |
-| `resource_tags` | the covered lines' tags when they all share them, else none | not documented |
+| `resource_tags` | the covered lines' tags when they all share them, else none; with `negation_tags="none"`, none | not documented |
 
 `tests/test_negation_shape.py` asserts this table on every negation line. Tags are an open
-question: AWS does not say whether a real negation line carries the covered resource's tags.
+question: AWS does not say whether a real negation line carries the covered resource's tags
+(Understanding Savings Plans, the CUR 2.0 line item columns and the CUR 2.0 resource tags
+column, read 30 and 31 Dec 2026, are silent; a third-party report, Red Hat COST-5098, says real
+negation lines have no tags, and COST-5148 that they have no resource IDs). So the generator
+writes both:
+
+- `generate(..., negation_tags="shared")`, the default: as in the table above.
+- `generate(..., negation_tags="none")`: every negation line's `resource_tags` is an empty map.
+  Nothing else changes: the same rows in the same order, the same costs, and the covered lines
+  keep their tags (the guard checks this on every bill).
+
+The difference shows only where billed (unblended) and net cost are grouped by tag. AWS bills
+covered usage at its on-demand price and offsets it with negation lines for the same amount; the
+Savings Plan's own fee is billed on separate lines. With `shared`, the covered usage nets to zero
+under its tag. With `none`, the tag shows its full on-demand cost and the untagged row carries
+the negation (the same amount, negative); grouped by service as well, that is the untagged
+`AmazonEC2` row, while the fee stays on its own `ComputeSavingsPlans` row. Amortised cost by
+tag and every total are the same (`apps/api/tests/test_exports.py` and
+`test_ingestion_pipeline.py` pin both shapes). The default stays `shared` until a real export
+settles it, because the API's bill digests (`MAIN_DIGEST`, `BEFORE_DIGEST`) hash its tag rows.
 
 ## Split cost allocation rows (`generate(..., split=True)`)
 
