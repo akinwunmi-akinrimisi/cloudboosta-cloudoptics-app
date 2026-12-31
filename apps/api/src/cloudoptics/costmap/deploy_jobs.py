@@ -131,6 +131,7 @@ from cloudoptics.costmap.options.rates import (
     Rate,
     RateCard,
     concrete,
+    price_list_engine,
 )
 from cloudoptics.costmap.options.schema import PLACEHOLDERS, Option, PriceRef
 from cloudoptics.costmap.profile.calibrate import Calibration, calibration_for
@@ -1440,6 +1441,10 @@ def _bill(
         # The operating system pins EC2's SKU; unknown, two SKUs match and nothing is counted.
         os_name = {"linux": "Linux", "windows": "Windows"}.get(str(static.platform))
         context = {"$operating_system": os_name} if os_name else {}
+    # The engine pins an RDS instance's SKU the same way (ADR-024 §3.3).
+    engine = price_list_engine(joined.get("node.db_engine"))
+    if engine and "$db_engine" not in context:
+        context = {**context, "$db_engine": engine}
     billed = (
         billed_quantities(lines, cat.options[option_id], w.region, card, context=context)
         if option_id is not None and option_id in cat.options

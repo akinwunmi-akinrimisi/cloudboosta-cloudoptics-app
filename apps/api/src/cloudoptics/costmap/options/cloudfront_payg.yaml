@@ -8,15 +8,17 @@ drivers:
   - {name: requests, unit: requests}
 cost:
   - driver: gb_out
-    price_ref: {service: AmazonCloudFront, filters: {transferType: CloudFront Outbound}}  # T17
+    price_ref: {service: AmazonCloudFront, filters: {transferType: CloudFront Outbound, fromLocation: $edge_location}}  # T17, ADR-024 §3.3
   - driver: requests
-    price_ref: {service: AmazonCloudFront, filters: {usagetype__contains: "Requests-Tier1"}}  # T17
+    price_ref: {service: AmazonCloudFront, filters: {location: $edge_location, usagetype__contains: "Requests-Tier1"}}  # T17, ADR-024 §3.3
 billing_rules:
+  - {rule: charged_by_the_viewers_edge_location, source: cf_edge}
   - {rule: always_free_tier_excluded_both_sides, source: cf_free_gb}
   - {rule: origin_fetch_from_aws_free, source: cf_origin}
 idle_cost: {kind: zero, note: "Nothing is charged with no traffic"}
 regions: {rule: price_list_presence}
 sources:
+  - {key: cf_edge, url: "https://aws.amazon.com/cloudfront/pricing/pay-as-you-go/", retrieved: 2026-12-31, quote: "You will only be charged fees specific to the edge locations from which the content was actually delivered"}
   - {key: cf_free_gb, url: "https://aws.amazon.com/cloudfront/pricing/pay-as-you-go/", retrieved: 2026-12-20, quote: "1 TB of data transfer out to the internet per month"}
   - {key: cf_free_requests, url: "https://aws.amazon.com/cloudfront/pricing/pay-as-you-go/", retrieved: 2026-12-20, quote: "10,000,000 HTTP or HTTPS Requests per month"}
   - {key: cf_origin, url: "https://aws.amazon.com/cloudfront/pricing/pay-as-you-go/", retrieved: 2026-12-20, quote: "Free for origin fetches from any AWS origin such as Amazon Simple Storage Service (S3)"}

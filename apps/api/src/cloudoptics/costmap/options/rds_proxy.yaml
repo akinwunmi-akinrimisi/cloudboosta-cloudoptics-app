@@ -7,10 +7,12 @@ drivers:
   - {name: target_vcpu_hours, unit: vCPU-hours}
   - {name: target_acu_hours, unit: ACU-hours}
 cost:
+  # Price List AmazonRDS 20261218175724 (read 31 Dec 2026): family "RDSProxy", one row per target
+  # engine (all at one price today); the per-ACU charge is listed for the Aurora engines only.
   - driver: target_vcpu_hours
-    price_ref: {service: AmazonRDS, filters: {productFamily: RDS Proxy, usagetype__contains: "RDS:ProxyUsage"}}  # T17
+    price_ref: {service: AmazonRDS, filters: {productFamily: RDSProxy, databaseEngine: $db_engine, usagetype__bare: "RDS:ProxyUsage"}}  # T17
   - driver: target_acu_hours
-    price_ref: {service: AmazonRDS, filters: {productFamily: RDS Proxy, usagetype__contains: "RDS:ProxyServerlessUsage"}}  # T17
+    price_ref: {service: AmazonRDS, filters: {productFamily: RDSProxy, databaseEngine: $db_engine, usagetype__bare: "RDS:Proxy-ASv2-Usage"}}  # T17
 billing_rules:
   - {rule: priced_on_target_capacity, source: proxy_capacity}
   - {rule: serverless_target_per_acu_hour, source: proxy_acu}

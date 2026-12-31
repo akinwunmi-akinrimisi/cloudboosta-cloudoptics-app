@@ -96,6 +96,20 @@ BILL_OPTION: Mapping[str, str] = {
     "rds": "rds_instance",
     "eks_nodegroup": "eks_control_plane",
 }
+#: The Aurora options' variants (aurora_provisioned.yaml): engine x storage configuration.
+AURORA_ENGINES: Mapping[str, str] = {"aurora-mysql": "mysql", "aurora-postgresql": "postgresql"}
+AURORA_STORAGE: Mapping[str, str] = {
+    f"{engine}_{storage}": storage
+    for engine in AURORA_ENGINES.values()
+    for storage in ("standard", "io_optimized")
+}
+
+
+def aurora_variant(engine: object, storage: str) -> str | None:
+    """The Aurora option variant of a cluster's ``Engine`` as read and a storage configuration,
+    ``None`` when the engine is not one the Price List prices as Aurora."""
+    prefix = AURORA_ENGINES.get(engine.strip().lower()) if isinstance(engine, str) else None
+    return None if prefix is None else f"{prefix}_{storage}"
 
 
 def _q(x: Decimal) -> Decimal:
@@ -340,10 +354,11 @@ def bill_facts(
         out["extended_support_hours"] = _q(
             billed.quantity.get("extended_cluster_hours", Decimal(0)) * scale
         )
+    storage = {AURORA_STORAGE.get(v) for v in billed.variants}
     if {"io_requests", "instance_hours"} & set(billed.quantity) and billed.variants:
-        if billed.variants == frozenset({"io_optimized"}):
+        if storage == {"io_optimized"}:
             out["aurora_io_optimized"] = True
-        elif "io_optimized" not in billed.variants:
+        elif storage == {"standard"}:
             out["aurora_io_optimized"] = False
             costs = list(billed.list_usd.values())
             io = billed.list_usd.get("io_requests", Decimal(0))

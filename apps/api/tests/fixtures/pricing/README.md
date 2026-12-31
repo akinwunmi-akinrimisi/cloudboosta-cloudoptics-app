@@ -144,3 +144,36 @@ eu-west-2 that a loose filter would also catch: internet outbound (`AWS Outbound
 `fromRegionCode`, not `regionCode`. `tests/test_catalogue_price_list.py` checks that both cross-AZ
 terms name exactly the charged product in each Region, through the documented `GetProducts`
 filters and through the rate card's own match.
+
+## One SKU per variant (PRICES-2, read 31 Dec 2026)
+
+`price_list_rds_four_regions.json`, `price_list_apigw_four_regions.json` and
+`price_list_cloudfront_edge.json` hold **real** Price List products, copied verbatim into the
+`GetProducts` document shape from the public bulk files fetched 31 Dec 2026 with no AWS
+credentials (the files `apps/api/scripts/price_ref_inventory.py --download` reads), for
+eu-west-2, eu-west-1, us-east-1 and af-south-1. `tests/test_catalogue_price_refs.py` checks that each ref names
+exactly one SKU per variant among them, decoys included.
+
+| File | Service | Version | Publication date |
+|---|---|---|---|
+| `price_list_rds_four_regions.json` | AmazonRDS | 20261218175724 | 2026-12-18T17:57:24Z |
+| `price_list_apigw_four_regions.json` | AmazonApiGateway | 20261210175445 | 2026-12-10T17:54:45Z |
+| `price_list_cloudfront_edge.json` | AmazonCloudFront | 20261218175304 | 2026-12-18T17:53:04Z |
+
+What was kept, per file:
+
+- **AmazonRDS** (267 products): every Aurora `db.r6g.large` product (both engines, Standard
+  and I/O-Optimized, and the capacity-reservation `UnusedBox` decoys); every Aurora product
+  whose usage type names Serverless or ACU (Serverless v2, and the Serverless v1 and Limitless
+  decoys); every Aurora storage and I/O product (`Any` and engine rows, and the Limitless
+  preview I/O row listed at 0.00); every `RDSProxy` product; every `db.m5.large` instance of the
+  MySQL, PostgreSQL and MariaDB engines (Single-AZ, Multi-AZ, `UnusedBox`, the Outposts
+  engines); and the General Purpose-GP3 storage and IOPS of the `Any`, MySQL, PostgreSQL and
+  MariaDB engines (with the Multi-AZ DB cluster "readable standbys" and mirror decoys).
+- **AmazonApiGateway** (36 products): the cache products of every size and the REST request
+  products.
+- **AmazonCloudFront** (32 products): the global file
+  (https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonCloudFront/current/index.json;
+  CloudFront has no file per Region), every `CloudFront Outbound` transfer product and every
+  `-Requests-Tier1` and `-Requests-Tier2-HTTPS` product. They carry no Region (`regionCode` and
+  `fromRegionCode` are empty): they are priced by edge area (`fromLocation`, `location`).

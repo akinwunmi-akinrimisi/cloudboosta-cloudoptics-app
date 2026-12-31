@@ -115,7 +115,9 @@ REGION_PREFIXES = frozenset(
 )
 _REGION_PREFIX = re.compile(r"^(?:" + "|".join(sorted(REGION_PREFIXES)) + r")-")
 
-Reason = Literal["no_sku", "many_skus", "tiered", "stale", "region_missing", "refresh_failed"]
+Reason = Literal[
+    "no_sku", "many_skus", "tiered", "stale", "region_missing", "refresh_failed", "edge_location"
+]
 
 
 @dataclass(frozen=True)
@@ -216,18 +218,44 @@ def bare_usage_type(usage_type: str) -> str:
     return strip_region_prefix(usage_type).lower()
 
 
+#: Price List ``databaseEngine`` per RDS ``Engine`` as DescribeDBInstances and
+#: DescribeDBClusters return it (CreateDBInstance "Valid Values", read 31 Dec 2026). Licensed
+#: engines (Oracle, SQL Server, Db2) are priced by licence model and edition, and RDS Custom is
+#: its own product: not priced, so a ref that needs one is "couldn't price".
+DB_ENGINES: Mapping[str, str] = {
+    "mysql": "MySQL",
+    "postgres": "PostgreSQL",
+    "mariadb": "MariaDB",
+    "aurora-mysql": "Aurora MySQL",
+    "aurora-postgresql": "Aurora PostgreSQL",
+}
+#: Why a CloudFront price can't be picked: AWS charges by the edge location that served the
+#: viewer, and the customer's Region doesn't say which (ADR-024 §3.3).
+EDGE_LOCATION = "CloudFront is charged by where the viewers are served from, which isn't read yet"
+
+
+def price_list_engine(engine: object) -> str | None:
+    """The ``$db_engine`` value of an RDS ``Engine`` as read, or ``None`` (not priced)."""
+    if not isinstance(engine, str):
+        return None
+    return DB_ENGINES.get(engine.strip().lower())
+
+
 def concrete(
     ref: PriceRef, variant: str | None, context: Mapping[str, str] | None
 ) -> PriceRef | CouldntPrice:
     """Fill the placeholders of a ref: ``$variant`` from ``variant``, the others from
     ``context``, and add the variant's ``by_variant`` filters. A placeholder left empty, or a
-    variant the ref has no filters for, is not guessed: the ref couldn't be priced."""
+    variant the ref has no filters for, is not guessed: the ref couldn't be priced. An edge
+    location is never filled from the Region: ``edge_location``."""
     values = dict(context or {})
     if variant is not None:
         values["$variant"] = variant
     filters: dict[str, str] = {}
     for key, value in ref.filters.items():
         if value in PLACEHOLDERS:
+            if value == "$edge_location" and not values.get(value):
+                return CouldntPrice("edge_location", f"{ref.service}: {EDGE_LOCATION}")
             if not values.get(value):
                 return CouldntPrice("no_sku", f"{ref.service}: {value} is needed to pick a price")
             filters[key] = values[value]

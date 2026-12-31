@@ -399,6 +399,7 @@ def test_app_role_may_update_fetched_at_only(app, owner_sql) -> None:  # type: i
     assert columns == [
         ("aws_price_attempt", "attempted_at"),
         ("aws_price_attempt", "outcome"),
+        ("aws_price_listed", "asked_at"),
         ("aws_price_listed", "fetched_at"),
         ("aws_price_listed", "version"),
         ("aws_price_miss", "looked_at"),
@@ -1478,6 +1479,100 @@ async def test_price_group_a_widened_ref_that_keeps_failing_does_not_hold_the_gr
     v3 = PriceList(owner_sql, V3)
     assert (await _refresh_at([GP3], v3, day36 + timedelta(days=1))).ok
     assert v3.calls == [_key(GP3), _key(NAT_BYTES)]
+
+
+async def test_price_group_a_widened_ref_that_keeps_failing_is_a_failed_attempt(  # type: ignore[no-untyped-def]
+    app, owner_sql
+) -> None:
+    """PRICES-2, #239 follow-up n3: the widened ref that could not be read is recorded in
+    ``aws_price_attempt`` with its error code and the run's time, in the switch's transaction,
+    so the planner's cooldown and the page see the failure (never a silent ``ok``)."""
+    from cloudoptics.platform.db import get_sessionmaker
+
+    _owner_reset(owner_sql)
+    assert (await _refresh_at(NAT_AND_GP3, PriceList(owner_sql, V1), NOW)).ok
+    later = NOW + timedelta(days=1)
+    got = await _refresh_at([GP3], _Broken(owner_sql, V2, NAT_HOURS, "page_cap"), later)
+    nat_hours = price_source.ref_key(NAT_HOURS, EUW2)
+    assert got.ok == [("AmazonEC2", EUW2)] and got.unfetched == {nat_hours: "PageCapError"}
+    assert owner_sql(
+        "SELECT service, region, filters_key, attempted_at, outcome FROM aws_price_attempt"
+    ) == [(*nat_hours, later, "PageCapError")]
+    async with get_sessionmaker()() as db, db.begin():
+        soon = later + timedelta(minutes=30)
+        assert await price_source.recent_attempts(db, [EUW2], soon) == {nat_hours}
+    # A switch that widens nothing records no attempt.
+    _owner_reset(owner_sql)
+    assert (await _refresh_at(NAT_AND_GP3, PriceList(owner_sql, V1), NOW)).ok
+    assert owner_sql("SELECT count(*) FROM aws_price_attempt") == [(0,)]
+
+
+def _asked(owner_sql: Any) -> dict[str, datetime]:
+    rows = owner_sql("SELECT filters_key, asked_at FROM aws_price_listed")
+    return {str(k): v for k, v in rows}  # type: ignore[misc]
+
+
+async def test_price_group_a_switch_widens_only_refs_asked_for_lately(  # type: ignore[no-untyped-def]
+    app, owner_sql
+) -> None:
+    """PRICES-2, #239 follow-up n2: a switch fetches again only the listed refs a caller asked
+    for in the last ``LISTED_ASKED_DAYS`` (60) days. Widening one moves its version, never its
+    ``asked_at``. A ref no one asked for keeps its old record and reads as couldn't price, and
+    heals the next time its own caller asks."""
+    assert (price_source.LISTED_ASKED_DAYS, price_source.MAX_WIDEN_REFS) == (60, 100)
+    _owner_reset(owner_sql)
+    assert (await _refresh_at([NAT_HOURS, NAT_BYTES], PriceList(owner_sql, V1), NOW)).ok
+    assert _asked(owner_sql) == {_key(NAT_HOURS)[1]: NOW, _key(NAT_BYTES)[1]: NOW}
+    later = NOW + timedelta(days=1)
+    asked = "UPDATE aws_price_listed SET asked_at = %s WHERE filters_key = %s"
+    owner_sql(asked, later - timedelta(days=61), _key(NAT_BYTES)[1])
+    owner_sql(asked, later - timedelta(days=59), _key(NAT_HOURS)[1])
+    b = PriceList(owner_sql, V2)
+    got = await _refresh_at([GP3], b, later)
+    assert got.ok == [("AmazonEC2", EUW2)] and got.deferred == set() and got.failed == []
+    assert b.calls == [_key(GP3), _key(NAT_HOURS)]
+    assert _listed(owner_sql) == {
+        _key(NAT_HOURS)[1]: V2, _key(NAT_BYTES)[1]: V1, _key(GP3)[1]: V2,
+    }  # fmt: skip
+    assert _asked(owner_sql) == {
+        _key(NAT_HOURS)[1]: later - timedelta(days=59),  # widened: not asked
+        _key(NAT_BYTES)[1]: later - timedelta(days=61),
+        _key(GP3)[1]: later,
+    }
+    assert await _versions_priced([NAT_HOURS, NAT_BYTES, GP3], later.date()) == {
+        "card": V2, "NatGateway-Hours": V2, "NatGateway-Bytes": None, "EBS:VolumeUsage.gp3": V2,
+    }  # fmt: skip
+    # Its own caller asks again: fetched under v2, asked now, priced.
+    assert (await _refresh_at([NAT_BYTES], PriceList(owner_sql, V2), later)).ok
+    assert _listed(owner_sql)[_key(NAT_BYTES)[1]] == V2
+    assert _asked(owner_sql)[_key(NAT_BYTES)[1]] == later
+    assert (await _versions_priced([NAT_BYTES], later.date()))["NatGateway-Bytes"] == V2
+
+
+async def test_price_group_widens_at_most_max_widen_refs_most_recently_asked_first(  # type: ignore[no-untyped-def]
+    app, owner_sql, monkeypatch
+) -> None:
+    """PRICES-2, #239 follow-up n2: one write widens at most ``MAX_WIDEN_REFS`` refs, the most
+    recently asked first. The others are left out of the switch (``RefreshResult.deferred``,
+    logged) and do not hold it: they keep their old record and read as couldn't price."""
+    monkeypatch.setattr(price_source, "MAX_WIDEN_REFS", 1)
+    _owner_reset(owner_sql)
+    assert (await _refresh_at([NAT_HOURS], PriceList(owner_sql, V1), NOW)).ok
+    assert (await _refresh_at([NAT_BYTES], PriceList(owner_sql, V1), NOW + timedelta(hours=1))).ok
+    later = NOW + timedelta(days=1)
+    b = PriceList(owner_sql, V2)
+    got = await _refresh_at([GP3], b, later)
+    assert got.ok == [("AmazonEC2", EUW2)] and got.failed == []
+    assert got.deferred == {price_source.ref_key(NAT_HOURS, EUW2)}
+    assert b.calls == [_key(GP3), _key(NAT_BYTES)]
+    assert _listed(owner_sql) == {
+        _key(NAT_HOURS)[1]: V1, _key(NAT_BYTES)[1]: V2, _key(GP3)[1]: V2,
+    }  # fmt: skip
+    assert await _versions_priced([NAT_HOURS, NAT_BYTES, GP3], later.date()) == {
+        "card": V2, "NatGateway-Hours": None, "NatGateway-Bytes": V2, "EBS:VolumeUsage.gp3": V2,
+    }  # fmt: skip
+    # The asked refs' own partial-version rule still holds: the cap never drops an asked ref.
+    assert price_source.misses_of(got, {price_source.ref_key(GP3, EUW2)}) == {}
 
 
 async def test_price_group_reads_the_current_version_after_taking_the_lock(  # type: ignore[no-untyped-def]

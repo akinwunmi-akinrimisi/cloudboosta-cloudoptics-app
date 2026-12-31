@@ -1,0 +1,2116 @@
+[
+ {
+  "product": {
+   "sku": "A86N9S7CGUKZHH8P",
+   "productFamily": "Data Transfer",
+   "attributes": {
+    "servicecode": "AmazonCloudFront",
+    "transferType": "CloudFront Outbound",
+    "fromLocation": "Asia Pacific",
+    "fromLocationType": "AWS Edge Location",
+    "toLocation": "External",
+    "toLocationType": "Other",
+    "usagetype": "AP-DataTransfer-Out-Bytes",
+    "operation": "",
+    "fromRegionCode": "",
+    "servicename": "Amazon CloudFront",
+    "toRegionCode": ""
+   }
+  },
+  "serviceCode": "AmazonCloudFront",
+  "terms": {
+   "OnDemand": {
+    "A86N9S7CGUKZHH8P.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "A86N9S7CGUKZHH8P",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "A86N9S7CGUKZHH8P.JRTCKXETXF.Q3Z75P77EN": {
+       "rateCode": "A86N9S7CGUKZHH8P.JRTCKXETXF.Q3Z75P77EN",
+       "description": "$0.120 per GB - first 10 TB / month data transfer out",
+       "beginRange": "0",
+       "endRange": "10240",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.1200000000"
+       },
+       "appliesTo": []
+      },
+      "A86N9S7CGUKZHH8P.JRTCKXETXF.VF6T3GAUKQ": {
+       "rateCode": "A86N9S7CGUKZHH8P.JRTCKXETXF.VF6T3GAUKQ",
+       "description": "$0.1 per GB - next 40 TB / month data transfer out",
+       "beginRange": "10240",
+       "endRange": "51200",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.1000000000"
+       },
+       "appliesTo": []
+      },
+      "A86N9S7CGUKZHH8P.JRTCKXETXF.N9EW5UVVPA": {
+       "rateCode": "A86N9S7CGUKZHH8P.JRTCKXETXF.N9EW5UVVPA",
+       "description": "$0.095 per GB - next 100 TB / month data transfer out",
+       "beginRange": "51200",
+       "endRange": "153600",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0950000000"
+       },
+       "appliesTo": []
+      },
+      "A86N9S7CGUKZHH8P.JRTCKXETXF.AZ7GJS7NVF": {
+       "rateCode": "A86N9S7CGUKZHH8P.JRTCKXETXF.AZ7GJS7NVF",
+       "description": "$0.09 per GB - next 350 TB / month data transfer out",
+       "beginRange": "153600",
+       "endRange": "512000",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0900000000"
+       },
+       "appliesTo": []
+      },
+      "A86N9S7CGUKZHH8P.JRTCKXETXF.3B9CK5AZ6J": {
+       "rateCode": "A86N9S7CGUKZHH8P.JRTCKXETXF.3B9CK5AZ6J",
+       "description": "$0.080 per GB - next 524 TB / month data transfer out",
+       "beginRange": "512000",
+       "endRange": "1048576",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0800000000"
+       },
+       "appliesTo": []
+      },
+      "A86N9S7CGUKZHH8P.JRTCKXETXF.RBMR72YW69": {
+       "rateCode": "A86N9S7CGUKZHH8P.JRTCKXETXF.RBMR72YW69",
+       "description": "$0.070 per GB - next 4 PB / month data transfer out",
+       "beginRange": "1048576",
+       "endRange": "5242880",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0700000000"
+       },
+       "appliesTo": []
+      },
+      "A86N9S7CGUKZHH8P.JRTCKXETXF.SW9U2ZKBYX": {
+       "rateCode": "A86N9S7CGUKZHH8P.JRTCKXETXF.SW9U2ZKBYX",
+       "description": "$0.060 per GB - data transfer out / month over 5 PB",
+       "beginRange": "5242880",
+       "endRange": "Inf",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0600000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175304",
+  "publicationDate": "2026-12-18T17:53:04Z"
+ },
+ {
+  "product": {
+   "sku": "SFU45WD2UEM4A5NA",
+   "productFamily": "Request",
+   "attributes": {
+    "servicecode": "AmazonCloudFront",
+    "location": "Asia Pacific",
+    "locationType": "AWS Edge Location",
+    "usagetype": "AP-Requests-Tier1",
+    "operation": "",
+    "regionCode": "",
+    "requestDescription": "HTTP GET and HEAD requests",
+    "requestType": "CloudFront-Request-Tier1",
+    "servicename": "Amazon CloudFront"
+   }
+  },
+  "serviceCode": "AmazonCloudFront",
+  "terms": {
+   "OnDemand": {
+    "SFU45WD2UEM4A5NA.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "SFU45WD2UEM4A5NA",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "SFU45WD2UEM4A5NA.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "SFU45WD2UEM4A5NA.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.0090 per 10,000 HTTP Requests",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Requests",
+       "pricePerUnit": {
+        "USD": "0.0000009000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175304",
+  "publicationDate": "2026-12-18T17:53:04Z"
+ },
+ {
+  "product": {
+   "sku": "W6KHTEW6VCKTZFTR",
+   "productFamily": "Request",
+   "attributes": {
+    "servicecode": "AmazonCloudFront",
+    "location": "Asia Pacific",
+    "locationType": "AWS Edge Location",
+    "usagetype": "AP-Requests-Tier2-HTTPS",
+    "operation": "",
+    "regionCode": "",
+    "requestDescription": "HTTPS GET and HEAD requests",
+    "requestType": "CloudFront-Request-Tier2",
+    "servicename": "Amazon CloudFront"
+   }
+  },
+  "serviceCode": "AmazonCloudFront",
+  "terms": {
+   "OnDemand": {
+    "W6KHTEW6VCKTZFTR.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "W6KHTEW6VCKTZFTR",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "W6KHTEW6VCKTZFTR.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "W6KHTEW6VCKTZFTR.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.012 per 10,000 HTTPS Requests",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Requests",
+       "pricePerUnit": {
+        "USD": "0.0000012000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175304",
+  "publicationDate": "2026-12-18T17:53:04Z"
+ },
+ {
+  "product": {
+   "sku": "8JNNPNBQD9DSHV5K",
+   "productFamily": "Data Transfer",
+   "attributes": {
+    "servicecode": "AmazonCloudFront",
+    "transferType": "CloudFront Outbound",
+    "fromLocation": "Australia",
+    "fromLocationType": "AWS Edge Location",
+    "toLocation": "External",
+    "toLocationType": "Other",
+    "usagetype": "AU-DataTransfer-Out-Bytes",
+    "operation": "",
+    "fromRegionCode": "",
+    "servicename": "Amazon CloudFront",
+    "toRegionCode": ""
+   }
+  },
+  "serviceCode": "AmazonCloudFront",
+  "terms": {
+   "OnDemand": {
+    "8JNNPNBQD9DSHV5K.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "8JNNPNBQD9DSHV5K",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "8JNNPNBQD9DSHV5K.JRTCKXETXF.Q3Z75P77EN": {
+       "rateCode": "8JNNPNBQD9DSHV5K.JRTCKXETXF.Q3Z75P77EN",
+       "description": "$0.114 per GB - first 10 TB / month data transfer out",
+       "beginRange": "0",
+       "endRange": "10240",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.1140000000"
+       },
+       "appliesTo": []
+      },
+      "8JNNPNBQD9DSHV5K.JRTCKXETXF.VF6T3GAUKQ": {
+       "rateCode": "8JNNPNBQD9DSHV5K.JRTCKXETXF.VF6T3GAUKQ",
+       "description": "$0.098 per GB - next 40 TB / month data transfer out",
+       "beginRange": "10240",
+       "endRange": "51200",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0980000000"
+       },
+       "appliesTo": []
+      },
+      "8JNNPNBQD9DSHV5K.JRTCKXETXF.N9EW5UVVPA": {
+       "rateCode": "8JNNPNBQD9DSHV5K.JRTCKXETXF.N9EW5UVVPA",
+       "description": "$0.094 per GB - next 100 TB / month data transfer out",
+       "beginRange": "51200",
+       "endRange": "153600",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0940000000"
+       },
+       "appliesTo": []
+      },
+      "8JNNPNBQD9DSHV5K.JRTCKXETXF.AZ7GJS7NVF": {
+       "rateCode": "8JNNPNBQD9DSHV5K.JRTCKXETXF.AZ7GJS7NVF",
+       "description": "$0.092 per GB - next 350 TB / month data transfer out",
+       "beginRange": "153600",
+       "endRange": "512000",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0920000000"
+       },
+       "appliesTo": []
+      },
+      "8JNNPNBQD9DSHV5K.JRTCKXETXF.3B9CK5AZ6J": {
+       "rateCode": "8JNNPNBQD9DSHV5K.JRTCKXETXF.3B9CK5AZ6J",
+       "description": "$0.09 per GB - next 524 TB / month data transfer out",
+       "beginRange": "512000",
+       "endRange": "1048576",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0900000000"
+       },
+       "appliesTo": []
+      },
+      "8JNNPNBQD9DSHV5K.JRTCKXETXF.RBMR72YW69": {
+       "rateCode": "8JNNPNBQD9DSHV5K.JRTCKXETXF.RBMR72YW69",
+       "description": "$0.085 per GB - next 4 PB / month data transfer out",
+       "beginRange": "1048576",
+       "endRange": "5242880",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0850000000"
+       },
+       "appliesTo": []
+      },
+      "8JNNPNBQD9DSHV5K.JRTCKXETXF.SW9U2ZKBYX": {
+       "rateCode": "8JNNPNBQD9DSHV5K.JRTCKXETXF.SW9U2ZKBYX",
+       "description": "$0.08 per GB - data transfer out / month over 5 PB",
+       "beginRange": "5242880",
+       "endRange": "Inf",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0800000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175304",
+  "publicationDate": "2026-12-18T17:53:04Z"
+ },
+ {
+  "product": {
+   "sku": "JYWBAKWR4AVKH8DT",
+   "productFamily": "Request",
+   "attributes": {
+    "servicecode": "AmazonCloudFront",
+    "location": "Australia",
+    "locationType": "AWS Edge Location",
+    "usagetype": "AU-Requests-Tier1",
+    "operation": "",
+    "regionCode": "",
+    "requestDescription": "HTTP GET and HEAD requests",
+    "requestType": "CloudFront-Request-Tier1",
+    "servicename": "Amazon CloudFront"
+   }
+  },
+  "serviceCode": "AmazonCloudFront",
+  "terms": {
+   "OnDemand": {
+    "JYWBAKWR4AVKH8DT.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "JYWBAKWR4AVKH8DT",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "JYWBAKWR4AVKH8DT.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "JYWBAKWR4AVKH8DT.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.0090 per 10,000 HTTP Requests",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Requests",
+       "pricePerUnit": {
+        "USD": "0.0000009000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175304",
+  "publicationDate": "2026-12-18T17:53:04Z"
+ },
+ {
+  "product": {
+   "sku": "XXEA4SCG9TSQCDF2",
+   "productFamily": "Request",
+   "attributes": {
+    "servicecode": "AmazonCloudFront",
+    "location": "Australia",
+    "locationType": "AWS Edge Location",
+    "usagetype": "AU-Requests-Tier2-HTTPS",
+    "operation": "",
+    "regionCode": "",
+    "requestDescription": "HTTPS GET and HEAD requests",
+    "requestType": "CloudFront-Request-Tier2",
+    "servicename": "Amazon CloudFront"
+   }
+  },
+  "serviceCode": "AmazonCloudFront",
+  "terms": {
+   "OnDemand": {
+    "XXEA4SCG9TSQCDF2.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "XXEA4SCG9TSQCDF2",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "XXEA4SCG9TSQCDF2.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "XXEA4SCG9TSQCDF2.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.0125 per 10,000 HTTPS Requests",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Requests",
+       "pricePerUnit": {
+        "USD": "0.0000012500"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175304",
+  "publicationDate": "2026-12-18T17:53:04Z"
+ },
+ {
+  "product": {
+   "sku": "YNZW9TGPQWEQM4JS",
+   "productFamily": "Data Transfer",
+   "attributes": {
+    "servicecode": "AmazonCloudFront",
+    "transferType": "CloudFront Outbound",
+    "fromLocation": "Canada",
+    "fromLocationType": "AWS Edge Location",
+    "toLocation": "External",
+    "toLocationType": "Other",
+    "usagetype": "CA-DataTransfer-Out-Bytes",
+    "operation": "",
+    "fromRegionCode": "",
+    "servicename": "Amazon CloudFront",
+    "toRegionCode": ""
+   }
+  },
+  "serviceCode": "AmazonCloudFront",
+  "terms": {
+   "OnDemand": {
+    "YNZW9TGPQWEQM4JS.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "YNZW9TGPQWEQM4JS",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "YNZW9TGPQWEQM4JS.JRTCKXETXF.Q3Z75P77EN": {
+       "rateCode": "YNZW9TGPQWEQM4JS.JRTCKXETXF.Q3Z75P77EN",
+       "description": "$0.085 per GB - first 10 TB / month data transfer out (Canada)",
+       "beginRange": "0",
+       "endRange": "10240",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0850000000"
+       },
+       "appliesTo": []
+      },
+      "YNZW9TGPQWEQM4JS.JRTCKXETXF.VF6T3GAUKQ": {
+       "rateCode": "YNZW9TGPQWEQM4JS.JRTCKXETXF.VF6T3GAUKQ",
+       "description": "$0.080 per GB - next 40 TB / month data transfer out (Canada)",
+       "beginRange": "10240",
+       "endRange": "51200",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0800000000"
+       },
+       "appliesTo": []
+      },
+      "YNZW9TGPQWEQM4JS.JRTCKXETXF.N9EW5UVVPA": {
+       "rateCode": "YNZW9TGPQWEQM4JS.JRTCKXETXF.N9EW5UVVPA",
+       "description": "$0.060 per GB - next 100 TB / month data transfer out (Canada)",
+       "beginRange": "51200",
+       "endRange": "153600",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0600000000"
+       },
+       "appliesTo": []
+      },
+      "YNZW9TGPQWEQM4JS.JRTCKXETXF.AZ7GJS7NVF": {
+       "rateCode": "YNZW9TGPQWEQM4JS.JRTCKXETXF.AZ7GJS7NVF",
+       "description": "$0.040 per GB - next 350 TB / month data transfer out (Canada)",
+       "beginRange": "153600",
+       "endRange": "512000",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0400000000"
+       },
+       "appliesTo": []
+      },
+      "YNZW9TGPQWEQM4JS.JRTCKXETXF.3B9CK5AZ6J": {
+       "rateCode": "YNZW9TGPQWEQM4JS.JRTCKXETXF.3B9CK5AZ6J",
+       "description": "$0.030 per GB - next 524 TB / month data transfer out (Canada)",
+       "beginRange": "512000",
+       "endRange": "1048576",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0300000000"
+       },
+       "appliesTo": []
+      },
+      "YNZW9TGPQWEQM4JS.JRTCKXETXF.RBMR72YW69": {
+       "rateCode": "YNZW9TGPQWEQM4JS.JRTCKXETXF.RBMR72YW69",
+       "description": "$0.025 per GB - next 4 PB / month data transfer out (Canada)",
+       "beginRange": "1048576",
+       "endRange": "5242880",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0250000000"
+       },
+       "appliesTo": []
+      },
+      "YNZW9TGPQWEQM4JS.JRTCKXETXF.SW9U2ZKBYX": {
+       "rateCode": "YNZW9TGPQWEQM4JS.JRTCKXETXF.SW9U2ZKBYX",
+       "description": "$0.020 per GB - data transfer out / month over 5 PB (Canada)",
+       "beginRange": "5242880",
+       "endRange": "Inf",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0200000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175304",
+  "publicationDate": "2026-12-18T17:53:04Z"
+ },
+ {
+  "product": {
+   "sku": "29K2E4HBJAYXK2EK",
+   "productFamily": "Request",
+   "attributes": {
+    "servicecode": "AmazonCloudFront",
+    "location": "Canada",
+    "locationType": "AWS Edge Location",
+    "usagetype": "CA-Requests-Tier1",
+    "operation": "",
+    "regionCode": "",
+    "requestDescription": "HTTP GET and HEAD requests",
+    "requestType": "CloudFront-Request-Tier1",
+    "servicename": "Amazon CloudFront"
+   }
+  },
+  "serviceCode": "AmazonCloudFront",
+  "terms": {
+   "OnDemand": {
+    "29K2E4HBJAYXK2EK.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "29K2E4HBJAYXK2EK",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "29K2E4HBJAYXK2EK.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "29K2E4HBJAYXK2EK.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.0075 per 10,000 HTTP Requests (Canada)",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Requests",
+       "pricePerUnit": {
+        "USD": "0.0000007500"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175304",
+  "publicationDate": "2026-12-18T17:53:04Z"
+ },
+ {
+  "product": {
+   "sku": "ZG984ETY8SNCPH2B",
+   "productFamily": "Request",
+   "attributes": {
+    "servicecode": "AmazonCloudFront",
+    "location": "Canada",
+    "locationType": "AWS Edge Location",
+    "usagetype": "CA-Requests-Tier2-HTTPS",
+    "operation": "",
+    "regionCode": "",
+    "requestDescription": "HTTPS GET and HEAD requests",
+    "requestType": "CloudFront-Request-Tier2",
+    "servicename": "Amazon CloudFront"
+   }
+  },
+  "serviceCode": "AmazonCloudFront",
+  "terms": {
+   "OnDemand": {
+    "ZG984ETY8SNCPH2B.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "ZG984ETY8SNCPH2B",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "ZG984ETY8SNCPH2B.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "ZG984ETY8SNCPH2B.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.0100 per 10,000 HTTPS Requests (Canada)",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Requests",
+       "pricePerUnit": {
+        "USD": "0.0000010000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175304",
+  "publicationDate": "2026-12-18T17:53:04Z"
+ },
+ {
+  "product": {
+   "sku": "VU3485RNDU6HBQF6",
+   "productFamily": "Data Transfer",
+   "attributes": {
+    "servicecode": "AmazonCloudFront",
+    "transferType": "CloudFront Outbound",
+    "fromLocation": "Europe",
+    "fromLocationType": "AWS Edge Location",
+    "toLocation": "External",
+    "toLocationType": "Other",
+    "usagetype": "EU-DataTransfer-Out-Bytes",
+    "operation": "",
+    "fromRegionCode": "",
+    "servicename": "Amazon CloudFront",
+    "toRegionCode": ""
+   }
+  },
+  "serviceCode": "AmazonCloudFront",
+  "terms": {
+   "OnDemand": {
+    "VU3485RNDU6HBQF6.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "VU3485RNDU6HBQF6",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "VU3485RNDU6HBQF6.JRTCKXETXF.Q3Z75P77EN": {
+       "rateCode": "VU3485RNDU6HBQF6.JRTCKXETXF.Q3Z75P77EN",
+       "description": "$0.085 per GB - first 10 TB / month data transfer out",
+       "beginRange": "0",
+       "endRange": "10240",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0850000000"
+       },
+       "appliesTo": []
+      },
+      "VU3485RNDU6HBQF6.JRTCKXETXF.VF6T3GAUKQ": {
+       "rateCode": "VU3485RNDU6HBQF6.JRTCKXETXF.VF6T3GAUKQ",
+       "description": "$0.080 per GB - next 40 TB / month data transfer out",
+       "beginRange": "10240",
+       "endRange": "51200",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0800000000"
+       },
+       "appliesTo": []
+      },
+      "VU3485RNDU6HBQF6.JRTCKXETXF.N9EW5UVVPA": {
+       "rateCode": "VU3485RNDU6HBQF6.JRTCKXETXF.N9EW5UVVPA",
+       "description": "$0.060 per GB - next 100 TB / month data transfer out",
+       "beginRange": "51200",
+       "endRange": "153600",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0600000000"
+       },
+       "appliesTo": []
+      },
+      "VU3485RNDU6HBQF6.JRTCKXETXF.AZ7GJS7NVF": {
+       "rateCode": "VU3485RNDU6HBQF6.JRTCKXETXF.AZ7GJS7NVF",
+       "description": "$0.040 per GB - next 350 TB / month data transfer out",
+       "beginRange": "153600",
+       "endRange": "512000",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0400000000"
+       },
+       "appliesTo": []
+      },
+      "VU3485RNDU6HBQF6.JRTCKXETXF.3B9CK5AZ6J": {
+       "rateCode": "VU3485RNDU6HBQF6.JRTCKXETXF.3B9CK5AZ6J",
+       "description": "$0.030 per GB - next 524 TB / month data transfer out",
+       "beginRange": "512000",
+       "endRange": "1048576",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0300000000"
+       },
+       "appliesTo": []
+      },
+      "VU3485RNDU6HBQF6.JRTCKXETXF.RBMR72YW69": {
+       "rateCode": "VU3485RNDU6HBQF6.JRTCKXETXF.RBMR72YW69",
+       "description": "$0.025 per GB - next 4 PB / month data transfer out",
+       "beginRange": "1048576",
+       "endRange": "5242880",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0250000000"
+       },
+       "appliesTo": []
+      },
+      "VU3485RNDU6HBQF6.JRTCKXETXF.SW9U2ZKBYX": {
+       "rateCode": "VU3485RNDU6HBQF6.JRTCKXETXF.SW9U2ZKBYX",
+       "description": "$0.020 per GB - data transfer out / month over 5 PB",
+       "beginRange": "5242880",
+       "endRange": "Inf",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0200000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175304",
+  "publicationDate": "2026-12-18T17:53:04Z"
+ },
+ {
+  "product": {
+   "sku": "9MS5ZWGYNFR5NURG",
+   "productFamily": "Request",
+   "attributes": {
+    "servicecode": "AmazonCloudFront",
+    "location": "Europe",
+    "locationType": "AWS Edge Location",
+    "usagetype": "EU-Requests-Tier1",
+    "operation": "",
+    "regionCode": "",
+    "requestDescription": "HTTP GET and HEAD requests",
+    "requestType": "CloudFront-Request-Tier1",
+    "servicename": "Amazon CloudFront"
+   }
+  },
+  "serviceCode": "AmazonCloudFront",
+  "terms": {
+   "OnDemand": {
+    "9MS5ZWGYNFR5NURG.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "9MS5ZWGYNFR5NURG",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "9MS5ZWGYNFR5NURG.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "9MS5ZWGYNFR5NURG.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.0090 per 10,000 HTTP Requests",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Requests",
+       "pricePerUnit": {
+        "USD": "0.0000009000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175304",
+  "publicationDate": "2026-12-18T17:53:04Z"
+ },
+ {
+  "product": {
+   "sku": "YA5QZD7XG45UGHCH",
+   "productFamily": "Request",
+   "attributes": {
+    "servicecode": "AmazonCloudFront",
+    "location": "Europe",
+    "locationType": "AWS Edge Location",
+    "usagetype": "EU-Requests-Tier2-HTTPS",
+    "operation": "",
+    "regionCode": "",
+    "requestDescription": "HTTPS GET and HEAD requests",
+    "requestType": "CloudFront-Request-Tier2",
+    "servicename": "Amazon CloudFront"
+   }
+  },
+  "serviceCode": "AmazonCloudFront",
+  "terms": {
+   "OnDemand": {
+    "YA5QZD7XG45UGHCH.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "YA5QZD7XG45UGHCH",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "YA5QZD7XG45UGHCH.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "YA5QZD7XG45UGHCH.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.0120 per 10,000 HTTPS Requests",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Requests",
+       "pricePerUnit": {
+        "USD": "0.0000012000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175304",
+  "publicationDate": "2026-12-18T17:53:04Z"
+ },
+ {
+  "product": {
+   "sku": "J8CRHQCUHGEX3EFR",
+   "productFamily": "Data Transfer",
+   "attributes": {
+    "servicecode": "AmazonCloudFront",
+    "transferType": "CloudFront Outbound",
+    "fromLocation": "Any",
+    "fromLocationType": "AWS Edge Location",
+    "toLocation": "External",
+    "toLocationType": "Other",
+    "usagetype": "Global-DataTransfer-Out-Bytes",
+    "operation": "",
+    "fromRegionCode": "",
+    "servicename": "Amazon CloudFront",
+    "toRegionCode": ""
+   }
+  },
+  "serviceCode": "AmazonCloudFront",
+  "terms": {
+   "OnDemand": {
+    "J8CRHQCUHGEX3EFR.A429C66SYZ": {
+     "offerTermCode": "A429C66SYZ",
+     "sku": "J8CRHQCUHGEX3EFR",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "J8CRHQCUHGEX3EFR.A429C66SYZ.6YNURZBX9Y": {
+       "rateCode": "J8CRHQCUHGEX3EFR.A429C66SYZ.6YNURZBX9Y",
+       "description": "First 1 TB of data transfer free each month under CloudFront free tier",
+       "beginRange": "0",
+       "endRange": "1024",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0000000000"
+       },
+       "appliesTo": [
+        "CME9BRJSS2F5PBYE",
+        "84Z32PF576RHPTMX",
+        "ZT3N6V49SHDM9P3G",
+        "8JNNPNBQD9DSHV5K",
+        "YNZW9TGPQWEQM4JS",
+        "A86N9S7CGUKZHH8P",
+        "KJKQCFWRY9KUWY4S",
+        "VU3485RNDU6HBQF6",
+        "XVZYVSAH88373VKR",
+        "GV2WFGX37Q9PDSHF"
+       ]
+      }
+     },
+     "termAttributes": {
+      "Restriction": "Limited SKU Usage"
+     }
+    }
+   }
+  },
+  "version": "20261218175304",
+  "publicationDate": "2026-12-18T17:53:04Z"
+ },
+ {
+  "product": {
+   "sku": "8TR9SADHNBYGFMTW",
+   "productFamily": "Request",
+   "attributes": {
+    "servicecode": "AmazonCloudFront",
+    "location": "Any",
+    "locationType": "AWS Edge Location",
+    "usagetype": "Global-Requests-Tier1",
+    "operation": "",
+    "regionCode": "",
+    "requestDescription": "HTTP GET and HEAD requests",
+    "requestType": "CloudFront-Request-Tier1",
+    "servicename": "Amazon CloudFront"
+   }
+  },
+  "serviceCode": "AmazonCloudFront",
+  "terms": {
+   "OnDemand": {
+    "8TR9SADHNBYGFMTW.A429C66SYZ": {
+     "offerTermCode": "A429C66SYZ",
+     "sku": "8TR9SADHNBYGFMTW",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "8TR9SADHNBYGFMTW.A429C66SYZ.HWDSBTNJX9": {
+       "rateCode": "8TR9SADHNBYGFMTW.A429C66SYZ.HWDSBTNJX9",
+       "description": "First 10 Million HTTP/S requests free each month under CloudFront free tier",
+       "beginRange": "0",
+       "endRange": "10000000",
+       "unit": "Requests",
+       "pricePerUnit": {
+        "USD": "0.0000000000"
+       },
+       "appliesTo": [
+        "GTNGTASZWM5Y2YH6",
+        "PMVMEYDK8MT2WW79",
+        "VDPZYE3674YDGVPU",
+        "FUWQBJC8EW2AP9J4",
+        "29K2E4HBJAYXK2EK",
+        "DCX5PSWXNPZDK63Q",
+        "SFU45WD2UEM4A5NA",
+        "NTMFPCBFRPVVZD7S",
+        "EJZT492VM8J2VQTQ",
+        "MA5MA7NZ72QR35RX",
+        "W5Z79UDE6RKXCRMP",
+        "NPFD6SEH9MXS8M4J",
+        "6DSK78RX8E8ZV684",
+        "R7XJDKRNTBXEMJRP",
+        "9MS5ZWGYNFR5NURG",
+        "NBZ4CN4FF3UJYS5U",
+        "SKMJ5UEE99K42C3T",
+        "QW9DRRBUB3Y64FJZ",
+        "ZG984ETY8SNCPH2B",
+        "UCNM6SMX7DQFG5N7",
+        "9BETCR5FAVJ6V76R",
+        "PZRBP77D3SW5RU5P",
+        "DBGSFNJ3SZ63XQKN",
+        "YA5QZD7XG45UGHCH",
+        "XD7ZDAECJ2BPHRKJ",
+        "4ZKPCBHJ6DH3YZKY",
+        "NJD45NCV7D7JXRXJ",
+        "SUYUX3YD9AB7U6US",
+        "W6KHTEW6VCKTZFTR",
+        "2HPGFMFR4R8MYDJV",
+        "STAW4JYR23PMGDK7",
+        "NZ4NVSNUH8BS2X2Z",
+        "XXEA4SCG9TSQCDF2",
+        "4V34MN2EVACKUWTK",
+        "GJTTXSYXV43ANXTQ",
+        "62FMXYC43CP8KPXW",
+        "KQCH34CJC2U3CFQY",
+        "6J62KXVUTY288CJX",
+        "XCRNU3Y2GKCYSQKZ",
+        "JYWBAKWR4AVKH8DT"
+       ]
+      }
+     },
+     "termAttributes": {
+      "Restriction": "Limited SKU Usage"
+     }
+    }
+   }
+  },
+  "version": "20261218175304",
+  "publicationDate": "2026-12-18T17:53:04Z"
+ },
+ {
+  "product": {
+   "sku": "XVZYVSAH88373VKR",
+   "productFamily": "Data Transfer",
+   "attributes": {
+    "servicecode": "AmazonCloudFront",
+    "transferType": "CloudFront Outbound",
+    "fromLocation": "India",
+    "fromLocationType": "AWS Edge Location",
+    "toLocation": "External",
+    "toLocationType": "Other",
+    "usagetype": "IN-DataTransfer-Out-Bytes",
+    "operation": "",
+    "fromRegionCode": "",
+    "servicename": "Amazon CloudFront",
+    "toRegionCode": ""
+   }
+  },
+  "serviceCode": "AmazonCloudFront",
+  "terms": {
+   "OnDemand": {
+    "XVZYVSAH88373VKR.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "XVZYVSAH88373VKR",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "XVZYVSAH88373VKR.JRTCKXETXF.Q3Z75P77EN": {
+       "rateCode": "XVZYVSAH88373VKR.JRTCKXETXF.Q3Z75P77EN",
+       "description": "$0.109 per GB - first 10 TB / month data transfer out (India)",
+       "beginRange": "0",
+       "endRange": "10240",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.1090000000"
+       },
+       "appliesTo": []
+      },
+      "XVZYVSAH88373VKR.JRTCKXETXF.VF6T3GAUKQ": {
+       "rateCode": "XVZYVSAH88373VKR.JRTCKXETXF.VF6T3GAUKQ",
+       "description": "$0.0850 per GB - next 40 TB / month data transfer out (India)",
+       "beginRange": "10240",
+       "endRange": "51200",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0850000000"
+       },
+       "appliesTo": []
+      },
+      "XVZYVSAH88373VKR.JRTCKXETXF.N9EW5UVVPA": {
+       "rateCode": "XVZYVSAH88373VKR.JRTCKXETXF.N9EW5UVVPA",
+       "description": "$0.082 per GB - next 100 TB / month data transfer out (India)",
+       "beginRange": "51200",
+       "endRange": "153600",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0820000000"
+       },
+       "appliesTo": []
+      },
+      "XVZYVSAH88373VKR.JRTCKXETXF.AZ7GJS7NVF": {
+       "rateCode": "XVZYVSAH88373VKR.JRTCKXETXF.AZ7GJS7NVF",
+       "description": "$0.08 per GB - next 350 TB / month data transfer out(India)",
+       "beginRange": "153600",
+       "endRange": "512000",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0800000000"
+       },
+       "appliesTo": []
+      },
+      "XVZYVSAH88373VKR.JRTCKXETXF.3B9CK5AZ6J": {
+       "rateCode": "XVZYVSAH88373VKR.JRTCKXETXF.3B9CK5AZ6J",
+       "description": "$0.078 per GB - next 524 TB / month data transfer out(India)",
+       "beginRange": "512000",
+       "endRange": "1048576",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0780000000"
+       },
+       "appliesTo": []
+      },
+      "XVZYVSAH88373VKR.JRTCKXETXF.RBMR72YW69": {
+       "rateCode": "XVZYVSAH88373VKR.JRTCKXETXF.RBMR72YW69",
+       "description": "$0.075 per GB  - next 4 PB / month data transfer out(India)",
+       "beginRange": "1048576",
+       "endRange": "5242880",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0750000000"
+       },
+       "appliesTo": []
+      },
+      "XVZYVSAH88373VKR.JRTCKXETXF.SW9U2ZKBYX": {
+       "rateCode": "XVZYVSAH88373VKR.JRTCKXETXF.SW9U2ZKBYX",
+       "description": "$0.072 per GB  - data transfer out / month over 5 PB(India)",
+       "beginRange": "5242880",
+       "endRange": "Inf",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0720000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175304",
+  "publicationDate": "2026-12-18T17:53:04Z"
+ },
+ {
+  "product": {
+   "sku": "QW9DRRBUB3Y64FJZ",
+   "productFamily": "Request",
+   "attributes": {
+    "servicecode": "AmazonCloudFront",
+    "location": "India",
+    "locationType": "AWS Edge Location",
+    "usagetype": "IN-Requests-Tier1",
+    "operation": "",
+    "regionCode": "",
+    "requestDescription": "HTTP GET and HEAD requests",
+    "requestType": "CloudFront-Request-Tier1",
+    "servicename": "Amazon CloudFront"
+   }
+  },
+  "serviceCode": "AmazonCloudFront",
+  "terms": {
+   "OnDemand": {
+    "QW9DRRBUB3Y64FJZ.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "QW9DRRBUB3Y64FJZ",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "QW9DRRBUB3Y64FJZ.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "QW9DRRBUB3Y64FJZ.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.0090 per 10,000 HTTP Requests (India)",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Requests",
+       "pricePerUnit": {
+        "USD": "0.0000009000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175304",
+  "publicationDate": "2026-12-18T17:53:04Z"
+ },
+ {
+  "product": {
+   "sku": "GJTTXSYXV43ANXTQ",
+   "productFamily": "Request",
+   "attributes": {
+    "servicecode": "AmazonCloudFront",
+    "location": "India",
+    "locationType": "AWS Edge Location",
+    "usagetype": "IN-Requests-Tier2-HTTPS",
+    "operation": "",
+    "regionCode": "",
+    "requestDescription": "HTTPS GET and HEAD requests",
+    "requestType": "CloudFront-Request-Tier2",
+    "servicename": "Amazon CloudFront"
+   }
+  },
+  "serviceCode": "AmazonCloudFront",
+  "terms": {
+   "OnDemand": {
+    "GJTTXSYXV43ANXTQ.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "GJTTXSYXV43ANXTQ",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "GJTTXSYXV43ANXTQ.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "GJTTXSYXV43ANXTQ.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.0120 per 10,000 HTTPS Requests (India)",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Requests",
+       "pricePerUnit": {
+        "USD": "0.0000012000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175304",
+  "publicationDate": "2026-12-18T17:53:04Z"
+ },
+ {
+  "product": {
+   "sku": "CME9BRJSS2F5PBYE",
+   "productFamily": "Data Transfer",
+   "attributes": {
+    "servicecode": "AmazonCloudFront",
+    "transferType": "CloudFront Outbound",
+    "fromLocation": "Japan",
+    "fromLocationType": "AWS Edge Location",
+    "toLocation": "External",
+    "toLocationType": "Other",
+    "usagetype": "JP-DataTransfer-Out-Bytes",
+    "operation": "",
+    "fromRegionCode": "",
+    "servicename": "Amazon CloudFront",
+    "toRegionCode": ""
+   }
+  },
+  "serviceCode": "AmazonCloudFront",
+  "terms": {
+   "OnDemand": {
+    "CME9BRJSS2F5PBYE.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "CME9BRJSS2F5PBYE",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "CME9BRJSS2F5PBYE.JRTCKXETXF.Q3Z75P77EN": {
+       "rateCode": "CME9BRJSS2F5PBYE.JRTCKXETXF.Q3Z75P77EN",
+       "description": "$0.114 per GB - first 10 TB / month data transfer out",
+       "beginRange": "0",
+       "endRange": "10240",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.1140000000"
+       },
+       "appliesTo": []
+      },
+      "CME9BRJSS2F5PBYE.JRTCKXETXF.VF6T3GAUKQ": {
+       "rateCode": "CME9BRJSS2F5PBYE.JRTCKXETXF.VF6T3GAUKQ",
+       "description": "$0.089 per GB - next 40 TB / month data transfer out",
+       "beginRange": "10240",
+       "endRange": "51200",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0890000000"
+       },
+       "appliesTo": []
+      },
+      "CME9BRJSS2F5PBYE.JRTCKXETXF.N9EW5UVVPA": {
+       "rateCode": "CME9BRJSS2F5PBYE.JRTCKXETXF.N9EW5UVVPA",
+       "description": "$0.086 per GB - next 100 TB / month data transfer out",
+       "beginRange": "51200",
+       "endRange": "153600",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0860000000"
+       },
+       "appliesTo": []
+      },
+      "CME9BRJSS2F5PBYE.JRTCKXETXF.AZ7GJS7NVF": {
+       "rateCode": "CME9BRJSS2F5PBYE.JRTCKXETXF.AZ7GJS7NVF",
+       "description": "$0.084 per GB - next 350 TB / month data transfer out",
+       "beginRange": "153600",
+       "endRange": "512000",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0840000000"
+       },
+       "appliesTo": []
+      },
+      "CME9BRJSS2F5PBYE.JRTCKXETXF.3B9CK5AZ6J": {
+       "rateCode": "CME9BRJSS2F5PBYE.JRTCKXETXF.3B9CK5AZ6J",
+       "description": "$0.080 per GB - next 524 TB / month data transfer out",
+       "beginRange": "512000",
+       "endRange": "1048576",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0800000000"
+       },
+       "appliesTo": []
+      },
+      "CME9BRJSS2F5PBYE.JRTCKXETXF.RBMR72YW69": {
+       "rateCode": "CME9BRJSS2F5PBYE.JRTCKXETXF.RBMR72YW69",
+       "description": "$0.070 per GB - next 4 PB / month data transfer out",
+       "beginRange": "1048576",
+       "endRange": "5242880",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0700000000"
+       },
+       "appliesTo": []
+      },
+      "CME9BRJSS2F5PBYE.JRTCKXETXF.SW9U2ZKBYX": {
+       "rateCode": "CME9BRJSS2F5PBYE.JRTCKXETXF.SW9U2ZKBYX",
+       "description": "$0.060 per GB - data transfer out / month over 5 PB",
+       "beginRange": "5242880",
+       "endRange": "Inf",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0600000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175304",
+  "publicationDate": "2026-12-18T17:53:04Z"
+ },
+ {
+  "product": {
+   "sku": "4ZKPCBHJ6DH3YZKY",
+   "productFamily": "Request",
+   "attributes": {
+    "servicecode": "AmazonCloudFront",
+    "location": "Japan",
+    "locationType": "AWS Edge Location",
+    "usagetype": "JP-Requests-Tier1",
+    "operation": "",
+    "regionCode": "",
+    "requestDescription": "HTTP GET and HEAD requests",
+    "requestType": "CloudFront-Request-Tier1",
+    "servicename": "Amazon CloudFront"
+   }
+  },
+  "serviceCode": "AmazonCloudFront",
+  "terms": {
+   "OnDemand": {
+    "4ZKPCBHJ6DH3YZKY.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "4ZKPCBHJ6DH3YZKY",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "4ZKPCBHJ6DH3YZKY.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "4ZKPCBHJ6DH3YZKY.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.0090 per 10,000 HTTP Requests",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Requests",
+       "pricePerUnit": {
+        "USD": "0.0000009000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175304",
+  "publicationDate": "2026-12-18T17:53:04Z"
+ },
+ {
+  "product": {
+   "sku": "EJZT492VM8J2VQTQ",
+   "productFamily": "Request",
+   "attributes": {
+    "servicecode": "AmazonCloudFront",
+    "location": "Japan",
+    "locationType": "AWS Edge Location",
+    "usagetype": "JP-Requests-Tier2-HTTPS",
+    "operation": "",
+    "regionCode": "",
+    "requestDescription": "HTTPS GET and HEAD requests",
+    "requestType": "CloudFront-Request-Tier2",
+    "servicename": "Amazon CloudFront"
+   }
+  },
+  "serviceCode": "AmazonCloudFront",
+  "terms": {
+   "OnDemand": {
+    "EJZT492VM8J2VQTQ.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "EJZT492VM8J2VQTQ",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "EJZT492VM8J2VQTQ.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "EJZT492VM8J2VQTQ.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.012 per 10,000 HTTPS Requests",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Requests",
+       "pricePerUnit": {
+        "USD": "0.0000012000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175304",
+  "publicationDate": "2026-12-18T17:53:04Z"
+ },
+ {
+  "product": {
+   "sku": "KJKQCFWRY9KUWY4S",
+   "productFamily": "Data Transfer",
+   "attributes": {
+    "servicecode": "AmazonCloudFront",
+    "transferType": "CloudFront Outbound",
+    "fromLocation": "Middle East",
+    "fromLocationType": "AWS Edge Location",
+    "toLocation": "External",
+    "toLocationType": "Other",
+    "usagetype": "ME-DataTransfer-Out-Bytes",
+    "operation": "",
+    "fromRegionCode": "",
+    "servicename": "Amazon CloudFront",
+    "toRegionCode": ""
+   }
+  },
+  "serviceCode": "AmazonCloudFront",
+  "terms": {
+   "OnDemand": {
+    "KJKQCFWRY9KUWY4S.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "KJKQCFWRY9KUWY4S",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "KJKQCFWRY9KUWY4S.JRTCKXETXF.Q3Z75P77EN": {
+       "rateCode": "KJKQCFWRY9KUWY4S.JRTCKXETXF.Q3Z75P77EN",
+       "description": "$0.110 per GB - first 10 TB / month data transfer out",
+       "beginRange": "0",
+       "endRange": "10240",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.1100000000"
+       },
+       "appliesTo": []
+      },
+      "KJKQCFWRY9KUWY4S.JRTCKXETXF.VF6T3GAUKQ": {
+       "rateCode": "KJKQCFWRY9KUWY4S.JRTCKXETXF.VF6T3GAUKQ",
+       "description": "$0.105 per GB - next 40 TB / month data transfer out",
+       "beginRange": "10240",
+       "endRange": "51200",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.1050000000"
+       },
+       "appliesTo": []
+      },
+      "KJKQCFWRY9KUWY4S.JRTCKXETXF.N9EW5UVVPA": {
+       "rateCode": "KJKQCFWRY9KUWY4S.JRTCKXETXF.N9EW5UVVPA",
+       "description": "$0.090 per GB - next 100 TB / month data transfer out",
+       "beginRange": "51200",
+       "endRange": "153600",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0900000000"
+       },
+       "appliesTo": []
+      },
+      "KJKQCFWRY9KUWY4S.JRTCKXETXF.AZ7GJS7NVF": {
+       "rateCode": "KJKQCFWRY9KUWY4S.JRTCKXETXF.AZ7GJS7NVF",
+       "description": "$0.080 per GB - next 350 TB / month data transfer out",
+       "beginRange": "153600",
+       "endRange": "512000",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0800000000"
+       },
+       "appliesTo": []
+      },
+      "KJKQCFWRY9KUWY4S.JRTCKXETXF.3B9CK5AZ6J": {
+       "rateCode": "KJKQCFWRY9KUWY4S.JRTCKXETXF.3B9CK5AZ6J",
+       "description": "$0.060 per GB - next 524 TB / month data transfer out",
+       "beginRange": "512000",
+       "endRange": "1048576",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0600000000"
+       },
+       "appliesTo": []
+      },
+      "KJKQCFWRY9KUWY4S.JRTCKXETXF.RBMR72YW69": {
+       "rateCode": "KJKQCFWRY9KUWY4S.JRTCKXETXF.RBMR72YW69",
+       "description": "$0.050 per GB - next 4 PB / month data transfer out",
+       "beginRange": "1048576",
+       "endRange": "5242880",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0500000000"
+       },
+       "appliesTo": []
+      },
+      "KJKQCFWRY9KUWY4S.JRTCKXETXF.SW9U2ZKBYX": {
+       "rateCode": "KJKQCFWRY9KUWY4S.JRTCKXETXF.SW9U2ZKBYX",
+       "description": "$0.040 per GB - data transfer out / month over 5 PB",
+       "beginRange": "5242880",
+       "endRange": "Inf",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0400000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175304",
+  "publicationDate": "2026-12-18T17:53:04Z"
+ },
+ {
+  "product": {
+   "sku": "PZRBP77D3SW5RU5P",
+   "productFamily": "Request",
+   "attributes": {
+    "servicecode": "AmazonCloudFront",
+    "location": "Middle East",
+    "locationType": "AWS Edge Location",
+    "usagetype": "ME-Requests-Tier1",
+    "operation": "",
+    "regionCode": "",
+    "requestDescription": "HTTP GET and HEAD requests",
+    "requestType": "CloudFront-Request-Tier1",
+    "servicename": "Amazon CloudFront"
+   }
+  },
+  "serviceCode": "AmazonCloudFront",
+  "terms": {
+   "OnDemand": {
+    "PZRBP77D3SW5RU5P.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "PZRBP77D3SW5RU5P",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "PZRBP77D3SW5RU5P.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "PZRBP77D3SW5RU5P.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.0090 per 10,000 HTTP Requests",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Requests",
+       "pricePerUnit": {
+        "USD": "0.0000009000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175304",
+  "publicationDate": "2026-12-18T17:53:04Z"
+ },
+ {
+  "product": {
+   "sku": "9BETCR5FAVJ6V76R",
+   "productFamily": "Request",
+   "attributes": {
+    "servicecode": "AmazonCloudFront",
+    "location": "Middle East",
+    "locationType": "AWS Edge Location",
+    "usagetype": "ME-Requests-Tier2-HTTPS",
+    "operation": "",
+    "regionCode": "",
+    "requestDescription": "HTTPS GET and HEAD requests",
+    "requestType": "CloudFront-Request-Tier2",
+    "servicename": "Amazon CloudFront"
+   }
+  },
+  "serviceCode": "AmazonCloudFront",
+  "terms": {
+   "OnDemand": {
+    "9BETCR5FAVJ6V76R.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "9BETCR5FAVJ6V76R",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "9BETCR5FAVJ6V76R.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "9BETCR5FAVJ6V76R.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.0120 per 10,000 HTTPS Requests",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Requests",
+       "pricePerUnit": {
+        "USD": "0.0000012000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175304",
+  "publicationDate": "2026-12-18T17:53:04Z"
+ },
+ {
+  "product": {
+   "sku": "ZT3N6V49SHDM9P3G",
+   "productFamily": "Data Transfer",
+   "attributes": {
+    "servicecode": "AmazonCloudFront",
+    "transferType": "CloudFront Outbound",
+    "fromLocation": "South America",
+    "fromLocationType": "AWS Edge Location",
+    "toLocation": "External",
+    "toLocationType": "Other",
+    "usagetype": "SA-DataTransfer-Out-Bytes",
+    "operation": "",
+    "fromRegionCode": "",
+    "servicename": "Amazon CloudFront",
+    "toRegionCode": ""
+   }
+  },
+  "serviceCode": "AmazonCloudFront",
+  "terms": {
+   "OnDemand": {
+    "ZT3N6V49SHDM9P3G.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "ZT3N6V49SHDM9P3G",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "ZT3N6V49SHDM9P3G.JRTCKXETXF.Q3Z75P77EN": {
+       "rateCode": "ZT3N6V49SHDM9P3G.JRTCKXETXF.Q3Z75P77EN",
+       "description": "$0.110 per GB - first 10 TB / month data transfer out",
+       "beginRange": "0",
+       "endRange": "10240",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.1100000000"
+       },
+       "appliesTo": []
+      },
+      "ZT3N6V49SHDM9P3G.JRTCKXETXF.VF6T3GAUKQ": {
+       "rateCode": "ZT3N6V49SHDM9P3G.JRTCKXETXF.VF6T3GAUKQ",
+       "description": "$0.105 per GB - next 40 TB / month data transfer out",
+       "beginRange": "10240",
+       "endRange": "51200",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.1050000000"
+       },
+       "appliesTo": []
+      },
+      "ZT3N6V49SHDM9P3G.JRTCKXETXF.N9EW5UVVPA": {
+       "rateCode": "ZT3N6V49SHDM9P3G.JRTCKXETXF.N9EW5UVVPA",
+       "description": "$0.090 per GB - next 100 TB / month data transfer out",
+       "beginRange": "51200",
+       "endRange": "153600",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0900000000"
+       },
+       "appliesTo": []
+      },
+      "ZT3N6V49SHDM9P3G.JRTCKXETXF.AZ7GJS7NVF": {
+       "rateCode": "ZT3N6V49SHDM9P3G.JRTCKXETXF.AZ7GJS7NVF",
+       "description": "$0.080 per GB - next 350 TB / month data transfer out",
+       "beginRange": "153600",
+       "endRange": "512000",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0800000000"
+       },
+       "appliesTo": []
+      },
+      "ZT3N6V49SHDM9P3G.JRTCKXETXF.3B9CK5AZ6J": {
+       "rateCode": "ZT3N6V49SHDM9P3G.JRTCKXETXF.3B9CK5AZ6J",
+       "description": "$0.060 per GB - next 524 TB / month data transfer out",
+       "beginRange": "512000",
+       "endRange": "1048576",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0600000000"
+       },
+       "appliesTo": []
+      },
+      "ZT3N6V49SHDM9P3G.JRTCKXETXF.RBMR72YW69": {
+       "rateCode": "ZT3N6V49SHDM9P3G.JRTCKXETXF.RBMR72YW69",
+       "description": "$0.050 per GB - next 4 PB / month data transfer out",
+       "beginRange": "1048576",
+       "endRange": "5242880",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0500000000"
+       },
+       "appliesTo": []
+      },
+      "ZT3N6V49SHDM9P3G.JRTCKXETXF.SW9U2ZKBYX": {
+       "rateCode": "ZT3N6V49SHDM9P3G.JRTCKXETXF.SW9U2ZKBYX",
+       "description": "$0.040 per GB - data transfer out / month over 5 PB",
+       "beginRange": "5242880",
+       "endRange": "Inf",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0400000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175304",
+  "publicationDate": "2026-12-18T17:53:04Z"
+ },
+ {
+  "product": {
+   "sku": "W5Z79UDE6RKXCRMP",
+   "productFamily": "Request",
+   "attributes": {
+    "servicecode": "AmazonCloudFront",
+    "location": "South America",
+    "locationType": "AWS Edge Location",
+    "usagetype": "SA-Requests-Tier1",
+    "operation": "",
+    "regionCode": "",
+    "requestDescription": "HTTP GET and HEAD requests",
+    "requestType": "CloudFront-Request-Tier1",
+    "servicename": "Amazon CloudFront"
+   }
+  },
+  "serviceCode": "AmazonCloudFront",
+  "terms": {
+   "OnDemand": {
+    "W5Z79UDE6RKXCRMP.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "W5Z79UDE6RKXCRMP",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "W5Z79UDE6RKXCRMP.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "W5Z79UDE6RKXCRMP.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.0160 per 10,000 HTTP Requests",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Requests",
+       "pricePerUnit": {
+        "USD": "0.0000016000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175304",
+  "publicationDate": "2026-12-18T17:53:04Z"
+ },
+ {
+  "product": {
+   "sku": "FUWQBJC8EW2AP9J4",
+   "productFamily": "Request",
+   "attributes": {
+    "servicecode": "AmazonCloudFront",
+    "location": "South America",
+    "locationType": "AWS Edge Location",
+    "usagetype": "SA-Requests-Tier2-HTTPS",
+    "operation": "",
+    "regionCode": "",
+    "requestDescription": "HTTPS GET and HEAD requests",
+    "requestType": "CloudFront-Request-Tier2",
+    "servicename": "Amazon CloudFront"
+   }
+  },
+  "serviceCode": "AmazonCloudFront",
+  "terms": {
+   "OnDemand": {
+    "FUWQBJC8EW2AP9J4.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "FUWQBJC8EW2AP9J4",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "FUWQBJC8EW2AP9J4.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "FUWQBJC8EW2AP9J4.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.0220 per 10,000 HTTPS Requests",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Requests",
+       "pricePerUnit": {
+        "USD": "0.0000022000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175304",
+  "publicationDate": "2026-12-18T17:53:04Z"
+ },
+ {
+  "product": {
+   "sku": "GV2WFGX37Q9PDSHF",
+   "productFamily": "Data Transfer",
+   "attributes": {
+    "servicecode": "AmazonCloudFront",
+    "transferType": "CloudFront Outbound",
+    "fromLocation": "United States",
+    "fromLocationType": "AWS Edge Location",
+    "toLocation": "External",
+    "toLocationType": "Other",
+    "usagetype": "US-DataTransfer-Out-Bytes",
+    "operation": "",
+    "fromRegionCode": "",
+    "servicename": "Amazon CloudFront",
+    "toRegionCode": ""
+   }
+  },
+  "serviceCode": "AmazonCloudFront",
+  "terms": {
+   "OnDemand": {
+    "GV2WFGX37Q9PDSHF.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "GV2WFGX37Q9PDSHF",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "GV2WFGX37Q9PDSHF.JRTCKXETXF.Q3Z75P77EN": {
+       "rateCode": "GV2WFGX37Q9PDSHF.JRTCKXETXF.Q3Z75P77EN",
+       "description": "$0.085 per GB - first 10 TB / month data transfer out",
+       "beginRange": "0",
+       "endRange": "10240",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0850000000"
+       },
+       "appliesTo": []
+      },
+      "GV2WFGX37Q9PDSHF.JRTCKXETXF.VF6T3GAUKQ": {
+       "rateCode": "GV2WFGX37Q9PDSHF.JRTCKXETXF.VF6T3GAUKQ",
+       "description": "$0.080 per GB - next 40 TB / month data transfer out",
+       "beginRange": "10240",
+       "endRange": "51200",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0800000000"
+       },
+       "appliesTo": []
+      },
+      "GV2WFGX37Q9PDSHF.JRTCKXETXF.N9EW5UVVPA": {
+       "rateCode": "GV2WFGX37Q9PDSHF.JRTCKXETXF.N9EW5UVVPA",
+       "description": "$0.060 per GB - next 100 TB / month data transfer out",
+       "beginRange": "51200",
+       "endRange": "153600",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0600000000"
+       },
+       "appliesTo": []
+      },
+      "GV2WFGX37Q9PDSHF.JRTCKXETXF.AZ7GJS7NVF": {
+       "rateCode": "GV2WFGX37Q9PDSHF.JRTCKXETXF.AZ7GJS7NVF",
+       "description": "$0.040 per GB - next 350 TB / month data transfer out",
+       "beginRange": "153600",
+       "endRange": "512000",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0400000000"
+       },
+       "appliesTo": []
+      },
+      "GV2WFGX37Q9PDSHF.JRTCKXETXF.3B9CK5AZ6J": {
+       "rateCode": "GV2WFGX37Q9PDSHF.JRTCKXETXF.3B9CK5AZ6J",
+       "description": "$0.030 per GB - next 524 TB / month data transfer out",
+       "beginRange": "512000",
+       "endRange": "1048576",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0300000000"
+       },
+       "appliesTo": []
+      },
+      "GV2WFGX37Q9PDSHF.JRTCKXETXF.RBMR72YW69": {
+       "rateCode": "GV2WFGX37Q9PDSHF.JRTCKXETXF.RBMR72YW69",
+       "description": "$0.025 per GB - next 4 PB / month data transfer out",
+       "beginRange": "1048576",
+       "endRange": "5242880",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0250000000"
+       },
+       "appliesTo": []
+      },
+      "GV2WFGX37Q9PDSHF.JRTCKXETXF.SW9U2ZKBYX": {
+       "rateCode": "GV2WFGX37Q9PDSHF.JRTCKXETXF.SW9U2ZKBYX",
+       "description": "$0.020 per GB - data transfer out / month over 5 PB",
+       "beginRange": "5242880",
+       "endRange": "Inf",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0200000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175304",
+  "publicationDate": "2026-12-18T17:53:04Z"
+ },
+ {
+  "product": {
+   "sku": "NJD45NCV7D7JXRXJ",
+   "productFamily": "Request",
+   "attributes": {
+    "servicecode": "AmazonCloudFront",
+    "location": "United States",
+    "locationType": "AWS Edge Location",
+    "usagetype": "US-Requests-Tier1",
+    "operation": "",
+    "regionCode": "",
+    "requestDescription": "HTTP GET and HEAD requests",
+    "requestType": "CloudFront-Request-Tier1",
+    "servicename": "Amazon CloudFront"
+   }
+  },
+  "serviceCode": "AmazonCloudFront",
+  "terms": {
+   "OnDemand": {
+    "NJD45NCV7D7JXRXJ.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "NJD45NCV7D7JXRXJ",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "NJD45NCV7D7JXRXJ.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "NJD45NCV7D7JXRXJ.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.0075 per 10,000 HTTP Requests",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Requests",
+       "pricePerUnit": {
+        "USD": "0.0000007500"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175304",
+  "publicationDate": "2026-12-18T17:53:04Z"
+ },
+ {
+  "product": {
+   "sku": "NPFD6SEH9MXS8M4J",
+   "productFamily": "Request",
+   "attributes": {
+    "servicecode": "AmazonCloudFront",
+    "location": "United States",
+    "locationType": "AWS Edge Location",
+    "usagetype": "US-Requests-Tier2-HTTPS",
+    "operation": "",
+    "regionCode": "",
+    "requestDescription": "HTTPS GET and HEAD requests",
+    "requestType": "CloudFront-Request-Tier2",
+    "servicename": "Amazon CloudFront"
+   }
+  },
+  "serviceCode": "AmazonCloudFront",
+  "terms": {
+   "OnDemand": {
+    "NPFD6SEH9MXS8M4J.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "NPFD6SEH9MXS8M4J",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "NPFD6SEH9MXS8M4J.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "NPFD6SEH9MXS8M4J.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.0100 per 10,000 HTTPS Requests",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Requests",
+       "pricePerUnit": {
+        "USD": "0.0000010000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175304",
+  "publicationDate": "2026-12-18T17:53:04Z"
+ },
+ {
+  "product": {
+   "sku": "84Z32PF576RHPTMX",
+   "productFamily": "Data Transfer",
+   "attributes": {
+    "servicecode": "AmazonCloudFront",
+    "transferType": "CloudFront Outbound",
+    "fromLocation": "South Africa",
+    "fromLocationType": "AWS Edge Location",
+    "toLocation": "External",
+    "toLocationType": "Other",
+    "usagetype": "ZA-DataTransfer-Out-Bytes",
+    "operation": "",
+    "fromRegionCode": "",
+    "servicename": "Amazon CloudFront",
+    "toRegionCode": ""
+   }
+  },
+  "serviceCode": "AmazonCloudFront",
+  "terms": {
+   "OnDemand": {
+    "84Z32PF576RHPTMX.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "84Z32PF576RHPTMX",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "84Z32PF576RHPTMX.JRTCKXETXF.Q3Z75P77EN": {
+       "rateCode": "84Z32PF576RHPTMX.JRTCKXETXF.Q3Z75P77EN",
+       "description": "$0.110 per GB - first 10 TB / month data transfer out",
+       "beginRange": "0",
+       "endRange": "10240",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.1100000000"
+       },
+       "appliesTo": []
+      },
+      "84Z32PF576RHPTMX.JRTCKXETXF.VF6T3GAUKQ": {
+       "rateCode": "84Z32PF576RHPTMX.JRTCKXETXF.VF6T3GAUKQ",
+       "description": "$0.105 per GB - next 40 TB / month data transfer out",
+       "beginRange": "10240",
+       "endRange": "51200",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.1050000000"
+       },
+       "appliesTo": []
+      },
+      "84Z32PF576RHPTMX.JRTCKXETXF.N9EW5UVVPA": {
+       "rateCode": "84Z32PF576RHPTMX.JRTCKXETXF.N9EW5UVVPA",
+       "description": "$0.090 per GB - next 100 TB / month data transfer out",
+       "beginRange": "51200",
+       "endRange": "153600",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0900000000"
+       },
+       "appliesTo": []
+      },
+      "84Z32PF576RHPTMX.JRTCKXETXF.AZ7GJS7NVF": {
+       "rateCode": "84Z32PF576RHPTMX.JRTCKXETXF.AZ7GJS7NVF",
+       "description": "$0.080 per GB - next 350 TB / month data transfer out",
+       "beginRange": "153600",
+       "endRange": "512000",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0800000000"
+       },
+       "appliesTo": []
+      },
+      "84Z32PF576RHPTMX.JRTCKXETXF.3B9CK5AZ6J": {
+       "rateCode": "84Z32PF576RHPTMX.JRTCKXETXF.3B9CK5AZ6J",
+       "description": "$0.060 per GB - next 524 TB / month data transfer out",
+       "beginRange": "512000",
+       "endRange": "1048576",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0600000000"
+       },
+       "appliesTo": []
+      },
+      "84Z32PF576RHPTMX.JRTCKXETXF.RBMR72YW69": {
+       "rateCode": "84Z32PF576RHPTMX.JRTCKXETXF.RBMR72YW69",
+       "description": "$0.050 per GB - next 4 PB / month data transfer out",
+       "beginRange": "1048576",
+       "endRange": "5242880",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0500000000"
+       },
+       "appliesTo": []
+      },
+      "84Z32PF576RHPTMX.JRTCKXETXF.SW9U2ZKBYX": {
+       "rateCode": "84Z32PF576RHPTMX.JRTCKXETXF.SW9U2ZKBYX",
+       "description": "$0.040 per GB - data transfer out / month over 5 PB",
+       "beginRange": "5242880",
+       "endRange": "Inf",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0400000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175304",
+  "publicationDate": "2026-12-18T17:53:04Z"
+ },
+ {
+  "product": {
+   "sku": "DBGSFNJ3SZ63XQKN",
+   "productFamily": "Request",
+   "attributes": {
+    "servicecode": "AmazonCloudFront",
+    "location": "South Africa",
+    "locationType": "AWS Edge Location",
+    "usagetype": "ZA-Requests-Tier1",
+    "operation": "",
+    "regionCode": "",
+    "requestDescription": "HTTP GET and HEAD requests",
+    "requestType": "CloudFront-Request-Tier1",
+    "servicename": "Amazon CloudFront"
+   }
+  },
+  "serviceCode": "AmazonCloudFront",
+  "terms": {
+   "OnDemand": {
+    "DBGSFNJ3SZ63XQKN.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "DBGSFNJ3SZ63XQKN",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "DBGSFNJ3SZ63XQKN.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "DBGSFNJ3SZ63XQKN.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.0090 per 10,000 HTTP Requests",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Requests",
+       "pricePerUnit": {
+        "USD": "0.0000009000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175304",
+  "publicationDate": "2026-12-18T17:53:04Z"
+ },
+ {
+  "product": {
+   "sku": "STAW4JYR23PMGDK7",
+   "productFamily": "Request",
+   "attributes": {
+    "servicecode": "AmazonCloudFront",
+    "location": "South Africa",
+    "locationType": "AWS Edge Location",
+    "usagetype": "ZA-Requests-Tier2-HTTPS",
+    "operation": "",
+    "regionCode": "",
+    "requestDescription": "HTTPS GET and HEAD requests",
+    "requestType": "CloudFront-Request-Tier2",
+    "servicename": "Amazon CloudFront"
+   }
+  },
+  "serviceCode": "AmazonCloudFront",
+  "terms": {
+   "OnDemand": {
+    "STAW4JYR23PMGDK7.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "STAW4JYR23PMGDK7",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "STAW4JYR23PMGDK7.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "STAW4JYR23PMGDK7.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.0120 per 10,000 HTTPS Requests",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Requests",
+       "pricePerUnit": {
+        "USD": "0.0000012000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175304",
+  "publicationDate": "2026-12-18T17:53:04Z"
+ }
+]

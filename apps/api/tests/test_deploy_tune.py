@@ -160,50 +160,56 @@ def rates() -> RateCard:
             "0.60",
             {"usagetype": "USE1-AmazonEKS-Hours:extendedSupport"},
         ),
-        rds(
-            "SKU-AUR-STD",
-            "0.29",
-            {
-                "instanceType": "db.r6g.large",
-                "databaseEngine": "Aurora MySQL",
-                "storage": "standard",
-            },
-            "Hrs",
+        # Real us-east-1 rows (AmazonRDS 20261218175724; tests/fixtures/pricing/
+        # price_list_rds_four_regions.json, PRICES-2): each engine and storage configuration
+        # has its own instance product; storage and I/O are priced from the "Any" engine rows.
+        *(
+            rds(
+                sku,
+                usd,
+                {
+                    "productFamily": "Database Instance",
+                    "instanceType": "db.r6g.large",
+                    "databaseEngine": engine,
+                    "usagetype": f"{usage}:db.r6g.large",
+                },
+                "Hrs",
+            )
+            for sku, usd, engine, usage in (
+                ("SVB4AAU3H83DPGMK", "0.26", "Aurora MySQL", "InstanceUsage"),
+                ("WJD7AAF57MBUC6E6", "0.338", "Aurora MySQL", "InstanceUsageIOOptimized"),
+                ("4U9P9G87PY8QVQH5", "0.26", "Aurora PostgreSQL", "InstanceUsage"),
+                ("7CFEGM5J3GVAWQ6J", "0.338", "Aurora PostgreSQL", "InstanceUsageIOOptimized"),
+            )
         ),
         rds(
-            "SKU-AUR-IO",
-            "0.377",
-            {
-                "instanceType": "db.r6g.large",
-                "databaseEngine": "Aurora MySQL",
-                "storage": "io_optimized",
-            },
-            "Hrs",
-        ),
-        rds(
-            "SKU-AUR-ST-STD",
+            "VCW4CP6PUZ5JN68T",
             "0.10",
             {
                 "productFamily": "Database Storage",
+                "databaseEngine": "Any",
                 "usagetype": "Aurora:StorageUsage",
-                "storage": "standard",
             },
             "GB-Mo",
         ),
         rds(
-            "SKU-AUR-ST-IO",
+            "657RUPPEV3YQSGDA",
             "0.225",
             {
                 "productFamily": "Database Storage",
-                "usagetype": "Aurora:StorageUsage",
-                "storage": "io_optimized",
+                "databaseEngine": "Any",
+                "usagetype": "Aurora:IO-OptimizedStorageUsage",
             },
             "GB-Mo",
         ),
         rds(
-            "SKU-AUR-IOR",
+            "Z9GWDW2S5DY72YDV",
             "0.0000002",
-            {"productFamily": "System Operation", "usagetype": "Aurora:StorageIOUsage"},
+            {
+                "productFamily": "System Operation",
+                "databaseEngine": "Any",
+                "usagetype": "Aurora:StorageIOUsage",
+            },
             "IOs",
         ),
     ]
@@ -755,6 +761,21 @@ def test_snapshot_facts_unread_name_what_clears_them() -> None:
     assert "not_read_yet" not in TUNE_REASON
 
 
+def test_m23_prices_the_clusters_own_engine() -> None:
+    """PRICES-2: Aurora MySQL and Aurora PostgreSQL are separate instance products (real
+    us-east-1 rows, the same price today), so M23 prices the cluster's own engine. An engine
+    not read, or one that is not Aurora MySQL or PostgreSQL, is the snapshot's to clear, never
+    priced as another engine."""
+    extra = fixture("m23")["extra"]
+    got = run(build("m23", extra_facts={**extra, "node.db_engine": "aurora-postgresql"}), ("M23",))
+    assert got["M23"].status == "recommended"
+    assert str(got["M23"].saving.p50) == fixture("m23")["expect"]["saving_p50"]  # type: ignore[union-attr]
+    for engine in (None, "", "aurora", "mysql"):
+        facts = {**extra, "node.db_engine": engine}
+        got = run(build("m23", extra_facts=facts), ("M23",))
+        assert (got["M23"].status, got["M23"].reason_key) == ("couldnt_check", "snapshot"), engine
+
+
 def test_tune_facts_are_declared() -> None:
     """#176 review I3: every fact the tune moves read is in facts.yaml with a source."""
     from cloudoptics.costmap.options.expr import fact_specs
@@ -764,6 +785,7 @@ def test_tune_facts_are_declared() -> None:
         "node.az_ids",
         "node.ebs_gb_per_instance",
         "node.db_class",
+        "node.db_engine",
         "scaling.default_warmup_s",
         "bill.read",
     ):

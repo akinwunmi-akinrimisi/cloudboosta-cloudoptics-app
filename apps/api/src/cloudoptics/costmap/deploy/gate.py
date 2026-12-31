@@ -270,7 +270,9 @@ def _line_rate(
 class Billed:
     """The bill lines an option's terms name, by driver (plan Task 25, the ``bill.qty:<driver>``
     facts): Σ usage quantity and Σ list cost (``None`` when a summed line has none, X9), and the
-    option variants whose SKUs the lines matched (Aurora Standard or I/O-Optimized)."""
+    option variants the lines tell apart: those a line matched when other variants didn't
+    (Aurora's instance and storage lines name its storage configuration; its I/O line, which
+    every variant prices alike, names none)."""
 
     quantity: Mapping[str, Decimal]
     list_usd: Mapping[str, Decimal | None]
@@ -299,6 +301,7 @@ def billed_quantities(
         drivers: set[str] = set()
         tried: list[str | None] = list(option.variants) or [None]
         skipped: list[CouldntPrice] = []
+        named: list[str] = []
         for variant in tried:
             found = _line_skus(line, option, region, rates, variant, context or {}, skipped)
             if isinstance(found, CouldntPrice):
@@ -308,7 +311,9 @@ def billed_quantities(
             if found:
                 drivers.add(next(iter(found.values()))[0])
                 if variant is not None:
-                    variants.add(variant)
+                    named.append(variant)
+        if len(named) < len(tried):
+            variants.update(named)
         if not drivers:
             if skipped:
                 return skipped[0]

@@ -46,7 +46,12 @@ Cap = Literal["low", "medium"]
 UnitConvert = Literal["none", "per_hour_to_per_second", "per_month_to_per_hour", "per_million"]
 
 #: Placeholders a price_ref filter value may use; the rate card fills them per evaluation.
-PLACEHOLDERS = frozenset({"$variant", "$instance_type", "$operating_system", "$db_class"})
+#: ``$db_engine``: the Price List ``databaseEngine`` of the customer's database
+#: (``rates.price_list_engine``). ``$edge_location``: the CloudFront edge area its viewers are
+#: served from, which nothing reads yet, so a ref that needs it is "couldn't price" (ADR-024 §3.3).
+PLACEHOLDERS = frozenset(
+    {"$variant", "$instance_type", "$operating_system", "$db_class", "$db_engine", "$edge_location"}
+)
 
 
 class _Model(BaseModel):

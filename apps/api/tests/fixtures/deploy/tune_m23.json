@@ -1,5 +1,5 @@
 {
-  "_about": "Standard: 1,440 h x $0.29 + 100 GB-mo x $0.10 + 1e9 I/O x $0.0000002 = $627.60. I/O-Optimized: 1,440 x $0.377 + 100 x $0.225 = $565.38. Saving $62.22.",
+  "_about": "Real us-east-1 rates (AmazonRDS 20261218175724). Standard: 1,440 h x $0.26 + 100 GB-mo x $0.10 + 1e9 I/O x $0.0000002 = $584.40. I/O-Optimized: 1,440 x $0.338 + 100 x $0.225 = $509.22. Saving $75.18.",
   "answers": {},
   "bill": {
     "aurora_io_optimized": false,
@@ -15,11 +15,12 @@
   },
   "expect": {
     "confidence": "high",
-    "saving_p50": "62.220000",
+    "saving_p50": "75.180000",
     "status": "recommended"
   },
   "extra": {
     "node.db_class": "db.r6g.large",
+    "node.db_engine": "aurora-mysql",
     "workload.kind": "aurora"
   },
   "features": {

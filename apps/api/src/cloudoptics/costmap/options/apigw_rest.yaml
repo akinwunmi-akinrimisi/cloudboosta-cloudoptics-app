@@ -3,6 +3,9 @@ title: Amazon API Gateway REST API
 family: front_door
 status: open
 role: [present]
+# The stage's cache size (CreateStage cacheClusterSize, read 31 Dec 2026): one Price List product
+# per size (cacheMemorySizeGb; usage types say 1.55GB and 6.05GB for 1.6 and 6.1).
+variants: [cache_0_5gb, cache_1_6gb, cache_6_1gb, cache_13_5gb, cache_28_4gb, cache_58_2gb, cache_118gb, cache_237gb]
 drivers:
   - {name: requests, unit: requests}
   - {name: cache_hours, unit: cache-hours}
@@ -10,10 +13,22 @@ cost:
   - driver: requests
     price_ref: {service: AmazonApiGateway, filters: {usagetype__contains: "ApiGatewayRequest"}}  # T17
   - driver: cache_hours
-    price_ref: {service: AmazonApiGateway, filters: {usagetype__contains: "ApiGatewayCacheUsage"}}  # T17
+    price_ref:
+      service: AmazonApiGateway
+      filters: {productFamily: Amazon API Gateway Cache, usagetype__contains: "ApiGatewayCacheUsage"}  # T17
+      by_variant:
+        cache_0_5gb: {cacheMemorySizeGb: "0.5"}
+        cache_1_6gb: {cacheMemorySizeGb: "1.6"}
+        cache_6_1gb: {cacheMemorySizeGb: "6.1"}
+        cache_13_5gb: {cacheMemorySizeGb: "13.5"}
+        cache_28_4gb: {cacheMemorySizeGb: "28.4"}
+        cache_58_2gb: {cacheMemorySizeGb: "58.2"}
+        cache_118gb: {cacheMemorySizeGb: "118"}
+        cache_237gb: {cacheMemorySizeGb: "237"}
 billing_rules:
   - {rule: requests_tiered_monthly, source: apigw_pricing}
   - {rule: cache_hourly_by_size, source: apigw_cache}
+  - {rule: cache_size_is_the_variant, source: cache_sizes}
 idle_cost: {kind: computed, note: "Nothing is charged unless a cache is on"}
 limits:
   - {veto: V-APIGW-TIMEOUT, when: "node.apigw_endpoint_type == 'edge' and profile.latency_max_s > 29", on_unknown: block}
@@ -24,5 +39,6 @@ regions: {rule: price_list_presence}
 sources:
   - {key: apigw_pricing, url: "https://aws.amazon.com/api-gateway/pricing/", retrieved: 2026-12-20, quote: "300 million * $1.00/million = $300"}
   - {key: apigw_cache, url: "https://aws.amazon.com/api-gateway/pricing/", retrieved: 2026-12-20, quote: "API Gateway also provides optional data caching charged at an hourly rate that varies based on the cache size you select."}
+  - {key: cache_sizes, url: "https://docs.aws.amazon.com/apigateway/latest/api/API_CreateStage.html", retrieved: 2026-12-31, quote: "Valid Values: 0.5 | 1.6 | 6.1 | 13.5 | 28.4 | 58.2 | 118 | 237"}
   - {key: rest_timeout, url: "https://docs.aws.amazon.com/apigateway/latest/developerguide/api-gateway-execution-service-limits-table.html", retrieved: 2026-12-21, quote: "You can raise the integration timeout to greater than 29 seconds, but this might require a reduction in your Region-level throttle quota for your account."}
 verified_at: 2026-12-20

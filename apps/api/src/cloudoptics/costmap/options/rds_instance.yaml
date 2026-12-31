@@ -3,22 +3,45 @@ title: Amazon RDS DB instance
 family: data
 status: open
 role: [present]
+# ADR-024 §3.3 (31 Dec 2026): the engine is the customer's, as read (DescribeDBInstances Engine
+# to the Price List databaseEngine, $db_engine; licensed engines and RDS Custom are not priced);
+# the licence is "No license required" (the open-source engines' only licence model); the
+# deployment option is the variant (the bill's usage type names it: InstanceUsage or
+# Multi-AZUsage). Multi-AZ DB clusters ("Multi-AZ (readable standbys)") are not this option.
+variants: [single_az, multi_az]
 drivers:
   - {name: instance_hours, unit: instance-hours}
   - {name: storage_gb_months, unit: GB-month}
   - {name: provisioned_iops_months, unit: IOPS-month}
 cost:
   - driver: instance_hours
-    price_ref: {service: AmazonRDS, filters: {instanceType: $db_class, deploymentOption: Single-AZ}}  # T17
+    price_ref:
+      service: AmazonRDS
+      filters: {productFamily: Database Instance, instanceType: $db_class, databaseEngine: $db_engine, licenseModel: No license required}  # T17
+      by_variant:
+        single_az: {deploymentOption: Single-AZ, usagetype__contains: "InstanceUsage:"}
+        multi_az: {deploymentOption: Multi-AZ, usagetype__contains: "Multi-AZUsage:"}
   - driver: storage_gb_months
-    price_ref: {service: AmazonRDS, filters: {productFamily: Database Storage, volumeType: General Purpose-GP3}}  # T17
+    price_ref:
+      service: AmazonRDS
+      filters: {productFamily: Database Storage, volumeType: General Purpose-GP3, databaseEngine: $db_engine}  # T17
+      by_variant:
+        single_az: {deploymentOption: Single-AZ}
+        multi_az: {deploymentOption: Multi-AZ}
   - driver: provisioned_iops_months
-    price_ref: {service: AmazonRDS, filters: {productFamily: Provisioned IOPS}}  # T17
+    price_ref:
+      service: AmazonRDS
+      filters: {productFamily: Provisioned IOPS, volumeType: General Purpose-GP3, databaseEngine: $db_engine}  # T17
+      by_variant:
+        single_az: {deploymentOption: Single-AZ}
+        multi_az: {deploymentOption: Multi-AZ}
 billing_rules:
   - {rule: instance_hours_by_class, source: rds_hours}
+  - {rule: open_source_engines_carry_no_licence_charge, source: rds_licence}
 idle_cost: {kind: computed, note: "24 × 7"}
 discounts: {commitment_portability: [rds_ri]}
 regions: {rule: price_list_presence}
 sources:
+  - {key: rds_licence, url: "https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/API_CreateDBInstance.html", retrieved: 2026-12-31, quote: "RDS for MySQL - general-public-license"}
   - {key: rds_hours, url: "https://aws.amazon.com/rds/pricing/", retrieved: 2026-12-20, quote: "DB instance hours – Based on the type (e.g. db.t3.micro, db.m4.large) of the DB instance consumed."}
 verified_at: 2026-12-20

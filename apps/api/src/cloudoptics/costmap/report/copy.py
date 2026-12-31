@@ -81,6 +81,11 @@ REASON_TEXT: Mapping[str, str] = MappingProxyType(
         ),
         "unmatched_lines": "part of this bill isn't modelled yet",
         "price_not_cached": "price not cached yet",
+        # ADR-024 §3.3: CloudFront charges by the edge location that served each viewer.
+        "edge_location": (
+            "CloudFront charges by where your viewers are, and we can't tell that from your "
+            "account yet, so we don't guess a price."
+        ),
         "price_not_listed": "AWS lists no price for this",
         "price_version_partial": (
             "AWS is publishing new prices; we'll check this one again within a week"
@@ -530,7 +535,16 @@ BACKTEST_PRICE_REASON: Mapping[str, tuple[str, str]] = MappingProxyType(
 #: The price lookup reasons (``options.rates.CouldntPrice``) and the simulated price that
 #: couldn't be worked out.
 PRICE_LOOKUP_KEYS = frozenset(
-    {"no_sku", "many_skus", "region_missing", "stale", "refresh_failed", "tiered", "couldnt_price"}
+    {
+        "no_sku",
+        "many_skus",
+        "region_missing",
+        "stale",
+        "refresh_failed",
+        "tiered",
+        "edge_location",
+        "couldnt_price",
+    }
 )
 
 

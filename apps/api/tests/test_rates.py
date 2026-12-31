@@ -349,7 +349,8 @@ def test_spot_ref_routes_to_history() -> None:
 
 
 def test_every_catalogue_ref_is_resolvable_shape() -> None:
-    """Each catalogue price_ref names a service and filters the card can match locally."""
+    """Each catalogue price_ref names a service and filters the card can match locally; a
+    CloudFront ref waits for the viewers' edge location, never the Region (PRICES-2)."""
     from cloudoptics.costmap.options.catalogue import load_catalogue
     from cloudoptics.costmap.options.rates import concrete
 
@@ -362,8 +363,11 @@ def test_every_catalogue_ref_is_resolvable_shape() -> None:
                     term.price_ref,
                     variant,
                     {"$instance_type": "m7g.large", "$operating_system": "Linux",
-                     "$db_class": "db.r7g.large"},
+                     "$db_class": "db.r7g.large", "$db_engine": "MySQL"},
                 )  # fmt: skip
+                if "$edge_location" in term.price_ref.filters.values():
+                    assert isinstance(ref, CouldntPrice) and ref.reason == "edge_location"
+                    continue
                 assert isinstance(ref, PriceRef), (option.id, term.driver)
                 assert not any(v.startswith("$") for v in ref.filters.values())
 

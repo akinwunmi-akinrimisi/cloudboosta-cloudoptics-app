@@ -1,0 +1,1646 @@
+[
+ {
+  "product": {
+   "sku": "U9TEZ938XU4FEKFE",
+   "productFamily": "Amazon API Gateway Cache",
+   "attributes": {
+    "servicecode": "AmazonApiGateway",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "usagetype": "EUW2-ApiGatewayCacheUsage:0.5GB",
+    "operation": "RunInstances",
+    "cacheMemorySizeGb": "0.5",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon API Gateway"
+   }
+  },
+  "serviceCode": "AmazonApiGateway",
+  "terms": {
+   "OnDemand": {
+    "U9TEZ938XU4FEKFE.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "U9TEZ938XU4FEKFE",
+     "effectiveDate": "2026-11-01T00:00:00Z",
+     "priceDimensions": {
+      "U9TEZ938XU4FEKFE.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "U9TEZ938XU4FEKFE.JRTCKXETXF.6YS6EN2CT7",
+       "description": "API Gateway Dedicated Cache: 0.5GB - EU (London)",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.0200000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261210175445",
+  "publicationDate": "2026-12-10T17:54:45Z"
+ },
+ {
+  "product": {
+   "sku": "4YW7EQ9JRNYD7SGX",
+   "productFamily": "Amazon API Gateway Cache",
+   "attributes": {
+    "servicecode": "AmazonApiGateway",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "usagetype": "EUW2-ApiGatewayCacheUsage:1.55GB",
+    "operation": "RunInstances",
+    "cacheMemorySizeGb": "1.6",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon API Gateway"
+   }
+  },
+  "serviceCode": "AmazonApiGateway",
+  "terms": {
+   "OnDemand": {
+    "4YW7EQ9JRNYD7SGX.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "4YW7EQ9JRNYD7SGX",
+     "effectiveDate": "2026-11-01T00:00:00Z",
+     "priceDimensions": {
+      "4YW7EQ9JRNYD7SGX.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "4YW7EQ9JRNYD7SGX.JRTCKXETXF.6YS6EN2CT7",
+       "description": "API Gateway Dedicated Cache: 1.55GB - EU (London)",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.0380000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261210175445",
+  "publicationDate": "2026-12-10T17:54:45Z"
+ },
+ {
+  "product": {
+   "sku": "Q2DQZVEXAMHHRAQQ",
+   "productFamily": "Amazon API Gateway Cache",
+   "attributes": {
+    "servicecode": "AmazonApiGateway",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "usagetype": "EUW2-ApiGatewayCacheUsage:118GB",
+    "operation": "RunInstances",
+    "cacheMemorySizeGb": "118",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon API Gateway"
+   }
+  },
+  "serviceCode": "AmazonApiGateway",
+  "terms": {
+   "OnDemand": {
+    "Q2DQZVEXAMHHRAQQ.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "Q2DQZVEXAMHHRAQQ",
+     "effectiveDate": "2026-11-01T00:00:00Z",
+     "priceDimensions": {
+      "Q2DQZVEXAMHHRAQQ.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "Q2DQZVEXAMHHRAQQ.JRTCKXETXF.6YS6EN2CT7",
+       "description": "API Gateway Dedicated Cache: 118GB - EU (London)",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "1.9000000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261210175445",
+  "publicationDate": "2026-12-10T17:54:45Z"
+ },
+ {
+  "product": {
+   "sku": "QPSUEK8GD8PAKZSZ",
+   "productFamily": "Amazon API Gateway Cache",
+   "attributes": {
+    "servicecode": "AmazonApiGateway",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "usagetype": "EUW2-ApiGatewayCacheUsage:13.5GB",
+    "operation": "RunInstances",
+    "cacheMemorySizeGb": "13.5",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon API Gateway"
+   }
+  },
+  "serviceCode": "AmazonApiGateway",
+  "terms": {
+   "OnDemand": {
+    "QPSUEK8GD8PAKZSZ.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "QPSUEK8GD8PAKZSZ",
+     "effectiveDate": "2026-11-01T00:00:00Z",
+     "priceDimensions": {
+      "QPSUEK8GD8PAKZSZ.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "QPSUEK8GD8PAKZSZ.JRTCKXETXF.6YS6EN2CT7",
+       "description": "API Gateway Dedicated Cache: 13.5GB - EU (London)",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.2500000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261210175445",
+  "publicationDate": "2026-12-10T17:54:45Z"
+ },
+ {
+  "product": {
+   "sku": "43R4BMN9UGAUJNJP",
+   "productFamily": "Amazon API Gateway Cache",
+   "attributes": {
+    "servicecode": "AmazonApiGateway",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "usagetype": "EUW2-ApiGatewayCacheUsage:237GB",
+    "operation": "RunInstances",
+    "cacheMemorySizeGb": "237",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon API Gateway"
+   }
+  },
+  "serviceCode": "AmazonApiGateway",
+  "terms": {
+   "OnDemand": {
+    "43R4BMN9UGAUJNJP.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "43R4BMN9UGAUJNJP",
+     "effectiveDate": "2026-11-01T00:00:00Z",
+     "priceDimensions": {
+      "43R4BMN9UGAUJNJP.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "43R4BMN9UGAUJNJP.JRTCKXETXF.6YS6EN2CT7",
+       "description": "API Gateway Dedicated Cache: 237GB - EU (London)",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "3.8000000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261210175445",
+  "publicationDate": "2026-12-10T17:54:45Z"
+ },
+ {
+  "product": {
+   "sku": "RMSFGVHH65KMV2UQ",
+   "productFamily": "Amazon API Gateway Cache",
+   "attributes": {
+    "servicecode": "AmazonApiGateway",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "usagetype": "EUW2-ApiGatewayCacheUsage:28.4GB",
+    "operation": "RunInstances",
+    "cacheMemorySizeGb": "28.4",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon API Gateway"
+   }
+  },
+  "serviceCode": "AmazonApiGateway",
+  "terms": {
+   "OnDemand": {
+    "RMSFGVHH65KMV2UQ.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "RMSFGVHH65KMV2UQ",
+     "effectiveDate": "2026-11-01T00:00:00Z",
+     "priceDimensions": {
+      "RMSFGVHH65KMV2UQ.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "RMSFGVHH65KMV2UQ.JRTCKXETXF.6YS6EN2CT7",
+       "description": "API Gateway Dedicated Cache: 28.4GB - EU (London)",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.5000000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261210175445",
+  "publicationDate": "2026-12-10T17:54:45Z"
+ },
+ {
+  "product": {
+   "sku": "K5UP5MV7CDS92WYD",
+   "productFamily": "Amazon API Gateway Cache",
+   "attributes": {
+    "servicecode": "AmazonApiGateway",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "usagetype": "EUW2-ApiGatewayCacheUsage:58.2GB",
+    "operation": "RunInstances",
+    "cacheMemorySizeGb": "58.2",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon API Gateway"
+   }
+  },
+  "serviceCode": "AmazonApiGateway",
+  "terms": {
+   "OnDemand": {
+    "K5UP5MV7CDS92WYD.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "K5UP5MV7CDS92WYD",
+     "effectiveDate": "2026-11-01T00:00:00Z",
+     "priceDimensions": {
+      "K5UP5MV7CDS92WYD.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "K5UP5MV7CDS92WYD.JRTCKXETXF.6YS6EN2CT7",
+       "description": "API Gateway Dedicated Cache: 58.2GB - EU (London)",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "1.0000000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261210175445",
+  "publicationDate": "2026-12-10T17:54:45Z"
+ },
+ {
+  "product": {
+   "sku": "JH5Z3JRFJ2SVCYYT",
+   "productFamily": "Amazon API Gateway Cache",
+   "attributes": {
+    "servicecode": "AmazonApiGateway",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "usagetype": "EUW2-ApiGatewayCacheUsage:6.05GB",
+    "operation": "RunInstances",
+    "cacheMemorySizeGb": "6.1",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon API Gateway"
+   }
+  },
+  "serviceCode": "AmazonApiGateway",
+  "terms": {
+   "OnDemand": {
+    "JH5Z3JRFJ2SVCYYT.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "JH5Z3JRFJ2SVCYYT",
+     "effectiveDate": "2026-11-01T00:00:00Z",
+     "priceDimensions": {
+      "JH5Z3JRFJ2SVCYYT.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "JH5Z3JRFJ2SVCYYT.JRTCKXETXF.6YS6EN2CT7",
+       "description": "API Gateway Dedicated Cache: 6.05GB - EU (London)",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.2000000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261210175445",
+  "publicationDate": "2026-12-10T17:54:45Z"
+ },
+ {
+  "product": {
+   "sku": "Z5KFC4J7492YHH8P",
+   "productFamily": "API Calls",
+   "attributes": {
+    "servicecode": "AmazonApiGateway",
+    "description": "API calls received",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "usagetype": "EUW2-ApiGatewayRequest",
+    "operation": "ApiGatewayRequest",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon API Gateway"
+   }
+  },
+  "serviceCode": "AmazonApiGateway",
+  "terms": {
+   "OnDemand": {
+    "Z5KFC4J7492YHH8P.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "Z5KFC4J7492YHH8P",
+     "effectiveDate": "2026-11-01T00:00:00Z",
+     "priceDimensions": {
+      "Z5KFC4J7492YHH8P.JRTCKXETXF.QS4VQ8N7FD": {
+       "rateCode": "Z5KFC4J7492YHH8P.JRTCKXETXF.QS4VQ8N7FD",
+       "description": "$3.50/million requests - first 333 million requests/month",
+       "beginRange": "0",
+       "endRange": "333000000",
+       "unit": "Requests",
+       "pricePerUnit": {
+        "USD": "0.0000035000"
+       },
+       "appliesTo": []
+      },
+      "Z5KFC4J7492YHH8P.JRTCKXETXF.DRE2JBTXBV": {
+       "rateCode": "Z5KFC4J7492YHH8P.JRTCKXETXF.DRE2JBTXBV",
+       "description": "$3.33/million requests - next 667 million requests/month",
+       "beginRange": "333000000",
+       "endRange": "1000000000",
+       "unit": "Requests",
+       "pricePerUnit": {
+        "USD": "0.0000033300"
+       },
+       "appliesTo": []
+      },
+      "Z5KFC4J7492YHH8P.JRTCKXETXF.J4SY3H5SUC": {
+       "rateCode": "Z5KFC4J7492YHH8P.JRTCKXETXF.J4SY3H5SUC",
+       "description": "$2.83/million requests - next 19 billion requests/month",
+       "beginRange": "1000000000",
+       "endRange": "20000000000",
+       "unit": "Requests",
+       "pricePerUnit": {
+        "USD": "0.0000028300"
+       },
+       "appliesTo": []
+      },
+      "Z5KFC4J7492YHH8P.JRTCKXETXF.KVC36CKCEW": {
+       "rateCode": "Z5KFC4J7492YHH8P.JRTCKXETXF.KVC36CKCEW",
+       "description": "$1.80/million requests - over 20 billion requests/month",
+       "beginRange": "20000000000",
+       "endRange": "Inf",
+       "unit": "Requests",
+       "pricePerUnit": {
+        "USD": "0.0000018000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261210175445",
+  "publicationDate": "2026-12-10T17:54:45Z"
+ },
+ {
+  "product": {
+   "sku": "FBBHCME98Q4JRXEF",
+   "productFamily": "Amazon API Gateway Cache",
+   "attributes": {
+    "servicecode": "AmazonApiGateway",
+    "location": "EU (Ireland)",
+    "locationType": "AWS Region",
+    "usagetype": "EU-ApiGatewayCacheUsage:0.5GB",
+    "operation": "RunInstances",
+    "cacheMemorySizeGb": "0.5",
+    "regionCode": "eu-west-1",
+    "servicename": "Amazon API Gateway"
+   }
+  },
+  "serviceCode": "AmazonApiGateway",
+  "terms": {
+   "OnDemand": {
+    "FBBHCME98Q4JRXEF.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "FBBHCME98Q4JRXEF",
+     "effectiveDate": "2026-11-01T00:00:00Z",
+     "priceDimensions": {
+      "FBBHCME98Q4JRXEF.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "FBBHCME98Q4JRXEF.JRTCKXETXF.6YS6EN2CT7",
+       "description": "API Gateway Dedicated Cache: 0.5GB - EU (Ireland)",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.0200000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261210175445",
+  "publicationDate": "2026-12-10T17:54:45Z"
+ },
+ {
+  "product": {
+   "sku": "HP9FJS7V8K2GDT3S",
+   "productFamily": "Amazon API Gateway Cache",
+   "attributes": {
+    "servicecode": "AmazonApiGateway",
+    "location": "EU (Ireland)",
+    "locationType": "AWS Region",
+    "usagetype": "EU-ApiGatewayCacheUsage:1.55GB",
+    "operation": "RunInstances",
+    "cacheMemorySizeGb": "1.6",
+    "regionCode": "eu-west-1",
+    "servicename": "Amazon API Gateway"
+   }
+  },
+  "serviceCode": "AmazonApiGateway",
+  "terms": {
+   "OnDemand": {
+    "HP9FJS7V8K2GDT3S.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "HP9FJS7V8K2GDT3S",
+     "effectiveDate": "2026-11-01T00:00:00Z",
+     "priceDimensions": {
+      "HP9FJS7V8K2GDT3S.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "HP9FJS7V8K2GDT3S.JRTCKXETXF.6YS6EN2CT7",
+       "description": "API Gateway Dedicated Cache: 1.55GB - EU (Ireland)",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.0380000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261210175445",
+  "publicationDate": "2026-12-10T17:54:45Z"
+ },
+ {
+  "product": {
+   "sku": "NNQEU3DYPUU46ADT",
+   "productFamily": "Amazon API Gateway Cache",
+   "attributes": {
+    "servicecode": "AmazonApiGateway",
+    "location": "EU (Ireland)",
+    "locationType": "AWS Region",
+    "usagetype": "EU-ApiGatewayCacheUsage:118GB",
+    "operation": "RunInstances",
+    "cacheMemorySizeGb": "118",
+    "regionCode": "eu-west-1",
+    "servicename": "Amazon API Gateway"
+   }
+  },
+  "serviceCode": "AmazonApiGateway",
+  "terms": {
+   "OnDemand": {
+    "NNQEU3DYPUU46ADT.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "NNQEU3DYPUU46ADT",
+     "effectiveDate": "2026-11-01T00:00:00Z",
+     "priceDimensions": {
+      "NNQEU3DYPUU46ADT.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "NNQEU3DYPUU46ADT.JRTCKXETXF.6YS6EN2CT7",
+       "description": "API Gateway Dedicated Cache: 118GB - EU (Ireland)",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "1.9000000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261210175445",
+  "publicationDate": "2026-12-10T17:54:45Z"
+ },
+ {
+  "product": {
+   "sku": "UU98W736E6AT9JG5",
+   "productFamily": "Amazon API Gateway Cache",
+   "attributes": {
+    "servicecode": "AmazonApiGateway",
+    "location": "EU (Ireland)",
+    "locationType": "AWS Region",
+    "usagetype": "EU-ApiGatewayCacheUsage:13.5GB",
+    "operation": "RunInstances",
+    "cacheMemorySizeGb": "13.5",
+    "regionCode": "eu-west-1",
+    "servicename": "Amazon API Gateway"
+   }
+  },
+  "serviceCode": "AmazonApiGateway",
+  "terms": {
+   "OnDemand": {
+    "UU98W736E6AT9JG5.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "UU98W736E6AT9JG5",
+     "effectiveDate": "2026-11-01T00:00:00Z",
+     "priceDimensions": {
+      "UU98W736E6AT9JG5.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "UU98W736E6AT9JG5.JRTCKXETXF.6YS6EN2CT7",
+       "description": "API Gateway Dedicated Cache: 13.5GB - EU (Ireland)",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.2500000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261210175445",
+  "publicationDate": "2026-12-10T17:54:45Z"
+ },
+ {
+  "product": {
+   "sku": "C7VGJVA93WSRQZG2",
+   "productFamily": "Amazon API Gateway Cache",
+   "attributes": {
+    "servicecode": "AmazonApiGateway",
+    "location": "EU (Ireland)",
+    "locationType": "AWS Region",
+    "usagetype": "EU-ApiGatewayCacheUsage:237GB",
+    "operation": "RunInstances",
+    "cacheMemorySizeGb": "237",
+    "regionCode": "eu-west-1",
+    "servicename": "Amazon API Gateway"
+   }
+  },
+  "serviceCode": "AmazonApiGateway",
+  "terms": {
+   "OnDemand": {
+    "C7VGJVA93WSRQZG2.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "C7VGJVA93WSRQZG2",
+     "effectiveDate": "2026-11-01T00:00:00Z",
+     "priceDimensions": {
+      "C7VGJVA93WSRQZG2.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "C7VGJVA93WSRQZG2.JRTCKXETXF.6YS6EN2CT7",
+       "description": "API Gateway Dedicated Cache: 237GB - EU (Ireland)",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "3.8000000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261210175445",
+  "publicationDate": "2026-12-10T17:54:45Z"
+ },
+ {
+  "product": {
+   "sku": "JVYA4D7WHQJTC475",
+   "productFamily": "Amazon API Gateway Cache",
+   "attributes": {
+    "servicecode": "AmazonApiGateway",
+    "location": "EU (Ireland)",
+    "locationType": "AWS Region",
+    "usagetype": "EU-ApiGatewayCacheUsage:28.4GB",
+    "operation": "RunInstances",
+    "cacheMemorySizeGb": "28.4",
+    "regionCode": "eu-west-1",
+    "servicename": "Amazon API Gateway"
+   }
+  },
+  "serviceCode": "AmazonApiGateway",
+  "terms": {
+   "OnDemand": {
+    "JVYA4D7WHQJTC475.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "JVYA4D7WHQJTC475",
+     "effectiveDate": "2026-11-01T00:00:00Z",
+     "priceDimensions": {
+      "JVYA4D7WHQJTC475.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "JVYA4D7WHQJTC475.JRTCKXETXF.6YS6EN2CT7",
+       "description": "API Gateway Dedicated Cache: 28.4GB - EU (Ireland)",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.5000000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261210175445",
+  "publicationDate": "2026-12-10T17:54:45Z"
+ },
+ {
+  "product": {
+   "sku": "U9826CC3X6NUMB7K",
+   "productFamily": "Amazon API Gateway Cache",
+   "attributes": {
+    "servicecode": "AmazonApiGateway",
+    "location": "EU (Ireland)",
+    "locationType": "AWS Region",
+    "usagetype": "EU-ApiGatewayCacheUsage:58.2GB",
+    "operation": "RunInstances",
+    "cacheMemorySizeGb": "58.2",
+    "regionCode": "eu-west-1",
+    "servicename": "Amazon API Gateway"
+   }
+  },
+  "serviceCode": "AmazonApiGateway",
+  "terms": {
+   "OnDemand": {
+    "U9826CC3X6NUMB7K.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "U9826CC3X6NUMB7K",
+     "effectiveDate": "2026-11-01T00:00:00Z",
+     "priceDimensions": {
+      "U9826CC3X6NUMB7K.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "U9826CC3X6NUMB7K.JRTCKXETXF.6YS6EN2CT7",
+       "description": "API Gateway Dedicated Cache: 58.2GB - EU (Ireland)",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "1.0000000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261210175445",
+  "publicationDate": "2026-12-10T17:54:45Z"
+ },
+ {
+  "product": {
+   "sku": "QQPN7AH3QPC6SCST",
+   "productFamily": "Amazon API Gateway Cache",
+   "attributes": {
+    "servicecode": "AmazonApiGateway",
+    "location": "EU (Ireland)",
+    "locationType": "AWS Region",
+    "usagetype": "EU-ApiGatewayCacheUsage:6.05GB",
+    "operation": "RunInstances",
+    "cacheMemorySizeGb": "6.1",
+    "regionCode": "eu-west-1",
+    "servicename": "Amazon API Gateway"
+   }
+  },
+  "serviceCode": "AmazonApiGateway",
+  "terms": {
+   "OnDemand": {
+    "QQPN7AH3QPC6SCST.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "QQPN7AH3QPC6SCST",
+     "effectiveDate": "2026-11-01T00:00:00Z",
+     "priceDimensions": {
+      "QQPN7AH3QPC6SCST.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "QQPN7AH3QPC6SCST.JRTCKXETXF.6YS6EN2CT7",
+       "description": "API Gateway Dedicated Cache: 6.05GB - EU (Ireland)",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.2000000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261210175445",
+  "publicationDate": "2026-12-10T17:54:45Z"
+ },
+ {
+  "product": {
+   "sku": "97HEGEHSUXEP2W8Y",
+   "productFamily": "API Calls",
+   "attributes": {
+    "servicecode": "AmazonApiGateway",
+    "description": "API calls received",
+    "location": "EU (Ireland)",
+    "locationType": "AWS Region",
+    "usagetype": "EU-ApiGatewayRequest",
+    "operation": "ApiGatewayRequest",
+    "regionCode": "eu-west-1",
+    "servicename": "Amazon API Gateway"
+   }
+  },
+  "serviceCode": "AmazonApiGateway",
+  "terms": {
+   "OnDemand": {
+    "97HEGEHSUXEP2W8Y.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "97HEGEHSUXEP2W8Y",
+     "effectiveDate": "2026-11-01T00:00:00Z",
+     "priceDimensions": {
+      "97HEGEHSUXEP2W8Y.JRTCKXETXF.QS4VQ8N7FD": {
+       "rateCode": "97HEGEHSUXEP2W8Y.JRTCKXETXF.QS4VQ8N7FD",
+       "description": "$3.50/million requests - first 333 million requests/month",
+       "beginRange": "0",
+       "endRange": "333000000",
+       "unit": "Requests",
+       "pricePerUnit": {
+        "USD": "0.0000035000"
+       },
+       "appliesTo": []
+      },
+      "97HEGEHSUXEP2W8Y.JRTCKXETXF.DRE2JBTXBV": {
+       "rateCode": "97HEGEHSUXEP2W8Y.JRTCKXETXF.DRE2JBTXBV",
+       "description": "$3.19/million requests - next 667 million requests/month",
+       "beginRange": "333000000",
+       "endRange": "1000000000",
+       "unit": "Requests",
+       "pricePerUnit": {
+        "USD": "0.0000031900"
+       },
+       "appliesTo": []
+      },
+      "97HEGEHSUXEP2W8Y.JRTCKXETXF.J4SY3H5SUC": {
+       "rateCode": "97HEGEHSUXEP2W8Y.JRTCKXETXF.J4SY3H5SUC",
+       "description": "$2.71/million requests - next 19 billion requests/month",
+       "beginRange": "1000000000",
+       "endRange": "20000000000",
+       "unit": "Requests",
+       "pricePerUnit": {
+        "USD": "0.0000027100"
+       },
+       "appliesTo": []
+      },
+      "97HEGEHSUXEP2W8Y.JRTCKXETXF.KVC36CKCEW": {
+       "rateCode": "97HEGEHSUXEP2W8Y.JRTCKXETXF.KVC36CKCEW",
+       "description": "$1.72/million requests - over 20 billion requests/month",
+       "beginRange": "20000000000",
+       "endRange": "Inf",
+       "unit": "Requests",
+       "pricePerUnit": {
+        "USD": "0.0000017200"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261210175445",
+  "publicationDate": "2026-12-10T17:54:45Z"
+ },
+ {
+  "product": {
+   "sku": "CXYUE7KWK5ZR38DE",
+   "productFamily": "Amazon API Gateway Cache",
+   "attributes": {
+    "servicecode": "AmazonApiGateway",
+    "location": "US East (N. Virginia)",
+    "locationType": "AWS Region",
+    "usagetype": "USE1-ApiGatewayCacheUsage:0.5GB",
+    "operation": "RunInstances",
+    "cacheMemorySizeGb": "0.5",
+    "regionCode": "us-east-1",
+    "servicename": "Amazon API Gateway"
+   }
+  },
+  "serviceCode": "AmazonApiGateway",
+  "terms": {
+   "OnDemand": {
+    "CXYUE7KWK5ZR38DE.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "CXYUE7KWK5ZR38DE",
+     "effectiveDate": "2026-11-01T00:00:00Z",
+     "priceDimensions": {
+      "CXYUE7KWK5ZR38DE.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "CXYUE7KWK5ZR38DE.JRTCKXETXF.6YS6EN2CT7",
+       "description": "API Gateway Dedicated Cache: 0.5GB - US East (Northern Virginia)",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.0200000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261210175445",
+  "publicationDate": "2026-12-10T17:54:45Z"
+ },
+ {
+  "product": {
+   "sku": "HR8QBS8NGUVDR2ZB",
+   "productFamily": "Amazon API Gateway Cache",
+   "attributes": {
+    "servicecode": "AmazonApiGateway",
+    "location": "US East (N. Virginia)",
+    "locationType": "AWS Region",
+    "usagetype": "USE1-ApiGatewayCacheUsage:1.55GB",
+    "operation": "RunInstances",
+    "cacheMemorySizeGb": "1.6",
+    "regionCode": "us-east-1",
+    "servicename": "Amazon API Gateway"
+   }
+  },
+  "serviceCode": "AmazonApiGateway",
+  "terms": {
+   "OnDemand": {
+    "HR8QBS8NGUVDR2ZB.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "HR8QBS8NGUVDR2ZB",
+     "effectiveDate": "2026-11-01T00:00:00Z",
+     "priceDimensions": {
+      "HR8QBS8NGUVDR2ZB.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "HR8QBS8NGUVDR2ZB.JRTCKXETXF.6YS6EN2CT7",
+       "description": "API Gateway Dedicated Cache: 1.55GB - US East (Northern Virginia)",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.0380000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261210175445",
+  "publicationDate": "2026-12-10T17:54:45Z"
+ },
+ {
+  "product": {
+   "sku": "KZ8T3FFM6P4CHEZJ",
+   "productFamily": "Amazon API Gateway Cache",
+   "attributes": {
+    "servicecode": "AmazonApiGateway",
+    "location": "US East (N. Virginia)",
+    "locationType": "AWS Region",
+    "usagetype": "USE1-ApiGatewayCacheUsage:118GB",
+    "operation": "RunInstances",
+    "cacheMemorySizeGb": "118",
+    "regionCode": "us-east-1",
+    "servicename": "Amazon API Gateway"
+   }
+  },
+  "serviceCode": "AmazonApiGateway",
+  "terms": {
+   "OnDemand": {
+    "KZ8T3FFM6P4CHEZJ.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "KZ8T3FFM6P4CHEZJ",
+     "effectiveDate": "2026-11-01T00:00:00Z",
+     "priceDimensions": {
+      "KZ8T3FFM6P4CHEZJ.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "KZ8T3FFM6P4CHEZJ.JRTCKXETXF.6YS6EN2CT7",
+       "description": "API Gateway Dedicated Cache: 118GB - US East (Northern Virginia)",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "1.9000000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261210175445",
+  "publicationDate": "2026-12-10T17:54:45Z"
+ },
+ {
+  "product": {
+   "sku": "XC8EYNF27C969ZNB",
+   "productFamily": "Amazon API Gateway Cache",
+   "attributes": {
+    "servicecode": "AmazonApiGateway",
+    "location": "US East (N. Virginia)",
+    "locationType": "AWS Region",
+    "usagetype": "USE1-ApiGatewayCacheUsage:13.5GB",
+    "operation": "RunInstances",
+    "cacheMemorySizeGb": "13.5",
+    "regionCode": "us-east-1",
+    "servicename": "Amazon API Gateway"
+   }
+  },
+  "serviceCode": "AmazonApiGateway",
+  "terms": {
+   "OnDemand": {
+    "XC8EYNF27C969ZNB.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "XC8EYNF27C969ZNB",
+     "effectiveDate": "2026-11-01T00:00:00Z",
+     "priceDimensions": {
+      "XC8EYNF27C969ZNB.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "XC8EYNF27C969ZNB.JRTCKXETXF.6YS6EN2CT7",
+       "description": "API Gateway Dedicated Cache: 13.5GB - US East (Northern Virginia)",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.2500000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261210175445",
+  "publicationDate": "2026-12-10T17:54:45Z"
+ },
+ {
+  "product": {
+   "sku": "P5PA7D9G3SVJPMPX",
+   "productFamily": "Amazon API Gateway Cache",
+   "attributes": {
+    "servicecode": "AmazonApiGateway",
+    "location": "US East (N. Virginia)",
+    "locationType": "AWS Region",
+    "usagetype": "USE1-ApiGatewayCacheUsage:237GB",
+    "operation": "RunInstances",
+    "cacheMemorySizeGb": "237",
+    "regionCode": "us-east-1",
+    "servicename": "Amazon API Gateway"
+   }
+  },
+  "serviceCode": "AmazonApiGateway",
+  "terms": {
+   "OnDemand": {
+    "P5PA7D9G3SVJPMPX.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "P5PA7D9G3SVJPMPX",
+     "effectiveDate": "2026-11-01T00:00:00Z",
+     "priceDimensions": {
+      "P5PA7D9G3SVJPMPX.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "P5PA7D9G3SVJPMPX.JRTCKXETXF.6YS6EN2CT7",
+       "description": "API Gateway Dedicated Cache: 237GB - US East (Northern Virginia)",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "3.8000000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261210175445",
+  "publicationDate": "2026-12-10T17:54:45Z"
+ },
+ {
+  "product": {
+   "sku": "HVHJ6AS99ERSASY7",
+   "productFamily": "Amazon API Gateway Cache",
+   "attributes": {
+    "servicecode": "AmazonApiGateway",
+    "location": "US East (N. Virginia)",
+    "locationType": "AWS Region",
+    "usagetype": "USE1-ApiGatewayCacheUsage:28.4GB",
+    "operation": "RunInstances",
+    "cacheMemorySizeGb": "28.4",
+    "regionCode": "us-east-1",
+    "servicename": "Amazon API Gateway"
+   }
+  },
+  "serviceCode": "AmazonApiGateway",
+  "terms": {
+   "OnDemand": {
+    "HVHJ6AS99ERSASY7.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "HVHJ6AS99ERSASY7",
+     "effectiveDate": "2026-11-01T00:00:00Z",
+     "priceDimensions": {
+      "HVHJ6AS99ERSASY7.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "HVHJ6AS99ERSASY7.JRTCKXETXF.6YS6EN2CT7",
+       "description": "API Gateway Dedicated Cache: 28.4GB - US East (Northern Virginia)",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.5000000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261210175445",
+  "publicationDate": "2026-12-10T17:54:45Z"
+ },
+ {
+  "product": {
+   "sku": "VJ6SGAA4TFVXGQK8",
+   "productFamily": "Amazon API Gateway Cache",
+   "attributes": {
+    "servicecode": "AmazonApiGateway",
+    "location": "US East (N. Virginia)",
+    "locationType": "AWS Region",
+    "usagetype": "USE1-ApiGatewayCacheUsage:58.2GB",
+    "operation": "RunInstances",
+    "cacheMemorySizeGb": "58.2",
+    "regionCode": "us-east-1",
+    "servicename": "Amazon API Gateway"
+   }
+  },
+  "serviceCode": "AmazonApiGateway",
+  "terms": {
+   "OnDemand": {
+    "VJ6SGAA4TFVXGQK8.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "VJ6SGAA4TFVXGQK8",
+     "effectiveDate": "2026-11-01T00:00:00Z",
+     "priceDimensions": {
+      "VJ6SGAA4TFVXGQK8.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "VJ6SGAA4TFVXGQK8.JRTCKXETXF.6YS6EN2CT7",
+       "description": "API Gateway Dedicated Cache: 58.2GB - US East (Northern Virginia)",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "1.0000000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261210175445",
+  "publicationDate": "2026-12-10T17:54:45Z"
+ },
+ {
+  "product": {
+   "sku": "G64PE2ARES5K9G3A",
+   "productFamily": "Amazon API Gateway Cache",
+   "attributes": {
+    "servicecode": "AmazonApiGateway",
+    "location": "US East (N. Virginia)",
+    "locationType": "AWS Region",
+    "usagetype": "USE1-ApiGatewayCacheUsage:6.05GB",
+    "operation": "RunInstances",
+    "cacheMemorySizeGb": "6.1",
+    "regionCode": "us-east-1",
+    "servicename": "Amazon API Gateway"
+   }
+  },
+  "serviceCode": "AmazonApiGateway",
+  "terms": {
+   "OnDemand": {
+    "G64PE2ARES5K9G3A.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "G64PE2ARES5K9G3A",
+     "effectiveDate": "2026-11-01T00:00:00Z",
+     "priceDimensions": {
+      "G64PE2ARES5K9G3A.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "G64PE2ARES5K9G3A.JRTCKXETXF.6YS6EN2CT7",
+       "description": "API Gateway Dedicated Cache: 6.05GB - US East (Northern Virginia)",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.2000000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261210175445",
+  "publicationDate": "2026-12-10T17:54:45Z"
+ },
+ {
+  "product": {
+   "sku": "KKDZ3TFSXUSMCZ3A",
+   "productFamily": "API Calls",
+   "attributes": {
+    "servicecode": "AmazonApiGateway",
+    "description": "API calls received",
+    "location": "US East (N. Virginia)",
+    "locationType": "AWS Region",
+    "usagetype": "USE1-ApiGatewayRequest",
+    "operation": "ApiGatewayRequest",
+    "regionCode": "us-east-1",
+    "servicename": "Amazon API Gateway"
+   }
+  },
+  "serviceCode": "AmazonApiGateway",
+  "terms": {
+   "OnDemand": {
+    "KKDZ3TFSXUSMCZ3A.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "KKDZ3TFSXUSMCZ3A",
+     "effectiveDate": "2026-11-01T00:00:00Z",
+     "priceDimensions": {
+      "KKDZ3TFSXUSMCZ3A.JRTCKXETXF.QS4VQ8N7FD": {
+       "rateCode": "KKDZ3TFSXUSMCZ3A.JRTCKXETXF.QS4VQ8N7FD",
+       "description": "$3.50/million requests - first 333 million requests/month",
+       "beginRange": "0",
+       "endRange": "333000000",
+       "unit": "Requests",
+       "pricePerUnit": {
+        "USD": "0.0000035000"
+       },
+       "appliesTo": []
+      },
+      "KKDZ3TFSXUSMCZ3A.JRTCKXETXF.DRE2JBTXBV": {
+       "rateCode": "KKDZ3TFSXUSMCZ3A.JRTCKXETXF.DRE2JBTXBV",
+       "description": "$2.80/million requests - next 667 million requests/month",
+       "beginRange": "333000000",
+       "endRange": "1000000000",
+       "unit": "Requests",
+       "pricePerUnit": {
+        "USD": "0.0000028000"
+       },
+       "appliesTo": []
+      },
+      "KKDZ3TFSXUSMCZ3A.JRTCKXETXF.J4SY3H5SUC": {
+       "rateCode": "KKDZ3TFSXUSMCZ3A.JRTCKXETXF.J4SY3H5SUC",
+       "description": "$2.38/million requests - next 19 billion requests/month",
+       "beginRange": "1000000000",
+       "endRange": "20000000000",
+       "unit": "Requests",
+       "pricePerUnit": {
+        "USD": "0.0000023800"
+       },
+       "appliesTo": []
+      },
+      "KKDZ3TFSXUSMCZ3A.JRTCKXETXF.KVC36CKCEW": {
+       "rateCode": "KKDZ3TFSXUSMCZ3A.JRTCKXETXF.KVC36CKCEW",
+       "description": "$1.51/million requests - over 20 billion requests/month",
+       "beginRange": "20000000000",
+       "endRange": "Inf",
+       "unit": "Requests",
+       "pricePerUnit": {
+        "USD": "0.0000015100"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261210175445",
+  "publicationDate": "2026-12-10T17:54:45Z"
+ },
+ {
+  "product": {
+   "sku": "7AUB4223AUERWUQK",
+   "productFamily": "Amazon API Gateway Cache",
+   "attributes": {
+    "servicecode": "AmazonApiGateway",
+    "location": "Africa (Cape Town)",
+    "locationType": "AWS Region",
+    "usagetype": "AFS1-ApiGatewayCacheUsage:0.5GB",
+    "operation": "RunInstances",
+    "cacheMemorySizeGb": "0.5",
+    "regionCode": "af-south-1",
+    "servicename": "Amazon API Gateway"
+   }
+  },
+  "serviceCode": "AmazonApiGateway",
+  "terms": {
+   "OnDemand": {
+    "7AUB4223AUERWUQK.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "7AUB4223AUERWUQK",
+     "effectiveDate": "2026-11-01T00:00:00Z",
+     "priceDimensions": {
+      "7AUB4223AUERWUQK.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "7AUB4223AUERWUQK.JRTCKXETXF.6YS6EN2CT7",
+       "description": "API Gateway Dedicated Cache: 0.5GB - Africa (Cape Town)",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.0238000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261210175445",
+  "publicationDate": "2026-12-10T17:54:45Z"
+ },
+ {
+  "product": {
+   "sku": "GMK3KVDF97A2ADB9",
+   "productFamily": "Amazon API Gateway Cache",
+   "attributes": {
+    "servicecode": "AmazonApiGateway",
+    "location": "Africa (Cape Town)",
+    "locationType": "AWS Region",
+    "usagetype": "AFS1-ApiGatewayCacheUsage:1.55GB",
+    "operation": "RunInstances",
+    "cacheMemorySizeGb": "1.6",
+    "regionCode": "af-south-1",
+    "servicename": "Amazon API Gateway"
+   }
+  },
+  "serviceCode": "AmazonApiGateway",
+  "terms": {
+   "OnDemand": {
+    "GMK3KVDF97A2ADB9.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "GMK3KVDF97A2ADB9",
+     "effectiveDate": "2026-11-01T00:00:00Z",
+     "priceDimensions": {
+      "GMK3KVDF97A2ADB9.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "GMK3KVDF97A2ADB9.JRTCKXETXF.6YS6EN2CT7",
+       "description": "API Gateway Dedicated Cache: 1.55GB - Africa (Cape Town)",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.0452200000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261210175445",
+  "publicationDate": "2026-12-10T17:54:45Z"
+ },
+ {
+  "product": {
+   "sku": "6DWNWP3HUWMYCYB3",
+   "productFamily": "Amazon API Gateway Cache",
+   "attributes": {
+    "servicecode": "AmazonApiGateway",
+    "location": "Africa (Cape Town)",
+    "locationType": "AWS Region",
+    "usagetype": "AFS1-ApiGatewayCacheUsage:118GB",
+    "operation": "RunInstances",
+    "cacheMemorySizeGb": "118",
+    "regionCode": "af-south-1",
+    "servicename": "Amazon API Gateway"
+   }
+  },
+  "serviceCode": "AmazonApiGateway",
+  "terms": {
+   "OnDemand": {
+    "6DWNWP3HUWMYCYB3.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "6DWNWP3HUWMYCYB3",
+     "effectiveDate": "2026-11-01T00:00:00Z",
+     "priceDimensions": {
+      "6DWNWP3HUWMYCYB3.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "6DWNWP3HUWMYCYB3.JRTCKXETXF.6YS6EN2CT7",
+       "description": "API Gateway Dedicated Cache: 118GB - Africa (Cape Town)",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "2.2610000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261210175445",
+  "publicationDate": "2026-12-10T17:54:45Z"
+ },
+ {
+  "product": {
+   "sku": "5FJC4CPARCHMVNEK",
+   "productFamily": "Amazon API Gateway Cache",
+   "attributes": {
+    "servicecode": "AmazonApiGateway",
+    "location": "Africa (Cape Town)",
+    "locationType": "AWS Region",
+    "usagetype": "AFS1-ApiGatewayCacheUsage:13.5GB",
+    "operation": "RunInstances",
+    "cacheMemorySizeGb": "13.5",
+    "regionCode": "af-south-1",
+    "servicename": "Amazon API Gateway"
+   }
+  },
+  "serviceCode": "AmazonApiGateway",
+  "terms": {
+   "OnDemand": {
+    "5FJC4CPARCHMVNEK.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "5FJC4CPARCHMVNEK",
+     "effectiveDate": "2026-11-01T00:00:00Z",
+     "priceDimensions": {
+      "5FJC4CPARCHMVNEK.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "5FJC4CPARCHMVNEK.JRTCKXETXF.6YS6EN2CT7",
+       "description": "API Gateway Dedicated Cache: 13.5GB - Africa (Cape Town)",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.2975000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261210175445",
+  "publicationDate": "2026-12-10T17:54:45Z"
+ },
+ {
+  "product": {
+   "sku": "3YH86E53BCYB3TRU",
+   "productFamily": "Amazon API Gateway Cache",
+   "attributes": {
+    "servicecode": "AmazonApiGateway",
+    "location": "Africa (Cape Town)",
+    "locationType": "AWS Region",
+    "usagetype": "AFS1-ApiGatewayCacheUsage:237GB",
+    "operation": "RunInstances",
+    "cacheMemorySizeGb": "237",
+    "regionCode": "af-south-1",
+    "servicename": "Amazon API Gateway"
+   }
+  },
+  "serviceCode": "AmazonApiGateway",
+  "terms": {
+   "OnDemand": {
+    "3YH86E53BCYB3TRU.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "3YH86E53BCYB3TRU",
+     "effectiveDate": "2026-11-01T00:00:00Z",
+     "priceDimensions": {
+      "3YH86E53BCYB3TRU.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "3YH86E53BCYB3TRU.JRTCKXETXF.6YS6EN2CT7",
+       "description": "API Gateway Dedicated Cache: 237GB - Africa (Cape Town)",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "4.5220000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261210175445",
+  "publicationDate": "2026-12-10T17:54:45Z"
+ },
+ {
+  "product": {
+   "sku": "JP6YTVDPUFVHK6FP",
+   "productFamily": "Amazon API Gateway Cache",
+   "attributes": {
+    "servicecode": "AmazonApiGateway",
+    "location": "Africa (Cape Town)",
+    "locationType": "AWS Region",
+    "usagetype": "AFS1-ApiGatewayCacheUsage:28.4GB",
+    "operation": "RunInstances",
+    "cacheMemorySizeGb": "28.4",
+    "regionCode": "af-south-1",
+    "servicename": "Amazon API Gateway"
+   }
+  },
+  "serviceCode": "AmazonApiGateway",
+  "terms": {
+   "OnDemand": {
+    "JP6YTVDPUFVHK6FP.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "JP6YTVDPUFVHK6FP",
+     "effectiveDate": "2026-11-01T00:00:00Z",
+     "priceDimensions": {
+      "JP6YTVDPUFVHK6FP.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "JP6YTVDPUFVHK6FP.JRTCKXETXF.6YS6EN2CT7",
+       "description": "API Gateway Dedicated Cache: 28.4GB - Africa (Cape Town)",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.5950000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261210175445",
+  "publicationDate": "2026-12-10T17:54:45Z"
+ },
+ {
+  "product": {
+   "sku": "CU3BPYQZ5UC34AA3",
+   "productFamily": "Amazon API Gateway Cache",
+   "attributes": {
+    "servicecode": "AmazonApiGateway",
+    "location": "Africa (Cape Town)",
+    "locationType": "AWS Region",
+    "usagetype": "AFS1-ApiGatewayCacheUsage:58.2GB",
+    "operation": "RunInstances",
+    "cacheMemorySizeGb": "58.2",
+    "regionCode": "af-south-1",
+    "servicename": "Amazon API Gateway"
+   }
+  },
+  "serviceCode": "AmazonApiGateway",
+  "terms": {
+   "OnDemand": {
+    "CU3BPYQZ5UC34AA3.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "CU3BPYQZ5UC34AA3",
+     "effectiveDate": "2026-11-01T00:00:00Z",
+     "priceDimensions": {
+      "CU3BPYQZ5UC34AA3.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "CU3BPYQZ5UC34AA3.JRTCKXETXF.6YS6EN2CT7",
+       "description": "API Gateway Dedicated Cache: 58.2GB - Africa (Cape Town)",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "1.1900000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261210175445",
+  "publicationDate": "2026-12-10T17:54:45Z"
+ },
+ {
+  "product": {
+   "sku": "N3YKP3QEEEV59NEM",
+   "productFamily": "Amazon API Gateway Cache",
+   "attributes": {
+    "servicecode": "AmazonApiGateway",
+    "location": "Africa (Cape Town)",
+    "locationType": "AWS Region",
+    "usagetype": "AFS1-ApiGatewayCacheUsage:6.05GB",
+    "operation": "RunInstances",
+    "cacheMemorySizeGb": "6.1",
+    "regionCode": "af-south-1",
+    "servicename": "Amazon API Gateway"
+   }
+  },
+  "serviceCode": "AmazonApiGateway",
+  "terms": {
+   "OnDemand": {
+    "N3YKP3QEEEV59NEM.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "N3YKP3QEEEV59NEM",
+     "effectiveDate": "2026-11-01T00:00:00Z",
+     "priceDimensions": {
+      "N3YKP3QEEEV59NEM.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "N3YKP3QEEEV59NEM.JRTCKXETXF.6YS6EN2CT7",
+       "description": "API Gateway Dedicated Cache: 6.05GB - Africa (Cape Town)",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.2380000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261210175445",
+  "publicationDate": "2026-12-10T17:54:45Z"
+ },
+ {
+  "product": {
+   "sku": "DHXB9WUHWNENAYDJ",
+   "productFamily": "API Calls",
+   "attributes": {
+    "servicecode": "AmazonApiGateway",
+    "description": "API calls received",
+    "location": "Africa (Cape Town)",
+    "locationType": "AWS Region",
+    "usagetype": "AFS1-ApiGatewayRequest",
+    "operation": "ApiGatewayRequest",
+    "regionCode": "af-south-1",
+    "servicename": "Amazon API Gateway"
+   }
+  },
+  "serviceCode": "AmazonApiGateway",
+  "terms": {
+   "OnDemand": {
+    "DHXB9WUHWNENAYDJ.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "DHXB9WUHWNENAYDJ",
+     "effectiveDate": "2026-11-01T00:00:00Z",
+     "priceDimensions": {
+      "DHXB9WUHWNENAYDJ.JRTCKXETXF.QS4VQ8N7FD": {
+       "rateCode": "DHXB9WUHWNENAYDJ.JRTCKXETXF.QS4VQ8N7FD",
+       "description": "$4.17/million requests - first 333 million requests/month",
+       "beginRange": "0",
+       "endRange": "333000000",
+       "unit": "Requests",
+       "pricePerUnit": {
+        "USD": "0.0000041700"
+       },
+       "appliesTo": []
+      },
+      "DHXB9WUHWNENAYDJ.JRTCKXETXF.DRE2JBTXBV": {
+       "rateCode": "DHXB9WUHWNENAYDJ.JRTCKXETXF.DRE2JBTXBV",
+       "description": "$3.80/million requests - next 667 million requests/month",
+       "beginRange": "333000000",
+       "endRange": "1000000000",
+       "unit": "Requests",
+       "pricePerUnit": {
+        "USD": "0.0000038000"
+       },
+       "appliesTo": []
+      },
+      "DHXB9WUHWNENAYDJ.JRTCKXETXF.J4SY3H5SUC": {
+       "rateCode": "DHXB9WUHWNENAYDJ.JRTCKXETXF.J4SY3H5SUC",
+       "description": "$3.22/million requests - next 19 billion requests/month",
+       "beginRange": "1000000000",
+       "endRange": "20000000000",
+       "unit": "Requests",
+       "pricePerUnit": {
+        "USD": "0.0000032200"
+       },
+       "appliesTo": []
+      },
+      "DHXB9WUHWNENAYDJ.JRTCKXETXF.KVC36CKCEW": {
+       "rateCode": "DHXB9WUHWNENAYDJ.JRTCKXETXF.KVC36CKCEW",
+       "description": "$2.05/million requests - over 20 billion requests/month",
+       "beginRange": "20000000000",
+       "endRange": "Inf",
+       "unit": "Requests",
+       "pricePerUnit": {
+        "USD": "0.0000020500"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261210175445",
+  "publicationDate": "2026-12-10T17:54:45Z"
+ }
+]
