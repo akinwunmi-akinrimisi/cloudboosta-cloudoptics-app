@@ -1105,22 +1105,39 @@ def test_the_try_predicate_is_the_same_in_both_queries() -> None:
     assert "r.scope->>'queued' IS DISTINCT FROM 'true'" in tries
 
 
+MONTH_OF_B = "to_char(b.billing_period, 'YYYY-MM')"
+
+
 def test_held_reads_the_months_stale_reads() -> None:
     """``HELD_SQL`` is ``STALE_SQL``'s months (the latest good batch per month under another
     mapping, from :since, an AWS connection's) less those found gone from the bucket. Each
     writes that base out (``text()`` takes no SQL built by concatenation): the two copies stay
-    the same, so a month never waits in one list and is missing from the other."""
+    the same, so a month never waits in one list and is missing from the other. What each
+    leaves out is read from the same runs (this connection, job, reason and mapping) and the
+    same "not_in_bucket" outcome for that month, so HELD holds exactly what STALE stops on."""
     end = " AND NOT EXISTS (SELECT 1 FROM sync_run r WHERE "
-    stale_only = "CROSS JOIN LATERAL (SELECT to_char(b.billing_period, 'YYYY-MM') AS m) mo "
+    stale_only = f"CROSS JOIN LATERAL (SELECT {MONTH_OF_B} AS m) mo "  # mo.m: the month of b
     stale = reload.STALE_SQL.split(end, 1)
     held = reload.HELD_SQL.split(end, 1)
     assert len(stale) == len(held) == 2  # each has its base, then what it leaves out
+    assert stale_only in stale[0]
     assert held[0] == stale[0].replace(stale_only, "", 1)
     for part in ("status = 'succeeded'", "b.mapping_version <> :mapping", ">= :since", "'aws'"):
         assert part in held[0]
-    # What HELD leaves out is what STALE leaves out for good: found gone by a run for this mapping.
-    gone = "'outcome', 'not_in_bucket'"
-    assert gone in held[1] and gone in stale[1]
+    # What HELD leaves out is what STALE leaves out for good: the month found gone from the
+    # bucket by an automatic run of this connection for this mapping (review #254 N6).
+    runs = (
+        "r.connection_id = :c AND r.job_type = :job",
+        "r.scope->>'reason' = :reason AND r.scope->>'mapping' = :mapping AND ",
+    )
+    for tail in (held[1], stale[1]):
+        assert tail.startswith(runs[0]) and runs[1] in tail, tail
+    gone = (
+        "r.scope->'periods' @> jsonb_build_array(jsonb_build_object('period', {m}, "
+        "'outcome', 'not_in_bucket'))"
+    )
+    assert f"{runs[1]}{gone.format(m=MONTH_OF_B)}) ORDER BY" in held[1]
+    assert f"HAVING bool_or(coalesce({gone.format(m='mo.m')}, false)) OR " in stale[1]
 
 
 async def test_a_run_cut_off_tries_only_the_month_it_was_reading(
