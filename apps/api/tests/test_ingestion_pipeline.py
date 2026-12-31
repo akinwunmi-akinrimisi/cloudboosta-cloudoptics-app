@@ -205,7 +205,7 @@ def test_load_export_from_a_folder_writes_focus_parquet(tmp_path: Path) -> None:
     assert loaded.ok
     assert loaded.row_count == manifest.num_rows
     (part,) = (tmp_path / "norm").rglob("*.parquet")
-    assert "billing_period=2026-09/version=2026-09-v1" in str(part)
+    assert "billing_period=2026-09/version=2026-09-v1" in part.as_posix()
     written = pq.read_table(part)
     assert written.num_rows == manifest.num_rows
     assert {"BilledCost", "EffectiveCost", "_source_file", "_data_version"} <= set(
@@ -222,10 +222,13 @@ def test_missing_required_column_blocks_without_reading_rows(tmp_path: Path) -> 
     meta = root / "p" / "x" / "metadata" / "BILLING_PERIOD=2026-09" / "x-Manifest.json"
     meta.parent.mkdir(parents=True)
     meta.write_text(
-        json.dumps({"executionId": "e1", "dataFiles": [f"s3://b/{data.relative_to(root)}"]})
+        json.dumps(
+            {"executionId": "e1", "dataFiles": [f"s3://b/{data.relative_to(root).as_posix()}"]}
+        )
     )
     source = LocalExportSource(root)
-    manifest = parse_manifest(str(meta.relative_to(root)), meta.read_text(), bucket="b", prefix="p")
+    key = meta.relative_to(root).as_posix()  # an S3 key, not a Windows path
+    manifest = parse_manifest(key, meta.read_text(), bucket="b", prefix="p")
     loaded = load_export(source, manifest)
     assert not loaded.ok
     assert loaded.rows == []
@@ -259,6 +262,21 @@ def test_manifest_parsing() -> None:
 def test_local_source_refuses_paths_outside_its_folder(tmp_path: Path) -> None:
     with pytest.raises(ManifestError):
         LocalExportSource(tmp_path).read_text("../secret")
+
+
+def test_local_source_lists_bucket_keys_on_every_os(tmp_path: Path) -> None:
+    """The folder lists keys as the bucket does, with "/" whatever the OS. On Windows it gave
+    "cur\\exp\\metadata\\...": the prefix and the manifest pattern never matched, so a folder
+    export loaded 0 rows there and 19 fixture tests failed on Windows only."""
+    key = "cur/exp/metadata/BILLING_PERIOD=2026-10/exp-Manifest.json"
+    (tmp_path / key).parent.mkdir(parents=True)
+    (tmp_path / key).write_text("{}")
+    (tmp_path / "other.json").write_text("{}")
+    source = LocalExportSource(tmp_path)
+    assert source.list_keys("cur/exp/") == [key]
+    assert source.list_keys("") == [key, "other.json"]
+    assert manifest_keys(source.list_keys("cur/")) == {date(2026, 10, 1): key}
+    assert source.read_text(key) == "{}"
 
 
 class FakeS3:
