@@ -17,8 +17,8 @@ guess), and keeps a recommendation's change in the world for the moves after it.
 - a move that changes network paths carries a Security note when the data is personal or
   payment or health data.
 
-M9 (rightsize on CloudWatch utilisation) is deferred to PR A2: it is the one move that needs
-CloudWatch, through ``cw_reader`` within ``map_cw_budget``.
+M9 (consolidate ALBs, ADR-023 §10) is deferred to PR A2: it is the one move that needs
+CloudWatch (each ALB's ``ConsumedLCUs``), through ``cw_reader`` within ``map_cw_budget``.
 
 Deterministic: the same input gives the same bytes (``plan_bytes``), whatever its order.
 """
