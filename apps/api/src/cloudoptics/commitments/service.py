@@ -635,7 +635,6 @@ def candidate(a: Advice, now: datetime, recs: list[dict[str, Any]]) -> Candidate
     on_demand = o.covered_on_demand_hourly_usd * advisor.HOURS_PER_MONTH
     return Candidate(
         rule_id=R8_RULE,
-        rule_version=1,
         type="buy_savings_plan",
         resource=resource,
         title=f"Commit to a 1-year Compute Savings Plan of USD {o.hourly_commitment_usd:.3f} "

@@ -78,7 +78,6 @@ def unattached_volumes(ctx: Context, resources: list[Resource]) -> Iterator[Cand
         name = r.name or r.resource_id
         yield Candidate(
             rule_id="DO1_unattached_volume",
-            rule_version=1,
             type="delete_unattached_volume",
             resource=r,
             title=f"Delete unattached volume {name} ({size:g} GiB)",
@@ -149,7 +148,6 @@ def unassigned_reserved_ips(ctx: Context, resources: list[Resource]) -> Iterator
             continue
         yield Candidate(
             rule_id="DO2_unassigned_reserved_ip",
-            rule_version=1,
             type="release_address",
             resource=r,
             title=f"Release reserved IP {r.resource_id} (assigned to no Droplet)",
@@ -199,7 +197,6 @@ def old_snapshots(ctx: Context, resources: list[Resource]) -> Iterator[Candidate
         factors.append({"factor": "may_be_only_backup", "points": 25})
         yield Candidate(
             rule_id="DO3_old_snapshot",
-            rule_version=1,
             type="delete_snapshot",
             resource=r,
             title=f"Delete snapshot {r.name or r.resource_id} ({age:.0f} days old, {size:g} GiB)",
@@ -259,7 +256,6 @@ def idle_droplets(ctx: Context, resources: list[Resource]) -> Iterator[Candidate
         name = r.name or r.resource_id
         yield Candidate(
             rule_id="DO4_idle_droplet",
-            rule_version=1,
             type="delete_idle_instance",
             resource=r,
             title=f"Snapshot and destroy idle Droplet {name} ({r.config.get('sizeSlug')})",
@@ -337,7 +333,6 @@ def idle_load_balancers(ctx: Context, resources: list[Resource]) -> Iterator[Can
         name = r.name or r.resource_id
         yield Candidate(
             rule_id="DO5_idle_load_balancer",
-            rule_version=1,
             type="delete_idle_load_balancer",
             resource=r,
             title=f"Delete load balancer {name} (no Droplets behind it)",

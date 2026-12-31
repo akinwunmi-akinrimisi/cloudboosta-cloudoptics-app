@@ -260,7 +260,6 @@ def schedule_instances(ctx: Context, resources: list[Resource]) -> Iterator[Cand
         name = r.name or r.resource_id
         yield Candidate(
             rule_id="R7_schedule_ec2",
-            rule_version=1,
             type="schedule_instance",
             console_steps=[
                 f"Once per account and region: deploy the {STACK_NAME} stack from the link "
@@ -326,7 +325,6 @@ def schedule_databases(ctx: Context, resources: list[Resource]) -> Iterator[Cand
         name = r.resource_id
         yield Candidate(
             rule_id="R7_schedule_rds",
-            rule_version=1,
             type="schedule_database",
             console_steps=[
                 f"Once per account and region: deploy the {STACK_NAME} stack from the link "

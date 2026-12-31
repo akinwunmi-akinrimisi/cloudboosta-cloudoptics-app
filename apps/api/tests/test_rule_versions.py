@@ -1,0 +1,188 @@
+"""One version per rule, set in one place, and a rule fix bumps it (RULE-FIX-VERIFY).
+
+Verification tells a rule fix from the customer's by the version stored on each row
+(``test_rule_changes.py``). That works only if (1) the row's version is the registry's, with
+no second copy at the emit site to drift, and (2) a change to what a rule finds comes with a
+new version. (2) is the digest guard: ``rule_digests.json`` holds, per rule, its version and
+a digest of the code that decides what it finds (``rule_digests.py``); a changed digest under
+the same version fails with "bump the rule version".
+"""
+
+import ast
+import dataclasses
+import json
+import re
+from pathlib import Path
+
+import rule_digests
+
+import cloudoptics
+from cloudoptics.analysis import registry, rules
+
+SRC = Path(cloudoptics.__file__).parent
+RULE_ID = re.compile(r"^(R\d+[a-z]?|GCP\d+|AZ\d+|DO\d+)_[a-z0-9_]+$")
+
+
+def _candidate_calls() -> list[tuple[Path, ast.Module, ast.Call]]:
+    """Every ``Candidate(...)`` of ``analysis.rules`` in the source (other packages have
+    classes of the same name)."""
+    found = []
+    for path in sorted(SRC.rglob("*.py")):
+        tree = ast.parse(path.read_text("utf-8"))
+        imported = path == Path(rules.__file__) or any(
+            isinstance(n, ast.ImportFrom)
+            and n.module == "cloudoptics.analysis.rules"
+            and any(a.name == "Candidate" for a in n.names)
+            for n in ast.walk(tree)
+        )
+        if not imported:
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "Candidate":
+                found.append((path, tree, node))
+    return found
+
+
+def test_every_rule_id_the_engine_can_emit_is_in_the_registry_and_no_emit_sets_a_version() -> None:
+    """The version lives in the registry only (``RuleSpec.version``); the engine stamps it on
+    each stored row (``engine.store``), so an emit site has no version of its own to drift.
+    Every rule ID a candidate can carry is registered: a literal, a module constant (R8), or,
+    for a rule ID chosen at run time (R6's two variants), every rule ID the module names."""
+    versions = registry.rule_versions()
+    assert "rule_version" not in {f.name for f in dataclasses.fields(rules.Candidate)}
+    calls = _candidate_calls()
+    assert len(calls) >= 30  # every provider's rules, R8 included
+    emitted: set[str] = set()
+    for path, tree, call in calls:
+        where = f"{path.relative_to(SRC)}:{call.lineno}"
+        keywords = {k.arg: k.value for k in call.keywords}
+        assert "rule_version" not in keywords, f"{where} sets its own rule version"
+        value = keywords["rule_id"]
+        if isinstance(value, ast.Constant):
+            emitted.add(value.value)
+            continue
+        assert isinstance(value, ast.Name), where
+        module_constants = {
+            t.id: n.value.value
+            for n in tree.body
+            if isinstance(n, ast.Assign) and isinstance(n.value, ast.Constant)
+            for t in n.targets
+            if isinstance(t, ast.Name)
+        }
+        imported = {a.asname or a.name for n in tree.body if isinstance(n, ast.ImportFrom)
+                    for a in n.names}  # fmt: skip
+        if value.id in module_constants:
+            emitted.add(module_constants[value.id])
+        elif value.id in imported:
+            emitted.add(getattr(_module_of(path), value.id))
+        else:
+            named = {
+                n.value
+                for n in ast.walk(tree)
+                if isinstance(n, ast.Constant)
+                and isinstance(n.value, str)
+                and RULE_ID.match(n.value)
+            }
+            assert named, where
+            emitted |= named
+    assert {"R1_unattached_ebs", "R6_graviton", "R8_savings_plan", "AZ5_underused_vm",
+            "GCP7_rightsize_cloudsql", "DO5_idle_load_balancer"} <= emitted  # fmt: skip
+    assert emitted <= set(versions), sorted(emitted - set(versions))
+
+
+def _module_of(path: Path) -> object:
+    import importlib
+
+    name = ".".join(("cloudoptics", *path.relative_to(SRC).with_suffix("").parts))
+    return importlib.import_module(name)
+
+
+def test_rule_versions_come_from_the_registry() -> None:
+    versions = registry.rule_versions()
+    assert versions["R10_idle_nat"] == registry.spec_for("R10_idle_nat").version  # type: ignore[union-attr]
+    assert versions["R6_graviton"] == versions["R6_newer_generation"]
+    every = {r for s in registry.all_rules() for r in s.rule_ids}
+    assert set(versions) == every
+
+
+# The guard.
+
+
+def test_a_rule_whose_logic_changed_has_a_new_version() -> None:
+    """CI guard: each rule's digest and version against ``rule_digests.json``. A changed
+    digest under the same version means a fix without a bump: open recommendations the
+    changed rule stops finding would be credited as the customer's fix."""
+    problems = rule_digests.problems(rule_digests.recorded(), rule_digests.current())
+    assert not problems, "\n".join(problems)
+
+
+def test_the_guard_says_bump_the_rule_version() -> None:
+    entry = {"function": "m:f", "version": 2, "digest": "a"}
+    recorded = {"R1_x": entry}
+    assert rule_digests.problems(recorded, {"R1_x": {**entry}}) == []
+    [same] = rule_digests.problems(recorded, {"R1_x": {**entry, "digest": "b"}})
+    assert "R1_x" in same and "bump the rule version" in same
+    [bumped] = rule_digests.problems(recorded, {"R1_x": {**entry, "version": 3, "digest": "b"}})
+    assert "--write" in bumped and "bump" not in bumped
+    [only_version] = rule_digests.problems(recorded, {"R1_x": {**entry, "version": 3}})
+    assert "--write" in only_version
+    [lower] = rule_digests.problems(recorded, {"R1_x": {**entry, "version": 1, "digest": "b"}})
+    assert "lower" in lower
+    [new] = rule_digests.problems({}, {"R1_x": entry})
+    assert "not in rule_digests.json" in new
+    [gone] = rule_digests.problems(recorded, {})
+    assert "no longer registered" in gone
+
+
+def test_the_digest_follows_what_decides_a_finding_not_its_words() -> None:
+    """Comments, docstrings, layout, annotations, the fields of the emitted candidate (title,
+    fix, console steps, evidence) and the locals only they read do not change the digest; a
+    threshold, a filter, the rule ID or a helper a decision calls does."""
+    base = '''
+def rule(ctx: Context, resources: list[Resource]) -> Iterator[Candidate]:
+    """Finds idle things."""
+    for r in resources:
+        if r.state != "available" or age(r) < 7:  # a week
+            continue
+        steps = [cli(r)]
+        for t in tables(r):
+            steps.append(route_cli(t))
+        cost, basis = price(r)
+        if cost <= 0:
+            continue
+        yield Candidate(rule_id="R1_x", resource=r, title=f"Delete {r.name}",
+                        fix={"steps": steps}, basis=basis)
+'''
+    same = base.replace('"""Finds idle things."""', '"""Other words."""').replace(
+        "# a week", "").replace('f"Delete {r.name}"', 'f"Remove {r.name}"').replace(
+        "[cli(r)]", "[other_cli(r), more(r)]").replace(
+        "ctx: Context, resources: list[Resource]", "ctx, resources")  # fmt: skip
+    norm = rule_digests.normalise
+    assert norm(same) == norm(base)
+    assert norm(base.replace("< 7", "< 14")) != norm(base)
+    assert norm(base.replace('"available"', '"in-use"')) != norm(base)
+    assert norm(base.replace("cost <= 0", "cost < 0")) != norm(base)
+    assert norm(base.replace('rule_id="R1_x"', 'rule_id="R1_y"')) != norm(base)
+    # The resource keys the stored row: another one is another row.
+    assert norm(base.replace("resource=r,", "resource=virtual(r),")) != norm(base)
+    # Names a decision reads are followed; those only the emitted fields read are not.
+    assert rule_digests.referenced(base) >= {"age", "price", "Candidate"}
+    assert not {"cli", "tables", "route_cli"} & rule_digests.referenced(base)
+
+
+def test_the_digest_reaches_helpers_settings_and_inputs() -> None:
+    """R1's digest covers ``volume_month_cost`` (a volume costing nothing is not flagged), R4's
+    the tenant's idle thresholds, and the bill rules the loader that picks their lines."""
+    reach = rule_digests.reach
+    assert "cloudoptics.analysis.rules:volume_month_cost" in reach("R1_unattached_ebs")
+    assert "cloudoptics.analysis.settings:RuleSettings.idle_cpu_percent" in reach("R4_idle_ec2")
+    assert "cloudoptics.analysis.billing:load_billing" in reach("R10_idle_nat")
+    assert "cloudoptics.analysis.billing:_Billed.add" in reach("R10_idle_nat")
+    assert "cloudoptics.analysis.rules:_cli" not in reach("R1_unattached_ebs")
+
+
+def test_the_recorded_file_is_sorted_and_names_each_rule_function() -> None:
+    data = json.loads(rule_digests.PATH.read_text("utf-8"))
+    assert list(data) == sorted(data)
+    assert {"R8_savings_plan", "R6_newer_generation, R6_graviton"} <= set(data)
+    assert data["R8_savings_plan"]["function"] == "cloudoptics.commitments.service:r8_candidates"

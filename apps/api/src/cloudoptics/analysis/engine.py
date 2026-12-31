@@ -30,7 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from cloudoptics.analysis.billing import load_billing, newest_bill_days
 from cloudoptics.analysis.pricing import load_price_book
-from cloudoptics.analysis.registry import engine_rules
+from cloudoptics.analysis.registry import engine_rules, rule_versions
 from cloudoptics.analysis.rules import (
     Candidate,
     Context,
@@ -161,13 +161,22 @@ def _fix(c: Candidate) -> dict[str, Any]:
     return {**c.fix, "console": {"url": url, "steps": c.console_steps}}
 
 
-def _row(s: Scored, generation: int) -> dict[str, Any]:
+class UnregisteredRuleError(LookupError):
+    """A candidate carries a rule ID the registry does not know: it has no version."""
+
+
+def _row(s: Scored, generation: int, versions: dict[str, int] | None = None) -> dict[str, Any]:
+    """The stored row; its ``rule_version`` is the registry's, the version of the rule that
+    found it this run (verification reads it: ``recommendations.verification``)."""
     c = s.candidate
+    versions = rule_versions() if versions is None else versions
+    if c.rule_id not in versions:
+        raise UnregisteredRuleError(c.rule_id)
     return {
         "fingerprint": s.fingerprint,
         "type": c.type,
         "rule_id": c.rule_id,
-        "rule_version": c.rule_version,
+        "rule_version": versions[c.rule_id],
         "rule_config": json.dumps(c.rule_config),
         "generation": generation,
         "resource_ref": (
@@ -237,8 +246,14 @@ async def store(
     session: AsyncSession, tenant_id: uuid.UUID, scored: list[Scored], generation: int
 ) -> dict[str, int]:
     ids: dict[str, uuid.UUID] = {}
+    versions = rule_versions()
     for s in scored:
-        params = {**_row(s, generation), "id": uuid7(), "t": tenant_id, "engine": ENGINE_VERSION}
+        params = {
+            **_row(s, generation, versions),
+            "id": uuid7(),
+            "t": tenant_id,
+            "engine": ENGINE_VERSION,
+        }
         ids[s.fingerprint] = (await session.execute(UPSERT, params)).scalar_one()
 
     by_resource: dict[uuid.UUID, list[Scored]] = defaultdict(list)

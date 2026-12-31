@@ -182,7 +182,6 @@ def idle_instances(ctx: Context, resources: list[Resource]) -> Iterator[Candidat
         name = r.name or r.resource_id
         yield Candidate(
             rule_id="R4_idle_ec2",
-            rule_version=1,
             type="stop_idle_instance",
             console_steps=[
                 "Open the server in the AWS console.",
@@ -290,7 +289,6 @@ def idle_databases(ctx: Context, resources: list[Resource]) -> Iterator[Candidat
         region = _region_args(r)
         yield Candidate(
             rule_id="R4_idle_rds",
-            rule_version=1,
             type="delete_idle_database",
             console_steps=[
                 "Open the database in the AWS console.",
@@ -430,7 +428,6 @@ def previous_generation(ctx: Context, resources: list[Resource]) -> Iterator[Can
                     notes.append("t3_unlimited_by_default")
                 yield Candidate(
                     rule_id=rule,
-                    rule_version=1,
                     type="modernise_instance",
                     console_steps=change_type_steps(target),
                     resource=r,
@@ -456,7 +453,6 @@ def previous_generation(ctx: Context, resources: list[Resource]) -> Iterator[Can
             else:
                 yield Candidate(
                     rule_id=rule,
-                    rule_version=1,
                     type="move_to_graviton",
                     console_steps=[],
                     resource=r,
@@ -567,7 +563,6 @@ def rightsizing(ctx: Context, resources: list[Resource]) -> Iterator[Candidate]:
         name = r.name or r.resource_id
         yield Candidate(
             rule_id="R5_rightsize_ec2",
-            rule_version=1,
             type="rightsize_instance",
             console_steps=change_type_steps(target),
             resource=r,

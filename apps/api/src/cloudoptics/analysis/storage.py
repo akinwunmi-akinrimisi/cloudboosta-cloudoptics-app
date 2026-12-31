@@ -421,7 +421,6 @@ def s3_infrequent_reads(ctx: Context, resources: list[Resource]) -> Iterator[Can
         confidence = _confidence(fee_days, notes)
         yield Candidate(
             rule_id="R14_s3_ia_reads",
-            rule_version=1,
             type="s3_storage_class_to_standard",
             resource=r,
             title=f"Move bucket {key[2]} back to S3 Standard: reading it in {names} costs more "
@@ -543,7 +542,6 @@ def s3_intelligent_tiering_frequent(ctx: Context, resources: list[Resource]) -> 
         name = key[2]
         yield Candidate(
             rule_id="R14_s3_int_frequent",
-            rule_version=1,
             type="s3_intelligent_tiering_to_standard",
             resource=r,
             title=f"Move bucket {name} from S3 Intelligent-Tiering to S3 Standard: none of its "
@@ -738,7 +736,6 @@ def rds_piops_to_gp3(ctx: Context, resources: list[Resource]) -> Iterator[Candid
         region = _region_args(r)
         yield Candidate(
             rule_id="R3b_rds_piops_gp3",
-            rule_version=1,
             type="rds_storage_to_gp3",
             resource=r,
             title=f"Move database {db} from {volume} to gp3 storage: its {peak:,} provisioned "

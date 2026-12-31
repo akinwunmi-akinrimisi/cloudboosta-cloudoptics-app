@@ -164,7 +164,6 @@ def idle_instances(ctx: Context, resources: list[Resource]) -> Iterator[Candidat
         args = [_n(r), *location_args(r), *_project(r)]
         yield Candidate(
             rule_id="GCP1_idle_vm",
-            rule_version=1,
             type="stop_idle_instance",
             resource=r,
             title=f"Stop idle VM {_n(r)} ({r.config.get('machineType')})",
@@ -219,7 +218,6 @@ def unattached_disks(ctx: Context, resources: list[Resource]) -> Iterator[Candid
         )
         yield Candidate(
             rule_id="GCP2_unattached_disk",
-            rule_version=1,
             type="delete_unattached_volume",
             resource=r,
             title=f"Delete unattached {r.config.get('type')} disk {_n(r)} "
@@ -279,7 +277,6 @@ def unused_addresses(ctx: Context, resources: list[Resource]) -> Iterator[Candid
         args = [_n(r), *location_args(r), *_project(r)]
         yield Candidate(
             rule_id="GCP3_unused_address",
-            rule_version=1,
             type="release_idle_address",
             resource=r,
             title=f"Release unused static IP {r.config.get('address') or _n(r)}",
@@ -335,7 +332,6 @@ def old_snapshots(ctx: Context, resources: list[Resource]) -> Iterator[Candidate
             continue
         yield Candidate(
             rule_id="GCP4_old_snapshot",
-            rule_version=1,
             type="delete_old_snapshot",
             resource=r,
             title=f"Delete {int(age)}-day-old snapshot {_n(r)} of a deleted disk",
@@ -409,7 +405,6 @@ def rightsize_instances(ctx: Context, resources: list[Resource]) -> Iterator[Can
             args = [_n(r), *location_args(r), *_project(r)]
             yield Candidate(
                 rule_id="GCP5_rightsize_vm",
-                rule_version=1,
                 type="rightsize_instance",
                 resource=r,
                 title=f"Change VM {_n(r)} from {current} to {suggested}",
@@ -457,7 +452,6 @@ def idle_sql(ctx: Context, resources: list[Resource]) -> Iterator[Candidate]:
             savings = float(rec["savingsUsdMonth"])
             yield Candidate(
                 rule_id="GCP6_idle_cloudsql",
-                rule_version=1,
                 type="stop_idle_database",
                 resource=r,
                 title=f"Stop idle Cloud SQL instance {_n(r)}",
@@ -500,7 +494,6 @@ def rightsize_sql(ctx: Context, resources: list[Resource]) -> Iterator[Candidate
             savings = float(rec["savingsUsdMonth"])
             yield Candidate(
                 rule_id="GCP7_rightsize_cloudsql",
-                rule_version=1,
                 type="rightsize_database",
                 resource=r,
                 title=f"Change Cloud SQL instance {_n(r)} from {current} to {suggested}",

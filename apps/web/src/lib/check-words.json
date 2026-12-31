@@ -24,7 +24,8 @@
     "capacity_reservation_not_billed": "The bill shows no hours for the reservation on two full days.",
     "provisioned_concurrency_not_billed": "The bill shows no provisioned concurrency for the function on two full days.",
     "kinesis_on_demand_advantage": "This account was billed for Kinesis in {region} under On-demand Advantage this bill month or the month before. On-demand Advantage has no per-stream charge, so the bill cannot show whether the stream was deleted.",
-    "unchanged": "The latest scan shows no change yet."
+    "unchanged": "The latest scan shows no change yet.",
+    "rule_changed": "Cloudoptics changed the rule since it found this."
   },
   "notVerified": {
     "kinesis_on_demand_advantage": "Marked done more than 72 hours ago. This account was billed for Kinesis in {region} under On-demand Advantage this bill month or the month before. On-demand Advantage has no per-stream charge, so the bill cannot show whether the stream was deleted. It is checked again after each scan, and verified once two full bill days without On-demand Advantage show no charge for the stream."

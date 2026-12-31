@@ -8,7 +8,17 @@ scan saw it:
   snapshot is gone (R1), the address released or the load balancer deleted (R2), the volume
   is gp3 (R3), the server or database stopped or removed (R4), the server has the
   recommended type (R5/R6). Rules without a check of their own (``default_check``) count
-  the resource gone, or the rule no longer finding it, as done.
+  the resource gone, or the rule no longer finding it, as done, but only while the rule is
+  the one that found it (next paragraph).
+- A rule changed since it found the row (``Item.rule_changed``: the row's stored
+  ``rule_version`` is not the rule's current one, ``registry.rule_versions``; or the rule is
+  no longer registered) is not evidence of anything: the changed rule no longer finding it
+  says the rule changed, not the resource. Only evidence decides such a row: the resource
+  gone, the rule's own check seeing the change, the bill showing the charge stopped
+  (``check_item`` runs the check as if the rule still found it). Open and no evidence:
+  ``expired`` with check ``rule_changed``, never credited, reopened (stamped with the new
+  version) if the changed rule finds it again. Marked done and no evidence: ``not_verified``
+  after 72 hours, as any unconfirmed fix (RULE-FIX-VERIFY).
 - Marked done and confirmed (or the resource is gone): ``verified``. Open and the change
   is seen (the fix was made without being marked done): ``verified`` too, and credited.
   Marked done but still unchanged on a scan 72 hours later: ``not_verified`` (a later scan
@@ -61,6 +71,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from cloudoptics.analysis.billing import bare_usage_type, complete_day, newest_bill_days
+from cloudoptics.analysis.registry import rule_versions
 from cloudoptics.analysis.services import (
     _CVPN_HOURS,
     _DDB_STORAGE,
@@ -153,6 +164,11 @@ class Item:
     # account and on its newest day, still filling, oldest first. None when the account has
     # no bill.
     bill: tuple[BillDay, BillDay, BillDay] | None = None
+    # The rule running now is not the one that found the row: its stored ``rule_version``
+    # differs from the rule's current one (older: the rule was fixed since; newer: rolled
+    # back), or the rule is no longer registered. That the rule no longer finds it then
+    # says nothing about a fix (``check_item``; RULE-FIX-VERIFY).
+    rule_changed: bool = False
 
     @property
     def gone(self) -> bool:
@@ -180,6 +196,8 @@ CheckFn = Callable[[Item], Check]
 CHECKS: dict[str, CheckFn] = {}
 
 UNCHANGED = Check("not_implemented", "unchanged")
+# Open, no longer found by a rule changed since it found it, and no evidence of a fix.
+RULE_CHANGED = Check("not_implemented", "rule_changed")
 
 
 def check(*rule_ids: str) -> Callable[[CheckFn], CheckFn]:
@@ -207,6 +225,19 @@ def default_check(item: Item) -> Check:
 
 def check_for(rule_id: str) -> CheckFn:
     return CHECKS.get(rule_id, default_check)
+
+
+def check_item(item: Item) -> Check:
+    """The item's check. When its rule changed since it found the item, the check runs as if
+    the rule still found it, so only evidence counts (the resource gone, the change seen,
+    the bill): never ``rule_no_longer_applies``. Open and no longer found without evidence:
+    ``RULE_CHANGED`` (``decide`` expires it)."""
+    if not item.rule_changed:
+        return check_for(item.rule_id)(item)
+    result = check_for(item.rule_id)(replace(item, stale=False))
+    if item.status in OPEN and item.stale and result.outcome == "not_implemented":
+        return RULE_CHANGED
+    return result
 
 
 # --- Checks from the bill ----------------------------------------------------------------
@@ -550,11 +581,15 @@ SAID = {
     "function on two full days.",
     "kinesis_on_demand_advantage": _ADVANTAGE_SAID,
     "unchanged": "The latest scan shows no change yet.",
+    "rule_changed": "Cloudoptics changed the rule since it found this.",
 }
 # The notes of a check code with a reason of its own, when the row expires or is not
 # verified ({region}: the row's Region). The web shows ``SAID`` and ``NOT_VERIFIED_SAID`` too
 # (apps/web/src/lib/check-words.json; review of #235, round 3: N-r3-1, the reviewer's words).
 EXPIRED_SAID = {
+    "rule_changed": "Cloudoptics changed this rule after it found this, and the changed rule "
+    "no longer finds it. It is not counted as done or as a saving, and opens again if the rule "
+    "finds it again.",
     "kinesis_on_demand_advantage": "The rule no longer finds this stream. "
     + _ADVANTAGE_SAID
     + " It is not counted as done, and opens again if the rule finds it again.",
@@ -577,6 +612,10 @@ def decide(item: Item, result: Check, now: datetime) -> str | None:
             return "verified"
         if not item.stale:
             return None
+        # No longer found by a changed rule, without evidence: the rule changed, not the
+        # resource. Expired, reopened if found again (RULE-FIX-VERIFY).
+        if item.rule_changed:
+            return "expired"
         # Found from the bill and the charge has not stopped: not fixed, just no longer
         # found (busier, newer than the window, more IOPS). Expired, reopened if found again.
         return "expired" if item.rule_id in BILLED_RULES else "resolved_externally"
@@ -613,8 +652,9 @@ def _note(item: Item, result: Check, to_status: str) -> str:
     if item.gone:
         return "The resource was removed outside Cloudoptics."
     if to_status == "expired":
-        # Only bill-checked rules expire (``decide``): the bill may be missing a day, the
-        # Region may lag, or the charge may still be billed (review of #235, round 3: N-r3-1).
+        # Bill-checked rules expire (``decide``): the bill may be missing a day, the Region
+        # may lag, or the charge may still be billed (review of #235, round 3: N-r3-1); and
+        # any rule changed since it found the row (``rule_changed``).
         if result.code in EXPIRED_SAID:
             return EXPIRED_SAID[result.code].format(region=item.region_id)
         return (
@@ -633,8 +673,8 @@ def _changed_at(item: Item, result: Check, now: datetime) -> datetime:
 
 
 LOAD = text(
-    "SELECT r.id, r.rule_id, r.status, r.provider_account_id AS account_id, r.resource_id, "
-    "r.provider, r.region_id, r.current_config, "
+    "SELECT r.id, r.rule_id, r.rule_version, r.status, r.provider_account_id AS account_id, "
+    "r.resource_id, r.provider, r.region_id, r.current_config, "
     "r.recommended_config, r.cost_now_usd_month, r.savings_usd_month, r.fix, r.baseline, "
     "r.done_at, r.generation_id, r.resource_ref, s.id AS sid, s.resource_type, s.state, "
     "s.config, s.tags, s.arn, s.state_since, s.last_seen_at, s.deleted_at FROM recommendation r "
@@ -643,7 +683,10 @@ LOAD = text(
 )
 
 
-def _item(row: Any, generation: int | None, settings: RuleSettings) -> Item:
+def _item(
+    row: Any, generation: int | None, settings: RuleSettings, versions: dict[str, int]
+) -> Item:
+    """The row as the checks read it; ``versions`` is ``registry.rule_versions()``."""
     baseline = row.baseline or {}
     resource = None
     if row.sid is not None:
@@ -679,6 +722,7 @@ def _item(row: Any, generation: int | None, settings: RuleSettings) -> Item:
         bill_only=row.resource_ref is None,
         provider=getattr(row, "provider", None) or "aws",
         region_id=getattr(row, "region_id", None) or "",
+        rule_changed=versions.get(row.rule_id) != row.rule_version,
     )
 
 
@@ -1137,11 +1181,12 @@ async def verify(
     rows = (await session.execute(LOAD, {"statuses": [*OPEN, *CHECKED]})).all()
     counts = {"verified": 0, "not_verified": 0, "resolved": 0, "expired": 0}
     newest: dict[str, dict[str, date]] = {} if bill_ends is None else {"aws": bill_ends}
+    versions = rule_versions()
     for row in rows:
-        item = _item(row, generation, settings)
+        item = _item(row, generation, settings, versions)
         if item.rule_id in BILLED_RULES:
             item = await _with_bill(session, item, newest)
-        result = check_for(item.rule_id)(item)
+        result = check_item(item)
         to_status = decide(item, result, now)
         if to_status is None:
             if item.status in CHECKED:
