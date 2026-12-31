@@ -202,6 +202,9 @@ class Tenant(ApiModel):
     # The founder weekly review replaces the weekly digest for this deployment (PRD v2 REV,
     # ADR-038): the web shows its page and link only when this is true.
     weekly_review: bool = Field(default_factory=lambda: get_settings().weekly_review)
+    # Plans and billing are on for this deployment (PRD v2 4a, ADR-032): Settings shows the
+    # billing page to admins only when this is true.
+    billing: bool = Field(default_factory=lambda: get_settings().billing_enabled)
 
 
 class Member(ApiModel):

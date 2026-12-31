@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 import procrastinate
 from sqlalchemy import text
 
+from cloudoptics.billing import outbox as billing_outbox
 from cloudoptics.platform.db import get_sessionmaker, scheduler_scope, scope
 from cloudoptics.platform.jobs import defer_once
 from cloudoptics.privacy import service
@@ -38,6 +39,8 @@ async def execute(tenant_id: uuid.UUID, deletion_id: uuid.UUID, now: datetime) -
     async with get_sessionmaker()() as session, session.begin():
         await scope(session, tenant_id=tenant_id)
         outcome = await service.run_due(session, tenant_id, deletion_id, now)
+    # The workspace's plan is ended at its provider now the deletion is committed.
+    await billing_outbox.kick(list(outcome.billing_tasks))
     if outcome.email is not None:
         if outcome.log_email:
             async with get_sessionmaker()() as session, session.begin():

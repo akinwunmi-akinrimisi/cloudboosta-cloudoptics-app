@@ -96,6 +96,17 @@ jobs:
           MAPPING_RELOAD_ENABLED: ${{ vars.MAPPING_RELOAD_ENABLED }}
           NARRATIVE_ENABLED: ${{ vars.NARRATIVE_ENABLED }}
           WEEKLY_REVIEW: ${{ vars.WEEKLY_REVIEW }}
+          BILLING_ENABLED: ${{ vars.BILLING_ENABLED }}
+          # What the app refuses to start without when billing is on (docs/11g RB-26), from the
+          # names the provision step reads, checked only when BILLING_ENABLED is true. Stricter
+          # than the app: a run keeps a value already on the app that is no longer in GitHub
+          # (RB-18), and this stops on it. Not seen: a BILLING_ENABLED set on the app but not in
+          # GitHub. Keep GitHub complete.
+          BILLING_STRIPE_SECRET_KEY: ${{ secrets.BILLING_STRIPE_SECRET_KEY }}
+          BILLING_STRIPE_WEBHOOK_SECRET: ${{ secrets.BILLING_STRIPE_WEBHOOK_SECRET }}
+          BILLING_PAYSTACK_SECRET_KEY: ${{ secrets.BILLING_PAYSTACK_SECRET_KEY }}
+          BILLING_CATALOGUE_JSON: ${{ vars.BILLING_CATALOGUE_JSON }}
+          PLATFORM_ADMIN_EMAILS: ${{ secrets.PLATFORM_ADMIN_EMAILS }}
         run: |
           missing=""
           for v in AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY WORKOS_API_KEY DIGITALOCEAN_TOKEN; do
@@ -108,7 +119,7 @@ jobs:
           fi
           # A switch is true or false, any case, spaces around it ignored; empty: not set.
           bad=""
-          for switch in JIRA_ISSUES COSTMAP_MOVES DATA_LOCATION FX_STALE_ALERTS MAPPING_RELOAD_ENABLED NARRATIVE_ENABLED WEEKLY_REVIEW; do
+          for switch in JIRA_ISSUES COSTMAP_MOVES DATA_LOCATION FX_STALE_ALERTS MAPPING_RELOAD_ENABLED NARRATIVE_ENABLED WEEKLY_REVIEW BILLING_ENABLED; do
             value=${!switch}
             [ -n "$value" ] || continue
             value=${value,,}
@@ -122,6 +133,18 @@ jobs:
           if [ -n "$bad" ]; then
             echo "::error::Must be true or false in environment '$ENVIRONMENT':$bad (variables, docs/11g RB-18)"
             exit 1
+          fi
+          # Billing on: the settings the app refuses to start without, before any key is rotated.
+          billing=${BILLING_ENABLED,,}
+          billing=${billing//[[:space:]]/}
+          if [ "$billing" = true ]; then
+            for name in BILLING_STRIPE_SECRET_KEY BILLING_STRIPE_WEBHOOK_SECRET BILLING_PAYSTACK_SECRET_KEY BILLING_CATALOGUE_JSON PLATFORM_ADMIN_EMAILS; do
+              [ -n "${!name}" ] || missing="$missing $name"
+            done
+            if [ -n "$missing" ]; then
+              echo "::error::BILLING_ENABLED is true but missing in environment '$ENVIRONMENT':$missing (docs/11g RB-26)"
+              exit 1
+            fi
           fi
       - name: Check the Postmark token works
         # Optional: email alerts are logged, not sent, until a Postmark server token is set.
@@ -229,6 +252,18 @@ jobs:
           MAPPING_RELOAD_ENABLED: ${{ vars.MAPPING_RELOAD_ENABLED }}
           NARRATIVE_ENABLED: ${{ vars.NARRATIVE_ENABLED }}
           WEEKLY_REVIEW: ${{ vars.WEEKLY_REVIEW }}
+          BILLING_ENABLED: ${{ vars.BILLING_ENABLED }}
+          # Billing (ADR-032 §10, docs/11g RB-18): Stripe's and Paystack's test keys and webhook
+          # secrets (the Paystack signing secret is optional, RB-26), the design partners'
+          # workspace ids: secrets. The catalogue (public price ids and plan codes) and the
+          # partners' last free day (a date in UTC): variables.
+          BILLING_STRIPE_SECRET_KEY: ${{ secrets.BILLING_STRIPE_SECRET_KEY }}
+          BILLING_STRIPE_WEBHOOK_SECRET: ${{ secrets.BILLING_STRIPE_WEBHOOK_SECRET }}
+          BILLING_PAYSTACK_SECRET_KEY: ${{ secrets.BILLING_PAYSTACK_SECRET_KEY }}
+          BILLING_PAYSTACK_WEBHOOK_SECRET: ${{ secrets.BILLING_PAYSTACK_WEBHOOK_SECRET }}
+          BILLING_DESIGN_PARTNERS: ${{ secrets.BILLING_DESIGN_PARTNERS }}
+          BILLING_CATALOGUE_JSON: ${{ vars.BILLING_CATALOGUE_JSON }}
+          BILLING_DESIGN_PARTNER_UNTIL: ${{ vars.BILLING_DESIGN_PARTNER_UNTIL }}
         run: uv run python infra/digitalocean/provision.py app
       - name: Wait for the deployment
         env:

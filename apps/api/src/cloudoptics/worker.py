@@ -30,6 +30,7 @@ async def main() -> None:
                     "privacy",
                     "exports",
                     "costmap",
+                    "billing",
                 ],
             )
 
