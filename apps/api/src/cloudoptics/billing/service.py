@@ -77,19 +77,28 @@ CHANGE_FOR = text(
 #: Whether a payment could still bind a Paystack subscription (``billing_payment_pending``).
 PAYMENT_PENDING = text("SELECT billing_payment_pending(:provider, :customer, :price, :created)")
 #: How long a checkout that lapsed here may still bind a subscription: the payer may have paid
-#: on Paystack's page just before it lapsed, and Paystack retries an undelivered webhook hourly
-#: for 72 hours (Paystack Webhooks, "Retries", read 31 Dec 2026). Within it Verify Transaction
-#: says whether it was paid (``lapsed_unpaid``); after it, it holds nothing back (PR #228
-#: review round 7, ADR-032 section 6).
+#: on Paystack's page just before it lapsed, or after it, and Paystack retries an undelivered
+#: webhook hourly for 72 hours (Paystack Webhooks, "Retries", read 31 Dec 2026). The 72 hours
+#: run from the later of the lapse and the payment, when Verify Transaction names when it was
+#: paid (``paid_at``); within them Verify says whether it was paid (``lapsed_unpaid``); after
+#: them it holds nothing back (PR #228 review rounds 7 and 8, ADR-032 section 6).
 LAPSED_MAY_BIND = timedelta(hours=72)
-#: The checkouts that lapsed here within that window whose payment could still bind a
-#: Paystack subscription (``billing_payment_lapsed``).
+#: At most this many lapsed checkouts are asked of Verify Transaction per event, newest lapse
+#: first; the rest are unknown, as an error is. Also how many that lapsed before the window are
+#: listed, newest first (``billing_payment_lapsed``'s ``p_older``; PR #228 review round 8, S-1).
+LAPSED_VERIFY_CAP = 20
+#: The checkouts that lapsed here whose payment could still bind a Paystack subscription, with
+#: the time each lapsed (``billing_payment_lapsed``): those that lapsed within the window, and
+#: while the subscription is younger than it, the newest that lapsed before it (one paid since
+#: may still bind).
 PAYMENT_LAPSED = text(
-    "SELECT id, session_ref FROM billing_payment_lapsed(:provider, :customer, :price, :created, "
-    ":since)"
+    "SELECT id, session_ref, lapsed_at FROM billing_payment_lapsed(:provider, :customer, "
+    ":price, :created, :since, :older)"
 )
-#: Per subscription, the lapsed checkouts Verify Transaction says never bind it.
-Cleared = Mapping[str, frozenset[uuid.UUID]]
+#: Per subscription, what Verify Transaction answered of each lapsed checkout it was asked
+#: about: ``None``, its payment never binds it; else the time its 72 hours run from (the later
+#: of the lapse and the payment). One not asked, or not answered, runs from its lapse.
+Cleared = Mapping[str, Mapping[uuid.UUID, datetime | None]]
 CHECKOUT = text(
     "SELECT id, kind, provider, currency, billing_interval, plan, price_ref, amount_minor, "
     "partner, status, session_ref, checkout_url, customer_ref, subscription_ref, starts_at, "
@@ -697,6 +706,7 @@ def _lapsed_values(provider: str, sub: SubscriptionReading, now: datetime) -> di
         "price": sub.price.provider_ref,
         "created": sub.created_at,
         "since": now - LAPSED_MAY_BIND,
+        "older": LAPSED_VERIFY_CAP,
     }
 
 
@@ -714,40 +724,65 @@ async def _verified(
 
 async def lapsed_unpaid(
     provider: str, subs: Iterable[SubscriptionReading]
-) -> dict[str, frozenset[uuid.UUID]]:
-    """Per Paystack subscription, the checkouts that lapsed here within ``LAPSED_MAY_BIND``
-    whose payment never binds it, as Verify Transaction answers now: not paid (Paystack makes
-    a paid checkout's subscription after the charge, so a payment not made by now made none
-    of the subscriptions already there), or paid by another customer (PR #228 review round 7,
-    ADR-032 section 6). One with no answer, or paid by a payer not named, is not listed: it
-    may still bind (``payment_may_bind``). Called with no transaction open: one short read,
-    then the calls with no connection held (ADR-029 section 8)."""
+) -> dict[str, dict[uuid.UUID, datetime | None]]:
+    """Per Paystack subscription, what Verify Transaction answers now of the checkouts that
+    lapsed here whose payment could still bind it (``PAYMENT_LAPSED``). ``None``: its payment
+    never binds it: not paid (Paystack makes a paid checkout's subscription after the charge,
+    so a payment not made by now made none of the subscriptions already there), or paid by
+    another customer (PR #228 review round 7, ADR-032 section 6). Paid by the subscription's
+    customer, or by a payer the answer does not name: the time its 72 hours run from, the
+    later of the lapse and the payment (``paid_at``; review round 8). One with no answer is
+    not listed: it runs from its lapse (``payment_may_bind``).
+
+    A subscription a workspace holds is skipped: no payment binds it (``_candidate``), so
+    nothing is asked for it. At most ``LAPSED_VERIFY_CAP`` checkouts are asked per call,
+    newest lapse first, and a count of the rest is logged (review round 8, S-1). Called with
+    no transaction open: one short read, then the calls with no connection held (ADR-029
+    section 8)."""
     subs = [s for s in subs if provider == "paystack" and s.created_at is not None]
     if not subs:
         return {}
     now = datetime.now(UTC)
-    lapsed: dict[str, list[tuple[uuid.UUID, str]]] = {}
+    lapsed: dict[str, list[tuple[uuid.UUID, str, datetime]]] = {}
     async with get_sessionmaker()() as session, session.begin():
         for sub in subs:
+            if await _owner(session, provider, "subscription", sub.subscription_ref) is not None:
+                continue  # held: no payment's to bind, nothing to ask
             rows = await session.execute(PAYMENT_LAPSED, _lapsed_values(provider, sub, now))
-            lapsed[sub.subscription_ref] = [(uuid.UUID(str(i)), str(ref)) for i, ref in rows]
+            lapsed[sub.subscription_ref] = [(uuid.UUID(str(i)), str(r), at) for i, r, at in rows]
+    wanted: dict[uuid.UUID, tuple[str, datetime]] = {}
+    for found in lapsed.values():
+        for checkout_id, session_ref, at in found:
+            wanted.setdefault(checkout_id, (session_ref, at))
+    newest = sorted(wanted.items(), key=lambda item: (item[1][1], str(item[0])), reverse=True)
+    if len(newest) > LAPSED_VERIFY_CAP:
+        log.warning(
+            "billing: %d lapsed %s checkouts past the cap of %d were not verified",
+            len(newest) - LAPSED_VERIFY_CAP,
+            provider,
+            LAPSED_VERIFY_CAP,
+        )
     plugin = registry.get(provider)
     answers: dict[uuid.UUID, CheckoutReading | None] = {}
-    cleared: dict[str, frozenset[uuid.UUID]] = {}
+    for checkout_id, (session_ref, _) in newest[:LAPSED_VERIFY_CAP]:
+        answers[checkout_id] = await _verified(plugin, session_ref, checkout_id)
+    cleared: dict[str, dict[uuid.UUID, datetime | None]] = {}
     for sub in subs:
-        never: set[uuid.UUID] = set()
-        for checkout_id, session_ref in lapsed[sub.subscription_ref]:
-            if checkout_id not in answers:
-                answers[checkout_id] = await _verified(plugin, session_ref, checkout_id)
-            seen = answers[checkout_id]
+        if sub.subscription_ref not in lapsed:
+            continue
+        verdicts: dict[uuid.UUID, datetime | None] = {}
+        for checkout_id, _, at in lapsed[sub.subscription_ref]:
+            seen = answers.get(checkout_id)
             if seen is None:
-                continue  # unknown: it may still bind, until the window ends
+                continue  # not asked, or no answer: unknown, it runs from its lapse
             paid = seen.status in ("paid", "complete")
             if not paid or (
                 seen.customer_ref is not None and seen.customer_ref != sub.customer_ref
             ):
-                never.add(checkout_id)
-        cleared[sub.subscription_ref] = frozenset(never)
+                verdicts[checkout_id] = None
+            else:
+                verdicts[checkout_id] = max(at, seen.paid_at) if seen.paid_at else at
+        cleared[sub.subscription_ref] = verdicts
     return cleared
 
 
@@ -765,10 +800,11 @@ async def payment_may_bind(
     the payment binds it. Never a stray meanwhile: the event is tried again, the sweep looks
     again. Unknown (no creation time): it may.
 
-    So may a checkout that lapsed here within ``LAPSED_MAY_BIND`` (review round 7), unless
-    ``cleared`` (``lapsed_unpaid``, asked before the transaction) says Verify Transaction
-    answered that its payment never binds this subscription. Not asked, or no answer: it may.
-    After the window it holds nothing back."""
+    So may a checkout that lapsed here, for ``LAPSED_MAY_BIND`` from its lapse, or from its
+    payment when Verify Transaction named a later one (review rounds 7 and 8), unless
+    ``cleared`` (``lapsed_unpaid``, asked before the transaction) says its payment never binds
+    this subscription. Not asked, or no answer: it runs from its lapse. After that it holds
+    nothing back, nor for a subscription a workspace holds (no payment binds it)."""
     if sub.created_at is None:
         return True
     found = await session.execute(
@@ -782,10 +818,16 @@ async def payment_may_bind(
     )
     if found.scalar():
         return True
-    rows = await session.execute(PAYMENT_LAPSED, _lapsed_values(provider, sub, datetime.now(UTC)))
-    lapsed = {uuid.UUID(str(i)) for i, _ in rows}
-    never = (cleared or {}).get(sub.subscription_ref, frozenset())
-    return not lapsed <= never
+    if await _owner(session, provider, "subscription", sub.subscription_ref) is not None:
+        return False
+    now = datetime.now(UTC)
+    rows = await session.execute(PAYMENT_LAPSED, _lapsed_values(provider, sub, now))
+    answers = (cleared or {}).get(sub.subscription_ref, {})
+    for checkout_id, _, at in rows:
+        runs_from = answers.get(uuid.UUID(str(checkout_id)), at)
+        if runs_from is not None and runs_from > now - LAPSED_MAY_BIND:
+            return True
+    return False
 
 
 async def _stray_of_change(

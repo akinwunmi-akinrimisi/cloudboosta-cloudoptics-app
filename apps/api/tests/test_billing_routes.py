@@ -36,9 +36,10 @@ pytestmark = pytest.mark.usefixtures("database")
 def _empty_inbox(owner_sql: Any) -> None:
     """The webhook inbox and the task outbox are shared by every workspace, and the sweep reads
     every workspace's checkouts: each test starts with both empty and no other test's checkout
-    left open, due, still to be looked at for strays, or lapsed within the 72 hours its payment
-    may still bind (``service.LAPSED_MAY_BIND``; each test's provider fakes know only its
-    own)."""
+    left open, due, still to be looked at for strays, or lapsed with a reference Verify
+    Transaction would be asked about (``service.lapsed_unpaid``: within the 72 hours its
+    payment may still bind, or before them for a new subscription; each test's provider fakes
+    know only its own)."""
     owner_sql("DELETE FROM billing_event")
     owner_sql("DELETE FROM billing_task")
     owner_sql(
@@ -50,6 +51,10 @@ def _empty_inbox(owner_sql: Any) -> None:
         "WHERE kind = 'checkout' AND status = 'expired' "
         "AND coalesce(expires_at, created_at + interval '30 minutes') "
         "> now() - interval '73 hours'"
+    )
+    owner_sql(
+        "UPDATE billing_checkout SET session_ref = NULL WHERE kind = 'checkout' "
+        "AND status = 'expired' AND subscription_ref IS NULL AND session_ref IS NOT NULL"
     )
     owner_sql("UPDATE billing_checkout SET checked_at = 'infinity' WHERE kind = 'change'")
 

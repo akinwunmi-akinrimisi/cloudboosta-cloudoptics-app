@@ -19,12 +19,16 @@ no superuser, no BYPASSRLS, so FORCE ROW LEVEL SECURITY binds it too.
   tables and the app role's alone: ``billing_change_for`` names at most two alike changes
   (two are not ours to choose between), and ``billing_payment_pending`` says whether a payment
   of the customer, or of a payer not known yet, could still bind a subscription.
+  ``billing_payment_lapsed`` lists the checkouts that lapsed here whose payment may still
+  bind one (review rounds 7 and 8): within the 72-hour window, then, while the subscription
+  is younger than it, at most ``older`` of those before it, newest lapse first.
 - One open checkout per workspace (the partial UNIQUE index).
 """
 
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime
 
 import psycopg
 import pytest
@@ -224,6 +228,20 @@ def lookups(conn: psycopg.Connection, naira: list[uuid.UUID]) -> None:
             "FROM pg_proc p WHERE proname = %s",
             (name,),
         ).fetchone() == (True, "search_path=pg_catalog, public, pg_temp", False, True, True)
+    # Their indexes (review round 8): partial, on predicates the queries state as constants.
+    indexes = dict(
+        conn.execute(
+            "SELECT indexname, indexdef FROM pg_indexes "
+            "WHERE indexname IN ('billing_checkout_lapsed', 'billing_task_ended')"
+        ).fetchall()
+    )
+    assert indexes["billing_checkout_lapsed"].endswith(
+        "USING btree (provider, price_ref, expires_at) WHERE ((kind = 'checkout'::text) "
+        "AND (status = 'expired'::text) AND (subscription_ref IS NULL))"
+    )
+    assert indexes["billing_task_ended"].endswith(
+        "USING btree (provider, ref) WHERE (kind = 'end_subscription'::text)"
+    )
     # One payer's three workspaces each scheduled the same change, for the same renewal day.
     third = uuid.uuid4()
     conn.execute(TENANT, (third,))
@@ -303,9 +321,13 @@ def lookups(conn: psycopg.Connection, naira: list[uuid.UUID]) -> None:
             conn.execute("RESET ROLE")
         assert tuple(got) == waits, update
     # A checkout that lapsed here 30 minutes after it began, with no subscription yet (review
-    # round 7): within the window its payment may still bind, so it is listed for Verify.
-    lapsed = "SELECT * FROM billing_payment_lapsed(%s, %s, %s, %s, %s)"
+    # round 7): within the window its payment may still bind, so it is listed for Verify, with
+    # the time it lapsed. One that lapsed before the window is listed while the subscription
+    # was made within it (paid since, it may still bind; review round 8), at most ``older``.
+    lapsed = "SELECT * FROM billing_payment_lapsed(%s, %s, %s, %s, %s, %s)"
     since = "2026-12-30 09:00Z"  # now less 72 hours
+    later = "2026-12-30 09:30Z"  # the window began as it lapsed
+    at = datetime(2026, 12, 30, 9, 30, tzinfo=UTC)
     conn.execute(reset, (payment,))
     conn.execute(
         "UPDATE billing_checkout SET status = 'expired', customer_ref = NULL, "
@@ -316,13 +338,18 @@ def lookups(conn: psycopg.Connection, naira: list[uuid.UUID]) -> None:
     try:
         for customer in ("CUS_1", "CUS_2"):  # its payer not known: any payer's
             assert conn.execute(
-                lapsed, ("paystack", customer, "PLN_g", made, since)
-            ).fetchall() == [(payment, "ref_9")]
+                lapsed, ("paystack", customer, "PLN_g", made, since, 20)
+            ).fetchall() == [(payment, "ref_9", at)]
+        # Lapsed before the window, the subscription made within it: an older one.
+        assert conn.execute(lapsed, ("paystack", "CUS_1", "PLN_g", made, later, 1)).fetchall() == [
+            (payment, "ref_9", at)
+        ]
         for case in (
-            ("paystack", "CUS_1", "PLN_g", made, "2026-12-30 09:30Z"),  # lapsed before the window
-            ("paystack", "CUS_1", "PLN_s", made, since),  # another plan
-            ("paystack", "CUS_1", "PLN_g", "2026-12-30 08:59Z", since),  # made before it began
-            ("stripe", "CUS_1", "PLN_g", made, since),
+            ("paystack", "CUS_1", "PLN_g", made, later, 0),  # no older one asked for
+            ("paystack", "CUS_1", "PLN_g", made, made, 20),  # the subscription before it too
+            ("paystack", "CUS_1", "PLN_s", made, since, 20),  # another plan
+            ("paystack", "CUS_1", "PLN_g", "2026-12-30 08:59Z", since, 20),  # made before it
+            ("stripe", "CUS_1", "PLN_g", made, since, 20),
         ):
             assert conn.execute(lapsed, case).fetchall() == [], case
     finally:
@@ -347,9 +374,42 @@ def lookups(conn: psycopg.Connection, naira: list[uuid.UUID]) -> None:
         conn.execute("SET ROLE cloudoptics_app")
         try:
             listed = tuple(
-                bool(conn.execute(lapsed, ("paystack", customer, "PLN_g", made, since)).fetchall())
+                bool(
+                    conn.execute(
+                        lapsed, ("paystack", customer, "PLN_g", made, since, 20)
+                    ).fetchall()
+                )
                 for customer in ("CUS_1", "CUS_2")
             )
         finally:
             conn.execute("RESET ROLE")
         assert listed == found, update
+    # Two lapsed: one within the window, one before it. Those within come first, then the
+    # newest of those before it, at most ``older`` of them.
+    conn.execute(
+        "UPDATE billing_checkout SET status = 'expired', customer_ref = NULL, "
+        "subscription_ref = NULL, session_ref = 'ref_9', "
+        "expires_at = '2026-12-30 09:30Z' WHERE id = %s",
+        (payment,),
+    )
+    earlier = uuid.uuid4()
+    conn.execute(PAYMENT, (earlier, third))
+    conn.execute(
+        "UPDATE billing_checkout SET status = 'expired', customer_ref = NULL, "
+        "session_ref = 'ref_8', created_at = '2026-12-30 08:20Z', "
+        "expires_at = '2026-12-30 08:50Z' WHERE id = %s",
+        (earlier,),
+    )
+    first = datetime(2026, 12, 30, 8, 50, tzinfo=UTC)
+    conn.execute("SET ROLE cloudoptics_app")
+    try:
+        for since_, older, want in (
+            (since, 20, [(payment, "ref_9", at), (earlier, "ref_8", first)]),
+            (since, 0, [(payment, "ref_9", at)]),
+            (later, 1, [(payment, "ref_9", at)]),
+            (later, 2, [(payment, "ref_9", at), (earlier, "ref_8", first)]),
+        ):
+            got = conn.execute(lapsed, ("paystack", "CUS_1", "PLN_g", made, since_, older))
+            assert got.fetchall() == want, (since_, older)
+    finally:
+        conn.execute("RESET ROLE")

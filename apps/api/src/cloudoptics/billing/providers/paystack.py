@@ -303,6 +303,7 @@ def transaction_reading(tx: Mapping[str, Any]) -> tuple[CheckoutReading | None, 
             customer_ref=customer_ref,
             subscription_ref=None,
             price_ref=_plan_code(tx),
+            paid_at=paid_at if status == "paid" else None,
         )
     return checkout, invoice
 

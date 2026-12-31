@@ -120,6 +120,10 @@ class CheckoutReading:
     subscription_ref: str | None
     #: The plan it subscribes to, when the provider says (Paystack's ``plan_object``).
     price_ref: str | None = None
+    #: When it was paid, when the provider says (Paystack's ``paid_at``; Verify Transaction,
+    #: read 31 Dec 2026): a lapsed checkout's 72 hours run from it when it is later than the
+    #: lapse (PR #228 review round 8).
+    paid_at: datetime | None = None
 
 
 @dataclass(frozen=True)

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -34,7 +35,7 @@ from test_data_deletion import Outbox, outbox, workspace  # noqa: F401 - fixture
 from cloudoptics.billing import changes, jobs
 from cloudoptics.billing import outbox as billing_outbox
 from cloudoptics.billing import service as billing_service
-from cloudoptics.billing.providers import http
+from cloudoptics.billing.providers import http, registry
 from cloudoptics.platform.db import get_sessionmaker, scheduler_scope, scope
 from cloudoptics.platform.settings import get_settings
 
@@ -242,21 +243,28 @@ async def test_a_last_attempt_out_of_time_after_paystack_made_the_change_adopts_
     assert alerts(staff) == []
 
 
+@pytest.mark.parametrize("lapsed", [False, True])
 async def test_a_create_paystack_commits_as_the_change_is_undone_is_ended(
     client: AsyncClient,
     login: Any,
     owner_sql: Any,
     billing: Any,  # noqa: F811
     staff: Outbox,  # noqa: F811
+    lapsed: bool,
 ) -> None:
     """Review round 3, F1: on the last attempt the create is answered 503 with nothing made
     yet, so the old subscription is enabled again; Paystack commits the create as the enable
     is answered. The look before the outcome finds it while the old one renews: it is ended
-    and audited, so the customer is never charged twice, and the outcome is still undone."""
+    and audited, so the customer is never charged twice, and the outcome is still undone.
+    ``lapsed`` (review round 8, the reviewer's L10 and L11): also a Growth checkout that
+    lapsed here an hour ago unpaid; taking the look's answer and closing the change both ask
+    Verify Transaction first, so it holds nothing back."""
     stripe, paystack = billing
-    tenant, _, old, task_id = await _pending_change(
-        client, login, owner_sql, paystack, "Undone Late Ltd"
+    tenant, headers, old, task_id = await _pending_change(
+        client, login, owner_sql, paystack, f"Undone Late {lapsed} Ltd"
     )
+    if lapsed:
+        await _lapsed_checkout(client, login, owner_sql, paystack, headers, "unpaid")
     _last_attempt_next(owner_sql, task_id)
     late = Late(stripe, paystack)
     late.after_enable = True
@@ -397,21 +405,27 @@ async def test_a_failed_change_whose_old_plan_cannot_be_read_again_is_never_not_
 # --- F2: a create Paystack commits after the change looked ------------------------------------
 
 
+@pytest.mark.parametrize("lapsed", [False, True])
 async def test_a_late_create_found_when_the_change_is_recorded_is_ended(
     client: AsyncClient,
     login: Any,
     owner_sql: Any,
     billing: Any,  # noqa: F811
     staff: Outbox,  # noqa: F811
+    lapsed: bool,
 ) -> None:
     """Review round 3, F2(a): attempt 2's create is answered 503 with nothing made; attempt 3
     looks, finds nothing and makes its own, and Paystack commits attempt 2's create as attempt
     3's is answered. Recording the change looks again: the other one is ended and audited,
-    and the recorded one is kept."""
+    and the recorded one is kept. ``lapsed`` (review round 8, the reviewer's L9): also a
+    Growth checkout that lapsed here an hour ago unpaid; recording asks Verify Transaction
+    first, so it holds nothing back."""
     stripe, paystack = billing
-    tenant, _, old, task_id = await _pending_change(
-        client, login, owner_sql, paystack, "Recorded Late Ltd"
+    tenant, headers, old, task_id = await _pending_change(
+        client, login, owner_sql, paystack, f"Recorded Late {lapsed} Ltd"
     )
+    if lapsed:
+        await _lapsed_checkout(client, login, owner_sql, paystack, headers, "unpaid")
     late = Late(stripe, paystack)
     http.set_transport(httpx.MockTransport(late.route))
     now = datetime.now(UTC)
@@ -1578,6 +1592,7 @@ async def test_a_payment_never_binds_a_subscription_our_side_ended(
     assert alerts(staff) == []
 
 
+@pytest.mark.parametrize("ended_by", ["payer", "us"])
 async def test_a_deleted_workspaces_late_payment_ends_its_own_never_a_later_purchase(
     client: AsyncClient,
     login: Any,
@@ -1585,17 +1600,19 @@ async def test_a_deleted_workspaces_late_payment_ends_its_own_never_a_later_purc
     billing: Any,  # noqa: F811
     staff: Outbox,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
+    ended_by: str,
 ) -> None:
     """Review round 6, why R6-c's rule is applied when binding, not when listing: payer P pays
     for Growth in workspace A, and A is deleted before that payment is applied; P then cancels
-    Y_A, the subscription it made, on Paystack's page (``non-renewing``). P buys Growth in
+    Y_A, the subscription it made, on Paystack's page (``non-renewing``), or our side ends it
+    (an ``end_subscription`` task; review round 8, the reviewer's B1). P buys Growth in
     workspace B a second later (Y_B, not bound yet). A's payment is then applied: it names Y_A
     first, as its own, and ends it (nothing left to end) with staff told to refund. Passing Y_A
-    over as not charging would name Y_B next, and end B's purchase."""
+    over as ended would name Y_B next, and end B's purchase."""
     _stripe, paystack = billing
-    name = "Late Paid A Ltd"
+    name = f"Late Paid A {ended_by} Ltd"
     a, headers = await workspace(client, login, name)
-    b = await second_workspace(client, headers, "Late Paid B Ltd")
+    b = await second_workspace(client, headers, f"Late Paid B {ended_by} Ltd")
     started_a = await checkout(client, a, headers, plan="growth", currency="NGN")
     ref_a = f"co-{started_a['checkoutId']}"
     clock = datetime.now(UTC).replace(microsecond=0) + timedelta(seconds=2)
@@ -1609,7 +1626,11 @@ async def test_a_deleted_workspaces_late_payment_ends_its_own_never_a_later_purc
     assert r.status_code == 202, r.text
     monkeypatch.setattr(get_settings(), "billing_enabled", True)
     await _delete_now(owner_sql, a)
-    paystack.subscriptions[y_a]["status"] = "non-renewing"  # P cancelled it
+    if ended_by == "payer":
+        paystack.subscriptions[y_a]["status"] = "non-renewing"  # P cancelled it
+    else:
+        await _ended_here(y_a)
+        assert paystack.subscriptions[y_a]["status"] == "non-renewing"
     started_b = await checkout(client, b, headers, plan="growth", currency="NGN")
     ref_b = f"co-{started_b['checkoutId']}"
     paystack.clock = clock + timedelta(seconds=2)
@@ -2107,20 +2128,30 @@ async def _lapsed_checkout(
     paystack: Any,
     headers: dict,
     case: str,
+    *,
+    hours: float = 1,
+    paid_hours: float | None = None,
 ) -> str:
-    """A Growth checkout of payer P's (another payer's for ``other_payer``) that lapsed here an
-    hour ago (73 hours for ``past_window``), paid on Paystack before it lapsed unless
-    ``unpaid``, its ``charge.success`` not applied here yet. Returns its reference."""
+    """A Growth checkout of payer P's (another payer's for ``other_payer``) that lapsed here
+    ``hours`` ago, paid on Paystack 5 minutes before it lapsed (``paid_hours`` ago, when given)
+    unless ``unpaid``, its ``charge.success`` not applied here yet. Returns its reference."""
     if case == "other_payer":
         b, b_headers = await workspace(client, login, "Lapsed Other Payer Ltd")
     else:
         b, b_headers = await second_workspace(client, headers, f"Lapsed B {case} Ltd"), headers
     started = await checkout(client, b, b_headers, plan="growth", currency="NGN")
     ref = f"co-{started['checkoutId']}"
+    now = datetime.now(UTC)
+    lapsed = now - timedelta(hours=hours)
     if case != "unpaid":
         paystack.subscribe_on_pay = False
+        paystack.clock = (
+            lapsed - timedelta(minutes=5)
+            if paid_hours is None
+            else now - timedelta(hours=paid_hours)
+        )
         paystack.pay(ref)
-    lapsed = datetime.now(UTC) - timedelta(hours=73 if case == "past_window" else 1)
+        paystack.clock = None
     owner_sql(
         "UPDATE billing_checkout SET status = 'expired', expires_at = %s, created_at = %s "
         "WHERE id = %s",
@@ -2142,6 +2173,38 @@ def _verify_unanswered(stripe: Any, paystack: Any, ref: str) -> None:
         return paystack.handle(request)
 
     http.set_transport(httpx.MockTransport(route))
+
+
+def _verify_unnamed(stripe: Any, paystack: Any, ref: str) -> None:
+    """Verify Transaction for ``ref`` answers as Paystack does, its customer's code left out
+    (the payer not named); everything else as usual."""
+
+    def route(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.stripe.com":
+            return stripe.handle(request)
+        answer = paystack.handle(request)
+        if request.method == "GET" and request.url.path == f"/transaction/verify/{ref}":
+            body = answer.json()
+            body["data"]["customer"].pop("customer_code", None)
+            return httpx.Response(200, json=body)
+        return answer
+
+    http.set_transport(httpx.MockTransport(route))
+
+
+def _verify_counted(stripe: Any, paystack: Any) -> list[str]:
+    """Every Verify Transaction call's reference, in order; everything as usual."""
+    asked: list[str] = []
+
+    def route(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.stripe.com":
+            return stripe.handle(request)
+        if request.method == "GET" and request.url.path.startswith("/transaction/verify/"):
+            asked.append(request.url.path.rsplit("/", 1)[-1])
+        return paystack.handle(request)
+
+    http.set_transport(httpx.MockTransport(route))
+    return asked
 
 
 async def _scheduled_change_and_stray(
@@ -2173,9 +2236,13 @@ def _stray(owner_sql: Any, paystack: Any, a: str, old: str) -> str:
     [
         ("paid", True),  # paid by P within the window: it may still bind the stray
         ("no_answer", True),  # Verify Transaction does not answer: unknown, it may
+        ("no_answer_48h", True),  # lapsed 48 hours ago, no answer: still within 72 hours
+        ("unnamed_payer", True),  # paid, the answer names no payer: it may be P's
+        ("paid_after_lapse", True),  # lapsed 73 hours ago, paid an hour ago: from the payment
         ("unpaid", False),  # abandoned: no payment to bind anything
         ("other_payer", False),  # paid by another customer: never P's subscription
-        ("past_window", False),  # lapsed 73 hours ago: past Paystack's retries
+        ("past_window", False),  # lapsed 73 hours ago, paid before: past Paystack's retries
+        ("no_answer_past_window", False),  # lapsed 73 hours ago, no answer: from the lapse
     ],
 )
 async def test_the_sweep_counts_a_lapsed_checkout_only_while_its_payment_may_bind(
@@ -2192,15 +2259,31 @@ async def test_the_sweep_counts_a_lapsed_checkout_only_while_its_payment_may_bin
     applied yet; Paystack retries a webhook for 72 hours (Webhooks, read 31 Dec 2026). For 72
     hours after it lapsed, Verify Transaction is asked: only a payment by the stray's payer, or
     no answer, holds the stray back; the sweep then leaves it and looks again. Otherwise the
-    stray is A's change's and is ended."""
+    stray is A's change's and is ended. Review round 8: the 72 hours run from the payment
+    when Verify names a later one (``paid_at``; the reviewer's N-4), else from the lapse;
+    48 hours after the lapse is still within them (the reviewer's L12), and a payment whose
+    payer the answer does not name still holds (the reviewer's L3)."""
     stripe, paystack = billing
     a, headers, old, kept = await _scheduled_change_and_stray(
         client, login, owner_sql, paystack, f"Lapsed Sweep {case} Ltd"
     )
-    ref = await _lapsed_checkout(client, login, owner_sql, paystack, headers, case)
+    hours = {"no_answer_48h": 48, "paid_after_lapse": 73, "past_window": 73}
+    hours["no_answer_past_window"] = 73
+    ref = await _lapsed_checkout(
+        client,
+        login,
+        owner_sql,
+        paystack,
+        headers,
+        case,
+        hours=hours.get(case, 1),
+        paid_hours=1 if case == "paid_after_lapse" else None,
+    )
     stray = _stray(owner_sql, paystack, a, old)
-    if case == "no_answer":
+    if case.startswith("no_answer"):
         _verify_unanswered(stripe, paystack, ref)
+    elif case == "unnamed_payer":
+        _verify_unnamed(stripe, paystack, ref)
     await jobs.sweep_once(datetime.now(UTC) + timedelta(hours=2))
     checked = owner_sql(
         "SELECT checked_at IS NOT NULL FROM billing_checkout WHERE kind = 'change' "
@@ -2282,3 +2365,132 @@ async def test_rb26_r2_shows_a_lapsed_checkout_only_within_72_hours(
     ids = {str(row[1]) for row in rb26(owner_sql, "R2", **values)}
     assert (lapsed_one["checkoutId"] in ids) is shown
     assert open_one["checkoutId"] in ids
+
+
+# --- Review round 8: what is asked of Verify, and when staff were told of a subscription -------
+
+
+async def test_an_ordinary_purchase_asks_nothing_about_lapsed_checkouts(
+    client: AsyncClient,
+    login: Any,
+    owner_sql: Any,
+    billing: Any,  # noqa: F811
+    staff: Outbox,  # noqa: F811
+) -> None:
+    """Review round 8, S-1 (the reviewer's L7): three Growth checkouts in other workspaces
+    lapsed here an hour ago unpaid; then workspace C buys Growth and binds it at once. C's
+    ``subscription.create`` is about a subscription C holds, which no payment binds, so
+    nothing is asked of Verify Transaction about the lapsed checkouts (one call each before)."""
+    stripe, paystack = billing
+    _, headers = await workspace(client, login, "Abandons Ltd")
+    lapsed = [
+        await _lapsed_checkout(client, login, owner_sql, paystack, headers, "unpaid")
+        for _ in range(3)
+    ]
+    c, c_headers = await workspace(client, login, "Buys Growth Ltd")
+    asked = _verify_counted(stripe, paystack)
+    started = await checkout(client, c, c_headers, plan="growth", currency="NGN")
+    paystack.subscribe_on_pay = True
+    events = paystack.pay(f"co-{started['checkoutId']}")
+    assert [e["event"] for e in events] == ["charge.success", "subscription.create"]
+    for event in events:
+        assert (await hook(client, "paystack", event)).status_code == 200
+    assert account(owner_sql, c)[:2] == ("growth", "active")
+    assert [ref for ref in asked if ref in lapsed] == []
+    assert alerts(staff) == []
+
+
+async def test_at_most_the_cap_of_lapsed_checkouts_is_asked_and_the_rest_counted_in_the_log(
+    client: AsyncClient,
+    login: Any,
+    owner_sql: Any,
+    billing: Any,  # noqa: F811
+    staff: Outbox,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Review round 8, S-1: with the cap at 2, three Growth checkouts lapsed here unpaid (1, 2
+    and 3 hours ago) beside A's change's stray. The sweep asks Verify Transaction about the two
+    newest only; the third is unknown, so the stray is held, and the log counts what was not
+    asked (names and numbers only, no reference, no email)."""
+    stripe, paystack = billing
+    monkeypatch.setattr(billing_service, "LAPSED_VERIFY_CAP", 2)
+    a, headers, old, kept = await _scheduled_change_and_stray(
+        client, login, owner_sql, paystack, "Capped Ltd"
+    )
+    refs = [
+        await _lapsed_checkout(client, login, owner_sql, paystack, headers, "unpaid", hours=h)
+        for h in (1, 2, 3)
+    ]
+    stray = _stray(owner_sql, paystack, a, old)
+    asked = _verify_counted(stripe, paystack)
+    with caplog.at_level(logging.WARNING, logger="cloudoptics.billing.service"):
+        await jobs.sweep_once(datetime.now(UTC) + timedelta(hours=2))
+    assert sorted(set(asked)) == sorted(refs[:2])  # the newest two, never the third
+    assert sorted(charging(paystack, old)) == sorted([kept, stray])  # the third may still bind
+    capped = [r.getMessage() for r in caplog.records if "past the cap" in r.getMessage()]
+    assert capped and set(capped) == {
+        "billing: 1 lapsed paystack checkouts past the cap of 2 were not verified"
+    }
+    assert alerts(staff) == []
+
+
+async def test_a_lapsed_checkout_holds_back_no_subscription_a_workspace_holds(
+    client: AsyncClient,
+    login: Any,
+    owner_sql: Any,
+    billing: Any,  # noqa: F811
+    staff: Outbox,  # noqa: F811
+) -> None:
+    """Review round 8, S-1: no payment binds a subscription a workspace holds (``_candidate``),
+    so Verify is not asked about it, and a Growth checkout that lapsed here an hour ago does not
+    hold it back either: ``payment_may_bind`` is false for A's change's own subscription, and
+    still true for the stray beside it that no workspace holds."""
+    _, paystack = billing
+    a, headers, old, kept = await _scheduled_change_and_stray(
+        client, login, owner_sql, paystack, "Held Not Asked Ltd"
+    )
+    await _lapsed_checkout(client, login, owner_sql, paystack, headers, "unpaid")
+    stray = _stray(owner_sql, paystack, a, old)
+    plugin = registry.get("paystack")
+    held, loose = [await plugin.subscriptions.fetch(ref) for ref in (kept, stray)]
+    assert await billing_service.lapsed_unpaid("paystack", [held]) == {}
+    async with get_sessionmaker()() as session, session.begin():
+        assert await billing_service.payment_may_bind(session, "paystack", held) is False
+        assert await billing_service.payment_may_bind(session, "paystack", loose) is True
+
+
+async def _alerted(ref: str) -> None:
+    """Staff are told of ``ref`` as the code tells them: an ``alert`` task naming it."""
+    async with get_sessionmaker()() as session, session.begin():
+        await scheduler_scope(session)
+        await billing_outbox.alert(session, "change_unknown", "paystack", ref)
+        queued = billing_outbox.take(session)
+    await billing_outbox.kick(queued)
+
+
+async def test_a_payment_binds_its_subscription_though_staff_were_told_of_it(
+    client: AsyncClient,
+    login: Any,
+    owner_sql: Any,
+    billing: Any,  # noqa: F811
+    staff: Outbox,  # noqa: F811
+) -> None:
+    """Review round 8 (the reviewer's n8): only an ``end_subscription`` task says our side
+    ended a subscription. Payer P buys Growth in workspace A; before A's payment is applied,
+    staff are told of Y_A (an ``alert`` task names it). A still binds Y_A, and nothing ends it."""
+    _stripe, paystack = billing
+    a, headers = await workspace(client, login, "Told Of It Ltd")
+    started = await checkout(client, a, headers, plan="growth", currency="NGN")
+    ref = f"co-{started['checkoutId']}"
+    paystack.subscribe_on_pay = False
+    (charge,) = paystack.pay(ref)
+    created = paystack.create_subscription_for(ref)
+    y_a = created["data"]["subscription_code"]
+    await _alerted(y_a)
+    assert ("alert", "paystack", y_a) in [t[:3] for t in tasks(owner_sql)]
+    assert (await hook(client, "paystack", charge)).status_code == 200
+    assert (await hook(client, "paystack", created)).status_code == 200
+    assert account(owner_sql, a) == ("growth", "active", y_a, False)
+    assert paystack.subscriptions[y_a]["status"] == "active"
+    assert [t for t in tasks(owner_sql) if t[0] == "end_subscription" and t[2] == y_a] == []

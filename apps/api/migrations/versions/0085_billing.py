@@ -49,12 +49,17 @@ Expand only: six new tables and three lookup functions; nothing existing changes
   the payment binds it: a checkout on that plan, open (its customer not known yet) or paid by
   that customer, with no subscription yet and started by then. SECURITY DEFINER like the
   others; it returns a boolean only.
-- ``billing_payment_lapsed(provider, customer, price, created, since)``: the checkouts on that
-  plan that lapsed here (``expired``) after ``since`` (72 hours ago: Paystack's webhook
-  retries) with no subscription yet, their payer not known here or that customer, started by
-  then (PR #228 review round 7). A payment made on Paystack before such a checkout lapsed may
-  still bind; the app asks Verify Transaction which were paid, outside any transaction.
-  SECURITY DEFINER like the others; it returns each checkout's id and reference only.
+- ``billing_payment_lapsed(provider, customer, price, created, since, older)``: the checkouts
+  on that plan that lapsed here (``expired``) with no subscription yet, their payer not known
+  here or that customer, started by then: those that lapsed after ``since`` (72 hours ago:
+  Paystack's webhook retries; PR #228 review round 7) and, while the subscription itself was
+  made after ``since``, the ``older`` newest that lapsed before it (paid since, one may still
+  bind, its 72 hours run from the payment; review round 8). A payment made on Paystack before
+  or after such a checkout lapsed may still bind; the app asks Verify Transaction which were
+  paid, and when, outside any transaction. A checkout always stores its lapse time; the window
+  also counts one without it, 30 minutes after it began. SECURITY DEFINER like the others; it
+  returns each checkout's id, reference and lapse time only. Its index,
+  ``billing_checkout_lapsed``, reads only the window and the newest before it.
 
 Revision ID: 0085
 Revises: 0090
@@ -130,6 +135,10 @@ CREATE INDEX ON billing_checkout (tenant_id, created_at DESC);
 CREATE INDEX ON billing_checkout (provider, subscription_ref) WHERE subscription_ref IS NOT NULL;
 CREATE INDEX ON billing_checkout (status, expires_at) WHERE status IN ('starting', 'open');
 CREATE INDEX ON billing_checkout (starts_at) WHERE kind = 'change' AND status = 'scheduled';
+-- billing_payment_lapsed: the checkouts that lapsed on one plan with no subscription, by lapse
+-- (PR #228 review round 8: a sequential scan of every checkout without it).
+CREATE INDEX billing_checkout_lapsed ON billing_checkout (provider, price_ref, expires_at)
+  WHERE kind = 'checkout' AND status = 'expired' AND subscription_ref IS NULL;
 
 CREATE TABLE billing_invoice (
   tenant_id         uuid NOT NULL,
@@ -202,6 +211,9 @@ CREATE TABLE billing_task (
 CREATE UNIQUE INDEX billing_task_once ON billing_task (kind, provider, ref, reason)
   WHERE status = 'pending';
 CREATE INDEX billing_task_due ON billing_task (not_before) WHERE status = 'pending';
+-- Whether our side ended a subscription (service.ENDED_HERE), whatever the task's status (PR
+-- #228 review round 8: a sequential scan of the 90 days of tasks without it).
+CREATE INDEX billing_task_ended ON billing_task (provider, ref) WHERE kind = 'end_subscription';
 GRANT SELECT, INSERT, UPDATE, DELETE ON billing_task TO {APP_ROLE};
 
 CREATE TABLE billing_tombstone (
@@ -272,21 +284,33 @@ GRANT EXECUTE ON FUNCTION billing_payment_pending(text, text, text, timestamptz)
   TO {APP_ROLE};
 
 CREATE FUNCTION billing_payment_lapsed(p_provider text, p_customer text, p_price text,
-                                       p_created timestamptz, p_since timestamptz)
-RETURNS TABLE (id uuid, session_ref text)
+                                       p_created timestamptz, p_since timestamptz,
+                                       p_older integer)
+RETURNS TABLE (id uuid, session_ref text, lapsed_at timestamptz)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
-  SELECT c.id, c.session_ref FROM public.billing_checkout c
-  WHERE c.provider = p_provider AND c.kind = 'checkout' AND c.price_ref = p_price
-    AND c.status = 'expired' AND c.subscription_ref IS NULL AND c.session_ref IS NOT NULL
-    AND (c.customer_ref IS NULL OR c.customer_ref = p_customer)
-    AND date_trunc('second', c.created_at) <= p_created
-    AND coalesce(c.expires_at, c.created_at + interval '30 minutes') > p_since
-  ORDER BY c.created_at
+  (SELECT c.id, c.session_ref, coalesce(c.expires_at, c.created_at + interval '30 minutes')
+   FROM public.billing_checkout c
+   WHERE c.provider = p_provider AND c.kind = 'checkout' AND c.price_ref = p_price
+     AND c.status = 'expired' AND c.subscription_ref IS NULL AND c.session_ref IS NOT NULL
+     AND (c.customer_ref IS NULL OR c.customer_ref = p_customer)
+     AND date_trunc('second', c.created_at) <= p_created
+     AND (c.expires_at > p_since
+          OR (c.expires_at IS NULL AND c.created_at + interval '30 minutes' > p_since)))
+  UNION ALL
+  (SELECT c.id, c.session_ref, c.expires_at
+   FROM public.billing_checkout c
+   WHERE c.provider = p_provider AND c.kind = 'checkout' AND c.price_ref = p_price
+     AND c.status = 'expired' AND c.subscription_ref IS NULL AND c.session_ref IS NOT NULL
+     AND (c.customer_ref IS NULL OR c.customer_ref = p_customer)
+     AND date_trunc('second', c.created_at) <= p_created
+     AND p_created > p_since AND c.expires_at <= p_since
+   ORDER BY c.expires_at DESC, c.id LIMIT p_older)
+  ORDER BY 3 DESC, 1
 $$;
-REVOKE ALL ON FUNCTION billing_payment_lapsed(text, text, text, timestamptz, timestamptz)
-  FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION billing_payment_lapsed(text, text, text, timestamptz, timestamptz)
-  TO {APP_ROLE};
+REVOKE ALL ON FUNCTION billing_payment_lapsed(text, text, text, timestamptz, timestamptz,
+  integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION billing_payment_lapsed(text, text, text, timestamptz, timestamptz,
+  integer) TO {APP_ROLE};
 
 -- FORCE row-level security binds the owner too (doadmin on staging is not a superuser): the
 -- function, running as the owner, must see every account and checkout to find one's workspace.
@@ -300,7 +324,7 @@ BEGIN
   EXECUTE format('ALTER FUNCTION billing_payment_pending(text, text, text, timestamptz) '
                  'OWNER TO %I', owner_name);
   EXECUTE format('ALTER FUNCTION billing_payment_lapsed(text, text, text, timestamptz, '
-                 'timestamptz) OWNER TO %I', owner_name);
+                 'timestamptz, integer) OWNER TO %I', owner_name);
   EXECUTE format('CREATE POLICY billing_account_owner ON billing_account FOR SELECT TO %I '
                  'USING (true)', owner_name);
   EXECUTE format('CREATE POLICY billing_checkout_owner ON billing_checkout FOR SELECT TO %I '
@@ -309,7 +333,8 @@ END $$;
 """
 
 DOWNGRADE = """
-DROP FUNCTION IF EXISTS billing_payment_lapsed(text, text, text, timestamptz, timestamptz);
+DROP FUNCTION IF EXISTS billing_payment_lapsed(text, text, text, timestamptz, timestamptz,
+  integer);
 DROP FUNCTION IF EXISTS billing_payment_pending(text, text, text, timestamptz);
 DROP FUNCTION IF EXISTS billing_change_for(text, text, text, timestamptz, timestamptz);
 DROP FUNCTION IF EXISTS billing_owner(text, text, text);
