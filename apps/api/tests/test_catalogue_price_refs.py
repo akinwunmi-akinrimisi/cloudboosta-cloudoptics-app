@@ -573,14 +573,16 @@ def test_rds_bill_is_counted_under_its_engine_and_deployment() -> None:
 
 
 @pytest.mark.parametrize(
-    ("engine", "read"), [("postgres", True), ("oracle-ee", False), (None, False)]
+    ("engine", "read"),
+    [("postgres", True), ("oracle-ee", False), ("aurora-postgresql", False), (None, False)],
 )
 def test_the_report_job_counts_an_rds_bill_under_the_engine_read(
     engine: str | None, read: bool
 ) -> None:
     """``deploy_jobs._bill`` fills ``$db_engine`` from the snapshot's ``node.db_engine``; an
     engine the Price List doesn't price, or none read, leaves the bill uncounted (never another
-    engine's rows)."""
+    engine's rows), also where one engine alone lists the class (review #262 S2: the card here
+    then holds PostgreSQL's rows only, so nothing else would stop the line matching them)."""
     from dataclasses import replace
 
     from deploy_helpers import static, workload
@@ -608,19 +610,18 @@ def test_the_report_job_counts_an_rds_bill_under_the_engine_read(
         ),
     ]
     joined = {"workload.kind": "rds", "node.db_engine": engine}
-    facts = _bill(
-        w,
-        CouldntCheck("x", "x"),
-        static(),
-        joined,
-        {},
-        lines,
-        _rds_card("eu-west-2"),
-        CATALOGUE,
-        30,
+    full = _rds_card("eu-west-2")
+    one = replace(
+        full, rows=[r for r in full.rows if r.attrs.get("databaseEngine") not in OTHER_ENGINES]
     )
-    assert facts["read"] is read
-    assert ("qty:instance_hours" in facts) is read
+    for card in (full, one):
+        facts = _bill(w, CouldntCheck("x", "x"), static(), joined, {}, lines, card, CATALOGUE, 30)
+        assert facts["read"] is read
+        assert ("qty:instance_hours" in facts) is read
+
+
+#: The open-source engines other than PostgreSQL (a card where PostgreSQL alone lists a class).
+OTHER_ENGINES = ("MySQL", "MariaDB")
 
 
 def test_every_price_reason_has_words() -> None:
