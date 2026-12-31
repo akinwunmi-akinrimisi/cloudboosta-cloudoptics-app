@@ -710,6 +710,13 @@ def test_m23_a_cluster_of_two_instance_classes_is_couldnt_check() -> None:
     assert bill["aurora_mixed"] is True
     assert (got.status, got.reason_key) == ("couldnt_check", "aurora_mixed")
     assert got.saving is None
+    # A context that names one class (``$db_class``) leaves the other class's lines to no term:
+    # they still make the bill mixed.
+    option = CATALOGUE.options["aurora_provisioned"]
+    card = _rds_card("eu-west-2")
+    one = billed_quantities(lines, option, "eu-west-2", card, context={"$db_class": "db.r6g.large"})
+    assert isinstance(one, Billed) and set(one.unnamed) == {"instanceusage:db.r6g.4xl"}
+    assert bill_facts(lines, one, 30)["aurora_mixed"] is True
 
 
 def test_m23_serverless_capacity_counts_in_the_share_and_is_never_priced_as_provisioned() -> None:

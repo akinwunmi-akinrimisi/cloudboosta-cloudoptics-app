@@ -927,6 +927,15 @@ def test_m23_at_exactly_a_quarter_and_never_costs_more_where_it_is() -> None:
     assert "M23" not in run(build("m23", bill=on_io), ("M23",))
 
 
+def test_m23_without_the_class_count_of_the_bill_is_couldnt_check() -> None:
+    """Review #262 B1: M23 prices one instance class's hours, so a bill that does not say
+    whether it holds one class (``bill.aurora_mixed`` unknown) is couldn't check, never priced
+    as if it did."""
+    bill = {k: v for k, v in _bill(fixture("m23")["bill"]).items() if k != "aurora_mixed"}
+    got = run(build("m23", bill=bill), ("M23",))["M23"]
+    assert (got.status, got.reason_key) == ("couldnt_check", "bill")
+
+
 def test_m18_not_shown_below_28_days() -> None:
     """#176 review minor (§5 M18): below 28 days of history M18 is not shown at all."""
     ctx = build("m18")
