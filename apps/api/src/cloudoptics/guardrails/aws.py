@@ -254,7 +254,9 @@ def classify(exc: BaseException) -> Failure:
     code = error_code(exc)
     if isinstance(exc, BudgetListNotFoundError):
         return Failure("budget_list_not_found", NOT_FOUND)
-    if isinstance(exc, ClientError) and code in ACCESS_CODES:
+    # A denial about our own credentials (``aws.about_us``: the broker's renewal refused keeps
+    # AWS's AccessDenied) is not the customer's role refusing us (ADR-029 §8).
+    if isinstance(exc, ClientError) and code in ACCESS_CODES and not connectors_aws.about_us(exc):
         return Failure("access_denied", code)
     if isinstance(exc, ClientError) and code in THROTTLE_CODES:
         return Failure("throttled", code)

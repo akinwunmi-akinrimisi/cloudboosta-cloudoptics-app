@@ -362,6 +362,21 @@ async def test_grd_ac6_the_role_not_assumed_is_couldnt_check(  # type: ignore[no
     assert row[:2] == ("couldnt_check", "error") and row[5] is None  # never answered
 
 
+async def test_3a_3_our_refused_renewal_is_couldnt_check_not_access_denied(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, budgets: StubFactory
+) -> None:
+    """The broker's renewal refused (``BrokerRenewalError`` keeps AWS's AccessDenied) is about
+    our own credentials: "couldn't check" for an error, never ``access_denied``, which tells
+    the customer that AWS refused their role and to check the connection (ADR-029 §8)."""
+    tenant, connection, headers, _ = await aws_connection(client, login, owner_sql)
+    denied = client_error("AccessDenied", "AssumeRole")
+    budgets.error = connectors_aws.BrokerRenewalError(denied.response, "AssumeRole")
+    assert await run(tenant, connection) == "couldnt_check"
+    assert stored(owner_sql, connection)[0][:2] == ("couldnt_check", "error")
+    [check] = (await listed(client, tenant, headers))["checks"]
+    assert (check["status"], check["reason"]) == ("couldnt_check", "error")
+
+
 async def test_grd_ac6_an_unreadable_external_id_is_couldnt_check(  # type: ignore[no-untyped-def]
     client: AsyncClient, login, owner_sql, budgets: StubFactory, monkeypatch
 ) -> None:
