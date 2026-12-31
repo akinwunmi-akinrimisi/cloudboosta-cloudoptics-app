@@ -931,6 +931,9 @@ describe('Cloudoptics web app', () => {
     expect(await screen.findByRole('heading', { name: 'Cost Explorer' })).toBeTruthy()
     expect(await screen.findByRole('img', { name: /Daily spend, 30 days/ })).toBeTruthy()
     expect(await screen.findByRole('cell', { name: /Amazon Relational Database Service/ })).toBeTruthy()
+    // The service's name and its key are two words to a screen reader too, not
+    // "Amazon Relational Database ServiceAmazonRDS" (a margin alone does not separate them).
+    expect(screen.getByRole('row', { name: /^Amazon Relational Database Service AmazonRDS \$/ })).toBeTruthy()
 
     await user.click(screen.getByRole('button', { name: '90 days' }))
     expect(await screen.findByRole('img', { name: /Daily spend, 90 days/ })).toBeTruthy()
