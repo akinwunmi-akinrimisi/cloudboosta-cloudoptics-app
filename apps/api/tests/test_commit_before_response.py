@@ -525,12 +525,10 @@ STREAMS_WITHOUT_THE_SESSION: dict[tuple[str, str], str] = {
 
 def streams(route: Any) -> bool:
     """The route's body is sent after the commit: a generator endpoint, which FastAPI 0.169
-    streams as JSON Lines (``is_json_stream``), as Server-Sent Events (``is_sse_stream``) or
-    raw (``response_class=StreamingResponse``), or a route declared to answer a
-    ``StreamingResponse``."""
+    streams as JSON Lines (marked ``is_json_stream``), as Server-Sent Events (``is_sse_stream``)
+    or raw (``response_class=StreamingResponse``, marked neither, so the test is on the
+    endpoint itself), or a route declared to answer a ``StreamingResponse``."""
     endpoint = route.endpoint
-    if route.is_json_stream or route.is_sse_stream:
-        return True
     if inspect.isasyncgenfunction(endpoint) or inspect.isgeneratorfunction(endpoint):
         return True
     declared = route.response_class
@@ -646,6 +644,9 @@ def test_commit_order_a_stream_that_takes_the_session_is_refused() -> None:
 
     probe = FastAPI()
     probe.include_router(inner)
+    marked = {r.path: (r.is_json_stream, r.is_sse_stream) for r in api_routes(probe)}
+    assert marked["/lines"] == (True, False) and marked["/events"] == (False, True)
+    assert marked["/raw"] == marked["/answer"] == (False, False)
     assert commit_order(probe).problems == [
         f"GET /{path}: streams its body after the commit"
         for path in ("lines", "events", "raw", "answer")
