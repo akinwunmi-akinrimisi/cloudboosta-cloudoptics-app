@@ -26,7 +26,7 @@ from cloudoptics.analytics import funnel
 from cloudoptics.identity.auth import Claims, ProviderError, bearer_claims, get_verifier
 from cloudoptics.platform import ratelimit
 from cloudoptics.platform.api import ApiProblem
-from cloudoptics.platform.db import scope, session_dependency
+from cloudoptics.platform.db import scope, transaction_dependency
 from cloudoptics.platform.ids import uuid7
 from cloudoptics.platform.settings import get_settings
 from cloudoptics.support import service as support
@@ -34,7 +34,11 @@ from cloudoptics.support import service as support
 Role = Literal["admin", "member", "viewer"]
 ROLE_RANK: dict[str, int] = {"viewer": 1, "member": 2, "admin": 3}
 
-Session = Annotated[AsyncSession, Depends(session_dependency)]
+#: The request's session. Its transaction commits when the endpoint returns, before the response
+#: starts (``scope="function"``, ``db.transaction_dependency``): a failed commit answers 500,
+#: never a 2xx. Every user of this alias shares one session per request (FastAPI caches a
+#: dependency per request by function and scope).
+Session = Annotated[AsyncSession, Depends(transaction_dependency, scope="function")]
 
 log = logging.getLogger(__name__)
 

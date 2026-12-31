@@ -17,9 +17,9 @@ import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from functools import lru_cache
-from typing import Any, Literal, NoReturn, cast
+from typing import Annotated, Any, Literal, NoReturn, cast
 
-from fastapi import Request
+from fastapi import Depends, Request
 from sqlalchemy import event, text
 from sqlalchemy.exc import DisconnectionError, OperationalError
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
@@ -67,6 +67,8 @@ SCOPE_KEY = "cloudoptics.scope"
 READ_ONLY_KEY = "cloudoptics.read_only"
 #: ``session.info`` key: the engine a released session gives back to at ``resume``.
 _BIND_KEY = "cloudoptics.bind"
+#: ``session.info`` key: ``transaction_dependency`` committed the request before its response.
+_COMMITTED_KEY = "cloudoptics.committed"
 #: The context settings still set on a connection (their names), at most all of them. Run on
 #: the pool's adapted DBAPI cursor (psycopg's ``%s`` placeholders), a constant statement.
 _CONTEXT_LEFT = (
@@ -268,15 +270,19 @@ async def run_after_commit(session: AsyncSession) -> None:
 
 
 async def session_dependency(request: Request) -> AsyncIterator[AsyncSession]:
-    """FastAPI dependency: one transaction per request, rolled back on error.
+    """FastAPI dependency, the request's session: one transaction per request, rolled back on
+    error. Routes take it through ``transaction_dependency`` (``identity.deps.Session``),
+    which commits before the response; this one's exit runs after the response is sent
+    (FastAPI's default ``"request"`` scope for a dependency with ``yield``).
 
     The connection is taken here, and the wait for it is the request's ``db-wait`` (ADR-029
     §9): main.py sends it as ``Server-Timing``, and a wait over ``DB_WAIT_WARN_MS`` is logged
     with the route, so a pool that is too small shows long before requests answer 503.
 
-    A handler that gave the connection back for an outside call (``release``) and took one
-    again after it (``resume``) ends in that second transaction, committed here like the
-    first. Then the work the request queued for after its commit (``after_commit``) runs."""
+    After the response, the work the request queued for after its commit (``after_commit``)
+    runs, only if ``transaction_dependency`` committed. A transaction nothing committed
+    before the response is rolled back, never committed after it: the person has already
+    been answered."""
     async with get_sessionmaker()() as session:
         session.info[REQUEST_KEY] = request
         await _take_connection(session)
@@ -285,9 +291,35 @@ async def session_dependency(request: Request) -> AsyncIterator[AsyncSession]:
         except BaseException:
             await session.rollback()
             raise
-        if session.in_transaction():
-            await session.commit()
+        if not session.info.pop(_COMMITTED_KEY, False):
+            route = getattr(request.scope.get("route"), "path", "unknown")
+            log.error("not committed before the response: %s %s rolled back", request.method, route)
+            await session.rollback()
+            return
         await run_after_commit(session)
+
+
+async def transaction_dependency(
+    session: Annotated[AsyncSession, Depends(session_dependency)],
+) -> AsyncIterator[AsyncSession]:
+    """FastAPI dependency with ``scope="function"`` (``identity.deps.Session``): the request's
+    session, its transaction committed when the endpoint has returned and its answer has been
+    serialized, before the response starts ("before the response is sent back to the client",
+    FastAPI dependencies with yield, scope). A handler that called ``release`` and ``resume``
+    ends in its second transaction, committed here like the first.
+
+    A commit that fails (a deferred constraint, a serialization failure, a connection lost at
+    commit) raises here, so the request answers main.py's database error (500) instead of a
+    2xx for a save that never happened, and ``session_dependency`` rolls back and drops the
+    work queued for after the commit. The commit is ``release``: the connection goes back to
+    the pool before the response is sent, and until ``resume`` the session refuses every query,
+    so a response body streamed later cannot read without its tenant context (no rows).
+
+    An error from the endpoint passes through untouched: nothing is committed, and
+    ``session_dependency``, whose exit FastAPI runs next with the same error, rolls back."""
+    yield session
+    await release(session)
+    session.info[_COMMITTED_KEY] = True
 
 
 def _released(session: AsyncSession) -> bool:

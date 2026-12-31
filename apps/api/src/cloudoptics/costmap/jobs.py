@@ -470,8 +470,8 @@ def discover_after_commit(
 ) -> None:
     """``start_discover`` once ``session``'s transaction commits; nothing if it rolls back.
 
-    Request transactions commit after the route returns (and after FastAPI's background
-    tasks), so the run is an asyncio task started by SQLAlchemy's ``after_commit`` event.
+    Request transactions commit after the route returns (``db.transaction_dependency``, before
+    the response), so the run is an asyncio task started by SQLAlchemy's ``after_commit`` event.
     """
     _after_commit_run(session, lambda: _start_logged(tenant_id, connection_id))
 
