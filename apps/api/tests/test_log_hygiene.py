@@ -27,6 +27,7 @@ import sys
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -520,6 +521,10 @@ def test_the_summary_names_only_the_class_sqlstate_and_constraint() -> None:
         @property
         def sqlstate(self) -> str:  # type: ignore[override]
             return f"23505\n{TOKEN}"
+
+        @property
+        def diag(self) -> Any:  # type: ignore[override]
+            return SimpleNamespace(constraint_name=f"app_user_email_key {TOKEN}")
 
     assert error_summary(Faked(f"duplicate {EMAIL}")) == "Faked"
     assert error_summary(ValueError(EMAIL)) == "ValueError"
