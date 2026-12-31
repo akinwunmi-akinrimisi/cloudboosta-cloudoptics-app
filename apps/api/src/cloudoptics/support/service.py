@@ -20,7 +20,7 @@ import html
 import logging
 import uuid
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 
 from fastapi import HTTPException, status
 from sqlalchemy import text
@@ -163,7 +163,7 @@ def granted_email(
     expires_at: datetime,
 ) -> Email:
     link = f"{get_settings().app_url.rstrip('/')}/settings?section=security"
-    until = expires_at.strftime("%d %B %Y %H:%M UTC")
+    until = expires_at.astimezone(UTC).strftime("%d %B %Y %H:%M UTC")
     lines = [
         f"A member of Cloudoptics support, {staff}, opened read-only access to your "
         f"workspace {workspace}.",
