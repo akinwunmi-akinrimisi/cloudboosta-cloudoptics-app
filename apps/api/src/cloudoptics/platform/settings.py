@@ -418,7 +418,9 @@ class Settings(BaseSettings):
     # (founder decision D5, 1 to 60; Stripe's own retries end sooner or later than this).
     billing_past_due_grace_days: int = 14
     # Design partners (PRD section 7: free during beta, then a launch price): comma-separated
-    # workspace ids, and the date their free use ends (empty: no end date, founder decision D3).
+    # workspace ids, and the last day of their free use, a date (YYYY-MM-DD) in UTC: free
+    # through 23:59:59 UTC that day, as the app reads today in UTC (empty: no end date,
+    # founder decision D3).
     billing_design_partners: str = ""
     billing_design_partner_until: str = ""
 

@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 import uuid
 from collections.abc import Collection, Mapping
@@ -67,6 +68,8 @@ from cloudoptics.billing.providers.base import (
     WebhookEvent,
 )
 from cloudoptics.platform.settings import get_settings
+
+log = logging.getLogger(__name__)
 
 API = "https://api.paystack.co"
 CHECKOUT_HOSTS = frozenset({"checkout.paystack.com"})
@@ -333,7 +336,7 @@ class Paystack:
 
     def verify(self, headers: Mapping[str, str], body: bytes, now: int) -> WebhookEvent:
         settings = get_settings()
-        signatures.verify_paystack(
+        scheme = signatures.verify_paystack(
             headers.get("paystack-signature"),
             headers.get("x-paystack-signature"),
             body,
@@ -351,6 +354,9 @@ class Paystack:
         data = event.get("data")
         if not isinstance(event_type, str) or not re.fullmatch(r"[a-z_.]{1,100}", event_type):
             raise signatures.SignatureError("the event has no type")
+        # Which header accepted it, by name only: the check before an optional signing secret
+        # is relied on (ADR-032 owner action 3, RB-26; PR #228 review round 7).
+        log.info("billing: paystack webhook accepted (%s, %s)", event_type, scheme)
         object_ref = ""
         if isinstance(data, dict):
             if event_type == "charge.success":

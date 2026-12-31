@@ -269,7 +269,10 @@ async def _not_made(
         strays = found
     else:
         outcome = "change_not_undone"
-    await _close_guard(owner, checkout_id, outcome, old=old_now, old_ref=old_ref, strays=strays)
+    cleared = await service.lapsed_unpaid(guard.provider, strays)
+    await _close_guard(
+        owner, checkout_id, outcome, old=old_now, old_ref=old_ref, strays=strays, cleared=cleared
+    )
     return outcome
 
 
@@ -294,6 +297,7 @@ async def _record(
     made = change.scheduled_ref
     assert made is not None
     found = list(found)
+    cleared = await service.lapsed_unpaid(provider_name, found)
     async with get_sessionmaker()() as session, session.begin():
         await scope(session, tenant_id=owner)
         won = (
@@ -327,7 +331,7 @@ async def _record(
             if now_row is None:
                 outcome = "no_workspace_ended"
                 log.warning("billing: a change's subscription outlived its workspace")
-                strays, _ = await _strays(session, provider_name, checkout_id, found, made)
+                strays, _ = await _strays(session, provider_name, checkout_id, found, made, cleared)
                 await _end_with_workspace(session, provider_name, checkout_id, [made, *strays])
             elif now_row.subscription_ref == made:
                 outcome = "already_scheduled"
@@ -336,7 +340,7 @@ async def _record(
                 log.warning("billing: a change run twice made a second subscription")
                 kept = now_row.subscription_ref
         if outcome != "no_workspace_ended":
-            strays, _ = await _strays(session, provider_name, checkout_id, found, kept)
+            strays, _ = await _strays(session, provider_name, checkout_id, found, kept, cleared)
             ours = [made] if made != kept else []
             await _end_strays(session, owner, provider_name, guard.plan, [*ours, *strays])
         queued = outbox.take(session)
@@ -364,12 +368,13 @@ async def _taken(
     reading = next((f for f in found or () if f.subscription_ref == ref), None)
     if reading is None:
         return True
+    cleared = await service.lapsed_unpaid(provider_name, [reading])
     async with get_sessionmaker()() as session, session.begin():
         await scope(session, tenant_id=owner)
         holder = await service._owner(session, provider_name, "subscription", ref)
         if holder is not None and holder != owner:
             return True
-        return await service.payment_may_bind(session, provider_name, reading)
+        return await service.payment_may_bind(session, provider_name, reading, cleared)
 
 
 async def _strays(
@@ -378,20 +383,23 @@ async def _strays(
     change_id: uuid.UUID,
     found: Iterable[SubscriptionReading],
     kept: str | None,
+    cleared: service.Cleared | None = None,
 ) -> tuple[list[str], bool]:
     """Which of what a change found are its strays to end: not the one ``kept``, not one a
     workspace holds, not one a payment may still bind (review round 4, P5: left, and looked
     at again), and not one another change is like (``service.changes_like``: two of one
     payer's changes alike are not ours to choose between; its webhook reports it). One no
     other change is like is this change's, also when its record went with its deleted
-    workspace (review round 5, R5-b). Returns them and whether any was left for a payment."""
+    workspace (review round 5, R5-b). ``cleared``: what Verify Transaction said of lapsed
+    checkouts, asked before the transaction (``service.lapsed_unpaid``; review round 7).
+    Returns them and whether any was left for a payment."""
     strays: list[str] = []
     waiting = False
     for sub in found:
         ref = sub.subscription_ref
         if ref == kept or ref in strays or await _held(session, provider_name, ref):
             continue
-        if await service.payment_may_bind(session, provider_name, sub):
+        if await service.payment_may_bind(session, provider_name, sub, cleared):
             log.warning("billing: a subscription a payment may still bind is left to it")
             waiting = True
             continue
@@ -463,6 +471,7 @@ async def _close_guard(
     old: Any = None,
     old_ref: str = "",
     strays: Iterable[SubscriptionReading] = (),
+    cleared: service.Cleared | None = None,
 ) -> None:
     """The change did not happen: its record is failed (another change may start), audited,
     and the old subscription's state as Paystack holds it now is applied. Any subscription it
@@ -487,7 +496,7 @@ async def _close_guard(
             await service.apply_reading(
                 session, guard.provider, Reading(subscription=old), tenant_id=owner
             )
-        to_end, _ = await _strays(session, guard.provider, checkout_id, strays, None)
+        to_end, _ = await _strays(session, guard.provider, checkout_id, strays, None, cleared)
         await _end_strays(session, owner, guard.provider, guard.plan, to_end)
         if outcome in ("change_not_undone", "change_unknown"):
             ref = old.subscription_ref if old is not None else old_ref
@@ -573,10 +582,11 @@ async def reconcile(now: datetime) -> int:
             except ProviderError as exc:
                 log.warning("billing: a change's old plan was not read (%s)", type(exc).__name__)
                 continue
+        cleared = await service.lapsed_unpaid(provider.name, found)
         async with get_sessionmaker()() as session, session.begin():
             await scope(session, tenant_id=row.tenant_id)
             strays, waiting = await _strays(
-                session, provider.name, guard.id, found, guard.subscription_ref
+                session, provider.name, guard.id, found, guard.subscription_ref, cleared
             )
             if strays and (guard.status == "scheduled" or _renewing(old)):
                 log.warning("billing: a change's stray subscription is ended")

@@ -150,8 +150,12 @@ async def process_event(provider: str, dedup_key: str) -> str:
     if reading.checkout is None and reading.subscription is None and reading.invoice is None:
         await _close(provider, dedup_key, "ignored", "not_billing")
         return "not_billing"
+    # A lapsed checkout's payment that may still bind a Paystack subscription is asked of
+    # Verify Transaction first, with no transaction open (review round 7, ADR-032 section 6).
+    subs = [reading.subscription] if reading.subscription is not None else []
+    cleared = await service.lapsed_unpaid(plugin.name, subs)
     async with get_sessionmaker()() as session, session.begin():
-        applied = await service.apply_reading(session, plugin.name, reading)
+        applied = await service.apply_reading(session, plugin.name, reading, cleared=cleared)
         queued = outbox.take(session)
     await outbox.kick(queued)
     outcome = applied.outcome

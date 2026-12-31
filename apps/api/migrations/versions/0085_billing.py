@@ -49,6 +49,12 @@ Expand only: six new tables and three lookup functions; nothing existing changes
   the payment binds it: a checkout on that plan, open (its customer not known yet) or paid by
   that customer, with no subscription yet and started by then. SECURITY DEFINER like the
   others; it returns a boolean only.
+- ``billing_payment_lapsed(provider, customer, price, created, since)``: the checkouts on that
+  plan that lapsed here (``expired``) after ``since`` (72 hours ago: Paystack's webhook
+  retries) with no subscription yet, their payer not known here or that customer, started by
+  then (PR #228 review round 7). A payment made on Paystack before such a checkout lapsed may
+  still bind; the app asks Verify Transaction which were paid, outside any transaction.
+  SECURITY DEFINER like the others; it returns each checkout's id and reference only.
 
 Revision ID: 0085
 Revises: 0093
@@ -265,6 +271,23 @@ REVOKE ALL ON FUNCTION billing_payment_pending(text, text, text, timestamptz) FR
 GRANT EXECUTE ON FUNCTION billing_payment_pending(text, text, text, timestamptz)
   TO {APP_ROLE};
 
+CREATE FUNCTION billing_payment_lapsed(p_provider text, p_customer text, p_price text,
+                                       p_created timestamptz, p_since timestamptz)
+RETURNS TABLE (id uuid, session_ref text)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+  SELECT c.id, c.session_ref FROM public.billing_checkout c
+  WHERE c.provider = p_provider AND c.kind = 'checkout' AND c.price_ref = p_price
+    AND c.status = 'expired' AND c.subscription_ref IS NULL AND c.session_ref IS NOT NULL
+    AND (c.customer_ref IS NULL OR c.customer_ref = p_customer)
+    AND date_trunc('second', c.created_at) <= p_created
+    AND coalesce(c.expires_at, c.created_at + interval '30 minutes') > p_since
+  ORDER BY c.created_at
+$$;
+REVOKE ALL ON FUNCTION billing_payment_lapsed(text, text, text, timestamptz, timestamptz)
+  FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION billing_payment_lapsed(text, text, text, timestamptz, timestamptz)
+  TO {APP_ROLE};
+
 -- FORCE row-level security binds the owner too (doadmin on staging is not a superuser): the
 -- function, running as the owner, must see every account and checkout to find one's workspace.
 DO $$
@@ -276,6 +299,8 @@ BEGIN
                  'timestamptz) OWNER TO %I', owner_name);
   EXECUTE format('ALTER FUNCTION billing_payment_pending(text, text, text, timestamptz) '
                  'OWNER TO %I', owner_name);
+  EXECUTE format('ALTER FUNCTION billing_payment_lapsed(text, text, text, timestamptz, '
+                 'timestamptz) OWNER TO %I', owner_name);
   EXECUTE format('CREATE POLICY billing_account_owner ON billing_account FOR SELECT TO %I '
                  'USING (true)', owner_name);
   EXECUTE format('CREATE POLICY billing_checkout_owner ON billing_checkout FOR SELECT TO %I '
@@ -284,6 +309,7 @@ END $$;
 """
 
 DOWNGRADE = """
+DROP FUNCTION IF EXISTS billing_payment_lapsed(text, text, text, timestamptz, timestamptz);
 DROP FUNCTION IF EXISTS billing_payment_pending(text, text, text, timestamptz);
 DROP FUNCTION IF EXISTS billing_change_for(text, text, text, timestamptz, timestamptz);
 DROP FUNCTION IF EXISTS billing_owner(text, text, text);

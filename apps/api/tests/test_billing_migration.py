@@ -67,7 +67,7 @@ PAYMENT = (
     "'checkout', 'paystack', 'NGN', 'month', 'growth', 'PLN_g', 100, 'paid', 'CUS_1', "
     "'2026-12-30 09:00Z')"
 )
-LOOKUPS = ("billing_change_for", "billing_payment_pending")
+LOOKUPS = ("billing_change_for", "billing_payment_pending", "billing_payment_lapsed")
 
 
 def shape(conn: psycopg.Connection) -> tuple[object, ...]:
@@ -302,3 +302,54 @@ def lookups(conn: psycopg.Connection, naira: list[uuid.UUID]) -> None:
         finally:
             conn.execute("RESET ROLE")
         assert tuple(got) == waits, update
+    # A checkout that lapsed here 30 minutes after it began, with no subscription yet (review
+    # round 7): within the window its payment may still bind, so it is listed for Verify.
+    lapsed = "SELECT * FROM billing_payment_lapsed(%s, %s, %s, %s, %s)"
+    since = "2026-12-30 09:00Z"  # now less 72 hours
+    conn.execute(reset, (payment,))
+    conn.execute(
+        "UPDATE billing_checkout SET status = 'expired', customer_ref = NULL, "
+        "session_ref = 'ref_9', expires_at = '2026-12-30 09:30Z' WHERE id = %s",
+        (payment,),
+    )
+    conn.execute("SET ROLE cloudoptics_app")
+    try:
+        for customer in ("CUS_1", "CUS_2"):  # its payer not known: any payer's
+            assert conn.execute(
+                lapsed, ("paystack", customer, "PLN_g", made, since)
+            ).fetchall() == [(payment, "ref_9")]
+        for case in (
+            ("paystack", "CUS_1", "PLN_g", made, "2026-12-30 09:30Z"),  # lapsed before the window
+            ("paystack", "CUS_1", "PLN_s", made, since),  # another plan
+            ("paystack", "CUS_1", "PLN_g", "2026-12-30 08:59Z", since),  # made before it began
+            ("stripe", "CUS_1", "PLN_g", made, since),
+        ):
+            assert conn.execute(lapsed, case).fetchall() == [], case
+    finally:
+        conn.execute("RESET ROLE")
+    for update, found in (
+        # Its payer known: only that payer's.
+        ("UPDATE billing_checkout SET customer_ref = 'CUS_2' WHERE id = %s", (False, True)),
+        # Its lapse time not stored: 30 minutes after it began.
+        ("UPDATE billing_checkout SET expires_at = NULL WHERE id = %s", (True, True)),
+        ("UPDATE billing_checkout SET subscription_ref = 'SUB_9' WHERE id = %s", (False, False)),
+        ("UPDATE billing_checkout SET status = 'open' WHERE id = %s", (False, False)),
+        ("UPDATE billing_checkout SET status = 'failed' WHERE id = %s", (False, False)),
+        ("UPDATE billing_checkout SET session_ref = NULL WHERE id = %s", (False, False)),
+    ):
+        conn.execute(
+            "UPDATE billing_checkout SET status = 'expired', customer_ref = NULL, "
+            "subscription_ref = NULL, session_ref = 'ref_9', "
+            "expires_at = '2026-12-30 09:30Z' WHERE id = %s",
+            (payment,),
+        )
+        conn.execute(update, (payment,))
+        conn.execute("SET ROLE cloudoptics_app")
+        try:
+            listed = tuple(
+                bool(conn.execute(lapsed, ("paystack", customer, "PLN_g", made, since)).fetchall())
+                for customer in ("CUS_1", "CUS_2")
+            )
+        finally:
+            conn.execute("RESET ROLE")
+        assert listed == found, update

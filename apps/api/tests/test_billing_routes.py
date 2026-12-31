@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import logging
 import time
 import uuid
 from collections.abc import AsyncIterator, Iterator
@@ -35,13 +36,20 @@ pytestmark = pytest.mark.usefixtures("database")
 def _empty_inbox(owner_sql: Any) -> None:
     """The webhook inbox and the task outbox are shared by every workspace, and the sweep reads
     every workspace's checkouts: each test starts with both empty and no other test's checkout
-    left open, due or still to be looked at for strays (each test's provider fakes know only
-    its own)."""
+    left open, due, still to be looked at for strays, or lapsed within the 72 hours its payment
+    may still bind (``service.LAPSED_MAY_BIND``; each test's provider fakes know only its
+    own)."""
     owner_sql("DELETE FROM billing_event")
     owner_sql("DELETE FROM billing_task")
     owner_sql(
         "UPDATE billing_checkout SET status = 'expired' WHERE status IN ('starting', 'open') "
         "OR (kind = 'change' AND status = 'scheduled')"
+    )
+    owner_sql(
+        "UPDATE billing_checkout SET expires_at = now() - interval '73 hours' "
+        "WHERE kind = 'checkout' AND status = 'expired' "
+        "AND coalesce(expires_at, created_at + interval '30 minutes') "
+        "> now() - interval '73 hours'"
     )
     owner_sql("UPDATE billing_checkout SET checked_at = 'infinity' WHERE kind = 'change'")
 
@@ -468,6 +476,28 @@ async def test_a_paystack_webhook_signed_as_paystacks_sample_is_checked_with_the
     assert codes == [200, 200]
     summary_now = await summary(client, tenant, headers)
     assert summary_now["plan"] == "starter"
+
+
+async def test_a_paystack_webhook_logs_which_header_accepted_or_refused_it_by_name_only(
+    client: AsyncClient,
+    owner_sql: Any,
+    billing: Any,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Review round 7: the owner sets the optional signing secret only after a test-mode
+    webhook signed with it is accepted on staging (ADR-032 owner action 3). The check is the
+    route's log: accepted names the event type and the header that passed; refused names the
+    reason. Neither carries a secret, a signature or the body."""
+    event = {"event": "charge.success", "data": {"reference": "x"}}
+    with caplog.at_level(logging.INFO, logger="cloudoptics.billing"):
+        assert (await hook(client, "paystack", event)).status_code == 200
+        wrong = "whsec_" + "wrong"  # a made-up secret the server does not hold
+        assert (await hook(client, "paystack", event, secret=wrong)).status_code == 401
+    said = [r.getMessage() for r in caplog.records if r.name.startswith("cloudoptics.billing")]
+    assert "billing: paystack webhook accepted (charge.success, paystack-signature)" in said
+    assert "billing: paystack webhook refused: no signature matches" in said
+    held = (fake_paystack.SIGNING_SECRET, fake_paystack.SECRET_KEY, wrong, '"reference"')
+    assert not [m for m in said if any(h in m for h in held)]
 
 
 async def test_webhooks_only_from_the_published_addresses(

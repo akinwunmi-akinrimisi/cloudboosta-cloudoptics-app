@@ -856,7 +856,7 @@ When a new lead is reported (audit, disclosure, dependency alert): log it privat
 
 Billing is off by default and in test mode (ADR-032 §11). These alerts start only once it is on. They go to `CLOUDOPTICS_PLATFORM_ADMIN_EMAILS`, with the subject "Cloudoptics billing: …". An alert names the provider, a reference and, for a plan change, the checkout id. It never names the customer or carries an event body. Work from the Paystack dashboard of the environment's own Paystack account (test mode on staging). Keep the incident note (RB-10) to subscription codes, event ids and checkout ids: never paste a customer's email or name into GitHub.
 
-**Three queries** (review round 6). Run them as the owner (RB-11's connection) for each subscription in question, with its code, its customer's code and its plan's code (`PLN_…`) from Paystack. They find a workspace through every record that can name it: its plan (R1), its checkouts and changes (R2) and what we hold or did about the subscription (R3). A new workspace whose first payment still waits for its subscription has no plan, so no account names its customer: only R2 shows it.
+**Three queries** (review round 6). Run them as the owner (RB-11's connection), in a read-only transaction (`BEGIN READ ONLY;` first, `ROLLBACK;` after), for each subscription in question, with its code, its customer's code and its plan's code (`PLN_…`) from Paystack. They find a workspace through every record that can name it: its plan (R1), its checkouts and changes (R2) and what we hold or did about the subscription (R3). A new workspace whose first payment still waits for its subscription has no plan, so no account names its customer: only R2 shows it.
 
 ```sql
 -- R1. The payer's workspaces that have a plan.
@@ -865,14 +865,20 @@ FROM billing_account WHERE provider = 'paystack' AND customer_ref = '<customer c
 
 -- R2. Every checkout and change on that plan that may be the payer's: paid by the customer,
 --     made in one of R1's workspaces, or not paid here yet (its payer is not known until it
---     is). A Paystack payment can be made after its checkout lapsed here ('expired').
+--     is): open, or lapsed here ('expired') within the last 72 hours. A Paystack payment can
+--     be made just before its checkout lapsed here, and Paystack retries its webhook for 72
+--     hours. The app counts such a checkout for those 72 hours only (review round 7).
 SELECT tenant_id, id, kind, status, customer_ref, subscription_ref, starts_at, created_at
 FROM billing_checkout
 WHERE provider = 'paystack' AND price_ref = '<plan code>'
   AND (customer_ref = '<customer code>'
        OR tenant_id IN (SELECT tenant_id FROM billing_account
                         WHERE provider = 'paystack' AND customer_ref = '<customer code>')
-       OR (kind = 'checkout' AND customer_ref IS NULL AND status IN ('open', 'expired')))
+       OR (kind = 'checkout' AND customer_ref IS NULL
+           AND (status = 'open'
+                OR (status = 'expired'
+                    AND coalesce(expires_at, created_at + interval '30 minutes')
+                        > now() - interval '72 hours'))))
 ORDER BY created_at;
 
 -- R3. What we hold or did about the subscription: the workspace whose plan it is, a checkout
@@ -892,8 +898,8 @@ FROM billing_task WHERE provider = 'paystack' AND ref = '<subscription code>';
 
 **Whose is it?** Go down this list and stop at the first that applies. **Never end a subscription bound to another workspace, or one a payment may still bind.**
 1. R3 shows `account` or `checkout`: a workspace holds it (its plan, a paid checkout, a refused one or a change). It is that workspace's. Do not end it. Report the event to engineering.
-2. R3 shows `tombstone`, or a `task` `end_subscription`: our side ended it, or owes its end (a deleted workspace's, or a duplicate). In Paystack its status should be `non-renewing`. If it is still `active` and the task is `failed`, end it (below). Nothing else.
-3. R2 shows a `checkout` that is `open` or `paid` with no `subscription_ref`, created before the subscription: a payment may still bind it. **Do not end it.** An `open` one lapses 30 minutes after it was created, so look again then. For an `expired` one created before the subscription, open Paystack's **Transactions** and search its reference `co-<its id>`: if that payment succeeded, it may bind the subscription, so do not end it either; report it to engineering.
+2. R3 shows `tombstone`, or a `task` `end_subscription`: our side ended it, or owes its end (a deleted workspace's, or a duplicate). In Paystack its status should be `non-renewing`. If it is still `active` and the task is `failed`, end it (below). Nothing else. A `non-renewing` status alone does not mean our side ended it: a payer who cancels on Paystack's page makes it `non-renewing` too, and it stays theirs (review round 7). Only R3 says what our side did.
+3. R2 shows a `checkout` that is `open` or `paid` with no `subscription_ref`, created before the subscription: a payment may still bind it. **Do not end it.** An `open` one lapses 30 minutes after it was created, so look again then. For an `expired` one (R2 lists those that lapsed in the last 72 hours) created before the subscription, open Paystack's **Transactions** and search its reference `co-<its id>`: if that payment succeeded and was made by this customer, it may bind the subscription, so do not end it either; report it to engineering. The app asks Paystack the same (Verify Transaction) and holds the subscription back only then, or while Paystack does not answer. 72 hours after it lapsed it holds nothing back, here or in the app.
 4. In Paystack, open the payments of the customer (**Transactions**, filtered by the customer) and look for a successful one a few seconds before the subscription was created. Its reference `co-<checkout id>` names our checkout, and R2 names that checkout's workspace. If such a payment exists, the subscription is that payment's. Do not end it; report it to engineering.
 5. R2 shows a `change` of one of R1's workspaces to that plan, `starting`, with `starts_at` on the subscription's next payment day: that change is still being made and may take it. Look again in an hour.
 6. Otherwise it is not ours to keep. If R2 shows a `scheduled` change to that plan on the same day with another `subscription_ref`, it is that change's duplicate: **end it** (below). If its first payment was already taken (its next payment date has passed), refund that charge.
@@ -924,7 +930,15 @@ Keep exactly one of this workspace's subscriptions that will charge, and never e
 2. Click **Cancel Subscription** at the bottom of the right side.
 3. Check its status: `non-renewing`, "currently active, but we won't be charging it on the next payment date". Paystack sends `subscription.not_renew` now and `subscription.disable` on the next payment date (Paystack, Subscriptions). Both name a subscription no workspace holds, so each may end in Trigger A again. If the code is the one you ended, note it in the incident and do nothing more.
 
-Sources (read 30 Dec 2026): Paystack Support, "Subscriptions and Plans", https://support.paystack.com/en/articles/2133058; Paystack, Subscriptions (statuses; "Cancelling a subscription will also trigger events"), https://docs-v2.paystack.com/docs/payments/subscriptions/. Read again 31 Dec 2026 (review round 6): Paystack, Subscriptions (`non-renewing`: "currently active, but we won't be charging it on the next payment date"; `subscription.create`, then `charge.success` when the subscription came from a payment); the queries above are run against these states by `tests/test_billing_change_outcomes.py` (`test_rb26_…`).
+**Before setting the optional Paystack webhook signing secret** (ADR-032 §5 and owner action 3; review round 7). The app checks `x-paystack-signature` (HMAC-SHA512 of the body with the secret key, docs-v2 Webhooks) unless a signing secret is set. With one set, it accepts only `Paystack-Signature`, computed as paystack.com/docs describes (HMAC-SHA512 of `t.body` keyed with the whole `whsec_` secret, `t` within 300 seconds). That page answers 403 to automated reads, so nobody here has confirmed those three details on a page they could read. If any is wrong, every Paystack webhook is refused (401) while the secret is set. So keep one set only after this check has passed on staging, in test mode, and set one for live mode only after that:
+1. Make the test-mode signing secret (Paystack dashboard, API Configuration, Webhook Signing Secrets) and store it as the GitHub secret for staging (names to follow once #246 merges). Run the next Staging setup as usual.
+2. Send a test-mode webhook: the dashboard's test webhook if it offers one, else pay a staging checkout with Paystack's test card (it sends `charge.success`).
+3. Read the API's log for the webhook route. Accepted: `billing: paystack webhook accepted (<event type>, paystack-signature)`. Refused: `billing: paystack webhook refused: <reason>` (for example `no signature matches`). The lines name the event type, the header and the reason only, never a secret, a signature or a body.
+4. Accepted with `paystack-signature`: the signing secret may stay. Refused, or no line within 10 minutes: remove the signing secret's GitHub secret and run Staging setup again; the app goes back to `x-paystack-signature` (`accepted (<event type>, x-paystack-signature)`). Paystack retries undelivered webhooks for 72 hours, so the refused ones arrive again once it is removed. Report the refusal to engineering.
+
+Until that check has passed, only `x-paystack-signature` is used. The code stays fail-closed: with the secret set, a webhook without a good `Paystack-Signature` is refused, never let through on the other header.
+
+Sources (read 30 Dec 2026): Paystack Support, "Subscriptions and Plans", https://support.paystack.com/en/articles/2133058; Paystack, Subscriptions (statuses; "Cancelling a subscription will also trigger events"), https://docs-v2.paystack.com/docs/payments/subscriptions/. Read again 31 Dec 2026 (review round 6): Paystack, Subscriptions (`non-renewing`: "currently active, but we won't be charging it on the next payment date"; `subscription.create`, then `charge.success` when the subscription came from a payment); the queries above are run against these states by `tests/test_billing_change_outcomes.py` (`test_rb26_…`). Read 31 Dec 2026 (review round 7): Paystack, Webhooks ("In live mode, we'll send webhooks every 3 minutes for the first 4 tries, then we switch to sending hourly for the next 72 hours"; test mode "hourly for the next 72 hours"; a delivery fails without a `200 OK`), https://docs-v2.paystack.com/docs/payments/webhooks/; Paystack, Transaction API, Verify Transaction (`GET /transaction/verify/:reference`, "Confirm the status of a transaction"), https://docs-v2.paystack.com/docs/api/transaction/.
 
 ---
 

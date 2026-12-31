@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -27,12 +28,16 @@ from cloudoptics.audit import log as audit
 from cloudoptics.audit.log import Actor
 from cloudoptics.billing import catalogue, outbox, state
 from cloudoptics.billing.catalogue import RANK, Currency, Interval, Plan, ProviderName
+from cloudoptics.billing.providers import registry
 from cloudoptics.billing.providers.base import (
+    CheckoutReading,
     InvoiceReading,
+    PaymentProvider,
+    ProviderError,
     Reading,
     SubscriptionReading,
 )
-from cloudoptics.platform.db import scope
+from cloudoptics.platform.db import get_sessionmaker, scope
 from cloudoptics.platform.settings import get_settings
 
 log = logging.getLogger(__name__)
@@ -71,6 +76,20 @@ CHANGE_FOR = text(
 )
 #: Whether a payment could still bind a Paystack subscription (``billing_payment_pending``).
 PAYMENT_PENDING = text("SELECT billing_payment_pending(:provider, :customer, :price, :created)")
+#: How long a checkout that lapsed here may still bind a subscription: the payer may have paid
+#: on Paystack's page just before it lapsed, and Paystack retries an undelivered webhook hourly
+#: for 72 hours (Paystack Webhooks, "Retries", read 31 Dec 2026). Within it Verify Transaction
+#: says whether it was paid (``lapsed_unpaid``); after it, it holds nothing back (PR #228
+#: review round 7, ADR-032 section 6).
+LAPSED_MAY_BIND = timedelta(hours=72)
+#: The checkouts that lapsed here within that window whose payment could still bind a
+#: Paystack subscription (``billing_payment_lapsed``).
+PAYMENT_LAPSED = text(
+    "SELECT id, session_ref FROM billing_payment_lapsed(:provider, :customer, :price, :created, "
+    ":since)"
+)
+#: Per subscription, the lapsed checkouts Verify Transaction says never bind it.
+Cleared = Mapping[str, frozenset[uuid.UUID]]
 CHECKOUT = text(
     "SELECT id, kind, provider, currency, billing_interval, plan, price_ref, amount_minor, "
     "partner, status, session_ref, checkout_url, customer_ref, subscription_ref, starts_at, "
@@ -138,6 +157,13 @@ TOMBSTONED = text(
     "SELECT deletion_id, created_at FROM billing_tombstone WHERE provider = :provider "
     "AND ((kind = 'subscription' AND ref = :sub) OR (kind = 'checkout' AND ref = :checkout) "
     "OR (kind = 'session' AND ref = :session)) LIMIT 1"
+)
+#: Whether our side ended (or owes the end of) a subscription: every end it makes is an
+#: ``end_subscription`` task, kept 90 days (``outbox.KEEP_CLOSED``), longer than a payment's
+#: candidate can be old (PR #228 review round 7, R7-1).
+ENDED_HERE = text(
+    "SELECT 1 FROM billing_task WHERE kind = 'end_subscription' AND provider = :provider "
+    "AND ref = :sub LIMIT 1"
 )
 CLOSE_SCHEDULED = text(
     "UPDATE billing_checkout SET status = 'complete', updated_at = now() "
@@ -610,13 +636,15 @@ async def apply_reading(
     *,
     actor: Actor = SYSTEM,
     tenant_id: uuid.UUID | None = None,
+    cleared: Cleared | None = None,
 ) -> Applied:
     """Apply one reading in one transaction (the caller's). ``tenant_id``: the workspace the
     caller already knows (a request); a reading about another workspace is then refused. Calls
-    to make afterwards are queued in the session (``outbox.take``)."""
+    to make afterwards are queued in the session (``outbox.take``). ``cleared``: what Verify
+    Transaction said of lapsed checkouts before the transaction (``lapsed_unpaid``)."""
     owner = await owner_of(session, provider, reading)
     if owner is None:
-        return Applied(None, await _without_workspace(session, provider, reading))
+        return Applied(None, await _without_workspace(session, provider, reading, cleared))
     if tenant_id is not None and owner != tenant_id:
         log.warning("billing: a %s reading belongs to another workspace", provider)
         return Applied(None, "other_workspace")
@@ -662,14 +690,85 @@ async def changes_like(
     return [(uuid.UUID(str(t)), uuid.UUID(str(c))) for t, c in rows]
 
 
-async def payment_may_bind(session: AsyncSession, provider: str, sub: SubscriptionReading) -> bool:
+def _lapsed_values(provider: str, sub: SubscriptionReading, now: datetime) -> dict[str, Any]:
+    return {
+        "provider": provider,
+        "customer": sub.customer_ref,
+        "price": sub.price.provider_ref,
+        "created": sub.created_at,
+        "since": now - LAPSED_MAY_BIND,
+    }
+
+
+async def _verified(
+    plugin: PaymentProvider, session_ref: str, checkout_id: uuid.UUID
+) -> CheckoutReading | None:
+    """A lapsed checkout as Verify Transaction answers now; ``None``: no answer (unknown)."""
+    try:
+        reading = await plugin.checkout.read(session_ref, str(checkout_id))
+    except ProviderError as exc:
+        log.warning("billing: a lapsed checkout was not verified (%s)", type(exc).__name__)
+        return None
+    return reading.checkout
+
+
+async def lapsed_unpaid(
+    provider: str, subs: Iterable[SubscriptionReading]
+) -> dict[str, frozenset[uuid.UUID]]:
+    """Per Paystack subscription, the checkouts that lapsed here within ``LAPSED_MAY_BIND``
+    whose payment never binds it, as Verify Transaction answers now: not paid (Paystack makes
+    a paid checkout's subscription after the charge, so a payment not made by now made none
+    of the subscriptions already there), or paid by another customer (PR #228 review round 7,
+    ADR-032 section 6). One with no answer, or paid by a payer not named, is not listed: it
+    may still bind (``payment_may_bind``). Called with no transaction open: one short read,
+    then the calls with no connection held (ADR-029 section 8)."""
+    subs = [s for s in subs if provider == "paystack" and s.created_at is not None]
+    if not subs:
+        return {}
+    now = datetime.now(UTC)
+    lapsed: dict[str, list[tuple[uuid.UUID, str]]] = {}
+    async with get_sessionmaker()() as session, session.begin():
+        for sub in subs:
+            rows = await session.execute(PAYMENT_LAPSED, _lapsed_values(provider, sub, now))
+            lapsed[sub.subscription_ref] = [(uuid.UUID(str(i)), str(ref)) for i, ref in rows]
+    plugin = registry.get(provider)
+    answers: dict[uuid.UUID, CheckoutReading | None] = {}
+    cleared: dict[str, frozenset[uuid.UUID]] = {}
+    for sub in subs:
+        never: set[uuid.UUID] = set()
+        for checkout_id, session_ref in lapsed[sub.subscription_ref]:
+            if checkout_id not in answers:
+                answers[checkout_id] = await _verified(plugin, session_ref, checkout_id)
+            seen = answers[checkout_id]
+            if seen is None:
+                continue  # unknown: it may still bind, until the window ends
+            paid = seen.status in ("paid", "complete")
+            if not paid or (
+                seen.customer_ref is not None and seen.customer_ref != sub.customer_ref
+            ):
+                never.add(checkout_id)
+        cleared[sub.subscription_ref] = frozenset(never)
+    return cleared
+
+
+async def payment_may_bind(
+    session: AsyncSession,
+    provider: str,
+    sub: SubscriptionReading,
+    cleared: Cleared | None = None,
+) -> bool:
     """Whether a payment could still bind this Paystack subscription (PR #228 review round 4,
     P5): a checkout on its plan, open (its payer not known yet) or paid by its customer, with
     no subscription yet and started before it was made. Paystack makes a paid checkout's
     subscription after the charge and charges every subscription at one time of day, so a
     payer's new purchase made on a change's start day looks like that change's stray until
     the payment binds it. Never a stray meanwhile: the event is tried again, the sweep looks
-    again. Unknown (no creation time): it may."""
+    again. Unknown (no creation time): it may.
+
+    So may a checkout that lapsed here within ``LAPSED_MAY_BIND`` (review round 7), unless
+    ``cleared`` (``lapsed_unpaid``, asked before the transaction) says Verify Transaction
+    answered that its payment never binds this subscription. Not asked, or no answer: it may.
+    After the window it holds nothing back."""
     if sub.created_at is None:
         return True
     found = await session.execute(
@@ -681,11 +780,16 @@ async def payment_may_bind(session: AsyncSession, provider: str, sub: Subscripti
             "created": sub.created_at,
         },
     )
-    return bool(found.scalar())
+    if found.scalar():
+        return True
+    rows = await session.execute(PAYMENT_LAPSED, _lapsed_values(provider, sub, datetime.now(UTC)))
+    lapsed = {uuid.UUID(str(i)) for i, _ in rows}
+    never = (cleared or {}).get(sub.subscription_ref, frozenset())
+    return not lapsed <= never
 
 
 async def _stray_of_change(
-    session: AsyncSession, provider: str, sub: SubscriptionReading
+    session: AsyncSession, provider: str, sub: SubscriptionReading, cleared: Cleared | None = None
 ) -> str | None:
     """A Paystack subscription no workspace holds that a plan change made late (review round
     3, F2(c)): the same customer as the workspace's plan, on the change's plan, starting
@@ -699,7 +803,7 @@ async def _stray_of_change(
     rows = await changes_like(session, provider, sub)
     if len(rows) != 1:
         return None
-    if await payment_may_bind(session, provider, sub):
+    if await payment_may_bind(session, provider, sub, cleared):
         log.warning("billing: a %s subscription a payment may still bind is left to it", provider)
         return None
     tenant_id, checkout_id = rows[0]
@@ -737,7 +841,9 @@ async def _stray_of_change(
     return "change_unknown"
 
 
-async def _without_workspace(session: AsyncSession, provider: str, reading: Reading) -> str:
+async def _without_workspace(
+    session: AsyncSession, provider: str, reading: Reading, cleared: Cleared | None = None
+) -> str:
     """A reading no workspace holds: a deleted workspace's (its tombstone), else not known yet
     ("unknown": the event is tried again, as an earlier one may make it known).
 
@@ -759,7 +865,7 @@ async def _without_workspace(session: AsyncSession, provider: str, reading: Read
     ).first()
     if found is None:
         if provider == "paystack" and sub is not None:
-            return await _stray_of_change(session, provider, sub) or "unknown"
+            return await _stray_of_change(session, provider, sub, cleared) or "unknown"
         return "unknown"
     to_end: list[str] = []
     paid = False
@@ -815,14 +921,19 @@ async def _candidate(
     holds yet. One a workspace holds, this one included, was created by another payment: a
     payment creates a new subscription, and its checkout is complete once it binds one.
 
-    ``to_bind`` (a payment binding its subscription): also never one that will not charge
-    again, or one a deleted workspace left (its tombstone: ended, or its end still owed, so it
-    may still charge). Paystack makes a payment's subscription ``active``, and every
-    subscription our side ends is disabled (``non-renewing``) or tombstoned first, so a payment
-    never binds one we ended, a deleted workspace's change's among them (review round 6, R6-c).
-    To end a refused or deleted workspace's payment's subscription, those are still named: the
-    first is that payment's own (ending it again does nothing), and passing it over would name
-    another workspace's purchase made after it."""
+    ``to_bind`` (a payment binding its subscription): also never one that will not run (no
+    longer live), nor one our records say our side ended or owes the end of: a deleted
+    workspace's (its tombstone), or one with an ``end_subscription`` task (a change's
+    duplicate, a refused payment's own): ended, so ``non-renewing``, or its end still owed, so
+    still ``active``. A ``non-renewing`` one with neither is still bound: the payer can cancel
+    on Paystack's own page before the payment is applied here, and that payment's
+    subscription still covers the period paid for, so the plan ends at the period end (review
+    round 7, R7-1; round 6 took ``non-renewing`` as "ours", and bound the next candidate:
+    another workspace's purchase).
+
+    Without ``to_bind`` (a refused or deleted workspace's payment, to end its subscription):
+    the first, whatever our records say. It is that payment's own (ending it again does
+    nothing); passing it over would name another workspace's purchase made after it."""
     for candidate in reading.candidates:
         if price_ref is not None and candidate.price.provider_ref != price_ref:
             continue
@@ -831,13 +942,17 @@ async def _candidate(
             continue
         if not to_bind:
             return candidate
-        if candidate.status not in state.LIVE_STATUSES or candidate.cancel_at_period_end:
+        if candidate.status not in state.LIVE_STATUSES:
             continue
         left = await session.execute(
             TOMBSTONED, {"provider": provider, "sub": ref, "checkout": "", "session": ""}
         )
-        if left.first() is None:
-            return candidate
+        if left.first() is not None:
+            continue
+        ended = await session.execute(ENDED_HERE, {"provider": provider, "sub": ref})
+        if ended.first() is not None:
+            continue
+        return candidate
     return None
 
 
@@ -876,7 +991,13 @@ async def _apply_checkout(
         return "unchanged", None
     now = datetime.now(UTC)
     chosen = None
+    own_ref = seen.subscription_ref
     if provider == "paystack":
+        # The payment's own subscription, to end if it is refused: the deletion path's rule
+        # (the first unheld candidate), never the binding one, which passes over what our
+        # side ended and would name a purchase made after it (review round 7, R7-1).
+        own = await _candidate(session, provider, reading, row.price_ref)
+        own_ref = own.subscription_ref if own is not None else seen.subscription_ref
         chosen = await _candidate(session, provider, reading, row.price_ref, to_bind=True)
     sub_ref = chosen.subscription_ref if chosen is not None else seen.subscription_ref
     if short:
@@ -891,7 +1012,7 @@ async def _apply_checkout(
             before={"amount": row.amount_minor, "currency": row.currency},
             after={"amount": seen.amount_minor, "currency": seen.currency},
         )
-        return await _stop(session, provider, row, sub_ref, "amount_mismatch"), None
+        return await _stop(session, provider, row, own_ref, "amount_mismatch"), None
     if row.lapsed(now):
         # Paid after it lapsed here (a Paystack transaction never expires; a Stripe session
         # paid just before its expiry was asked for): honoured unless a plan is live already.
@@ -905,8 +1026,8 @@ async def _apply_checkout(
             target_id=str(row.id),
             after={"plan": row.plan, "honoured": not live},
         )
-        if live and stored.account.subscription_ref != sub_ref:
-            return await _stop(session, provider, row, sub_ref, "second_subscription"), None
+        if live and stored.account.subscription_ref != own_ref:
+            return await _stop(session, provider, row, own_ref, "second_subscription"), None
     if provider == "paystack" and chosen is None:
         # Paystack creates the subscription after the charge: the event waits for it.
         await update_checkout(session, row.id, "paid", customer_ref=seen.customer_ref)

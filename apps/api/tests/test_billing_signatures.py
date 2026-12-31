@@ -241,6 +241,16 @@ def test_paystack_malformed_header_is_refused(header: str) -> None:
         check_paystack(header)
 
 
+def test_paystack_a_good_signature_under_a_key_id_of_another_shape_is_not_read() -> None:
+    """Review round 7 (the reviewer's W3): only a ``whk_<id>`` key id is read (the search
+    engine's copy of Paystack's guide shows ``v1=whk_3f9a1c2e:...``; the Help Center shows
+    ``key_id``). A good signature under another id is refused, so the check fails closed if
+    Paystack's ids differ; owner action 3's test event finds that before it is relied on."""
+    good = paystack_v1(PAYSTACK_SIGNING, NOW)
+    with pytest.raises(SignatureError):
+        check_paystack(f"t={NOW},v1=key_3f9a1c2e:{good}")
+
+
 def test_paystack_a_second_timestamp_is_refused_even_beside_a_good_signature() -> None:
     good = paystack_v1(PAYSTACK_SIGNING, NOW)
     with pytest.raises(SignatureError, match="single timestamp"):
