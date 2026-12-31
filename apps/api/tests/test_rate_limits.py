@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
 import secrets
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 
 import pytest
 from httpx import AsyncClient
+from sqlalchemy import text
 from starlette.requests import Request
 from test_identity import create_tenant
 
 from cloudoptics.platform import ratelimit
-from cloudoptics.platform.api import client_ip
+from cloudoptics.platform.api import ApiProblem, client_ip
+from cloudoptics.platform.db import get_side_engine
 from cloudoptics.platform.settings import Settings, get_settings
 
 LIMITS = (
@@ -45,6 +48,67 @@ def an_ip() -> str:
     return f"2001:db8:{secrets.token_hex(2)}:{secrets.token_hex(2)}::1"
 
 
+# Seconds left in the limiter's current window, by the clock ratelimit.HIT counts by.
+WINDOW_LEFT = text("SELECT :w - mod(extract(epoch FROM clock_timestamp()), :w)")
+
+
+async def window_left() -> float:
+    async with get_side_engine().connect() as conn:
+        left = (await conn.execute(WINDOW_LEFT, {"w": ratelimit.WINDOW_SECONDS})).scalar_one()
+    return float(left)
+
+
+async def one_window(
+    need: float = 15.0,
+    *,
+    left: Callable[[], Awaitable[float]] = window_left,
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+) -> float:
+    """Call before a test's counted requests. The limiter counts in fixed one-minute windows
+    of the database clock, so requests that straddle a window's end start again from zero and
+    the one meant to be refused is let through (#249's CI: 204, not 429). With fewer than
+    ``need`` seconds of the window left, this waits for the next window. Returns the seconds
+    left."""
+    remaining = await left()
+    if remaining < need:
+        await sleep(remaining + 0.25)
+        remaining = await left()
+    assert remaining >= need, f"{remaining:.2f} s left in the window"
+    return remaining
+
+
+async def test_one_window_never_starts_near_a_window_end() -> None:
+    """With 4 s of the window left, the counted requests wait for the next window; with 40 s
+    left, they start at once."""
+    clock = {"left": 4.0}
+    slept: list[float] = []
+
+    async def left() -> float:
+        return clock["left"]
+
+    async def sleep(seconds: float) -> None:
+        slept.append(seconds)
+        clock["left"] = (clock["left"] - seconds) % ratelimit.WINDOW_SECONDS
+
+    assert await one_window(15, left=left, sleep=sleep) == pytest.approx(59.75)
+    assert slept == [4.25]
+    clock["left"], slept[:] = 40.0, []
+    assert await one_window(15, left=left, sleep=sleep) == 40.0
+    assert slept == []
+
+
+async def test_window_left_reads_the_limiters_window(limits) -> None:
+    """``window_left`` measures the window the limiter counts in: a refusal's Retry-After
+    (the seconds to that window's end) agrees with it."""
+    left = await one_window()
+    bucket = f"test:{secrets.token_hex(8)}"
+    await ratelimit.hit(bucket, 1, "test")
+    with pytest.raises(ApiProblem) as refused:
+        await ratelimit.hit(bucket, 1, "test")
+    retry = int((refused.value.headers or {})["Retry-After"])
+    assert left - 2 <= retry <= left + 1
+
+
 def assert_rate_limited(r, scope: str) -> None:  # type: ignore[no-untyped-def]
     assert r.status_code == 429, r.text
     assert r.headers["content-type"].startswith("application/problem+json")
@@ -58,6 +122,7 @@ def assert_rate_limited(r, scope: str) -> None:  # type: ignore[no-untyped-def]
 async def test_callback_is_limited_per_client_address(client: AsyncClient, limits) -> None:
     limits.rate_limit_callback_per_minute = 3
     ip, other = f"198.51.100.{secrets.randbelow(250) + 1}", an_ip()
+    await one_window()
     for _ in range(3):
         r = await client.post("/v1/cfn/callback", json={}, headers={"do-connecting-ip": ip})
         assert r.status_code == 422  # counted, then refused as invalid
@@ -76,6 +141,7 @@ async def test_dev_token_and_auth_config_are_limited_per_address(
     limits.rate_limit_public_per_minute = 2
     headers = {"do-connecting-ip": an_ip()}
     body = {"email": "ratelimit@example.com"}
+    await one_window()
     for _ in range(2):
         assert (await client.post("/v1/dev/token", json=body, headers=headers)).status_code == 200
     assert_rate_limited(await client.post("/v1/dev/token", json=body, headers=headers), "ip-dev")
@@ -88,6 +154,7 @@ async def test_signed_in_user_is_limited(client: AsyncClient, login, limits) -> 
     headers = await login()
     other = await login()
     limits.rate_limit_user_per_minute = 3
+    await one_window()
     for _ in range(3):
         assert (await client.get("/v1/me", headers=headers)).status_code == 200
     assert_rate_limited(await client.get("/v1/me", headers=headers), "user")
@@ -109,6 +176,7 @@ async def test_3a_3_a_429_never_takes_a_request_connection(
 
     headers = await login()
     limits.rate_limit_user_per_minute = 1
+    await one_window()
     for _ in range(3):  # the limit is reached (login may have counted already)
         if (await client.get("/v1/me", headers=headers)).status_code == 429:
             break
@@ -142,6 +210,7 @@ async def test_workspace_limits_are_separate_and_outsiders_cannot_use_them_up(
     a = await create_tenant(client, alice)
     b = await create_tenant(client, bob)
     limits.rate_limit_tenant_per_minute = 3
+    await one_window()
     # Someone outside the workspace gets 404s that do not count against it.
     for _ in range(5):
         r = await client.get(f"/v1/tenants/{a['id']}/budgets", headers=mallory)

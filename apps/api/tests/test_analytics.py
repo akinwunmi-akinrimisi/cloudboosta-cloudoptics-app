@@ -16,10 +16,11 @@ from httpx import AsyncClient
 from test_billing_rules import NOW, SEPT
 from test_identity import create_tenant
 from test_ingestion import bucket, ingest  # noqa: F401 - pytest fixture
-from test_rate_limits import an_ip, assert_rate_limited
+from test_rate_limits import an_ip, assert_rate_limited, one_window
 
 from cloudoptics.analysis import engine
 from cloudoptics.analytics.funnel import Attribution, clean_path, clean_text
+from cloudoptics.platform import ratelimit
 from cloudoptics.platform.settings import get_settings
 from cur_fixture import generate, write_export
 
@@ -187,9 +188,14 @@ async def test_the_beacon_is_limited_per_client_address(
 ) -> None:
     campaign, ip = marker(), an_ip()
     view = {"kind": "page_view", "path": "/", "utmCampaign": campaign}
+    await one_window()  # all four in one window: never 204 for the fourth at a window's end
     for _ in range(3):
         assert (await send(client, view, **{"do-connecting-ip": ip})).status_code == 204
-    assert_rate_limited(await send(client, view, **{"do-connecting-ip": ip}), "ip-site")
+    fourth = await send(client, view, **{"do-connecting-ip": ip})
+    # One counter row, one window, holds all four.
+    counter = f"ip:site:{ratelimit._ip_key(ip)}"
+    assert owner_sql("SELECT hits FROM rate_limit_counter WHERE bucket = %s", counter) == [(4,)]
+    assert_rate_limited(fourth, "ip-site")
     assert (await send(client, view, **{"do-connecting-ip": an_ip()})).status_code == 204
     assert len(site_rows(owner_sql, campaign)) == 4
     # The counter keeps a hash of the address, not the address.
