@@ -128,7 +128,10 @@ def outbox() -> Iterator[Outbox]:
 @pytest.fixture
 def staff(app, owner_sql, monkeypatch: pytest.MonkeyPatch) -> Iterator[Settings]:  # type: ignore[no-untyped-def]
     """The alert on (its default), every staff address its recipient, nothing left from
-    another test, and the AWS session factory put back afterwards."""
+    another test, the AWS session factory put back afterwards, and the test's clock (``at``)
+    started at the database's time, which the refusals the checks record carry."""
+    global START
+    START = owner_sql("SELECT now()")[0][0]
     settings = get_settings()
     monkeypatch.setattr(settings, "ourside_alerts", True)
     monkeypatch.setattr(settings, "ourside_alert_emails", "")
@@ -193,18 +196,12 @@ def lines(owner_sql) -> list[tuple[Any, ...]]:  # type: ignore[no-untyped-def]
     )
 
 
+#: The database's time when the test began (set by ``staff``).
+START = datetime(2027, 1, 1, tzinfo=UTC)
+
+
 def at(minutes: float) -> datetime:
     return START + timedelta(minutes=minutes)
-
-
-START = datetime.now(UTC)
-
-
-@pytest.fixture(autouse=True)
-def _start() -> None:
-    """Each test's clock starts now: the refusals the checks record carry the database's time."""
-    global START
-    START = datetime.now(UTC)
 
 
 # --- the real job path ------------------------------------------------------------------------
@@ -369,7 +366,7 @@ async def test_3a_3_ourside_roles_anywhere_certificate_expired_is_ours(  # type:
         trust_anchor_arn="arn:aws:rolesanywhere:eu-west-2:111111111111:trust-anchor/a",
         profile_arn="arn:aws:rolesanywhere:eu-west-2:111111111111:profile/p",
         role_arn=BROKER,
-        clock=lambda: datetime.now(UTC),
+        clock=lambda: START,
     )
     service.set_session_factory(SessionFactory(credentials=credentials, make_session=Broken))
     assert (await ourside.run(at(0))).probe == "refused"
@@ -456,44 +453,44 @@ async def test_3a_3_ourside_an_open_incident_ends_only_when_our_credentials_work
     assert [i[4] for i in incidents(owner_sql)] == [True]
 
 
-@pytest.mark.parametrize(
-    ("case", "error", "expected"),
-    [
-        (
-            "customer_assume_role_signed_with_expired_token",
-            CouldNotCheck("assume_role", "ExpiredToken", ours="assume_role"),
-            ("broker_credentials", "assume_role", "ExpiredToken"),
-        ),
-        (
-            "broker_renewal_refused",
-            CouldNotCheck("assume_role", "AccessDenied", ours="broker_role"),
-            ("broker_credentials", "broker_role", "AccessDenied"),
-        ),
-        (
-            "roles_anywhere_403",
-            RolesAnywhereError("CreateSession failed: HTTP 403 x", code="HTTP 403"),
-            ("roles_anywhere", "create_session", "HTTP 403"),
-        ),
-        (
-            "renewal_raised_outside_validation",
-            BrokerRenewalError(sts_error("InvalidClientTokenId", 403).response, "AssumeRole"),
-            ("broker_credentials", "broker_role", "InvalidClientTokenId"),
-        ),
-        (
-            "kms_decrypt_with_our_expired_token",
-            ClientError({"Error": {"Code": "ExpiredTokenException", "Message": "x"}}, "Decrypt"),
-            ("broker_credentials", "decrypt", "ExpiredTokenException"),
-        ),
-        ("customer_access_denied", CouldNotCheck("assume_role", "AccessDenied"), None),
-        ("customer_role_refused_outright", sts_error("AccessDenied", 403), None),
-        ("throttled", CouldNotCheck("assume_role", "ThrottlingException"), None),
-        ("sts_unavailable", sts_error("ServiceUnavailable", 503), None),
-        ("unreachable", EndpointConnectionError(endpoint_url="https://sts.amazonaws.com"), None),
-        ("later_check_not_now", CouldNotCheck("cost_explorer", "Throttling"), None),
-        ("anything_else", RuntimeError("boom"), None),
-    ],
-    ids=lambda v: v if isinstance(v, str) else "",
-)
+#: (case, the failure, what it is classified as: kind, hop, code; None when not ours)
+CLASSIFIED: list[tuple[str, BaseException, tuple[str, str, str] | None]] = [
+    (
+        "customer_assume_role_signed_with_expired_token",
+        CouldNotCheck("assume_role", "ExpiredToken", ours="assume_role"),
+        ("broker_credentials", "assume_role", "ExpiredToken"),
+    ),
+    (
+        "broker_renewal_refused",
+        CouldNotCheck("assume_role", "AccessDenied", ours="broker_role"),
+        ("broker_credentials", "broker_role", "AccessDenied"),
+    ),
+    (
+        "roles_anywhere_403",
+        RolesAnywhereError("CreateSession failed: HTTP 403 x", code="HTTP 403"),
+        ("roles_anywhere", "create_session", "HTTP 403"),
+    ),
+    (
+        "renewal_raised_outside_validation",
+        BrokerRenewalError(sts_error("InvalidClientTokenId", 403).response, "AssumeRole"),
+        ("broker_credentials", "broker_role", "InvalidClientTokenId"),
+    ),
+    (
+        "kms_decrypt_with_our_expired_token",
+        ClientError({"Error": {"Code": "ExpiredTokenException", "Message": "x"}}, "Decrypt"),
+        ("broker_credentials", "decrypt", "ExpiredTokenException"),
+    ),
+    ("customer_access_denied", CouldNotCheck("assume_role", "AccessDenied"), None),
+    ("customer_role_refused_outright", sts_error("AccessDenied", 403), None),
+    ("throttled", CouldNotCheck("assume_role", "ThrottlingException"), None),
+    ("sts_unavailable", sts_error("ServiceUnavailable", 503), None),
+    ("unreachable", EndpointConnectionError(endpoint_url="https://sts.amazonaws.com"), None),
+    ("later_check_not_now", CouldNotCheck("cost_explorer", "Throttling"), None),
+    ("anything_else", RuntimeError("boom"), None),
+]
+
+
+@pytest.mark.parametrize(("case", "error", "expected"), CLASSIFIED, ids=[c[0] for c in CLASSIFIED])
 def test_3a_3_ourside_only_our_own_hop_is_ours(case: str, error: BaseException, expected) -> None:  # type: ignore[no-untyped-def]
     found = ourside.classify(error)
     assert (None if found is None else (found.kind, found.hop, found.code)) == expected, case
