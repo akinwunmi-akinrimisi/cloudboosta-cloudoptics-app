@@ -12,7 +12,7 @@ import json
 import time
 import uuid
 from collections.abc import AsyncIterator, Iterator
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -708,13 +708,13 @@ async def test_design_partners_have_every_feature_without_paying(
     assert {"amount": "0.50", "currency": "USD", "interval": "month", "partner": True} in starter[
         "prices"
     ]
-    yesterday = (date.today() - timedelta(days=1)).isoformat()
+    yesterday = (datetime.now(UTC).date() - timedelta(days=1)).isoformat()
     monkeypatch.setattr(get_settings(), "billing_design_partner_until", yesterday)
     assert (await summary(client, tenant, headers))["effectivePlan"] == "free"
 
 
 def _spend(owner_sql: Any, tenant: str, conn: str, account: str, usd: int) -> None:
-    today = date.today().replace(day=1)
+    today = datetime.now(UTC).date().replace(day=1)
     for back in (1, 2, 3):
         month = (today - timedelta(days=28 * back)).replace(day=2)
         owner_sql(
@@ -750,7 +750,7 @@ async def test_over_the_band_shows_a_notice_and_never_cuts_mid_month(
         "growth",
         True,
     )
-    first_of_next = (date.today().replace(day=28) + timedelta(days=4)).replace(day=1)
+    first_of_next = (datetime.now(UTC).date().replace(day=28) + timedelta(days=4)).replace(day=1)
     assert band["appliesFrom"] == first_of_next.isoformat()
     unavailable = {p["plan"]: p["unavailable"] for p in view["plans"]}
     assert unavailable["starter"] == "below_band" and unavailable["growth"] is None
