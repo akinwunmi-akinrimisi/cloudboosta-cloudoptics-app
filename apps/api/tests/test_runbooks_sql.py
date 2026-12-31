@@ -663,7 +663,16 @@ def test_every_task_named_is_registered() -> None:
 
     named = set(re.findall(r"\b([a-z_]+:[a-z_]+\.[a-z_.]+)\b", section()))
     assert "fx:fx.stale_alert" in named
-    assert named <= set(get_job_app().tasks)
+    # get_job_app() is cached. A test that clears the cache builds it again, and procrastinate
+    # prefixes each blueprint's namespace once more on every build (Blueprint.add_tasks_from),
+    # so read each name as the worker, which builds the app once, has it.
+    registered = set()
+    for name in get_job_app().tasks:
+        *spaces, task = name.split(":")
+        if spaces:  # procrastinate's own tasks have no namespace
+            assert len(set(spaces)) == 1, name
+            registered.add(f"{spaces[0]}:{task}")
+    assert named <= registered
 
 
 def _strings(path: Path) -> set[str]:
