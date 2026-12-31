@@ -99,6 +99,15 @@ class EmailError(Exception):
         self.code = code
 
 
+def failure(exc: BaseException) -> str:
+    """What a failed send is logged as: the mailer's code (``postmark_422``,
+    ``postmark_unreachable``) or the exception's type, never Postmark's words (they can hold
+    an address)."""
+    if isinstance(exc, EmailError):
+        return str(exc).partition(":")[0]
+    return type(exc).__name__
+
+
 class Mailer(Protocol):
     async def send(self, email: Email) -> None: ...
 

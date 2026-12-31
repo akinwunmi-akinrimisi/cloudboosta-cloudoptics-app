@@ -299,6 +299,21 @@ async def test_3a_3_a_network_error_is_a_provider_error_not_a_crash() -> None:
         await workos_verifier(refused).mfa_enrolled(USER)
 
 
+@pytest.mark.parametrize("data", ["x", {"id": "auth_factor_01"}, ["x"], [], None, 1], ids=repr)
+async def test_3a_3_any_other_shape_of_factor_list_is_no_factor(data: Any) -> None:
+    """WorkOS documents ``data`` as a list of factor objects; anything else counts as no
+    factor, so a workspace that requires MFA refuses."""
+    v = workos_verifier(lambda _r: httpx.Response(200, json={"object": "list", "data": data}))
+    assert await v.mfa_enrolled(USER) is False
+
+
+@pytest.mark.parametrize("body", [[], "x", None])
+async def test_3a_3_an_answer_that_is_not_an_object_is_a_provider_error(body: Any) -> None:
+    v = workos_verifier(lambda _r: httpx.Response(200, json=body))
+    with pytest.raises(ProviderError):
+        await v.mfa_enrolled(USER)
+
+
 def _failing_after_first(failure: str, first: dict[str, Any]) -> Any:
     """A WorkOS that answers ``first`` once, then fails the way ``failure`` says."""
     calls = {"n": 0}

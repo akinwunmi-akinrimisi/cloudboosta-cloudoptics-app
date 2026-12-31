@@ -39,7 +39,7 @@ from cloudoptics.fx import shown as fx_shown
 from cloudoptics.fx import view as fx_view
 from cloudoptics.ingestion.queries import data_range, scope_daily, scope_usage_types
 from cloudoptics.notifications import preferences
-from cloudoptics.notifications.email import Email, EmailError, get_mailer
+from cloudoptics.notifications.email import Email, EmailError, failure, get_mailer
 from cloudoptics.platform.ids import uuid7
 from cloudoptics.platform.settings import get_settings
 
@@ -409,7 +409,7 @@ async def alert(session: AsyncSession, tenant_id: uuid.UUID, settings: AlertSett
             status = "sent" if status != "failed" else status
         except EmailError as exc:
             status, error = "failed", str(exc)
-            log.warning("anomaly alert for %s not sent: %s", tenant_id, exc)
+            log.warning("anomaly alert for %s not sent: %s", tenant_id, failure(exc))
     for r in rows:
         await session.execute(
             text(

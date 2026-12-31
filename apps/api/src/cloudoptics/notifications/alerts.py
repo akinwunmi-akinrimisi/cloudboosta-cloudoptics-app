@@ -18,7 +18,7 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from cloudoptics.notifications.email import Email, EmailError, get_mailer
+from cloudoptics.notifications.email import Email, EmailError, failure, get_mailer
 from cloudoptics.platform.ids import uuid7
 from cloudoptics.platform.settings import get_settings
 from cloudoptics.providers.naming import connection_label, provider_label
@@ -117,7 +117,7 @@ async def send_connection_alert(
             status = "sent"
         except EmailError as exc:
             status, error = "failed", str(exc)
-            log.warning("connection alert for %s not sent: %s", connection_id, exc)
+            log.warning("connection alert for %s not sent: %s", connection_id, failure(exc))
     await session.execute(
         text(
             "INSERT INTO notification (id, tenant_id, kind, dedupe_key, recipients, subject, "

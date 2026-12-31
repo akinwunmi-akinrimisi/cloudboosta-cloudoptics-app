@@ -36,7 +36,7 @@ from cloudoptics.fx import shown as fx_shown
 from cloudoptics.fx import view as fx_view
 from cloudoptics.fx.view import Wording, as_view_currency, wording
 from cloudoptics.notifications import preferences
-from cloudoptics.notifications.email import Email, EmailError, get_mailer
+from cloudoptics.notifications.email import Email, EmailError, failure, get_mailer
 from cloudoptics.platform.db import get_sessionmaker, scope
 from cloudoptics.platform.ids import uuid7
 from cloudoptics.platform.settings import get_settings
@@ -817,7 +817,7 @@ async def alert_expiries(session: AsyncSession, tenant_id: uuid.UUID, now: datet
             status, sent = ("failed" if status == "failed" else "sent"), sent + 1
         except EmailError as exc:
             status, error = "failed", str(exc)
-            log.warning("commitment expiry alert for %s not sent: %s", tenant_id, exc)
+            log.warning("commitment expiry alert for %s not sent: %s", tenant_id, failure(exc))
     for h, threshold in due:
         await session.execute(
             text(

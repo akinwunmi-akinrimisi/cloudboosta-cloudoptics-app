@@ -42,7 +42,7 @@ from cloudoptics.fx import shown as fx_shown
 from cloudoptics.fx import view as fx_view
 from cloudoptics.ingestion.queries import ByDay, add_days, data_range, service_days, service_totals
 from cloudoptics.notifications import preferences
-from cloudoptics.notifications.email import Email, EmailError, get_mailer
+from cloudoptics.notifications.email import Email, EmailError, failure, get_mailer
 from cloudoptics.platform.ids import uuid7
 from cloudoptics.platform.settings import get_settings
 from cloudoptics.providers import naming
@@ -413,7 +413,7 @@ async def send(session: AsyncSession, tenant_id: uuid.UUID, now: datetime) -> in
             sent += 1
         except EmailError as exc:
             status, error = "failed", str(exc)
-            log.warning("weekly digest for %s not sent: %s", tenant_id, exc)
+            log.warning("weekly digest for %s not sent: %s", tenant_id, failure(exc))
         await session.execute(
             text(
                 "INSERT INTO notification (id, tenant_id, kind, dedupe_key, recipients, "

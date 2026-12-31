@@ -188,6 +188,17 @@ describe('Cloudoptics web app', () => {
     const sent = await screen.findByRole('region', { name: 'Sent to cloud admins' })
     expect(await within(sent).findByText('Connected')).toBeTruthy()
     expect(within(sent).getByText('ops@example.com connected AWS.')).toBeTruthy()
+    cleanup()
+
+    // Revoked afterwards (through the API), it ends only the session: the connection still shows.
+    const sender = new DemoApi(0)
+    const tenantId = (await sender.me()).memberships[0]!.tenantId
+    const invite = (await sender.listConnectInvites(tenantId))[0]!
+    await sender.revokeConnectInvite(tenantId, invite.id)
+    renderWith(new DemoApi(0), '/settings/connections')
+    const still = await screen.findByRole('region', { name: 'Sent to cloud admins' })
+    expect(await within(still).findByText('Connected')).toBeTruthy()
+    expect(within(still).getByText('ops@example.com connected AWS.')).toBeTruthy()
   })
 
   it('refuses a link that does not work', async () => {

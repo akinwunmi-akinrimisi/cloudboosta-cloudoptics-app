@@ -133,4 +133,10 @@ async def emit(
         async with session.begin_nested():
             await session.execute(INSERT_EVENT, params)
     except SQLAlchemyError as exc:
-        log.warning("funnel event %s not recorded: %s", event, exc)
+        # The type and SQLSTATE only: the error's text can hold the row's values.
+        log.warning(
+            "funnel event %s not recorded: %s (SQLSTATE %s)",
+            event,
+            type(exc).__name__,
+            getattr(getattr(exc, "orig", None), "sqlstate", None) or "none",
+        )

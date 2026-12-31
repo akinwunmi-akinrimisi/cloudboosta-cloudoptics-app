@@ -1711,11 +1711,10 @@ export class DemoApi implements Api {
     await this.tick()
     const invite = (this.state.connectInvites?.[tenantId] ?? []).find((i) => i.id === inviteId)
     if (!invite) throw new ApiError(404, 'Request not found')
-    if (invite.connectedAt) {
-      throw new ApiError(409, 'This request already connected an account. Disconnect the connection instead.')
-    }
+    // As the API: a connected invite can be revoked too, which ends its session; the connection
+    // stays, and so does its "connected" status.
     invite.revokedAt ??= new Date().toISOString()
-    invite.status = 'revoked'
+    if (!invite.connectedAt) invite.status = 'revoked'
     this.save()
   }
 

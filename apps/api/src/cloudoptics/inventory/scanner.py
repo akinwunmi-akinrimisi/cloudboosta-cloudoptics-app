@@ -672,8 +672,8 @@ async def _report_progress(tenant_id: uuid.UUID, run_id: uuid.UUID, progress: Sc
                     ),
                     {"id": run_id, "p": json.dumps(progress.snapshot())},
                 )
-        except Exception:  # progress is a nicety; the scan carries on without it
-            log.warning("could not record scan progress", exc_info=True)
+        except Exception as exc:  # progress is a nicety; the scan carries on without it
+            log.warning("could not record scan progress: %s", type(exc).__name__)
 
 
 async def _record_failure(

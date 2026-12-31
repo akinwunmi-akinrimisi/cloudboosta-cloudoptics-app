@@ -86,8 +86,9 @@ async def generate(tenant_id: str, export_id: str) -> str:
         return "succeeded"
     except service.ExportError as exc:
         message = str(exc)
-    except Exception:  # the user sees a plain failure; the details go to the logs
-        log.exception("export %s failed", export_id)
+    except Exception as exc:  # the user sees a plain failure
+        # The type only, no traceback: a database error's text can hold the export's values.
+        log.error("export %s failed: %s", export_id, type(exc).__name__)
         message = "The export failed. Try again, or contact support if it keeps failing."
     async with maker() as session, session.begin():
         await scope(session, tenant_id=tid)
