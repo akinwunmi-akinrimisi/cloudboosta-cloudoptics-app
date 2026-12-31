@@ -574,9 +574,12 @@ async def test_exports_say_which_cloud_each_row_is_from(
 
 #: What the costs export's API description says about billed cost by tag (FIXTURE-TAGS).
 BILLED_BY_TAG_NOTE = (
-    "Billed cost by tag: usage covered by a Savings Plan can show at its on-demand price under "
-    "its tag, with the Savings Plan's discount on the untagged row; amortised cost is not "
-    "affected."
+    "Billed cost by tag: AWS bills usage that a Savings Plan covers at its on-demand price and "
+    "offsets it with Savings Plan negation lines for the same amount; the Savings Plan's own fee "
+    "is billed on separate lines. If the negation lines carry the usage's tags, that usage nets "
+    "to zero under its tag. If they carry none, the tag shows the full on-demand price and the "
+    "negative offset is on the untagged row. Amortised cost by tag and the totals are the same "
+    "either way."
 )
 #: The default fixture bill's costs by ``user_app`` with each SavingsPlanNegation carrying the
 #: covered instance's tags (``shared``, the fixture's default): tag -> (amortised, billed).
@@ -595,11 +598,11 @@ SHARED_BY_APP = {
 WEB_ON_DEMAND = Decimal("181.44")
 
 
-async def _billed_by_app(
-    client: AsyncClient, login: Any, owner_sql: Any, negation_tags: str
-) -> dict[str, tuple[str, str]]:
+async def _september_export(
+    client: AsyncClient, login: Any, owner_sql: Any, negation_tags: str, **spec: Any
+) -> list[dict[str, str]]:
     """The default fixture bill for September, through the aggregator and the store, exported
-    by the ``user_app`` tag: tag -> (amortised_cost_usd, billed_cost_usd)."""
+    by the ``user_app`` tag (and ``spec``): the CSV rows."""
     tenant, conn, headers = await connected(client, login, owner_sql)
     agg = aggregate(generate(BillingPeriod(2026, 9), negation_tags=negation_tags).table)
     manifest = Manifest(
@@ -627,11 +630,18 @@ async def _billed_by_app(
         kind="costs",
         start="2026-09-01",
         end="2026-09-30",
-        groupBy=["tag"],
         tagKey="user_app",
+        **spec,
     )
     assert done["status"] == "succeeded", done
-    rows = as_dicts(await download(client, done["downloadUrl"], headers))
+    return as_dicts(await download(client, done["downloadUrl"], headers))
+
+
+async def _billed_by_app(
+    client: AsyncClient, login: Any, owner_sql: Any, negation_tags: str
+) -> dict[str, tuple[str, str]]:
+    """tag -> (amortised_cost_usd, billed_cost_usd), September by ``user_app``."""
+    rows = await _september_export(client, login, owner_sql, negation_tags, groupBy=["tag"])
     by_app = {r["tag:user_app"]: (r["amortised_cost_usd"], r["billed_cost_usd"]) for r in rows}
     assert len(by_app) == len(rows)
     return by_app
@@ -669,3 +679,34 @@ async def test_billed_cost_by_tag_with_and_without_tags_on_savings_plan_negation
     assert r.status_code == 200
     described = r.json()["components"]["schemas"]["CostsExport"]["description"]
     assert BILLED_BY_TAG_NOTE in " ".join(described.split())
+
+
+async def test_billed_cost_by_tag_and_service_puts_the_whole_offset_on_the_untagged_usage(
+    client: AsyncClient, login, owner_sql
+) -> None:
+    """Grouped by service as well as tag (review of #248, B1), the Savings Plan's fee is on its
+    own ``ComputeSavingsPlans`` row, so no row shows the plan's discount. Without tags on the
+    negation lines, the untagged ``AmazonEC2`` row takes the whole negative offset (the covered
+    instance's on-demand cost) and the instance's tag shows that cost; with them, the tag nets
+    to zero. Only those two cells change; amortised cost is the same in every cell. By day,
+    summed over September (sums of rounded days)."""
+    cells: dict[str, dict[tuple[str, str], tuple[Decimal, Decimal]]] = {}
+    for shape in ("shared", "none"):
+        rows = await _september_export(
+            client, login, owner_sql, shape, groupBy=["tag", "service"], granularity="day"
+        )
+        sums: dict[tuple[str, str], tuple[Decimal, Decimal]] = {}
+        for r in rows:
+            key = (r["service_code"], r["tag:user_app"])
+            a, b = sums.get(key, (Decimal(0), Decimal(0)))
+            sums[key] = (a + Decimal(r["amortised_cost_usd"]), b + Decimal(r["billed_cost_usd"]))
+        cells[shape] = sums
+    shared, none = cells["shared"], cells["none"]
+    assert {k: v[0] for k, v in none.items()} == {k: v[0] for k, v in shared.items()}
+    assert {k for k in none if none[k] != shared[k]} == {("AmazonEC2", "web"), ("AmazonEC2", "")}
+    assert shared[("AmazonEC2", "web")] == (Decimal("130.50"), Decimal("0.00"))
+    assert none[("AmazonEC2", "web")] == (Decimal("130.50"), Decimal("181.50"))
+    assert shared[("AmazonEC2", "")] == (Decimal("393.64"), Decimal("393.64"))
+    assert none[("AmazonEC2", "")] == (Decimal("393.64"), Decimal("212.19"))
+    fee = (Decimal("14.40"), Decimal("145.20"))
+    assert shared[("ComputeSavingsPlans", "")] == none[("ComputeSavingsPlans", "")] == fee

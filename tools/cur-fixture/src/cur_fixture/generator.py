@@ -482,10 +482,10 @@ _NEGATED_COSTS = (
     "line_item_net_unblended_cost",
 )
 #: Whether a SavingsPlanNegation line carries resource tags. AWS does not document it (cur-sp.html
-#: and the CUR 2.0 line item and resource tag columns, read 30 Dec 2026); third-party reports
-#: (Red Hat COST-5098, COST-5148) say real negation lines have none. ``shared``: the covered
-#: lines' tags when every covered line of the group has the same, else none (the default).
-#: ``none``: an empty ``resource_tags`` map on every negation line.
+#: and the CUR 2.0 line item and resource tag columns, read 30 Dec 2026); a third-party report,
+#: Red Hat COST-5098, says real negation lines have no tags (COST-5148: no resource IDs).
+#: ``shared``: the covered lines' tags when every covered line of the group has the same, else
+#: none (the default). ``none``: an empty ``resource_tags`` map on every negation line.
 NegationTags = Literal["shared", "none"]
 
 
