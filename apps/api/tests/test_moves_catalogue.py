@@ -491,8 +491,9 @@ def test_architecture_schema_rules(
 #: DC21; components.yaml) moved the options version from oc9ddf9561df5; moves unchanged.
 #: PRICES-2 (31 Dec 2026): each price ref names one SKU per variant (API Gateway cache sizes,
 #: Aurora engine and storage, RDS engine and deployment, RDS Proxy, CloudFront by edge
-#: location) moved it from o85a3bd551aef; moves unchanged.
-MAIN_OPTIONS_VERSION = "of77a65a85e12"
+#: location) moved it from o85a3bd551aef; review #262 (the RDS refs' engines, the Aurora
+#: ``aurora_mixed`` fact) to its value here; moves unchanged.
+MAIN_OPTIONS_VERSION = "o2eb9b435fe0b"
 MAIN_MOVES_VERSION = "mbbce0d44b974"
 
 

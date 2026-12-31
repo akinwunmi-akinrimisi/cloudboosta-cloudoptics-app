@@ -47,7 +47,7 @@ UnitConvert = Literal["none", "per_hour_to_per_second", "per_month_to_per_hour",
 
 #: Placeholders a price_ref filter value may use; the rate card fills them per evaluation.
 #: ``$db_engine``: the Price List ``databaseEngine`` of the customer's database
-#: (``rates.price_list_engine``). ``$edge_location``: the CloudFront edge area its viewers are
+#: (``rates.rds_engine``). ``$edge_location``: the CloudFront edge area its viewers are
 #: served from, which nothing reads yet, so a ref that needs it is "couldn't price" (ADR-024 §3.3).
 PLACEHOLDERS = frozenset(
     {"$variant", "$instance_type", "$operating_system", "$db_class", "$db_engine", "$edge_location"}
@@ -104,6 +104,9 @@ class PriceRef(_Model):
     filters: dict[str, str] = Field(default_factory=dict)
     by_variant: dict[str, dict[str, str]] = Field(default_factory=dict)
     unit_convert: UnitConvert = "none"
+    #: The Price List ``databaseEngine`` values a ``$db_engine`` ref is listed for: the weekly
+    #: check fetches and checks it once per engine (review #262 S4).
+    engines: list[str] = Field(default_factory=list)
 
     @field_validator("filters")
     @classmethod
@@ -123,6 +126,8 @@ class PriceRef(_Model):
                     raise ValueError(f"by_variant {variant} {key}: no placeholder here")
                 if key in self.filters:
                     raise ValueError(f"by_variant {variant} {key}: already in filters")
+        if bool(self.engines) != ("$db_engine" in self.filters.values()):
+            raise ValueError("engines: exactly the refs whose filters use $db_engine list them")
         return self
 
 

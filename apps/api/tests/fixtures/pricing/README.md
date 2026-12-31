@@ -162,8 +162,9 @@ exactly one SKU per variant among them, decoys included.
 
 What was kept, per file:
 
-- **AmazonRDS** (267 products): every Aurora `db.r6g.large` product (both engines, Standard
-  and I/O-Optimized, and the capacity-reservation `UnusedBox` decoys); every Aurora product
+- **AmazonRDS** (291 products): every Aurora `db.r6g.large` and `db.r6g.4xlarge` product (both
+  engines, Standard and I/O-Optimized, and the capacity-reservation `UnusedBox` decoys; the
+  second class is M23's two-class cluster, review #262 B1); every Aurora product
   whose usage type names Serverless or ACU (Serverless v2, and the Serverless v1 and Limitless
   decoys); every Aurora storage and I/O product (`Any` and engine rows, and the Limitless
   preview I/O row listed at 0.00); every `RDSProxy` product; every `db.m5.large` instance of the

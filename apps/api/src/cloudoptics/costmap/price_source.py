@@ -171,9 +171,12 @@ SPOT_MAX_PAGES = 500
 #: last one found missing: normally one round; more only while another writer records refs.
 MAX_WIDEN_ROUNDS = 3
 #: At most this many refs widened by one write, across its rounds (module doc, bounded
-#: widening): S5b's and the planner's jobs fetch at most 100 refs a run (``MISSING_REFS_MAX``,
-#: ``location`` ``MAX_REFS``) within their deadlines, so a switch never costs more than a run.
-MAX_WIDEN_REFS = 100
+#: widening; review #262 N3). The bucket paces N refs at about (N - 10) / 5 seconds: 400 take
+#: about 78 s. The smallest caller deadline is ``costmap.arch_prices``' 5 minutes, whose own
+#: fetch is at most 40 refs (6 s), so a widen of 400 leaves it over 3 minutes; the others have
+#: 15 or 30. ADR-024 puts a busy group at pilot scale at about 300 listed refs: a cap of 100
+#: would leave about 200 of them reading "price not cached yet" after each EC2 switch.
+MAX_WIDEN_REFS = 400
 #: A listed ref no caller asked for in this many days is no longer widened (module doc).
 LISTED_ASKED_DAYS = 60
 

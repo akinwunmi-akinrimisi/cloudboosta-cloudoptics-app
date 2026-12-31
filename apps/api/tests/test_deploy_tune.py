@@ -763,13 +763,32 @@ def test_snapshot_facts_unread_name_what_clears_them() -> None:
 
 def test_m23_prices_the_clusters_own_engine() -> None:
     """PRICES-2: Aurora MySQL and Aurora PostgreSQL are separate instance products (real
-    us-east-1 rows, the same price today), so M23 prices the cluster's own engine. An engine
-    not read, or one that is not Aurora MySQL or PostgreSQL, is the snapshot's to clear, never
-    priced as another engine."""
+    us-east-1 rows, the same price today), so M23 prices the cluster's own engine: with only
+    one engine's rows cached, that engine's cluster prices and the other's says couldn't price,
+    never the other engine's price (review #262 N9). An engine not read, or one that is not
+    Aurora MySQL or PostgreSQL, is the snapshot's to clear."""
     extra = fixture("m23")["extra"]
-    got = run(build("m23", extra_facts={**extra, "node.db_engine": "aurora-postgresql"}), ("M23",))
-    assert got["M23"].status == "recommended"
-    assert str(got["M23"].saving.p50) == fixture("m23")["expect"]["saving_p50"]  # type: ignore[union-attr]
+    full = rates()
+    for engine, listed, other in (
+        ("aurora-postgresql", "Aurora PostgreSQL", "aurora-mysql"),
+        ("aurora-mysql", "Aurora MySQL", "aurora-postgresql"),
+    ):
+        rows = [
+            r
+            for r in full.rows
+            if r.attrs.get("productFamily") != "Database Instance"
+            or r.attrs.get("databaseEngine") == listed
+        ]
+        card = replace(full, rows=rows)
+        got = run(
+            build("m23", rates=card, extra_facts={**extra, "node.db_engine": engine}), ("M23",)
+        )
+        assert got["M23"].status == "recommended", engine
+        assert str(got["M23"].saving.p50) == fixture("m23")["expect"]["saving_p50"]  # type: ignore[union-attr]
+        got = run(
+            build("m23", rates=card, extra_facts={**extra, "node.db_engine": other}), ("M23",)
+        )
+        assert got["M23"].status == "couldnt_price", other
     for engine in (None, "", "aurora", "mysql"):
         facts = {**extra, "node.db_engine": engine}
         got = run(build("m23", extra_facts=facts), ("M23",))

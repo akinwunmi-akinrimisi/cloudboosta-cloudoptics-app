@@ -3,6 +3,7 @@
   "answers": {},
   "bill": {
     "aurora_io_optimized": false,
+    "aurora_mixed": false,
     "io_share": "0.4",
     "qty:instance_hours": "1440",
     "qty:io_requests": "1000000000",

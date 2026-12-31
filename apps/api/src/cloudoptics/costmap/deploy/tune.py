@@ -1003,6 +1003,11 @@ def _m23(run: _Run, f: Mapping[str, object], partial: bool) -> _Outcome | _Stop 
     q = _bill_qty(run, "instance_hours", "storage_gb_months", "io_requests")
     if isinstance(q, _Stop):
         return q
+    # The switch is priced on one instance class's hours (review #262 B1): a bill of several
+    # classes, or of Serverless capacity, is couldn't check, never one class's price for all.
+    mixed = f.get("bill.aurora_mixed")
+    if mixed is not False:
+        return _Stop("couldnt_check", "aurora_mixed" if mixed is True else "bill")
     db_class = f.get("node.db_class")
     if not isinstance(db_class, str) or not db_class:
         return _Stop("couldnt_check", SNAPSHOT_FACTS["node.db_class"])

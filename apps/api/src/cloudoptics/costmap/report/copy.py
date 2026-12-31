@@ -87,6 +87,11 @@ REASON_TEXT: Mapping[str, str] = MappingProxyType(
             "account yet, so we don't guess a price."
         ),
         "price_not_listed": "AWS lists no price for this",
+        # Review #262 N6: Oracle, SQL Server and Db2 are priced by licence and edition.
+        "licensed_engine": (
+            "Oracle, SQL Server and Db2 databases are priced by their licence and edition, "
+            "which we don't price yet."
+        ),
         "price_version_partial": (
             "AWS is publishing new prices; we'll check this one again within a week"
         ),
@@ -303,6 +308,12 @@ TUNE_REASON: Mapping[str, str] = MappingProxyType(
             "makes it react to real load. We don't put an amount on that."
         ),
         "price_stale": "prices are out of date; we'll try again",
+        # Review #262 B1: M23 prices the switch for one instance class's hours only.
+        "aurora_mixed": (
+            "This cluster runs more than one instance size, or Aurora Serverless capacity, "
+            "and we can only work out the storage switch for one instance size so far, so we "
+            "don't show an amount."
+        ),
         "price_ambiguous": (
             "AWS lists more than one price for this; we'll show it once our price mapping is "
             "checked"
@@ -543,6 +554,7 @@ PRICE_LOOKUP_KEYS = frozenset(
         "refresh_failed",
         "tiered",
         "edge_location",
+        "licensed_engine",
         "couldnt_price",
     }
 )

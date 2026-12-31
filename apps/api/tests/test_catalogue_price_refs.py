@@ -367,26 +367,42 @@ def test_b3_rds_instance_names_one_sku_per_engine_and_deployment(
         ("mysql", "MySQL"),
         ("postgres", "PostgreSQL"),
         ("mariadb", "MariaDB"),
-        ("aurora-mysql", "Aurora MySQL"),
-        ("aurora-postgresql", "Aurora PostgreSQL"),
-        ("oracle-ee", None),
-        ("sqlserver-se", None),
-        ("db2-se", None),
-        ("custom-oracle-ee", None),
-        ("aurora", None),
-        ("", None),
-        (None, None),
+        (" MySQL ", "MySQL"),
+        ("aurora-mysql", "no_sku"),
+        ("aurora-postgresql", "no_sku"),
+        ("oracle-ee", "licensed_engine"),
+        ("sqlserver-se", "licensed_engine"),
+        ("db2-se", "licensed_engine"),
+        ("custom-oracle-ee", "licensed_engine"),
+        ("custom-sqlserver-ee", "licensed_engine"),
+        ("aurora", "no_sku"),
+        ("", "no_sku"),
+        (None, "no_sku"),
     ],
 )
-def test_b3_the_engine_read_maps_to_the_price_list_engine(
-    engine: str | None, name: str | None
-) -> None:
+def test_b3_the_engine_read_maps_to_the_price_list_engine(engine: str | None, name: str) -> None:
     """DescribeDBInstances ``Engine`` (CreateDBInstance "Valid Values", read 31 Dec 2026) to the
-    Price List ``databaseEngine``. Licensed engines (Oracle, SQL Server, Db2) and RDS Custom are
-    not priced: no name, so the ref says couldn't price."""
-    from cloudoptics.costmap.options.rates import price_list_engine
+    Price List ``databaseEngine`` of an RDS DB instance. Licensed engines (Oracle, SQL Server,
+    Db2) and RDS Custom are not priced, with their own reason (review #262 N6). An Aurora engine
+    is priced by the Aurora options, never as an RDS DB instance (review #262 S2)."""
+    from cloudoptics.costmap.options.rates import rds_engine
 
-    assert price_list_engine(engine) == name
+    got = rds_engine(engine)
+    if isinstance(got, CouldntPrice):
+        assert got.reason == name, got
+    else:
+        assert got == name
+
+
+def test_licensed_engines_have_their_own_words() -> None:
+    """Review #262 N6: a licensed engine says why it isn't priced, in the report's words."""
+    from cloudoptics.costmap.options.rates import rds_engine
+    from cloudoptics.costmap.report.copy import REASON_TEXT
+
+    got = rds_engine("sqlserver-ee")
+    assert isinstance(got, CouldntPrice) and got.reason == "licensed_engine"
+    words = REASON_TEXT["licensed_engine"]
+    assert "Oracle" in words and "SQL Server" in words and "licen" in words
 
 
 @pytest.mark.parametrize("region", REGIONS)
@@ -634,4 +650,219 @@ def test_fixtures_are_the_named_real_files() -> None:
         assert f"| `{name}` | {service} | {version} | {published} |" in readme, name
     for docs in (RDS, APIGW):
         assert {d["product"]["attributes"]["regionCode"] for d in docs} == set(REGIONS)
-    assert (len(RDS), len(APIGW), len(CLOUDFRONT)) == (267, 36, 32)
+    assert (len(RDS), len(APIGW), len(CLOUDFRONT)) == (291, 36, 32)
+
+
+# --- Review #262 (31 Dec 2026): M23 prices a cluster only as one class's bill; RDS engines only
+
+
+def _m23(lines: list[PricedLine], region: str = "eu-west-2", **facts: object) -> Any:
+    """M23 on the bill facts the report job reads from ``lines`` (a 30-day period)."""
+    from test_deploy_tune import build, run
+
+    card = _rds_card(region)
+    billed = billed_quantities(lines, CATALOGUE.options["aurora_provisioned"], region, card)
+    assert isinstance(billed, Billed), billed
+    bill = {k: v for k, v in bill_facts(lines, billed, 30).items() if k != "read"}
+    extra = {
+        "node.db_class": "db.r6g.large",
+        "node.db_engine": "aurora-mysql",
+        "workload.kind": "aurora",
+        **facts,
+    }
+    ctx = build("m23", rates=card, region=region, bill=bill, extra_facts=extra)
+    return bill, run(ctx, ("M23",)).get("M23")
+
+
+def test_m23_prices_a_one_class_cluster_from_its_own_bill() -> None:
+    """A Standard Aurora MySQL cluster of two db.r6g.large instances, eu-west-2 (real rows:
+    0.304 and 0.395 an instance-hour, storage 0.10 and 0.225 a GB-month, I/O 0.0000002). The
+    switch saves the I/O and costs the instance and storage differences, on the bill's own
+    quantities scaled to a 730-hour month."""
+    lines = [
+        _line("EUW2-InstanceUsage:db.r6g.large", "1440", "437.76"),
+        _line("EUW2-Aurora:StorageUsage", "200", "20"),
+        _line("EUW2-Aurora:StorageIOUsage", "2000000000", "400"),
+    ]
+    bill, got = _m23(lines)
+    assert bill["aurora_mixed"] is False and bill["aurora_io_optimized"] is False
+    hours, gb, ios = (
+        bill[f"qty:{d}"] for d in ("instance_hours", "storage_gb_months", "io_requests")
+    )
+    assert hours == Decimal(1460)
+    want = ios * Decimal("0.0000002") - hours * Decimal("0.091") - gb * Decimal("0.125")
+    assert got.status == "recommended", got
+    assert abs(Decimal(str(got.saving.p50)) - want) < Decimal("0.00001"), (got.saving, want)
+
+
+def test_m23_a_cluster_of_two_instance_classes_is_couldnt_check() -> None:
+    """Review #262 B1, probe P4b. A writer db.r6g.large and a reader db.r6g.4xlarge (real
+    eu-west-2 rows: 2.434 and 3.164 an hour for the 4xlarge). Priced at one class the switch
+    showed 551.52 a month; the cluster's own figure is about 85. M23 prices one class only, so a
+    bill of two is couldn't check, with words that say why; never a saving."""
+    lines = [
+        _line("EUW2-InstanceUsage:db.r6g.large", "720", "218.88"),
+        _line("EUW2-InstanceUsage:db.r6g.4xl", "720", "1752.48"),
+        _line("EUW2-Aurora:StorageUsage", "200", "20"),
+        _line("EUW2-Aurora:StorageIOUsage", "3500000000", "700"),
+    ]
+    bill, got = _m23(lines)
+    assert bill["aurora_mixed"] is True
+    assert (got.status, got.reason_key) == ("couldnt_check", "aurora_mixed")
+    assert got.saving is None
+
+
+def test_m23_serverless_capacity_counts_in_the_share_and_is_never_priced_as_provisioned() -> None:
+    """Review #262 B1, probe P4. A provisioned writer (db.r6g.large) and a Serverless v2 reader
+    (12 ACU on average), eu-west-2. The ACU line is no provisioned term's, yet the switch
+    reprices it (0.14 to 0.19 an ACU-hour): I/O is 300 of 1,768.32 a month, 17%, under AWS's
+    25%, and the switch costs about 229 a month more. The share counts the ACU line, so M23 is
+    not detected; and a mixed cluster M23 would detect is couldn't check, never a saving."""
+    lines = [
+        _line("EUW2-InstanceUsage:db.r6g.large", "730", "221.92"),
+        _line("EUW2-Aurora:ServerlessV2Usage", "8760", "1226.40"),
+        _line("EUW2-Aurora:StorageUsage", "200", "20"),
+        _line("EUW2-Aurora:StorageIOUsage", "1500000000", "300"),
+    ]
+    bill, got = _m23(lines)
+    assert bill["aurora_mixed"] is True
+    assert bill["io_share"] == _q(Decimal("300") / Decimal("1768.32"))
+    assert got is None or got.status != "recommended", got
+    heavy = [*lines[:3], _line("EUW2-Aurora:StorageIOUsage", "15000000000", "3000")]
+    bill, got = _m23(heavy)
+    assert bill["io_share"] >= Decimal("0.25")
+    assert (got.status, got.reason_key) == ("couldnt_check", "aurora_mixed")
+
+
+def test_m23_couldnt_check_has_words() -> None:
+    from cloudoptics.costmap.deploy.tune import reason_text
+
+    assert "Serverless" in reason_text("aurora_mixed")
+
+
+def test_an_rds_bill_says_nothing_of_aurora_storage() -> None:
+    """Review #262 N5 (mutant G2): an RDS DB instance's bill names its deployment option, not an
+    Aurora storage configuration; the Aurora facts stay unset."""
+    option = CATALOGUE.options["rds_instance"]
+    lines = [
+        _line("EUW2-Multi-AZUsage:db.m5.large", "720", "296.64"),
+        _line("EUW2-RDS:Multi-AZ-GP3-Storage", "100", "26.6"),
+    ]
+    card = _rds_card("eu-west-2")
+    billed = billed_quantities(
+        lines, option, "eu-west-2", card, context={"$db_engine": "PostgreSQL"}
+    )
+    assert isinstance(billed, Billed) and billed.variants == {"multi_az"}
+    facts = bill_facts(lines, billed, 30)
+    assert facts["read"] is True
+    assert not {"aurora_io_optimized", "aurora_mixed", "io_share"} & set(facts)
+
+
+@pytest.mark.parametrize("engine", ["aurora-postgresql", "aurora-mysql"])
+def test_an_aurora_engine_on_an_rds_workload_is_not_counted(engine: str) -> None:
+    """Review #262 S2, probe P3. An Aurora instance reads as its own ``rds`` workload when its
+    cluster was not read; ``rds_instance`` is the RDS DB instance option, so its bill is not
+    counted under it (an Aurora engine's rows would name the Aurora instance SKU)."""
+    from dataclasses import replace
+
+    from deploy_helpers import static, workload
+
+    from cloudoptics.costmap.deploy.types import CouldntCheck
+    from cloudoptics.costmap.deploy_jobs import _bill
+
+    w = replace(workload("db", "aws:111122223333:eu-west-2:rds_instance:db-1"), region="eu-west-2")
+    node = w.primary_node
+    lines = [
+        PricedLine(
+            node,
+            "EUW2-InstanceUsage:db.r6g.large",
+            Decimal(720),
+            Decimal("218.88"),
+            True,
+            "AmazonRDS",
+        ),
+        PricedLine(node, "EUW2-Aurora:StorageUsage", Decimal(100), Decimal(10), True, "AmazonRDS"),
+    ]
+    joined = {"workload.kind": "rds", "node.db_engine": engine}
+    card = _rds_card("eu-west-2")
+    facts = _bill(w, CouldntCheck("x", "x"), static(), joined, {}, lines, card, CATALOGUE, 30)
+    assert facts["read"] is False
+    assert "qty:instance_hours" not in facts
+
+
+#: Review #262 S4: the weekly check fetches and checks each ``$db_engine`` ref for every engine
+#: it is listed for: (option, driver) -> the engines, and the SKUs in eu-west-2.
+CHECKED_ENGINES = {
+    ("rds_instance", "storage_gb_months"): ("MySQL", "PostgreSQL", "MariaDB"),
+    ("rds_instance", "provisioned_iops_months"): ("MySQL", "PostgreSQL", "MariaDB"),
+    ("rds_proxy", "target_vcpu_hours"): (
+        "MySQL", "PostgreSQL", "MariaDB", "Aurora MySQL", "Aurora PostgreSQL",
+    ),
+    ("rds_proxy", "target_acu_hours"): ("Aurora MySQL", "Aurora PostgreSQL"),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("region", REGIONS)
+def test_the_weekly_check_takes_each_engine_ref_once_per_engine(region: str) -> None:
+    from cloudoptics.costmap.deploy_jobs import checkable_refs
+
+    for (option_id, driver), engines in CHECKED_ENGINES.items():
+        option = CATALOGUE.options[option_id]
+        ref = _term(option_id, driver)
+        got = [
+            r
+            for r in checkable_refs(option)
+            if r.filters.get("usagetype__bare") == ref.filters.get("usagetype__bare")
+            and r.filters.get("productFamily") == ref.filters.get("productFamily")
+        ]
+        variants = sorted(ref.by_variant) or [None]
+        assert sorted(
+            (r.filters["databaseEngine"], r.filters.get("deploymentOption")) for r in got
+        ) == sorted(
+            (e, ref.by_variant[v]["deploymentOption"] if v else None)
+            for e in engines
+            for v in variants
+        ), (option_id, driver)
+        card = RateCard(_region_rows(RDS, "AmazonRDS", region), [], TODAY)
+        for filled in got:
+            rows = card.sku_rows(filled, region, None, {})
+            assert not isinstance(rows, CouldntPrice) and len({r.sku for r in rows}) == 1, filled
+
+
+def test_a_db_engine_ref_lists_the_engines_it_is_checked_for() -> None:
+    """Review #262 S4: the weekly check fetches a ``$db_engine`` ref once per engine it lists,
+    so such a ref must list them, and a ref without ``$db_engine`` lists none."""
+    filters = {"productFamily": "Database Storage", "databaseEngine": "$db_engine"}
+    with pytest.raises(ValueError, match="engines"):
+        PriceRef(service="AmazonRDS", filters=filters)
+    with pytest.raises(ValueError, match="engines"):
+        PriceRef(service="AmazonRDS", filters={"productFamily": "Database Storage"}, engines=["X"])
+    assert PriceRef(service="AmazonRDS", filters=filters, engines=["MySQL"]).engines == ["MySQL"]
+
+
+def test_the_report_asks_for_m23s_prices() -> None:
+    """Review #262 S4: an Aurora cluster's M23 prices (its class under both storage
+    configurations, and the storage and I/O rows) are recorded as missing when the cache has
+    none, so the daily run fetches them and records them as asked."""
+    from cloudoptics.costmap.deploy_jobs import aurora_refs
+
+    extra = {
+        "node.db_class": "db.r6g.large",
+        "node.db_engine": "aurora-postgresql",
+        "workload.kind": "aurora",
+    }
+    empty = RateCard([], [], TODAY)
+    got = aurora_refs([("eu-west-2", extra)], CATALOGUE, empty)
+    instance = sorted(
+        r.filters["usagetype__contains"] for r, _ in got if "instanceType" in r.filters
+    )
+    assert instance == ["InstanceUsage:", "InstanceUsageIOOptimized:"]
+    assert {r.filters.get("databaseEngine") for r, _ in got if "instanceType" in r.filters} == {
+        "Aurora PostgreSQL"
+    }
+    assert {region for _, region in got} == {"eu-west-2"}
+    assert len(got) == 5  # two instance, two storage, one I/O
+    # Cached: nothing missing. Not one class, or not Aurora: nothing asked.
+    assert aurora_refs([("eu-west-2", extra)], CATALOGUE, _rds_card("eu-west-2")) == []
+    assert aurora_refs([("eu-west-2", {**extra, "node.db_class": None})], CATALOGUE, empty) == []
+    assert aurora_refs([("eu-west-2", {**extra, "workload.kind": "rds"})], CATALOGUE, empty) == []

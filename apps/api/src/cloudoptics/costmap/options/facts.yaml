@@ -83,7 +83,7 @@ facts:
     instance_type: {type: str, source: "report job (deploy/joined.py, Task 25): the most common DescribeInstances InstanceType of the workload's instances; prices M19 from the bill when the present can't be built"}
     az_ids: {type: str, source: "report job (deploy/joined.py, Task 25): the Auto Scaling group's VPCZoneIdentifier subnets mapped to DescribeSubnets AvailabilityZoneId, sorted, comma-separated (M17's Spot price history)"}
     ebs_gb_per_instance: {type: number, source: "report job (deploy/joined.py, Task 25): the largest root EBS volume (DescribeVolumes Size) of the group's instances, the root being RootDeviceName's BlockDeviceMappings volume (M16's stopped pool)"}
-    db_class: {type: str, source: "report job (deploy/joined.py, Task 25): the most common DBInstanceClass of the database's instances (M23)"}
+    db_class: {type: str, source: "report job (deploy/joined.py, Task 25): the most common DBInstanceClass of the database's instances; for an Aurora cluster, the one class all its instances share, unknown when they differ or one is db.serverless (M23, review #262 B1)"}
     db_engine: {type: str, source: "report job (deploy/joined.py, Task 25): the primary database's DescribeDBInstances / DescribeDBClusters Engine (an RDS reservation's engine, commitments.carries_over)"}
     db_licence: {type: str, source: "report job (deploy/joined.py, Task 25): the database instances' DescribeDBInstances LicenseModel when they share one (an RDS reservation's licence, commitments.carries_over)"}
   workload:  # §2.1 workload unit, from the graph and the profile
@@ -138,6 +138,7 @@ facts:
     extended_support_hours: {type: number, source: "EKS extended-support usage type (T19)"}
     provisioned_gb_s: {type: number, source: "Lambda provisioned concurrency GB-s"}
     aurora_io_optimized: {type: bool, source: "Aurora I/O-Optimized usage type on the bill (move M23)"}
+    aurora_mixed: {type: bool, source: "the Aurora bill holds more than one instance class's hours, or Serverless (ACU) capacity: M23 prices one class only (deploy/joined.py, review #262 B1)"}
   answers:  # ADR-023 §4 questions and ADR-024 §6.4
     live: {type: str, values: [live, pre_launch, internal, not_used], source: "map_group_answer.live"}
     downtime: {type: str, values: [minutes, hours, day, longer], source: "map_group_answer.downtime"}

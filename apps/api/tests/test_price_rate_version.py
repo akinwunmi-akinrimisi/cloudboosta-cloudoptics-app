@@ -234,3 +234,52 @@ def test_0098_builds_and_drops_concurrently(monkeypatch: pytest.MonkeyPatch) -> 
     calls.clear()
     mig.downgrade()
     assert calls == [("build", OLD_INDEX), ("drop", INDEX), ("sql",)]
+
+
+@pytest.mark.parametrize(
+    ("lock", "left"),
+    [
+        ("LOCK TABLE aws_price_rate IN SHARE UPDATE EXCLUSIVE MODE", None),
+        ("LOCK TABLE aws_price_rate IN ROW EXCLUSIVE MODE", False),
+    ],
+    ids=["before_the_build", "invalid_index_left"],
+)
+def test_0098_runs_again_after_its_concurrent_build_fails(
+    monkeypatch: pytest.MonkeyPatch, lock: str, left: bool | None
+) -> None:
+    """Review #262 S1. Alembic commits the work before an ``autocommit_block`` ("the database
+    transaction preceding the block is unconditionally committed", Alembic runtime docs, read
+    31 Dec 2026), so a build that fails leaves the new column in place and the version at 0085.
+    A transaction holding the table makes the build time out: before it starts (a SHARE UPDATE
+    EXCLUSIVE lock), or after its catalogue entry, which PostgreSQL then leaves INVALID ("the
+    CREATE INDEX command will fail but leave behind an 'invalid' index", PostgreSQL 16 CREATE
+    INDEX, read 31 Dec 2026; a writer's ROW EXCLUSIVE lock). The deploy's next run must finish."""
+    import cloudoptics.platform.migration_sql as ms
+
+    real = ms.ensure_valid_index
+
+    def short(name: str, create_sql: str, timeout: str = "5min") -> None:
+        real(name, create_sql, timeout="2s")
+
+    valid = "SELECT indisvalid FROM pg_index WHERE indexrelid = to_regclass(%s)"
+    with (
+        plain_owner("0085") as (cfg, name),
+        psycopg.connect(_with_db(ADMIN_URL, name), autocommit=True) as conn,
+    ):
+        blocker = psycopg.connect(_with_db(ADMIN_URL, name))
+        try:
+            blocker.execute(lock)
+            monkeypatch.setattr(ms, "ensure_valid_index", short)
+            with pytest.raises(Exception, match="statement timeout"):
+                command.upgrade(cfg, REVISION)
+        finally:
+            blocker.rollback()
+            blocker.close()
+        monkeypatch.setattr(ms, "ensure_valid_index", real)
+        assert conn.execute("SELECT version_num FROM alembic_version").fetchall() == [("0085",)]
+        assert _shape(conn)[1] is not None  # the column is in
+        got = conn.execute(valid, (f"public.{INDEX}",)).fetchone()
+        assert (got[0] if got else None) is left
+        command.upgrade(cfg, REVISION)
+        assert conn.execute("SELECT version_num FROM alembic_version").fetchall() == [(REVISION,)]
+        assert [i[:2] for i in _shape(conn)[0]] == [(INDEX, True)]

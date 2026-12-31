@@ -18,8 +18,15 @@ index is dropped.
 Built ``CONCURRENTLY`` outside the migration's transaction (``ensure_valid_index``, as 0070 and
 0093): the price writers keep writing while it builds. PostgreSQL 16, "CREATE INDEX"
 (https://www.postgresql.org/docs/16/sql-createindex.html, read 31 Dec 2026): "PostgreSQL
-supports building indexes without locking out writes." A cancelled build leaves an INVALID
-index; a re-run drops and builds it again.
+supports building indexes without locking out writes." A build that fails (a statement
+timeout behind a long transaction, a cancel) leaves its INVALID index ("the CREATE INDEX
+command will fail but leave behind an 'invalid' index"), and Alembic has already committed the
+column ("the database transaction preceding the block is unconditionally committed", Alembic
+runtime docs, read 31 Dec 2026) while the version stays 0085. So every step runs again safely
+(review #262 S1): ``ADD COLUMN IF NOT EXISTS`` (PostgreSQL 16 ALTER TABLE: "If IF NOT EXISTS is
+specified and a column already exists with this name, no error is thrown"), a backfill and a
+grant that give the same result twice, ``ensure_valid_index`` drops an INVALID index and builds
+it again, and the old index is dropped ``IF EXISTS``.
 
 **n2.** ``aws_price_listed.asked_at``: when a caller last fetched the ref itself (a version
 switch widening it does not count). A switch widens only refs asked for in the last
@@ -56,7 +63,7 @@ OLD_CREATE = (
 )
 
 UPGRADE = f"""
-ALTER TABLE aws_price_listed ADD COLUMN asked_at timestamptz NOT NULL DEFAULT now();
+ALTER TABLE aws_price_listed ADD COLUMN IF NOT EXISTS asked_at timestamptz NOT NULL DEFAULT now();
 UPDATE aws_price_listed SET asked_at = fetched_at;
 GRANT UPDATE (asked_at) ON aws_price_listed TO {APP_ROLE};
 """

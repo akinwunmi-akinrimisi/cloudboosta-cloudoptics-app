@@ -1519,7 +1519,7 @@ async def test_price_group_a_switch_widens_only_refs_asked_for_lately(  # type: 
     for in the last ``LISTED_ASKED_DAYS`` (60) days. Widening one moves its version, never its
     ``asked_at``. A ref no one asked for keeps its old record and reads as couldn't price, and
     heals the next time its own caller asks."""
-    assert (price_source.LISTED_ASKED_DAYS, price_source.MAX_WIDEN_REFS) == (60, 100)
+    assert (price_source.LISTED_ASKED_DAYS, price_source.MAX_WIDEN_REFS) == (60, 400)
     _owner_reset(owner_sql)
     assert (await _refresh_at([NAT_HOURS, NAT_BYTES], PriceList(owner_sql, V1), NOW)).ok
     assert _asked(owner_sql) == {_key(NAT_HOURS)[1]: NOW, _key(NAT_BYTES)[1]: NOW}
@@ -1573,6 +1573,44 @@ async def test_price_group_widens_at_most_max_widen_refs_most_recently_asked_fir
     }  # fmt: skip
     # The asked refs' own partial-version rule still holds: the cap never drops an asked ref.
     assert price_source.misses_of(got, {price_source.ref_key(GP3, EUW2)}) == {}
+
+
+async def test_price_group_counts_the_cap_across_its_rounds(  # type: ignore[no-untyped-def]
+    app, owner_sql, monkeypatch
+) -> None:
+    """Review #262 N8: ``MAX_WIDEN_REFS`` bounds one write's widening across all its rounds, not
+    each round. Another writer records two refs while the first round fetches; with a cap of 2
+    and one ref already widened, the second round widens one (the most recently asked) and
+    leaves the other out."""
+    monkeypatch.setattr(price_source, "MAX_WIDEN_REFS", 2)
+    _owner_reset(owner_sql)
+    assert (await _refresh_at([NAT_HOURS], PriceList(owner_sql, V1), NOW)).ok
+    racers = [
+        PriceRef(service="AmazonEC2", filters={"usagetype__bare": f"Racer-{n}"}) for n in (1, 2)
+    ]
+
+    def racing(ref: PriceRef) -> None:
+        if ref != NAT_HOURS:
+            return
+        for n, racer in enumerate(racers):
+            owner_sql(
+                "INSERT INTO aws_price_listed"
+                " (service, region, filters_key, version, fetched_at, asked_at)"
+                " VALUES ('AmazonEC2', %s, %s, %s, %s, %s)"
+                " ON CONFLICT DO NOTHING",
+                EUW2,
+                price_source.ref_key(racer, EUW2)[2],
+                V1,
+                NOW,
+                NOW + timedelta(hours=n),
+            )
+
+    b = PriceList(owner_sql, V2)
+    b.on_call = racing
+    got = await _refresh_at([GP3], b, NOW + timedelta(days=1))
+    assert got.ok == [("AmazonEC2", EUW2)] and got.failed == []
+    assert b.calls == [_key(GP3), _key(NAT_HOURS), _key(racers[1])]
+    assert got.deferred == {price_source.ref_key(racers[0], EUW2)}
 
 
 async def test_price_group_reads_the_current_version_after_taking_the_lock(  # type: ignore[no-untyped-def]

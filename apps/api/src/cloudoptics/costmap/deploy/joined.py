@@ -105,6 +105,26 @@ AURORA_STORAGE: Mapping[str, str] = {
 }
 
 
+def _repriced(usage: str) -> bool:
+    """An Aurora bill line (usage type without its Region prefix, lower case) that the storage
+    switch reprices but ``aurora_provisioned``'s terms may not count (review #262 B1): an
+    instance class's hours (``InstanceUsage:<class>``, ``InstanceUsageIOOptimized:<class>``),
+    or capacity billed in ACUs (``Aurora:ServerlessV2Usage``, ``Aurora:ServerlessUsage``,
+    ``Aurora:IO-OptimizedLimitlessACUUsage``; AmazonRDS bulk offer 20261218175724, read
+    31 Dec 2026). Aurora pricing: Serverless v2 is billed per ACU-hour, at another rate under
+    I/O-Optimized (https://aws.amazon.com/rds/aurora/pricing/, read 31 Dec 2026)."""
+    return usage.startswith("instanceusage") or "serverless" in usage or "acuusage" in usage
+
+
+def _aurora_class(classes: Sequence[str]) -> str | None:
+    """An Aurora cluster's one instance class, else unknown: M23 prices one class's hours
+    (review #262 B1). A cluster can mix classes, and Serverless v2 instances
+    (``db.serverless``) with provisioned ones ("a mixed-configuration cluster", How Aurora
+    Serverless v2 works, read 31 Dec 2026)."""
+    one = _one(classes)
+    return None if one == "db.serverless" else one
+
+
 def aurora_variant(engine: object, storage: str) -> str | None:
     """The Aurora option variant of a cluster's ``Engine`` as read and a storage configuration,
     ``None`` when the engine is not one the Price List prices as Aurora."""
@@ -284,9 +304,9 @@ def snapshot_facts(
         engine = None if primary is None else _attr_str(primary, "Engine")
         out["workload.kind"] = db_fact_kind(None if primary is None else primary.kind, engine)
         dbs = _of_kind(w, nodes, "rds_instance")
-        out["node.db_class"] = _most_common(
-            [c for c in (_attr_str(d, "DBInstanceClass") for d in dbs) if c]
-        )
+        classes = [c for c in (_attr_str(d, "DBInstanceClass") for d in dbs) if c]
+        aurora = out["workload.kind"] == "aurora"
+        out["node.db_class"] = _aurora_class(classes) if aurora else _most_common(classes)
         out["node.db_engine"] = engine
         out["node.db_licence"] = _one([_attr_str(d, "LicenseModel") for d in dbs])
         if primary is not None and primary.kind == "dynamodb_table":
@@ -355,12 +375,23 @@ def bill_facts(
             billed.quantity.get("extended_cluster_hours", Decimal(0)) * scale
         )
     storage = {AURORA_STORAGE.get(v) for v in billed.variants}
-    if {"io_requests", "instance_hours"} & set(billed.quantity) and billed.variants:
+    if {"io_requests", "instance_hours"} & set(billed.quantity) and storage & {
+        "standard",
+        "io_optimized",
+    }:
+        # Review #262 B1: lines the switch reprices that no term counts (another instance
+        # class, Serverless capacity) count in the cluster's spend, and M23 can't price them.
+        repriced = {u: c for u, c in billed.unnamed.items() if _repriced(u)}
+        classes = {*billed.usage_types.get("instance_hours", ())}
+        classes |= {u for u in repriced if u.startswith("instanceusage")}
+        mixed = len(classes) > 1 or any(not u.startswith("instanceusage") for u in repriced)
         if storage == {"io_optimized"}:
             out["aurora_io_optimized"] = True
+            out["aurora_mixed"] = mixed
         elif storage == {"standard"}:
             out["aurora_io_optimized"] = False
-            costs = list(billed.list_usd.values())
+            out["aurora_mixed"] = mixed
+            costs = [*billed.list_usd.values(), *repriced.values()]
             io = billed.list_usd.get("io_requests", Decimal(0))
             if io is not None and all(c is not None for c in costs):
                 whole = sum((c for c in costs if c is not None), Decimal(0))

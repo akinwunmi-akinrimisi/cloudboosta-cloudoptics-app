@@ -1075,6 +1075,120 @@
  },
  {
   "product": {
+   "sku": "VQPJYDE4BDHCNSWN",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "db.r6g.4xlarge",
+    "currentGeneration": "Yes",
+    "instanceFamily": "Memory optimized",
+    "vcpu": "16",
+    "physicalProcessor": "AWS Graviton2",
+    "memory": "128 GiB",
+    "storage": "EBS Only",
+    "networkPerformance": "Up to 10 Gigabit",
+    "processorArchitecture": "64-bit",
+    "engineCode": "16",
+    "databaseEngine": "Aurora MySQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Single-AZ",
+    "usagetype": "EUW2-InstanceUsage:db.r6g.4xl",
+    "operation": "CreateDBInstance:0016",
+    "instanceTypeFamily": "R6G",
+    "normalizationSizeFactor": "32",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service",
+    "unbundledLicensing": "FALSE"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "VQPJYDE4BDHCNSWN.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "VQPJYDE4BDHCNSWN",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "VQPJYDE4BDHCNSWN.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "VQPJYDE4BDHCNSWN.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$ 2.434 per RDS db.r6g.4xlarge Single-AZ instance hour (or partial hour) running Aurora MySQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "2.4340000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "5SKZM72R5RR4PSNW",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "db.r6g.4xlarge",
+    "currentGeneration": "Yes",
+    "instanceFamily": "Memory optimized",
+    "vcpu": "16",
+    "physicalProcessor": "AWS Graviton2",
+    "memory": "128 GiB",
+    "storage": "EBS Only",
+    "networkPerformance": "Up to 10 Gigabit",
+    "processorArchitecture": "64-bit",
+    "engineCode": "21",
+    "databaseEngine": "Aurora PostgreSQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Single-AZ",
+    "usagetype": "EUW2-InstanceUsage:db.r6g.4xl",
+    "operation": "CreateDBInstance:0021",
+    "instanceTypeFamily": "R6G",
+    "normalizationSizeFactor": "32",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service",
+    "unbundledLicensing": "FALSE"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "5SKZM72R5RR4PSNW.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "5SKZM72R5RR4PSNW",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "5SKZM72R5RR4PSNW.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "5SKZM72R5RR4PSNW.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$ 2.434 per RDS db.r6g.4xlarge Single-AZ instance hour (or partial hour) running Aurora PostgreSQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "2.4340000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
    "sku": "GQ5EK4QH9EGB4KXG",
    "productFamily": "Database Instance",
    "attributes": {
@@ -1176,6 +1290,118 @@
        "unit": "Hrs",
        "pricePerUnit": {
         "USD": "0.3040000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "KJZCDDNHSMGH7S47",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "db.r6g.4xlarge",
+    "currentGeneration": "Yes",
+    "instanceFamily": "Memory optimized",
+    "vcpu": "16",
+    "physicalProcessor": "AWS Graviton2",
+    "memory": "128 GiB",
+    "storage": "Aurora IO Optimization Mode",
+    "networkPerformance": "Up to 10 Gigabit",
+    "processorArchitecture": "64-bit",
+    "engineCode": "16",
+    "databaseEngine": "Aurora MySQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Single-AZ",
+    "usagetype": "EUW2-InstanceUsageIOOptimized:db.r6g.4xl",
+    "operation": "CreateDBInstance:0016",
+    "instanceTypeFamily": "R6G",
+    "normalizationSizeFactor": "41.6",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "KJZCDDNHSMGH7S47.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "KJZCDDNHSMGH7S47",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "KJZCDDNHSMGH7S47.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "KJZCDDNHSMGH7S47.JRTCKXETXF.6YS6EN2CT7",
+       "description": "USD 3.164 per RDS db.r6g.4xlarge IO-optimized Single-AZ instance hour (or partial hour) running Aurora MySQL.",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "3.1640000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "BVJCNKA7H6A9FGN7",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "db.r6g.4xlarge",
+    "currentGeneration": "Yes",
+    "instanceFamily": "Memory optimized",
+    "vcpu": "16",
+    "physicalProcessor": "AWS Graviton2",
+    "memory": "128 GiB",
+    "storage": "Aurora IO Optimization Mode",
+    "networkPerformance": "Up to 10 Gigabit",
+    "processorArchitecture": "64-bit",
+    "engineCode": "21",
+    "databaseEngine": "Aurora PostgreSQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Single-AZ",
+    "usagetype": "EUW2-InstanceUsageIOOptimized:db.r6g.4xl",
+    "operation": "CreateDBInstance:0021",
+    "instanceTypeFamily": "R6G",
+    "normalizationSizeFactor": "41.6",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "BVJCNKA7H6A9FGN7.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "BVJCNKA7H6A9FGN7",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "BVJCNKA7H6A9FGN7.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "BVJCNKA7H6A9FGN7.JRTCKXETXF.6YS6EN2CT7",
+       "description": "USD 3.164 per RDS db.r6g.4xlarge IO-optimized Single-AZ instance hour (or partial hour) running Aurora PostgreSQL.",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "3.1640000000"
        },
        "appliesTo": []
       }
@@ -3191,6 +3417,114 @@
  },
  {
   "product": {
+   "sku": "6VQY2Z2GUKWDPJ4J",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "db.r6g.4xlarge",
+    "instanceFamily": "Memory optimized",
+    "vcpu": "16",
+    "physicalProcessor": "AWS Graviton2",
+    "memory": "128 GiB",
+    "processorArchitecture": "64-bit",
+    "engineCode": "16",
+    "databaseEngine": "Aurora MySQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Single-AZ",
+    "group": "On-demand capacity reservation",
+    "usagetype": "EUW2-UnusedBox:db.r6g.4xl",
+    "operation": "CreateDBInstance:0016",
+    "instanceTypeFamily": "R6G",
+    "normalizationSizeFactor": "32",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "6VQY2Z2GUKWDPJ4J.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "6VQY2Z2GUKWDPJ4J",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "6VQY2Z2GUKWDPJ4J.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "6VQY2Z2GUKWDPJ4J.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$ 2.434 per RDS db.r6g.4xlarge Single-AZ unused capacity reservation hour (or partial hour) for Aurora MySQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "2.4340000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "MCD3PQ8XD3QGXU5Z",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (London)",
+    "locationType": "AWS Region",
+    "instanceType": "db.r6g.4xlarge",
+    "instanceFamily": "Memory optimized",
+    "vcpu": "16",
+    "physicalProcessor": "AWS Graviton2",
+    "memory": "128 GiB",
+    "processorArchitecture": "64-bit",
+    "engineCode": "21",
+    "databaseEngine": "Aurora PostgreSQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Single-AZ",
+    "group": "On-demand capacity reservation",
+    "usagetype": "EUW2-UnusedBox:db.r6g.4xl",
+    "operation": "CreateDBInstance:0021",
+    "instanceTypeFamily": "R6G",
+    "normalizationSizeFactor": "32",
+    "regionCode": "eu-west-2",
+    "servicename": "Amazon Relational Database Service"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "MCD3PQ8XD3QGXU5Z.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "MCD3PQ8XD3QGXU5Z",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "MCD3PQ8XD3QGXU5Z.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "MCD3PQ8XD3QGXU5Z.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$ 2.434 per RDS db.r6g.4xlarge Single-AZ unused capacity reservation hour (or partial hour) for Aurora PostgreSQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "2.4340000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
    "sku": "BTV9YBZ4DHU6ZPKS",
    "productFamily": "Database Instance",
    "attributes": {
@@ -4513,6 +4847,120 @@
  },
  {
   "product": {
+   "sku": "2K7XHF9KTHPR92HQ",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (Ireland)",
+    "locationType": "AWS Region",
+    "instanceType": "db.r6g.4xlarge",
+    "currentGeneration": "Yes",
+    "instanceFamily": "Memory optimized",
+    "vcpu": "16",
+    "physicalProcessor": "AWS Graviton2",
+    "memory": "128 GiB",
+    "storage": "EBS Only",
+    "networkPerformance": "Up to 10 Gigabit",
+    "processorArchitecture": "64-bit",
+    "engineCode": "16",
+    "databaseEngine": "Aurora MySQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Single-AZ",
+    "usagetype": "EU-InstanceUsage:db.r6g.4xl",
+    "operation": "CreateDBInstance:0016",
+    "instanceTypeFamily": "R6G",
+    "normalizationSizeFactor": "32",
+    "regionCode": "eu-west-1",
+    "servicename": "Amazon Relational Database Service",
+    "unbundledLicensing": "FALSE"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "2K7XHF9KTHPR92HQ.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "2K7XHF9KTHPR92HQ",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "2K7XHF9KTHPR92HQ.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "2K7XHF9KTHPR92HQ.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$ 2.291 per RDS db.r6g.4xlarge Single-AZ instance hour (or partial hour) running Aurora MySQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "2.2910000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "CA8J268DX46QHYDE",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (Ireland)",
+    "locationType": "AWS Region",
+    "instanceType": "db.r6g.4xlarge",
+    "currentGeneration": "Yes",
+    "instanceFamily": "Memory optimized",
+    "vcpu": "16",
+    "physicalProcessor": "AWS Graviton2",
+    "memory": "128 GiB",
+    "storage": "EBS Only",
+    "networkPerformance": "Up to 10 Gigabit",
+    "processorArchitecture": "64-bit",
+    "engineCode": "21",
+    "databaseEngine": "Aurora PostgreSQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Single-AZ",
+    "usagetype": "EU-InstanceUsage:db.r6g.4xl",
+    "operation": "CreateDBInstance:0021",
+    "instanceTypeFamily": "R6G",
+    "normalizationSizeFactor": "32",
+    "regionCode": "eu-west-1",
+    "servicename": "Amazon Relational Database Service",
+    "unbundledLicensing": "FALSE"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "CA8J268DX46QHYDE.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "CA8J268DX46QHYDE",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "CA8J268DX46QHYDE.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "CA8J268DX46QHYDE.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$ 2.291 per RDS db.r6g.4xlarge Single-AZ instance hour (or partial hour) running Aurora PostgreSQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "2.2910000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
    "sku": "44AZSRUPDZYKH672",
    "productFamily": "Database Instance",
    "attributes": {
@@ -4614,6 +5062,118 @@
        "unit": "Hrs",
        "pricePerUnit": {
         "USD": "0.2860000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "847EU7WJASJGQ2UC",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (Ireland)",
+    "locationType": "AWS Region",
+    "instanceType": "db.r6g.4xlarge",
+    "currentGeneration": "Yes",
+    "instanceFamily": "Memory optimized",
+    "vcpu": "16",
+    "physicalProcessor": "AWS Graviton2",
+    "memory": "128 GiB",
+    "storage": "Aurora IO Optimization Mode",
+    "networkPerformance": "Up to 10 Gigabit",
+    "processorArchitecture": "64-bit",
+    "engineCode": "16",
+    "databaseEngine": "Aurora MySQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Single-AZ",
+    "usagetype": "EU-InstanceUsageIOOptimized:db.r6g.4xl",
+    "operation": "CreateDBInstance:0016",
+    "instanceTypeFamily": "R6G",
+    "normalizationSizeFactor": "41.6",
+    "regionCode": "eu-west-1",
+    "servicename": "Amazon Relational Database Service"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "847EU7WJASJGQ2UC.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "847EU7WJASJGQ2UC",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "847EU7WJASJGQ2UC.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "847EU7WJASJGQ2UC.JRTCKXETXF.6YS6EN2CT7",
+       "description": "USD 2.978 per RDS db.r6g.4xlarge IO-optimized Single-AZ instance hour (or partial hour) running Aurora MySQL.",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "2.9780000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "NXZBRB56RW883WXP",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (Ireland)",
+    "locationType": "AWS Region",
+    "instanceType": "db.r6g.4xlarge",
+    "currentGeneration": "Yes",
+    "instanceFamily": "Memory optimized",
+    "vcpu": "16",
+    "physicalProcessor": "AWS Graviton2",
+    "memory": "128 GiB",
+    "storage": "Aurora IO Optimization Mode",
+    "networkPerformance": "Up to 10 Gigabit",
+    "processorArchitecture": "64-bit",
+    "engineCode": "21",
+    "databaseEngine": "Aurora PostgreSQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Single-AZ",
+    "usagetype": "EU-InstanceUsageIOOptimized:db.r6g.4xl",
+    "operation": "CreateDBInstance:0021",
+    "instanceTypeFamily": "R6G",
+    "normalizationSizeFactor": "41.6",
+    "regionCode": "eu-west-1",
+    "servicename": "Amazon Relational Database Service"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "NXZBRB56RW883WXP.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "NXZBRB56RW883WXP",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "NXZBRB56RW883WXP.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "NXZBRB56RW883WXP.JRTCKXETXF.6YS6EN2CT7",
+       "description": "USD 2.978 per RDS db.r6g.4xlarge IO-optimized Single-AZ instance hour (or partial hour) running Aurora PostgreSQL.",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "2.9780000000"
        },
        "appliesTo": []
       }
@@ -6629,6 +7189,114 @@
  },
  {
   "product": {
+   "sku": "WT62AQ9H5K4T5DXE",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (Ireland)",
+    "locationType": "AWS Region",
+    "instanceType": "db.r6g.4xlarge",
+    "instanceFamily": "Memory optimized",
+    "vcpu": "16",
+    "physicalProcessor": "AWS Graviton2",
+    "memory": "128 GiB",
+    "processorArchitecture": "64-bit",
+    "engineCode": "16",
+    "databaseEngine": "Aurora MySQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Single-AZ",
+    "group": "On-demand capacity reservation",
+    "usagetype": "EU-UnusedBox:db.r6g.4xl",
+    "operation": "CreateDBInstance:0016",
+    "instanceTypeFamily": "R6G",
+    "normalizationSizeFactor": "32",
+    "regionCode": "eu-west-1",
+    "servicename": "Amazon Relational Database Service"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "WT62AQ9H5K4T5DXE.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "WT62AQ9H5K4T5DXE",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "WT62AQ9H5K4T5DXE.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "WT62AQ9H5K4T5DXE.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$ 2.291 per RDS db.r6g.4xlarge Single-AZ unused capacity reservation hour (or partial hour) for Aurora MySQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "2.2910000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "F9N2GB57J4GUCB55",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "EU (Ireland)",
+    "locationType": "AWS Region",
+    "instanceType": "db.r6g.4xlarge",
+    "instanceFamily": "Memory optimized",
+    "vcpu": "16",
+    "physicalProcessor": "AWS Graviton2",
+    "memory": "128 GiB",
+    "processorArchitecture": "64-bit",
+    "engineCode": "21",
+    "databaseEngine": "Aurora PostgreSQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Single-AZ",
+    "group": "On-demand capacity reservation",
+    "usagetype": "EU-UnusedBox:db.r6g.4xl",
+    "operation": "CreateDBInstance:0021",
+    "instanceTypeFamily": "R6G",
+    "normalizationSizeFactor": "32",
+    "regionCode": "eu-west-1",
+    "servicename": "Amazon Relational Database Service"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "F9N2GB57J4GUCB55.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "F9N2GB57J4GUCB55",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "F9N2GB57J4GUCB55.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "F9N2GB57J4GUCB55.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$ 2.291 per RDS db.r6g.4xlarge Single-AZ unused capacity reservation hour (or partial hour) for Aurora PostgreSQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "2.2910000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
    "sku": "WYYMNWNXGSBF27DJ",
    "productFamily": "Database Instance",
    "attributes": {
@@ -7951,6 +8619,120 @@
  },
  {
   "product": {
+   "sku": "NBZTRVV4K6J9BJUU",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "US East (N. Virginia)",
+    "locationType": "AWS Region",
+    "instanceType": "db.r6g.4xlarge",
+    "currentGeneration": "Yes",
+    "instanceFamily": "Memory optimized",
+    "vcpu": "16",
+    "physicalProcessor": "AWS Graviton2",
+    "memory": "128 GiB",
+    "storage": "EBS Only",
+    "networkPerformance": "Up to 10 Gigabit",
+    "processorArchitecture": "64-bit",
+    "engineCode": "16",
+    "databaseEngine": "Aurora MySQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Single-AZ",
+    "usagetype": "InstanceUsage:db.r6g.4xl",
+    "operation": "CreateDBInstance:0016",
+    "instanceTypeFamily": "R6G",
+    "normalizationSizeFactor": "32",
+    "regionCode": "us-east-1",
+    "servicename": "Amazon Relational Database Service",
+    "unbundledLicensing": "FALSE"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "NBZTRVV4K6J9BJUU.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "NBZTRVV4K6J9BJUU",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "NBZTRVV4K6J9BJUU.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "NBZTRVV4K6J9BJUU.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$ 2.076 per RDS db.r6g.4xlarge Single-AZ instance hour (or partial hour) running Aurora MySQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "2.0760000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "SMFH3M9295S8B93T",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "US East (N. Virginia)",
+    "locationType": "AWS Region",
+    "instanceType": "db.r6g.4xlarge",
+    "currentGeneration": "Yes",
+    "instanceFamily": "Memory optimized",
+    "vcpu": "16",
+    "physicalProcessor": "AWS Graviton2",
+    "memory": "128 GiB",
+    "storage": "EBS Only",
+    "networkPerformance": "Up to 10 Gigabit",
+    "processorArchitecture": "64-bit",
+    "engineCode": "21",
+    "databaseEngine": "Aurora PostgreSQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Single-AZ",
+    "usagetype": "InstanceUsage:db.r6g.4xl",
+    "operation": "CreateDBInstance:0021",
+    "instanceTypeFamily": "R6G",
+    "normalizationSizeFactor": "32",
+    "regionCode": "us-east-1",
+    "servicename": "Amazon Relational Database Service",
+    "unbundledLicensing": "FALSE"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "SMFH3M9295S8B93T.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "SMFH3M9295S8B93T",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "SMFH3M9295S8B93T.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "SMFH3M9295S8B93T.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$ 2.076 per RDS db.r6g.4xlarge Single-AZ instance hour (or partial hour) running Aurora PostgreSQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "2.0760000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
    "sku": "SVB4AAU3H83DPGMK",
    "productFamily": "Database Instance",
    "attributes": {
@@ -8052,6 +8834,118 @@
        "unit": "Hrs",
        "pricePerUnit": {
         "USD": "0.2600000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "MMR74PD2GRN3RBJR",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "US East (N. Virginia)",
+    "locationType": "AWS Region",
+    "instanceType": "db.r6g.4xlarge",
+    "currentGeneration": "Yes",
+    "instanceFamily": "Memory optimized",
+    "vcpu": "16",
+    "physicalProcessor": "AWS Graviton2",
+    "memory": "128 GiB",
+    "storage": "Aurora IO Optimization Mode",
+    "networkPerformance": "Up to 10 Gigabit",
+    "processorArchitecture": "64-bit",
+    "engineCode": "16",
+    "databaseEngine": "Aurora MySQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Single-AZ",
+    "usagetype": "InstanceUsageIOOptimized:db.r6g.4xl",
+    "operation": "CreateDBInstance:0016",
+    "instanceTypeFamily": "R6G",
+    "normalizationSizeFactor": "41.6",
+    "regionCode": "us-east-1",
+    "servicename": "Amazon Relational Database Service"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "MMR74PD2GRN3RBJR.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "MMR74PD2GRN3RBJR",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "MMR74PD2GRN3RBJR.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "MMR74PD2GRN3RBJR.JRTCKXETXF.6YS6EN2CT7",
+       "description": "USD 2.699 per RDS db.r6g.4xlarge IO-optimized Single-AZ instance hour (or partial hour) running Aurora MySQL.",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "2.6990000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "4Z87YAZFB3SABNGK",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "US East (N. Virginia)",
+    "locationType": "AWS Region",
+    "instanceType": "db.r6g.4xlarge",
+    "currentGeneration": "Yes",
+    "instanceFamily": "Memory optimized",
+    "vcpu": "16",
+    "physicalProcessor": "AWS Graviton2",
+    "memory": "128 GiB",
+    "storage": "Aurora IO Optimization Mode",
+    "networkPerformance": "Up to 10 Gigabit",
+    "processorArchitecture": "64-bit",
+    "engineCode": "21",
+    "databaseEngine": "Aurora PostgreSQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Single-AZ",
+    "usagetype": "InstanceUsageIOOptimized:db.r6g.4xl",
+    "operation": "CreateDBInstance:0021",
+    "instanceTypeFamily": "R6G",
+    "normalizationSizeFactor": "41.6",
+    "regionCode": "us-east-1",
+    "servicename": "Amazon Relational Database Service"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "4Z87YAZFB3SABNGK.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "4Z87YAZFB3SABNGK",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "4Z87YAZFB3SABNGK.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "4Z87YAZFB3SABNGK.JRTCKXETXF.6YS6EN2CT7",
+       "description": "USD 2.699 per RDS db.r6g.4xlarge IO-optimized Single-AZ instance hour (or partial hour) running Aurora PostgreSQL.",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "2.6990000000"
        },
        "appliesTo": []
       }
@@ -10063,6 +10957,114 @@
  },
  {
   "product": {
+   "sku": "P7APYPT65RZUS4Y8",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "US East (N. Virginia)",
+    "locationType": "AWS Region",
+    "instanceType": "db.r6g.4xlarge",
+    "instanceFamily": "Memory optimized",
+    "vcpu": "16",
+    "physicalProcessor": "AWS Graviton2",
+    "memory": "128 GiB",
+    "processorArchitecture": "64-bit",
+    "engineCode": "16",
+    "databaseEngine": "Aurora MySQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Single-AZ",
+    "group": "On-demand capacity reservation",
+    "usagetype": "UnusedBox:db.r6g.4xl",
+    "operation": "CreateDBInstance:0016",
+    "instanceTypeFamily": "R6G",
+    "normalizationSizeFactor": "32",
+    "regionCode": "us-east-1",
+    "servicename": "Amazon Relational Database Service"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "P7APYPT65RZUS4Y8.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "P7APYPT65RZUS4Y8",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "P7APYPT65RZUS4Y8.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "P7APYPT65RZUS4Y8.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$ 2.076 per RDS db.r6g.4xlarge Single-AZ unused capacity reservation hour (or partial hour) for Aurora MySQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "2.0760000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "URP2RVR7CXK66M3N",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "US East (N. Virginia)",
+    "locationType": "AWS Region",
+    "instanceType": "db.r6g.4xlarge",
+    "instanceFamily": "Memory optimized",
+    "vcpu": "16",
+    "physicalProcessor": "AWS Graviton2",
+    "memory": "128 GiB",
+    "processorArchitecture": "64-bit",
+    "engineCode": "21",
+    "databaseEngine": "Aurora PostgreSQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Single-AZ",
+    "group": "On-demand capacity reservation",
+    "usagetype": "UnusedBox:db.r6g.4xl",
+    "operation": "CreateDBInstance:0021",
+    "instanceTypeFamily": "R6G",
+    "normalizationSizeFactor": "32",
+    "regionCode": "us-east-1",
+    "servicename": "Amazon Relational Database Service"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "URP2RVR7CXK66M3N.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "URP2RVR7CXK66M3N",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "URP2RVR7CXK66M3N.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "URP2RVR7CXK66M3N.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$ 2.076 per RDS db.r6g.4xlarge Single-AZ unused capacity reservation hour (or partial hour) for Aurora PostgreSQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "2.0760000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
    "sku": "4FZB6DVZYQZEBG9D",
    "productFamily": "Database Instance",
    "attributes": {
@@ -11114,6 +12116,120 @@
  },
  {
   "product": {
+   "sku": "3THWJ92EPX2YA6J2",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "Africa (Cape Town)",
+    "locationType": "AWS Region",
+    "instanceType": "db.r6g.4xlarge",
+    "currentGeneration": "Yes",
+    "instanceFamily": "Memory optimized",
+    "vcpu": "16",
+    "physicalProcessor": "AWS Graviton2",
+    "memory": "128 GiB",
+    "storage": "EBS Only",
+    "networkPerformance": "Up to 10 Gigabit",
+    "processorArchitecture": "64-bit",
+    "engineCode": "16",
+    "databaseEngine": "Aurora MySQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Single-AZ",
+    "usagetype": "AFS1-InstanceUsage:db.r6g.4xl",
+    "operation": "CreateDBInstance:0016",
+    "instanceTypeFamily": "R6G",
+    "normalizationSizeFactor": "32",
+    "regionCode": "af-south-1",
+    "servicename": "Amazon Relational Database Service",
+    "unbundledLicensing": "FALSE"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "3THWJ92EPX2YA6J2.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "3THWJ92EPX2YA6J2",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "3THWJ92EPX2YA6J2.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "3THWJ92EPX2YA6J2.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$ 2.713 per RDS db.r6g.4xlarge Single-AZ instance hour (or partial hour) running Aurora MySQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "2.7130000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "7AZ54W9HR8CAVYKS",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "Africa (Cape Town)",
+    "locationType": "AWS Region",
+    "instanceType": "db.r6g.4xlarge",
+    "currentGeneration": "Yes",
+    "instanceFamily": "Memory optimized",
+    "vcpu": "16",
+    "physicalProcessor": "AWS Graviton2",
+    "memory": "128 GiB",
+    "storage": "EBS Only",
+    "networkPerformance": "Up to 10 Gigabit",
+    "processorArchitecture": "64-bit",
+    "engineCode": "21",
+    "databaseEngine": "Aurora PostgreSQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Single-AZ",
+    "usagetype": "AFS1-InstanceUsage:db.r6g.4xl",
+    "operation": "CreateDBInstance:0021",
+    "instanceTypeFamily": "R6G",
+    "normalizationSizeFactor": "32",
+    "regionCode": "af-south-1",
+    "servicename": "Amazon Relational Database Service",
+    "unbundledLicensing": "FALSE"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "7AZ54W9HR8CAVYKS.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "7AZ54W9HR8CAVYKS",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "7AZ54W9HR8CAVYKS.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "7AZ54W9HR8CAVYKS.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$ 2.713 per RDS db.r6g.4xlarge Single-AZ instance hour (or partial hour) running Aurora PostgreSQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "2.7130000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
    "sku": "TP3Q9JHQV5BB82TH",
    "productFamily": "Database Instance",
    "attributes": {
@@ -11215,6 +12331,118 @@
        "unit": "Hrs",
        "pricePerUnit": {
         "USD": "0.3390000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "ERNW5Y39NG7BWGTW",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "Africa (Cape Town)",
+    "locationType": "AWS Region",
+    "instanceType": "db.r6g.4xlarge",
+    "currentGeneration": "Yes",
+    "instanceFamily": "Memory optimized",
+    "vcpu": "16",
+    "physicalProcessor": "AWS Graviton2",
+    "memory": "128 GiB",
+    "storage": "Aurora IO Optimization Mode",
+    "networkPerformance": "Up to 10 Gigabit",
+    "processorArchitecture": "64-bit",
+    "engineCode": "16",
+    "databaseEngine": "Aurora MySQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Single-AZ",
+    "usagetype": "AFS1-InstanceUsageIOOptimized:db.r6g.4xl",
+    "operation": "CreateDBInstance:0016",
+    "instanceTypeFamily": "R6G",
+    "normalizationSizeFactor": "41.6",
+    "regionCode": "af-south-1",
+    "servicename": "Amazon Relational Database Service"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "ERNW5Y39NG7BWGTW.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "ERNW5Y39NG7BWGTW",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "ERNW5Y39NG7BWGTW.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "ERNW5Y39NG7BWGTW.JRTCKXETXF.6YS6EN2CT7",
+       "description": "USD 3.527 per RDS db.r6g.4xlarge IO-optimized Single-AZ instance hour (or partial hour) running Aurora MySQL.",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "3.5270000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "FPMCZWXSRK8T29DC",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "Africa (Cape Town)",
+    "locationType": "AWS Region",
+    "instanceType": "db.r6g.4xlarge",
+    "currentGeneration": "Yes",
+    "instanceFamily": "Memory optimized",
+    "vcpu": "16",
+    "physicalProcessor": "AWS Graviton2",
+    "memory": "128 GiB",
+    "storage": "Aurora IO Optimization Mode",
+    "networkPerformance": "Up to 10 Gigabit",
+    "processorArchitecture": "64-bit",
+    "engineCode": "21",
+    "databaseEngine": "Aurora PostgreSQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Single-AZ",
+    "usagetype": "AFS1-InstanceUsageIOOptimized:db.r6g.4xl",
+    "operation": "CreateDBInstance:0021",
+    "instanceTypeFamily": "R6G",
+    "normalizationSizeFactor": "41.6",
+    "regionCode": "af-south-1",
+    "servicename": "Amazon Relational Database Service"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "FPMCZWXSRK8T29DC.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "FPMCZWXSRK8T29DC",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "FPMCZWXSRK8T29DC.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "FPMCZWXSRK8T29DC.JRTCKXETXF.6YS6EN2CT7",
+       "description": "USD 3.527 per RDS db.r6g.4xlarge IO-optimized Single-AZ instance hour (or partial hour) running Aurora PostgreSQL.",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "3.5270000000"
        },
        "appliesTo": []
       }
@@ -13218,6 +14446,114 @@
        "unit": "Hrs",
        "pricePerUnit": {
         "USD": "0.2340000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "36D75SH7J7GHWGDU",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "Africa (Cape Town)",
+    "locationType": "AWS Region",
+    "instanceType": "db.r6g.4xlarge",
+    "instanceFamily": "Memory optimized",
+    "vcpu": "16",
+    "physicalProcessor": "AWS Graviton2",
+    "memory": "128 GiB",
+    "processorArchitecture": "64-bit",
+    "engineCode": "16",
+    "databaseEngine": "Aurora MySQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Single-AZ",
+    "group": "On-demand capacity reservation",
+    "usagetype": "AFS1-UnusedBox:db.r6g.4xl",
+    "operation": "CreateDBInstance:0016",
+    "instanceTypeFamily": "R6G",
+    "normalizationSizeFactor": "32",
+    "regionCode": "af-south-1",
+    "servicename": "Amazon Relational Database Service"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "36D75SH7J7GHWGDU.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "36D75SH7J7GHWGDU",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "36D75SH7J7GHWGDU.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "36D75SH7J7GHWGDU.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$ 2.713 per RDS db.r6g.4xlarge Single-AZ unused capacity reservation hour (or partial hour) for Aurora MySQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "2.7130000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "version": "20261218175724",
+  "publicationDate": "2026-12-18T17:57:24Z"
+ },
+ {
+  "product": {
+   "sku": "XEJQMUS8X5CNVU3F",
+   "productFamily": "Database Instance",
+   "attributes": {
+    "servicecode": "AmazonRDS",
+    "location": "Africa (Cape Town)",
+    "locationType": "AWS Region",
+    "instanceType": "db.r6g.4xlarge",
+    "instanceFamily": "Memory optimized",
+    "vcpu": "16",
+    "physicalProcessor": "AWS Graviton2",
+    "memory": "128 GiB",
+    "processorArchitecture": "64-bit",
+    "engineCode": "21",
+    "databaseEngine": "Aurora PostgreSQL",
+    "licenseModel": "No license required",
+    "deploymentOption": "Single-AZ",
+    "group": "On-demand capacity reservation",
+    "usagetype": "AFS1-UnusedBox:db.r6g.4xl",
+    "operation": "CreateDBInstance:0021",
+    "instanceTypeFamily": "R6G",
+    "normalizationSizeFactor": "32",
+    "regionCode": "af-south-1",
+    "servicename": "Amazon Relational Database Service"
+   }
+  },
+  "serviceCode": "AmazonRDS",
+  "terms": {
+   "OnDemand": {
+    "XEJQMUS8X5CNVU3F.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "XEJQMUS8X5CNVU3F",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "priceDimensions": {
+      "XEJQMUS8X5CNVU3F.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "XEJQMUS8X5CNVU3F.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$ 2.713 per RDS db.r6g.4xlarge Single-AZ unused capacity reservation hour (or partial hour) for Aurora PostgreSQL",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "2.7130000000"
        },
        "appliesTo": []
       }

@@ -51,7 +51,7 @@ BULK = "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws"
 GLOBAL_FILE = {"AmazonCloudFront": "global"}
 
 #: Sample placeholder values per option (one row per named context). The engines are the Price
-#: List ``databaseEngine`` names ``rates.price_list_engine`` gives; the deployment and the Aurora
+#: List ``databaseEngine`` names ``rates.rds_engine`` gives; the deployment and the Aurora
 #: storage configuration are the options' variants.
 OPEN_ENGINES = ("MySQL", "PostgreSQL", "MariaDB")
 CONTEXTS: dict[str, list[tuple[str, dict[str, str]]]] = {
