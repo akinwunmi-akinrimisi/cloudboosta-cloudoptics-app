@@ -2,6 +2,7 @@ import type { RateBasis, RateView, ViewCurrency, ViewQuote } from '../lib/curren
 import { formatRate, minorDigits, type Shown } from '../lib/money'
 import type { ShowItem } from '../lib/shownStore'
 import { divDec, type Dec } from '../lib/decimal'
+import { percentChange } from '../lib/percent'
 import { addDec, decText, demoShow, demoShowRanges, mulDec, parseDec, roundHalfEven, type DemoRateOn } from './demoMoney'
 import { read, write } from '../lib/storage'
 import type {
@@ -3301,7 +3302,7 @@ export class DemoApi implements Api {
         usageType, usageTypeChangeUsd: change,
         // This month's days less last month's, each day at its own rate, rounded once (CUR AC7).
         changeShown: this.shownDays(tenantId, [[prevTo, String(-before)], [to, String(cur)]]),
-        sentence: `${where} ${change > 0 ? 'rose' : 'fell'} USD ${Math.abs(change).toFixed(2)} (${pct > 0 ? '+' : ''}${pct.toFixed(0)}%) mainly due to ${usageType}.`,
+        sentence: `${where} ${change > 0 ? 'rose' : 'fell'} USD ${Math.abs(change).toFixed(2)} (${percentChange(pct, change !== 0)}) mainly due to ${usageType}.`,
       }
     }
     const rises = [
@@ -3866,7 +3867,8 @@ export class DemoApi implements Api {
     const spend = sum(weekStart, weekEnd)
     const previous = sum(lastStart, isoDaysAgo(((today.getUTCDay() + 6) % 7) + 8))
     const usd = (n: number) => `USD ${n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-    const pct = previous ? Math.round((100 * (spend - previous)) / previous) : null
+    const pct = previous ? (100 * (spend - previous)) / previous : null
+    const changed = Math.round((spend - previous) * 100) !== 0
     const recs = (await this.listRecommendations(tenantId)).filter((r) => OPEN.includes(r.status))
     const saving = recs.reduce((s, r) => s + r.savingsUsdMonth, 0)
     const sections: [string, string[]][] = [
@@ -3880,7 +3882,7 @@ export class DemoApi implements Api {
       ],
       ['Anomalies', ['1 unusual day, USD 124.20 above normal.', '1 still open.']],
     ]
-    const subject = `Your AWS week: ${usd(spend)} spent${pct === null ? '' : ` (${pct >= 0 ? '+' : ''}${pct}% on the week before)`}`
+    const subject = `Your AWS week: ${usd(spend)} spent${pct === null ? '' : ` (${percentChange(pct, changed)} on the week before)`}`
     const esc = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
     const fmt = (iso: string) => new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', timeZone: 'UTC' })
     const head = `${tenant.name}: ${fmt(weekStart)} to ${fmt(weekEnd)} ${weekEnd.slice(0, 4)}`

@@ -3,7 +3,9 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ExternalLink, Plus, RefreshCw } from 'lucide-react'
 import { Suspense, lazy, useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 
+import type { Api } from '../api/types'
 import { useApi, useCurrentTenantId, useMe } from '../app/context'
+import { STALE_TIME } from '../app/queryDefaults'
 import type {
   Connection,
   CostDimension,
@@ -13,7 +15,7 @@ import type {
   LastScan,
   RecommendationSummary,
 } from '../api/types'
-import { DailySpendChart, ShareList, type DailyBar } from '../components/charts'
+import { DailySpendChart, DailySpendChartPlaceholder, ShareList, type DailyBar } from '../components/charts'
 import { ConnectInvites } from '../components/handoff'
 import { useEscapeToClose } from '../components/overlay'
 import { Alert, Button, Card, StatusPill, cx } from '../components/ui'
@@ -22,7 +24,7 @@ import { CopyValue } from './Onboarding'
 import { DeleteConnectionData, verificationSummary } from './DataDeletion'
 import { SettingsLayout } from './SettingsNav'
 import { GuardrailNotice } from './Guardrails'
-import { WhatChanged } from './Forecast'
+import { WhatChanged, changesQuery } from './Forecast'
 import { ReloadBills } from './ReloadBills'
 import type { RateBasis, RateView, ViewCurrency } from '../lib/currency'
 import { BASIS_LABEL } from '../lib/currency'
@@ -324,11 +326,37 @@ export function Overview() {
     queryFn: () => api.recommendationSummary(tenantId as string),
     enabled: tenantId !== null,
   })
+  // The chart, "What changed" and top spend go on the page once the summary says there are
+  // bills. Their data is asked for now, alongside it: asked for after it, they land a round
+  // trip behind the tiles. Same keys as the cards, which read the answers. The order counts
+  // on HTTP/1.1, where a browser has six connections to an origin and what is asked last
+  // waits for one: the chart and the change sentences go ahead of credits and top spend.
+  // Until the summary has answered, each is asked for; after it, only for a section it shows,
+  // so a hidden one is not asked for again when the window is focused.
+  const status = summary.data?.status
+  const mayShow = (...shownWhen: CostSummary['status'][]) =>
+    tenantId !== null && (status === undefined || shownWhen.includes(status))
+  const spendMayShow = mayShow('ready', 'provisional')
+  const changesMayShow = mayShow('ready')
+  useQuery({ ...dailyQuery(api, tenantId as string), enabled: spendMayShow })
+  useQuery({ ...changesQuery(api, tenantId as string, null), enabled: changesMayShow })
   const credits = useQuery({
     queryKey: ['credits', tenantId],
     queryFn: () => api.getCredits(tenantId as string),
     enabled: tenantId !== null,
   })
+  useQuery({ ...breakdownQuery(api, tenantId as string, 'service'), enabled: tenantId !== null && status === undefined })
+  // What was asked for early for a section that turns out hidden answers "nothing yet". It is
+  // dropped, not kept as fresh: when the bills land, the card asks again.
+  const queryClient = useQueryClient()
+  useEffect(() => {
+    if (tenantId === null) return
+    const hidden = [
+      ...(spendMayShow ? [] : [dailyQuery(api, tenantId), breakdownQuery(api, tenantId, 'service')]),
+      ...(changesMayShow ? [] : [changesQuery(api, tenantId, null)]),
+    ]
+    for (const { queryKey } of hidden) queryClient.removeQueries({ queryKey, exact: true })
+  }, [api, queryClient, tenantId, spendMayShow, changesMayShow])
   const waiting = summary.data?.status === 'waiting'
   const words = cloudWords(workspaceProviders(connections.data ?? []))
 
@@ -418,13 +446,22 @@ export function useDailyBars(points: DayAmount[]): { bars: DailyBar[]; total: st
   return { bars, total: sum(points), currency: missing ? 'USD' : (sumShown(points)?.currency ?? currency), missing }
 }
 
+function dailyQuery(api: Api, tenantId: string) {
+  return { queryKey: ['cost-daily', tenantId], queryFn: () => api.costDaily(tenantId), staleTime: STALE_TIME }
+}
+
+function breakdownQuery(api: Api, tenantId: string, dimension: CostDimension) {
+  return {
+    queryKey: ['cost-breakdown', tenantId, dimension],
+    queryFn: () => api.costBreakdown(tenantId, dimension),
+    staleTime: STALE_TIME,
+  }
+}
+
 function SpendTrend({ tenantId }: { tenantId: string }) {
   const api = useApi()
   const { currency } = useMoney()
-  const daily = useQuery({
-    queryKey: ['cost-daily', tenantId],
-    queryFn: () => api.costDaily(tenantId),
-  })
+  const daily = useQuery(dailyQuery(api, tenantId))
   const points = daily.data?.points ?? []
   const shown = useDailyBars(points)
   return (
@@ -434,7 +471,11 @@ function SpendTrend({ tenantId }: { tenantId: string }) {
         {daily.data?.source === 'cost_explorer' ? 'This month so far, provisional' : `Last ${points.length} days`} ·
         amortised, after credits
       </p>
-      {daily.isLoading && <p className="text-sm text-secondary">Loading…</p>}
+      {!daily.data && (
+        <DailySpendChartPlaceholder
+          failure={daily.isError ? 'Daily spend could not be loaded. Reload the page to try again.' : undefined}
+        />
+      )}
       {daily.data && points.length === 0 && <p className="text-sm text-secondary">No daily data yet.</p>}
       {points.length > 0 && <DailySpendChart points={shown.bars} currency={shown.currency} total={shown.total} />}
       {points.length > 0 && shown.missing && (
@@ -454,10 +495,7 @@ function TopSpend({ tenantId, words }: { tenantId: string; words: CloudWords }) 
   const api = useApi()
   const { show, currency } = useMoney()
   const [dimension, setDimension] = useState<CostDimension>('service')
-  const breakdown = useQuery({
-    queryKey: ['cost-breakdown', tenantId, dimension],
-    queryFn: () => api.costBreakdown(tenantId, dimension),
-  })
+  const breakdown = useQuery(breakdownQuery(api, tenantId, dimension))
   // Each item day by day, converted and rounded once by the API (CUR AC7, review B2).
   const items = (breakdown.data?.items ?? []).map((i) => ({ ...i, text: show(i.shown) }))
   const missing = items.some((i) => i.shown?.noRate)

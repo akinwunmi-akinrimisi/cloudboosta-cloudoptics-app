@@ -13,7 +13,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import date, timedelta
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -167,6 +167,15 @@ def _by_day(days: Iterable[queries.ChangeDay]) -> queries.ByDay:
     return out
 
 
+def percent_change(percent: float, changed: bool) -> str:
+    """A change in percent with its sign, as written into a sentence. A change that is not
+    zero never reads as zero ("under 1%"), and no change reads "0%", with no sign."""
+    if abs(percent) < 1:
+        return "under 1%" if changed else "0%"
+    # Halves go away from zero, as the web's toFixed rounds them (Python's format rounds to even).
+    return f"{Decimal(percent).quantize(Decimal(1), rounding=ROUND_HALF_UP):+}%"
+
+
 def sentence(c: Contributor, money: Callable[[float], str], amount: str | None = None) -> str:
     """FR-ANA-12's template: "{service} in {region} rose {amount} ({pct}) mainly due to
     {usage type}". ``amount``: the change as already worded (in the reader's currency, day
@@ -174,7 +183,7 @@ def sentence(c: Contributor, money: Callable[[float], str], amount: str | None =
     where = f"{c.service_name} in {c.region}" if c.region else c.service_name
     verb = "rose" if c.change_usd > 0 else "fell"
     pct = c.change_percent
-    detail = "new this month" if pct is None else f"{pct:+.0f}%"
+    detail = "new this month" if pct is None else percent_change(pct, c.change_usd != 0)
     text_ = f"{where} {verb} {amount or money(abs(c.change_usd))} ({detail})"
     if c.usage_type:
         text_ += f" mainly due to {c.usage_type}"

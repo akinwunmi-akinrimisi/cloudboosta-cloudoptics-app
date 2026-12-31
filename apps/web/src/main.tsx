@@ -7,6 +7,7 @@ import { api } from './api'
 import { retryDelay, retryQuery } from './api/retry'
 import { AuthGate } from './app/AuthGate'
 import { ApiProvider } from './app/context'
+import { STALE_TIME } from './app/queryDefaults'
 import { createAppRouter } from './app/router'
 import { applyStoredTheme } from './lib/theme'
 import { pickAttribution, rememberAttribution } from './lib/attribution'
@@ -19,7 +20,7 @@ applyStoredTheme()
 rememberAttribution(pickAttribution(Object.fromEntries(new URLSearchParams(window.location.search))))
 
 const queryClient = new QueryClient({
-  defaultOptions: { queries: { staleTime: 30_000, retry: retryQuery, retryDelay } },
+  defaultOptions: { queries: { staleTime: STALE_TIME, retry: retryQuery, retryDelay } },
 })
 const router = createAppRouter({ api, queryClient })
 // A returning user: ask for /v1/me now, alongside AuthGate's /v1/auth/config, not after it.

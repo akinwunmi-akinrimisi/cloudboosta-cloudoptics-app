@@ -1,10 +1,13 @@
 import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 
+import type { Api } from '../api/types'
 import { useApi } from '../app/context'
+import { STALE_TIME } from '../app/queryDefaults'
 import type { CostChanges, CostContributor, CostForecast } from '../api/types'
 import { Card, cx } from '../components/ui'
 import { formatAmount, formatRate, type Shown } from '../lib/money'
+import { percentChange } from '../lib/percent'
 import { rateTile, useCloudWords, useMoney } from './Workspace'
 
 export const MAX_MOVE = 50
@@ -173,7 +176,7 @@ function FxSplit({
  */
 export function changeSentence(c: CostContributor, amount: (s: Shown | null | undefined) => string): string {
   const where = c.region ? `${c.serviceName} in ${c.region}` : c.serviceName
-  const pct = c.changePercent === null ? 'new this month' : `${c.changePercent > 0 ? '+' : ''}${c.changePercent.toFixed(0)}%`
+  const pct = c.changePercent === null ? 'new this month' : percentChange(c.changePercent, c.changeUsd !== 0)
   const why = c.usageType ? ` mainly due to ${c.usageType}` : ''
   return `${where} ${c.changeUsd > 0 ? 'rose' : 'fell'} ${amount(unsigned(c.changeShown))} (${pct})${why}.`
 }
@@ -183,21 +186,27 @@ function unsigned(s: Shown | null | undefined): Shown | null | undefined {
   return s && s.amount.startsWith('-') ? { ...s, amount: s.amount.slice(1) } : s
 }
 
+/** The "What changed" query: the Overview starts it before the card is on the page. */
+export function changesQuery(api: Api, tenantId: string, month: string | null) {
+  return {
+    queryKey: ['cost-changes', tenantId, month],
+    queryFn: () => api.costChanges(tenantId, month),
+    staleTime: STALE_TIME,
+  }
+}
+
 /** What changed (PRD FR-ANA-12): month to date against the same days last month, biggest rises and falls. */
 /** Month to date against the same days last month; for an ended `month`, the whole month against the month before. */
 export function WhatChanged({ tenantId, month = null }: { tenantId: string; month?: string | null }) {
   const api = useApi()
   const { show } = useMoney()
-  const changes = useQuery({
-    queryKey: ['cost-changes', tenantId, month],
-    queryFn: () => api.costChanges(tenantId, month),
-  })
+  const changes = useQuery(changesQuery(api, tenantId, month))
   const w: CostChanges | undefined = changes.data
   if (!w || w.status === 'no_data' || !w.current || !w.previous) return null
   // Past costs each day at its own rate, converted and rounded once by the API (CUR AC7).
   const change = w.changeShown
   const changeText = change ? signedAmount(change.amount, (a) => show({ ...change, amount: a })) : '—'
-  const pct = w.previousUsd > 0 ? ` (${w.changeUsd >= 0 ? '+' : ''}${Math.round((100 * w.changeUsd) / w.previousUsd)}%)` : ''
+  const pct = w.previousUsd > 0 ? ` (${percentChange((100 * w.changeUsd) / w.previousUsd, w.changeUsd !== 0)})` : ''
   return (
     <Card className="p-5">
       <h2 className="text-base font-semibold">What changed</h2>
