@@ -731,8 +731,17 @@ def test_spec_values_changed_in_the_console_are_named_when_put_back(
         (env,) = [e for e in comps[comp]["envs"] if e["key"] == key]
         env["value"] = value
     comps["worker"]["envs"].append({"key": "CLOUDOPTICS_KMS_REQUIRED", "value": "true"})
+    # Carried values changed through GitHub, not the console: a new id, a switch turned off.
+    for name in ("api", "worker"):
+        comps[name]["envs"] += [
+            {"key": "CLOUDOPTICS_JIRA_CLIENT_ID", "value": "client-old", "scope": "RUN_TIME"},
+            {"key": "CLOUDOPTICS_DATA_LOCATION", "value": "true", "scope": "RUN_TIME"},
+        ]
+    monkeypatch.setenv("JIRA_CLIENT_ID", "client-new")
+    monkeypatch.setenv("DATA_LOCATION", "false")
     spec = staging_spec()
     provision.apply_runtime_config(spec, live)
+    assert envs(spec, "worker")["CLOUDOPTICS_JIRA_CLIENT_ID"]["value"] == "client-new"
     assert provision.settings_reverted(spec, live) == [
         "api:CLOUDOPTICS_ACCESS_TEMPLATE_PUBLISHED",
         "site:SITE_LEGAL_PAGES",
