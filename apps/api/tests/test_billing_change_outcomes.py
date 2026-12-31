@@ -2460,6 +2460,40 @@ async def test_a_lapsed_checkout_holds_back_no_subscription_a_workspace_holds(
         assert await billing_service.payment_may_bind(session, "paystack", loose) is True
 
 
+@pytest.mark.parametrize(("made_hours", "asked"), [(0, True), (80, False)])
+async def test_a_checkout_that_lapsed_before_the_window_is_asked_about_only_for_a_new_subscription(
+    client: AsyncClient,
+    login: Any,
+    owner_sql: Any,
+    billing: Any,  # noqa: F811
+    staff: Outbox,  # noqa: F811
+    made_hours: int,
+    asked: bool,
+) -> None:
+    """Review round 8, item 2 (the reviewer's L13): a Growth checkout that lapsed here 100 hours
+    ago, paid by P 5 minutes before it lapsed. For a stray made just now, a payment that made it
+    may have come within the last 72 hours, so Verify Transaction is asked about that checkout
+    (one of the 20 newest before the window); its payment came before them, so it holds nothing
+    back. For a stray made 80 hours ago, the payment that made it came earlier still, past
+    Paystack's retries: nothing is asked."""
+    stripe, paystack = billing
+    a, headers, old, _kept = await _scheduled_change_and_stray(
+        client, login, owner_sql, paystack, f"Before Window {made_hours} Ltd"
+    )
+    ref = await _lapsed_checkout(client, login, owner_sql, paystack, headers, "paid", hours=100)
+    if made_hours:
+        paystack.clock = datetime.now(UTC) - timedelta(hours=made_hours)
+    stray = _stray(owner_sql, paystack, a, old)
+    paystack.clock = None
+    loose = await registry.get("paystack").subscriptions.fetch(stray)
+    calls = _verify_counted(stripe, paystack)
+    cleared = await billing_service.lapsed_unpaid("paystack", [loose])
+    assert calls == ([ref] if asked else [])
+    async with get_sessionmaker()() as session, session.begin():
+        assert await billing_service.payment_may_bind(session, "paystack", loose, cleared) is False
+    assert alerts(staff) == []
+
+
 async def _alerted(ref: str) -> None:
     """Staff are told of ``ref`` as the code tells them: an ``alert`` task naming it."""
     async with get_sessionmaker()() as session, session.begin():
