@@ -13,7 +13,8 @@ What it says (AC2), each amount in the reader's own currency and rate basis (CUR
   connection whose newest bill day is more than ``LATE_AFTER`` behind the newest of any, or
   more than ``LATE_AFTER`` and a day behind the workspace's date (its export stopped, say),
   holds nobody back: its spend is left out of both weeks, and one line names it and its newest
-  bill day. When every connection is late, each is named and nothing is compared;
+  bill day, however long ago that was. A connection with no bill of its own is not judged.
+  When every connection is late, each is named and nothing is compared;
 - the month-end forecast (``trends.forecast.outlook``) as of that same complete day, from the
   same connections: a late one is left out and named there too, so its missing days are never
   counted as no spend;
@@ -111,6 +112,22 @@ NEWEST_BY_SOURCE = text(
     "WHERE d.usage_date BETWEEN :first AND :today AND c.status <> 'disconnected' "
     "GROUP BY c.id, c.provider, c.provider_account_id, c.account_type"
 )
+# The other connections still connected: each one's newest bill day before the two weeks,
+# however old (its bills stopped earlier, so it is late). Read from its newest billing period
+# through the (connection_id, billing_period) index, so only that month of its own bills is
+# read, not the workspace's history. None for a connection with no bill of its own (a member
+# account billed through its management account's export, or one whose first bill has not
+# come): it has no days to count as no spend, and it is not judged.
+NEWEST_BEFORE = text(
+    "SELECT c.id, c.provider, c.provider_account_id AS account, c.account_type, n.newest "
+    "FROM cloud_connection c CROSS JOIN LATERAL ("
+    "SELECT max(d.usage_date) AS newest FROM cost_daily d "
+    "WHERE d.connection_id = c.id AND d.usage_date < :first AND d.billing_period = ("
+    "SELECT max(p.billing_period) FROM cost_daily p "
+    "WHERE p.connection_id = c.id AND p.usage_date < :first)) n "
+    "WHERE c.status <> 'disconnected' AND n.newest IS NOT NULL "
+    "AND c.id <> ALL(CAST(:recent AS uuid[]))"
+)
 # Spend by day without tax, as the digest counts it, leaving out the late connections.
 SPEND_DAYS = text(
     "SELECT usage_date, sum(effective_cost_usd) AS amount FROM cost_daily "
@@ -204,7 +221,8 @@ class Late:
 
 @dataclass(frozen=True)
 class Completeness:
-    #: The newest day complete for every connection counted; None: no bills in the two weeks.
+    #: The newest day complete for every connection counted; None: no connection is judged, or
+    #: every one is late.
     complete: date | None
     late: tuple[Late, ...] = ()
     late_ids: tuple[uuid.UUID, ...] = ()
@@ -315,13 +333,19 @@ async def _spend(
 
 
 async def completeness(session: AsyncSession, first: date, today: date) -> Completeness:
-    """Which bill days are complete, connection by connection, for the connections with bills
-    since ``first``. Each connection's newest day is still filling. A connection whose newest
-    day is more than ``LATE_AFTER`` before the newest of any, or more than ``LATE_AFTER`` and a
-    day before ``today`` (the bills of the day before come a day or two late), is late: it is
-    named and left out. The others are complete up to the day before the earliest of their
-    newest days; when every connection is late, no day is."""
-    rows = list(await session.execute(NEWEST_BY_SOURCE, {"first": first, "today": today}))
+    """Which bill days are complete, connection by connection, for every connection still
+    connected that has bills of its own. Each connection's newest day is still filling. A
+    connection whose newest day is more than ``LATE_AFTER`` before the newest of any, or more
+    than ``LATE_AFTER`` and a day before ``today`` (the bills of the day before come a day or
+    two late), is late: it is named and left out, of the spend and of the forecast. So is one
+    whose bills stopped before ``first`` (``NEWEST_BEFORE``), however long ago. The others are
+    complete up to the day before the earliest of their newest days; when every connection is
+    late, no day is."""
+    recent = list(await session.execute(NEWEST_BY_SOURCE, {"first": first, "today": today}))
+    before = await session.execute(
+        NEWEST_BEFORE, {"first": first, "recent": [r.id for r in recent]}
+    )
+    rows = recent + list(before)
     if not rows:
         return Completeness(None)
     cutoff = max(max(r.newest for r in rows) - LATE_AFTER, today - LATE_AFTER - timedelta(days=1))
@@ -452,11 +476,21 @@ def _things(n: int) -> str:
 
 
 def late_lines(r: Review, line: str = words.SPEND_LATE) -> list[str]:
-    return [line.format(account=x.label, day=_day(x.newest)) for x in r.late]
+    """One line per late connection, with its newest bill day (and the year when it is not the
+    week's: a connection's bills can have stopped long before)."""
+    return [
+        line.format(
+            account=x.label,
+            day=_day(x.newest)
+            if x.newest.year == r.week_end.year
+            else f"{_day(x.newest)} {x.newest.year}",
+        )
+        for x in r.late
+    ]
 
 
 def all_late(r: Review) -> bool:
-    """Every connection with bills in the two weeks is late: no day is complete."""
+    """Every connection judged is late: no day is complete."""
     return bool(r.late) and r.complete is None
 
 

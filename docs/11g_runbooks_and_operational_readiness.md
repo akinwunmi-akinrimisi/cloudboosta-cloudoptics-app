@@ -544,9 +544,9 @@ Or **Actions → Restore test** (type `restore` to confirm; the schedule is comm
    SELECT set_config('app.tenant_id', '<tenant-id>', false);
    UPDATE notification SET error = 'reactivated: ' || error
    WHERE kind = 'weekly_review' AND status = 'skipped' AND error LIKE 'inactive recipient:%'
-     AND recipients = ARRAY['<address>'];
+     AND recipients = ARRAY[lower('<address>')];
    ```
-   The next week's review goes to it (that week's line stays skipped; the week's actions are on the app's review page).
+   The log carries no address, so take it from Postmark's Suppressions list; the review stores addresses in lower case, and `lower(...)` matches it however it is written. The next week's review goes to it (that week's line stays skipped; the week's actions are on the app's review page). `test_review.py::test_rev_ac1_the_runbook_lets_a_reactivated_address_have_the_review_again` runs this SQL as written here.
 
 ### RB-13: Rate limiting and abuse
 

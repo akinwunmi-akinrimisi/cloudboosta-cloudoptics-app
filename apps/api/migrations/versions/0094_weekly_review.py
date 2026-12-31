@@ -20,13 +20,13 @@ marks lines still at ``sending`` as ``skipped`` (never sent again) with FORCE li
 owner inside its transaction (0075), then restores the old check.
 
 Revision ID: 0094
-Revises: 0093
+Revises: 0090
 """
 
 from cloudoptics.platform.migration_sql import run_sql
 
 revision = "0094"
-down_revision = "0093"
+down_revision = "0090"
 branch_labels = None
 depends_on = None
 

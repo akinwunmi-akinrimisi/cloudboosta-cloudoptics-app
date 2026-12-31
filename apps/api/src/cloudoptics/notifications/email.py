@@ -24,12 +24,29 @@ POSTMARK_URL = "https://api.postmarkapp.com/email"
 #: §8). Postmark answers in well under a second.
 SEND_TIMEOUT_S = 8.0
 #: httpx's limits for the production client (httpx, "Timeouts", read 31 Dec 2026): 10 s for
-#: each write and read, and 3 s to connect ("until a socket connection to the requested host is
-#: established": DNS, TCP and TLS; past it, ``ConnectTimeout``) and to get a connection from
-#: the pool (``PoolTimeout``). Both end inside ``SEND_TIMEOUT_S``, so a connection that hangs
-#: ends as httpx's "not connected", which is certain (nothing was sent), and not as our own
-#: time limit, which ``attempt`` must read as "unknown".
-TIMEOUT = httpx.Timeout(10.0, connect=3.0, pool=3.0)
+#: each write and read; 2 s to connect ("until a socket connection to the requested host is
+#: established"; past it, ``ConnectTimeout``) and 2 s to get a connection from the pool
+#: (``PoolTimeout``). httpcore (1.0.9, the locked version) gives the connect limit twice: to
+#: the TCP connect, DNS lookup included, and again to the TLS handshake
+#: (``_async/connection.py`` lines 108, 124 and 150-156). So the longest wait before a
+#: refusal is 2 x connect + pool = 6 s, inside ``SEND_TIMEOUT_S`` with 2 s to spare: a
+#: connection that hangs ends as httpx's "not connected", which is certain (nothing was sent),
+#: and not as our own time limit, which ``attempt`` must read as "unknown". Every email gets
+#: these limits; the others (sent with ``deliver``, or by calling the mailer) get the same
+#: ``EmailError`` on a hang, only sooner, and keep their own retries.
+TIMEOUT = httpx.Timeout(10.0, connect=2.0, pool=2.0)
+#: One TLS context for every Postmark connection, made once when this module loads, so no
+#: send loads the certificate bundle inside ``SEND_TIMEOUT_S`` (each new client otherwise makes
+#: its own). ``httpx.create_ssl_context()`` is what httpx makes for ``verify=True`` (httpx
+#: 0.29.0, ``_transports/default.py:297``): the certifi bundle, or ``SSL_CERT_FILE`` /
+#: ``SSL_CERT_DIR`` when set. Passing a context as ``verify=`` is the documented form (httpx,
+#: "SSL", read 31 Dec 2026: ``client = httpx.Client(verify=ctx)``, "This SSL context is
+#: equivalent to the default `verify=True`"), and one context serves many connections (Python,
+#: ``ssl``, read 31 Dec 2026: "SSLContext is designed to be shared and used by multiple
+#: connections. Thus, it is thread-safe as long as it is not reconfigured after being used by a
+#: connection"). httpcore sets its ALPN list at each connection; this client never asks for
+#: HTTP/2, so that is ``["http/1.1"]`` every time.
+SSL_CONTEXT = httpx.create_ssl_context()
 
 #: What became of one email (``attempt``): Postmark accepted it; it definitely did not (a send
 #: again cannot make two); Postmark refuses the address itself (``INACTIVE_RECIPIENT``); or
@@ -118,7 +135,7 @@ class PostmarkMailer:
             if self.client is not None:
                 response = await self.client.post(POSTMARK_URL, json=body, headers=headers)
             else:
-                async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+                async with httpx.AsyncClient(timeout=TIMEOUT, verify=SSL_CONTEXT) as client:
                     response = await client.post(POSTMARK_URL, json=body, headers=headers)
         except httpx.HTTPError as exc:
             raise EmailError(

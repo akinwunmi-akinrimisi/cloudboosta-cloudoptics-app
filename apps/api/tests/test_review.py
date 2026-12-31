@@ -13,6 +13,7 @@ import contextlib
 import json
 import logging
 import re
+import ssl
 import uuid
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -20,6 +21,7 @@ from types import ModuleType
 from typing import Any
 
 import httpx
+import psycopg
 import pytest
 import yaml
 from httpx import AsyncClient
@@ -30,6 +32,7 @@ from test_crd import bills
 from test_digest import gbp_rates, member, recommendation
 from test_invites import Outbox, outbox  # noqa: F401 (fixture)
 
+from cloudoptics.ingestion import queries
 from cloudoptics.notifications import email as email_mod
 from cloudoptics.notifications.email import Email, PostmarkMailer, set_mailer
 from cloudoptics.platform.db import get_sessionmaker, scope
@@ -943,10 +946,8 @@ async def test_rev_ac1_a_connection_that_hangs_is_refused_and_sent_at_the_next_r
     finally:
         set_mailer(None)
     assert len(box.sent) == 1
-    # The order that makes it so: connect and pool both end inside our limit.
-    assert email_mod.TIMEOUT.connect is not None and email_mod.TIMEOUT.pool is not None
-    assert email_mod.TIMEOUT.connect < email_mod.SEND_TIMEOUT_S
-    assert email_mod.TIMEOUT.pool < email_mod.SEND_TIMEOUT_S
+    # The order that makes it so, for the longest wait too:
+    # test_rev_ac1_the_longest_refusal_ends_inside_our_limit.
 
 
 @pytest.mark.usefixtures("switched_on")
@@ -1178,3 +1179,210 @@ async def test_rev_ac2_the_forecast_leaves_out_a_late_account_and_says_so(
         "forecast.",
     ]
     assert alone[0].startswith("October 2026 is likely to end at about USD 310.00")
+
+
+# Round 3: the longest refusal, one TLS context, the runbook's lift, older stalls -------------
+
+
+def test_rev_ac1_the_longest_refusal_ends_inside_our_limit() -> None:
+    """httpcore (1.0.9) gives the connect limit to the TCP connect, DNS lookup included, and
+    again to the TLS handshake, and a client that shares its pool may wait for it first: all of
+    it ends inside our own limit, so a stall before the request is written is always httpx's
+    ``ConnectTimeout`` or ``PoolTimeout`` (refused, sent at the next run), never "unknown"."""
+    t = email_mod.TIMEOUT
+    assert t.connect is not None and t.pool is not None
+    assert 2 * t.connect + t.pool < email_mod.SEND_TIMEOUT_S
+
+
+async def test_rev_ac1_every_send_uses_the_one_tls_context(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The production client gets the module's TLS context, made once at import, so no send
+    loads the certificate bundle inside our limit; it verifies certificates and host names as
+    httpx's default does."""
+    made: list[dict[str, Any]] = []
+    real = httpx.AsyncClient
+
+    def accepted(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"ErrorCode": 0, "Message": "OK", "MessageID": "m"})
+
+    def client(**kw: Any) -> httpx.AsyncClient:
+        made.append(kw)
+        return real(transport=httpx.MockTransport(accepted), **kw)
+
+    monkeypatch.setattr(email_mod.httpx, "AsyncClient", client)
+    mailer = PostmarkMailer("token", "from@example.com")
+    email = Email(["to@example.com"], "s", "t", "<p>t</p>", tag="weekly-review")
+    await mailer.send(email)
+    await mailer.send(email)
+    assert len(made) == 2
+    assert all(m["verify"] is email_mod.SSL_CONTEXT for m in made)
+    assert all(m["timeout"] is email_mod.TIMEOUT for m in made)
+    assert email_mod.SSL_CONTEXT.verify_mode == ssl.CERT_REQUIRED
+    assert email_mod.SSL_CONTEXT.check_hostname
+
+
+RUNBOOK = Path(__file__).resolve().parents[3] / "docs" / "11g_runbooks_and_operational_readiness.md"
+
+
+def runbook_lift(tenant_id: str, address: str) -> list[str]:
+    """docs/11g RB-12 step 6, "Inactive addresses": its SQL as written, with the values."""
+    after = RUNBOOK.read_text(encoding="utf-8").split("**Inactive addresses.**", 1)[1]
+    block = after.split("```sql", 1)[1].split("```", 1)[0]
+    block = block.replace("<tenant-id>", tenant_id).replace("<address>", address)
+    return [s.strip() for s in block.split(";") if s.strip()]
+
+
+@pytest.mark.usefixtures("switched_on")
+async def test_rev_ac1_the_runbook_lets_a_reactivated_address_have_the_review_again(
+    client: AsyncClient, login, owner_sql, database: dict[str, str]
+) -> None:
+    """Reactivated in Postmark alone, the address stays skipped (nothing tells us). RB-12's
+    SQL, run as written by the app's role (row security on), with the address as Postmark
+    lists it (any case), lets the next week's review go to it."""
+    tenant, _, connection = await workspace(client, login, owner_sql)
+    tid = tenant["id"]
+    owner_sql("UPDATE tenant SET time_zone = 'Africa/Lagos' WHERE id = %s", tid)
+    gone, _ = await member(client, login, owner_sql, tenant, "member")
+    two_weeks(owner_sql, tenant, connection)
+    day = date(2026, 10, 27)
+    while day <= date(2026, 11, 10):  # bills for the next two weeks
+        cost(owner_sql, tenant, connection, day, 10)
+        day += timedelta(days=1)
+    recommendation(owner_sql, tenant, "Delete volume one", 40, MONDAY)
+    refused = {gone}
+    calls: list[str] = []
+
+    def postmark(request: httpx.Request) -> httpx.Response:
+        to = json.loads(request.content)["To"]
+        calls.append(to)
+        if to in refused:
+            return httpx.Response(422, json={"ErrorCode": 406, "Message": "Inactive recipient"})
+        return httpx.Response(200, json={"ErrorCode": 0, "Message": "OK", "MessageID": "m"})
+
+    transport = httpx.AsyncClient(transport=httpx.MockTransport(postmark))
+    set_mailer(PostmarkMailer("token", "from@example.com", transport))
+    try:
+        assert await send(tid) == 1  # the owner; the member's address is refused
+        refused.clear()  # reactivated in Postmark
+        assert await send(tid, MONDAY + timedelta(days=7)) == 1
+        assert calls.count(gone) == 1  # still skipped
+        app_url = database["app"].replace("postgresql+psycopg://", "postgresql://")
+        with psycopg.connect(app_url, autocommit=True) as conn:
+            for statement in runbook_lift(tid, gone.upper()):
+                conn.execute(statement)
+        assert await send(tid, MONDAY + timedelta(days=14)) == 2
+        assert calls.count(gone) == 2
+    finally:
+        set_mailer(None)
+        await transport.aclose()
+
+
+@pytest.mark.parametrize(
+    ("days", "named"),
+    [
+        ([date(2026, 10, d) for d in range(1, 11)], "Sat 10 Oct"),  # 3 weeks before the review
+        ([date(2025, 12, 20)], "Sat 20 Dec 2025"),  # in another year: the year is said
+    ],
+)
+@pytest.mark.usefixtures("switched_on")
+async def test_rev_ac2_an_account_whose_bills_stopped_before_the_two_weeks_is_named_and_left_out(
+    client: AsyncClient, login, owner_sql, days: list[date], named: str
+) -> None:
+    """The reviewer's case: A spends USD 10 a day all month; B (still connected) spent USD 100
+    a day and its bills stopped before the two weeks the review compares. B is late however
+    long ago it stopped: named in both sections and left out of the forecast, which is A's
+    alone (USD 310.00, not USD 1,310.00 with B's ten days and nothing after)."""
+    tenant, admin, connection = await workspace(client, login, owner_sql)
+    tid = tenant["id"]
+    owner_sql("UPDATE tenant SET time_zone = 'Africa/Lagos' WHERE id = %s", tid)
+    for d in range(1, 27):
+        cost(owner_sql, tenant, connection, date(2026, 10, d), 10)
+    alone = await review_lines(client, tid, admin)
+    old = await second_connection(client, tid, admin, "999988887777")
+    for day in days:
+        cost(owner_sql, tenant, old, day, 100, account="999988887777")
+    got = await review_lines(client, tid, admin)
+    assert alone[words.FORECAST_TITLE][0].startswith(
+        "October 2026 is likely to end at about USD 310.00"
+    )
+    assert got[words.FORECAST_TITLE] == [
+        alone[words.FORECAST_TITLE][0],
+        f"AWS account 999988887777 has no bills after {named}, so it is left out of the forecast.",
+    ]
+    late = (
+        f"AWS account 999988887777 has no bills after {named}, so its spend is left out of "
+        "both weeks."
+    )
+    assert late in got[words.SPEND_TITLE]  # and the rest reads as A's alone
+    assert [s for s in got[words.SPEND_TITLE] if s != late] == alone[words.SPEND_TITLE]
+
+
+@pytest.mark.usefixtures("switched_on")
+async def test_rev_ac2_an_account_with_no_bills_of_its_own_is_not_named(
+    client: AsyncClient, login, owner_sql
+) -> None:
+    """A connection with no bill at all (a member account billed through its management
+    account's export, or one whose first bill has not come) has no days to count as no spend:
+    the review reads as without it."""
+    tenant, admin, connection = await workspace(client, login, owner_sql)
+    tid = tenant["id"]
+    owner_sql("UPDATE tenant SET time_zone = 'Africa/Lagos' WHERE id = %s", tid)
+    for d in range(1, 27):
+        cost(owner_sql, tenant, connection, date(2026, 10, d), 10)
+    alone = await review_lines(client, tid, admin)
+    await second_connection(client, tid, admin, "999988887777")
+    got = await review_lines(client, tid, admin)
+    for title in (words.SPEND_TITLE, words.FORECAST_TITLE):
+        assert got[title] == alone[title]
+        assert not any("999988887777" in s for s in got[title])
+
+
+@pytest.mark.usefixtures("switched_on")
+async def test_rev_ac2_a_disconnected_account_is_not_named_however_old_its_bills(
+    client: AsyncClient, login, owner_sql
+) -> None:
+    """A disconnected connection sends no more bills: whenever they stopped, it is not named,
+    and its bills still count (ADR-038 §2)."""
+    tenant, admin, connection = await workspace(client, login, owner_sql)
+    tid = tenant["id"]
+    owner_sql("UPDATE tenant SET time_zone = 'Africa/Lagos' WHERE id = %s", tid)
+    for d in range(1, 27):
+        cost(owner_sql, tenant, connection, date(2026, 10, d), 10)
+    gone = await second_connection(client, tid, admin, "999988887777")
+    for d in range(1, 11):
+        cost(owner_sql, tenant, gone, date(2026, 10, d), 100, account="999988887777")
+    owner_sql("UPDATE cloud_connection SET status = 'disconnected' WHERE id = %s", gone)
+    got = await review_lines(client, tid, admin)
+    assert not any("999988887777" in s for s in got[words.SPEND_TITLE] + got[words.FORECAST_TITLE])
+    assert got[words.FORECAST_TITLE][0].startswith(
+        "October 2026 is likely to end at about USD 1,310.00"
+    )
+
+
+async def test_rev_ac2_monthly_charges_leave_a_late_connection_out_of_this_months_bills(
+    client: AsyncClient, login, owner_sql
+) -> None:
+    """Two connections can carry bills for the same AWS account (a management account's export
+    and the member's own). Leaving one out (``leave_out``) leaves its bills out of this month's
+    side of a once-a-month charge too, not only out of last month's 1st."""
+    tenant, admin, connection = await workspace(client, login, owner_sql)
+    tid = tenant["id"]
+    other = await second_connection(client, tid, admin, "999988887777")
+    s3, monthly = "AmazonS3", "EUW2-Monthly"
+    for conn, day, usd in (
+        (connection, date(2026, 9, 1), 100),
+        (connection, date(2026, 10, 1), 100),
+        (other, date(2026, 10, 1), 50),  # the same AWS account, through the other connection
+    ):
+        cost(owner_sql, tenant, conn, day, usd, service_code=s3, usage_type=monthly)
+
+    def seen(found: list[queries.MonthlyCharge]) -> list[tuple[float, bool, float]]:
+        return [(m.expected, m.billed, m.in_window) for m in found]
+
+    async with get_sessionmaker()() as session, session.begin():
+        await scope(session, tenant_id=uuid.UUID(tid))
+        args = (session, date(2026, 10, 1), date(2026, 10, 10), date(2026, 10, 1))
+        assert seen(await queries.monthly_charges(*args)) == [(100.0, True, 150.0)]
+        left = await queries.monthly_charges(*args, leave_out=[uuid.UUID(other)])
+        assert seen(left) == [(100.0, True, 100.0)]

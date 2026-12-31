@@ -19,8 +19,8 @@ from psycopg import sql
 from test_cur_migration import _hand_to_owner
 
 REVISION = "0094"
-#: Main's head when this migration was written (#224).
-PREVIOUS = "0093"
+#: Main's head when this migration was last rebased (#235).
+PREVIOUS = "0090"
 MONDAY = date(2026, 10, 19)
 
 

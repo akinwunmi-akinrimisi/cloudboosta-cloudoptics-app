@@ -219,6 +219,11 @@ TERMS: tuple[Term, ...] = (
         exact=True,
     ),
     _term(
+        "EC2",
+        "AWS's service for servers and their disks. The EC2 console is where you manage them.",
+        exact=True,
+    ),
+    _term(
         "Volume",
         "a disk for a server. It is charged for its size every month, even when no server uses "
         "it (unattached).",
@@ -285,6 +290,12 @@ TERMS: tuple[Term, ...] = (
         r"\b(?:throughput|latency)\b",
     ),
     _term(
+        "CloudWatch",
+        "AWS's monitoring, in the AWS console: graphs over time of how much each thing is used "
+        "and how quickly it answers.",
+        exact=True,
+    ),
+    _term(
         "Graviton",
         "AWS's own processors (Arm). Servers that use them cost less, but your software must "
         "be built for Arm.",
@@ -316,6 +327,14 @@ TERMS: tuple[Term, ...] = (
         r"\b(?:VPC(?: endpoints?)?|route tables?|subnets?|security groups?|requester-managed)\b",
     ),
     _term(
+        "Client VPN",
+        "an AWS service that lets people connect their own computers to your VPC from anywhere. "
+        "It is charged by the hour for each subnet attached to it, even when no one connects, "
+        "and for each connection.",
+        r"\bClient VPN(?: endpoints?)?\b",
+        exact=True,
+    ),
+    _term(
         "ID",
         "the name AWS gives each thing it runs for you, such as nat-0abc123.",
         exact=True,
@@ -342,6 +361,14 @@ TERMS: tuple[Term, ...] = (
         "where your application keeps its data. RDS is AWS's database service and Cloud SQL "
         "is Google Cloud's (a DB instance is one database server).",
         r"\b(?:RDS|(?:Cloud )?SQL|DB)\b",
+        exact=True,
+    ),
+    _term(
+        "DynamoDB",
+        "an AWS database service that keeps data in tables. Its Standard-IA (Infrequent Access) "
+        "table class costs less a month to keep the data and more for each read and write, so "
+        "it suits a table whose storage is most of its cost.",
+        r"\b(?:DynamoDB(?: Standard-IA)?|Standard-IA)\b",
         exact=True,
     ),
     _term(

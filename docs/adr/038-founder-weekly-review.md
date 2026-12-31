@@ -2,7 +2,9 @@
 
 Status: Proposed 30 Dec 2026; sending, completeness, link clean-up and accessibility revised
 31 Dec 2026 (review round 1); timeouts, inactive addresses, one person at a time, late accounts
-in the forecast and the switch's route revised 31 Dec 2026 (review round 2).
+in the forecast and the switch's route revised 31 Dec 2026 (review round 2); the longest wait
+before a refusal, one TLS context, and accounts whose bills stopped before the two weeks revised
+31 Dec 2026 (review round 3).
 
 PRD v2 REV (docs/15_prd_v2.md, "REV — Founder weekly review", AC1 to AC5) and CRD AC4.
 
@@ -74,14 +76,33 @@ The outcome (`notifications.email.attempt`) is one of four:
 
   For a stall before the connection is made (a DNS lookup, a TCP connect or a TLS handshake that
   never answers) to end as `ConnectTimeout` rather than as our 8-second limit, the production
-  client's timeouts are `httpx.Timeout(10.0, connect=3.0, pool=3.0)` (`email.TIMEOUT`): connect,
+  client's timeouts are `httpx.Timeout(10.0, connect=2.0, pool=2.0)` (`email.TIMEOUT`): connect,
   "the maximum amount of time to wait until a socket connection to the requested host is
   established", and pool, "the maximum duration to wait for acquiring a connection from the
-  connection pool", both end inside the 8 seconds; read and write stay at 10, so once the request
-  is written our limit decides, and the outcome is unknown either way (httpx, "Timeouts", no page
-  date, read 31 Dec 2026). A single number (`timeout=10`) sets all four, which let our limit fire
-  first on a stalled handshake. `test_rev_ac1_a_connection_that_hangs_is_refused_and_sent_at_the_next_run`
-  shows it on a real socket that accepts and never answers.
+  connection pool"; read and write stay at 10, so once the request is written our limit decides,
+  and the outcome is unknown either way (httpx, "Timeouts", no page date, read 31 Dec 2026). The
+  locked httpcore (1.0.9) gives the connect limit twice: to the TCP connect, DNS lookup included,
+  and again to the TLS handshake (`httpcore/_async/connection.py` lines 108, 124 and 150-156). So
+  the longest wait before a refusal is 2 x connect + pool = 6 seconds, 2 inside our 8
+  (`test_rev_ac1_the_longest_refusal_ends_inside_our_limit`). A single number (`timeout=10`) sets
+  all four, which let our limit fire first on a stalled handshake; so did connect at 3 (3 + 3 +
+  3 = 9). Every Postmark email gets these limits; the others (sent with `deliver`, or by calling
+  the mailer as the alerts and the digest do) get the same `EmailError` on a hang, only sooner,
+  and keep their own retries.
+  `test_rev_ac1_a_connection_that_hangs_is_refused_and_sent_at_the_next_run` shows it on a real
+  socket that accepts and never answers.
+
+  The TLS context is made once, when `notifications.email` loads (`email.SSL_CONTEXT =
+  httpx.create_ssl_context()`, what httpx 0.29.0 makes for `verify=True`: the certifi bundle, or
+  `SSL_CERT_FILE` / `SSL_CERT_DIR` when set), and every client gets it as `verify=`: each new
+  client otherwise made its own and loaded the certificate bundle inside the 8 seconds. httpx
+  documents a context passed as `verify=` ("SSL", no page date, read 31 Dec 2026: `client =
+  httpx.Client(verify=ctx)`, "This SSL context is equivalent to the default `verify=True`"); that
+  page does not discuss sharing one context between clients, and Python's does: "SSLContext is
+  designed to be shared and used by multiple connections. Thus, it is thread-safe as long as it is
+  not reconfigured after being used by a connection" (Python, `ssl`, read 31 Dec 2026). httpcore
+  sets the context's ALPN list at each connection, the same `["http/1.1"]` every time, since this
+  client never asks for HTTP/2. `test_rev_ac1_every_send_uses_the_one_tls_context`.
 - **inactive**: 422 with `ErrorCode` 406, "Inactive recipient" (Postmark, "API overview"):
   "You tried to send to a recipient that has been marked as inactive. Inactive recipients are
   ones that have generated a hard bounce, a spam complaint, or a manual suppression" (Postmark,
@@ -131,9 +152,15 @@ One email and one app page (`/review`), the same text from the same code (`revie
   bill day: "AWS account 999988887777 has no bills after Mon 19 Oct, so its spend is left out of
   both weeks." When every connection is late, nothing is compared ("No account's bills are up to
   date, so there is nothing to compare.") and each is named the same way, so a week-old stop never
-  reads as "a day or two late". A disconnected connection sends no more bills: it is not judged,
-  and its bills still count. Two days lets one provider's bills come a day after another's
-  without a line.
+  reads as "a day or two late". A connection still connected whose bills stopped before the two
+  weeks is late the same way, however long ago (`review.NEWEST_BEFORE`, its newest bill day read
+  through the `(connection_id, billing_period)` index): named, with the year when it is not the
+  week's ("... no bills after Sat 20 Dec 2025 ..."), and left out of the forecast, whose month
+  would otherwise count its missing days as no spend. A connection with no bill of its own (a
+  member account billed through its management account's export, or one whose first bill has not
+  come) has no days to miss: it is not judged. A disconnected connection sends no more bills: it
+  is not judged, and its bills still count. Two days lets one provider's bills come a day after
+  another's without a line.
 - The month-end forecast (`trends.forecast.outlook`) as of that same complete day, with its range,
   from the up-to-date connections only (`leave_out`, threaded through the forecast's queries in
   `ingestion.queries`): a late connection's missing days would otherwise count as no spend and
