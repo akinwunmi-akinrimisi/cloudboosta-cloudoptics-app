@@ -97,7 +97,7 @@ The production record is a CNAME the owner adds in the `cloudboosta.com` zone (i
 
 ### 7. Broker credentials: IAM Roles Anywhere, with the IAM user as fallback
 
-Following ADR-007 (amendment of 19 Nov 2026), production starts with **Roles Anywhere**: no long-lived AWS key exists anywhere; the certificate (default 30 days, at most 90) is re-issued by each Production setup run, and the app warns 7 days before it expires. The IAM user is deleted in that mode. It has not yet been seen working on staging, which is why Production setup proves it (`check_broker.py`) before the app gets it; if it fails, nothing is deployed and `broker_credentials=iam-user` is the fallback (a rotated key, kept encrypted in the app's settings). Cost of the choice: a Production setup run at least monthly.
+Following ADR-007 (amendment of 19 Nov 2026), production starts with **Roles Anywhere**: no long-lived AWS key exists anywhere; the certificate (default 30 days, at most 90) is re-issued by each Production setup run, and the app warns 7 days before it expires. The IAM user is deleted in that mode. Production setup must prove it works (`check_broker.py`) before the app gets it; if it fails, nothing is deployed and `broker_credentials=iam-user` is the fallback (a rotated key, kept encrypted in the app's settings). Cost of the choice: a Production setup run at least monthly.
 
 ### 8. Alerts
 

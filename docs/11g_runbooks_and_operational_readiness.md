@@ -497,6 +497,8 @@ Side effect to expect with `iam-user` (none with `roles-anywhere`, whose previou
 
 **Restore test (monthly, owner approval each time).** `infra/digitalocean/restore_test.py` restores the latest backup into a temporary cluster `cloudoptics-pg-restore-test-<time>`, admits only the runner's address, runs `alembic current`, counts every table, checks that the core tables hold rows, verifies every workspace's audit-log hash chain, records the result and deletes the temporary cluster (also when a step fails). It writes only to the temporary copy, inside a transaction it rolls back. Cost: the temporary cluster for 30 to 60 minutes at $0.02254/hour.
 
+**Not run yet (31 Dec 2026).** The Restore test workflow has never run, and no passing run of the script is recorded, so the restore is unproven on staging; production has no database yet (ADR-036). The first run, and any monthly schedule, need the owner's go-ahead (release checklist, OPS-8); until then the schedule in `restore-test.yml` stays commented out.
+
 ```bash
 # Read-only preview: which backup, which cluster it would create.
 DIGITALOCEAN_TOKEN=... uv run python infra/digitalocean/restore_test.py --plan

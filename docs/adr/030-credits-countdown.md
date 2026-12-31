@@ -1,6 +1,6 @@
 # ADR-030: Credits countdown, sharper (PRD v2 CRD, stage 3b)
 
-**Status:** Proposed 25 Dec 2026 (PRD v2 stage 3b, item 3b-4; AWS only: Google Cloud, Azure and DigitalOcean are 7a-4).
+**Status:** Proposed 25 Dec 2026 (PRD v2 stage 3b, item 3b-4; AWS only: Google Cloud, Azure and DigitalOcean are 7a-4). Built and merged in #220 (25 Dec 2026) and live with no on/off setting, unlike PRD v2's "each behind a setting that stays off until its exit gate" (docs/15 status line) and ADR-026's `guardrail_check`. Whether it stays live without a switch is for the founder. The alert email is optional for each admin (`credits_alert`, below).
 
 ## Context
 
