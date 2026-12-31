@@ -15,6 +15,7 @@ from procrastinate.types import JSONValue
 from sqlalchemy import text
 
 from cloudoptics.audit.log import Actor
+from cloudoptics.connectors import ourside
 from cloudoptics.connectors.accounts import USABLE
 from cloudoptics.connectors.service import check_stack_removed
 from cloudoptics.platform.db import get_sessionmaker, scheduler_scope, scope
@@ -172,11 +173,13 @@ async def validate_connection(tenant_id: str, connection_id: str, tag: str | Non
         return "skipped"
     try:
         result = await _validate(tenant_id, connection_id)
-    except Exception:
+    except Exception as exc:
         # Nothing was decided (AWS gave no answer, KMS failed): the check's transaction rolled
         # back, so the "validating" the route set is undone too. The job is retried within its
         # bounds. A check stopped at its deadline (a cancellation, not an Exception) is left
         # validating: the 6-hourly run takes it up once no job holds its lock (``OWED``).
+        # Our own access refused is recorded for the staff alert (never raises; RB-34).
+        await ourside.note(exc)
         async with get_sessionmaker()() as session, session.begin():
             await scope(session, tenant_id=uuid.UUID(tenant_id))
             await session.execute(GIVE_STATUS_BACK, {"c": uuid.UUID(connection_id)})
@@ -225,7 +228,13 @@ async def check_connection(tenant_id: str, connection_id: str, tag: str | None =
     reconnected connection, which has no health until its new stack's validation."""
     if await _queued_before_a_reconnect(tenant_id, connection_id, tag) is not None:
         return "skipped"
-    result = await _validate(tenant_id, connection_id)
+    try:
+        result = await _validate(tenant_id, connection_id)
+    except Exception as exc:
+        # Our own access refused is recorded for the staff alert (never raises; RB-34); the
+        # check fails as before and is tried again two minutes later.
+        await ourside.note(exc)
+        raise
     if result is None:
         return "disconnected"
     return result if isinstance(result, str) else result.status

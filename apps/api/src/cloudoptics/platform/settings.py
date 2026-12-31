@@ -287,6 +287,17 @@ class Settings(BaseSettings):
     # Who gets that alert (comma-separated emails, never logged); empty: every
     # ``platform_admin_emails`` address. Env CLOUDOPTICS_FX_RATE_OWNER_EMAILS.
     fx_rate_owner_emails: str = ""
+    # Our own AWS access failing (OURSIDE-ALERT, docs/11g RB-34, ADR-029 §8): every 15 minutes
+    # the worker checks our own AWS credentials (``connectors.ourside``); once they have been
+    # refused for 10 minutes with no success between, it emails staff once, and once more when
+    # they work again; with Roles Anywhere it also warns 7 days and 1 day before the certificate
+    # expires. On by default, unlike the stale-rate alert: it tells staff about our own fault,
+    # no customer sees it, and it replaces RB-34's manual morning checks. Off, the job reads,
+    # calls and sends nothing. Env CLOUDOPTICS_OURSIDE_ALERTS.
+    ourside_alerts: bool = True
+    # Who gets it (comma-separated emails, never logged); empty: every
+    # ``platform_admin_emails`` address. Env CLOUDOPTICS_OURSIDE_ALERT_EMAILS.
+    ourside_alert_emails: str = ""
 
     # GetMetricData metric queries each tenant may spend per day (WBS CC-13). AWS bills
     # $0.01 per 1,000 metrics, so 20,000 is about $0.20 a day in the customer's account.
@@ -499,6 +510,15 @@ class Settings(BaseSettings):
             e.strip().lower() for e in self.fx_rate_owner_emails.split(",") if e.strip()
         )
         return owners or self.platform_admins
+
+    @property
+    def ourside_alert_recipients(self) -> frozenset[str]:
+        """Who the alert about our own AWS access goes to: its own list, else every staff
+        address (as ``fx_rate_owners``)."""
+        listed = frozenset(
+            e.strip().lower() for e in self.ourside_alert_emails.split(",") if e.strip()
+        )
+        return listed or self.platform_admins
 
     @property
     def map_gate_excluded(self) -> tuple[uuid.UUID, ...]:

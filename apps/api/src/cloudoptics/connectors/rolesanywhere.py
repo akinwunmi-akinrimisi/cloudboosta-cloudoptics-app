@@ -42,7 +42,13 @@ PrivateKey = rsa.RSAPrivateKey | ec.EllipticCurvePrivateKey
 
 class RolesAnywhereError(OwnWords, RuntimeError):
     """CreateSession failed. The message never holds credentials: our words, the HTTP status
-    and AWS's error message; it is logged with the type (docs/11g RB-20 and RB-34 quote it)."""
+    and AWS's error message; it is logged with the type (docs/11g RB-20 and RB-34 quote it).
+    ``code`` names the failure in a few words for the staff alert (``connectors.ourside``):
+    "CertificateExpired", the httpx error's type, "HTTP <status>", or "NoCredentialsInAnswer"."""
+
+    def __init__(self, message: str, *, code: str = "RolesAnywhereError") -> None:
+        super().__init__(message)
+        self.code = code
 
 
 def _pem_bytes(value: str) -> bytes:
@@ -205,7 +211,8 @@ class RolesAnywhereCredentials:
         if left <= timedelta(0):
             raise RolesAnywhereError(
                 "the Roles Anywhere certificate has expired: run Staging setup or Production setup"
-                " (whichever environment this is) to rotate it"
+                " (whichever environment this is) to rotate it",
+                code="CertificateExpired",
             )
         if left < EXPIRY_WARNING:
             log.warning(
@@ -231,10 +238,13 @@ class RolesAnywhereCredentials:
         try:
             res = self._post(req.url, req.headers, req.body)
         except httpx.HTTPError as exc:
-            raise RolesAnywhereError(f"CreateSession failed: {type(exc).__name__}") from None
+            raise RolesAnywhereError(
+                f"CreateSession failed: {type(exc).__name__}", code=type(exc).__name__
+            ) from None
         if res.status_code != 201 and res.status_code != 200:
             raise RolesAnywhereError(
-                f"CreateSession failed: HTTP {res.status_code} {_error_message(res)}"
+                f"CreateSession failed: HTTP {res.status_code} {_error_message(res)}",
+                code=f"HTTP {res.status_code}",
             )
         try:
             creds = res.json()["credentialSet"][0]["credentials"]
@@ -245,7 +255,9 @@ class RolesAnywhereCredentials:
                 "Expiration": datetime.fromisoformat(creds["expiration"].replace("Z", "+00:00")),
             }
         except (KeyError, IndexError, TypeError, ValueError) as exc:
-            raise RolesAnywhereError("CreateSession answered without credentials") from exc
+            raise RolesAnywhereError(
+                "CreateSession answered without credentials", code="NoCredentialsInAnswer"
+            ) from exc
 
 
 def _error_message(res: httpx.Response) -> str:

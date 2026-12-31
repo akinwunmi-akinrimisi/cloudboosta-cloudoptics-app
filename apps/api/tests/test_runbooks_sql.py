@@ -1014,6 +1014,26 @@ MESSAGES = [
         "metrics/puller.py",
         "budget: {} resources wait for tomorrow's budget",
     ),
+    # RB-34: the staff alert about our own AWS access (OURSIDE-ALERT).
+    *(
+        (f"`{subject}`", "connectors/ourside.py", subject)
+        for subject in (
+            "Our own AWS access is failing (RB-34)",
+            "Our own AWS access is working again (RB-34)",
+            "Roles Anywhere certificate expires within 7 days (RB-34)",
+            "Roles Anywhere certificate expires within 1 day (RB-34)",
+        )
+    ),
+    (
+        "`our own AWS access: the check of our credentials got no answer: <type>`",
+        "connectors/ourside.py",
+        "our own AWS access: the check of our credentials got no answer: %s",
+    ),
+    (
+        "`our own AWS access alert (<stage>): no staff address to email`",
+        "connectors/ourside.py",
+        "our own AWS access alert (%s): no staff address to email",
+    ),
     # RB-34: what "Check again" says when a queued check could not run (#256).
     (
         "\"We couldn't check this connection just now. Nothing about it has changed; try again "
@@ -1152,7 +1172,7 @@ def thresholds() -> list[tuple[str, str]]:
 
     from cloudoptics.commitments import service as commitments
     from cloudoptics.connectors import jobs as connector_jobs
-    from cloudoptics.connectors import rolesanywhere, validation
+    from cloudoptics.connectors import ourside, rolesanywhere, validation
     from cloudoptics.costmap import (
         arch_jobs,
         deploy_jobs,
@@ -1185,6 +1205,9 @@ def thresholds() -> list[tuple[str, str]]:
     assert connect is not None and pool is not None
     health = _when(connector_jobs, connector_jobs.health_check)
     every = int(health.split()[1])
+    (sweep, sweep_hour, *_), _ = _cron(ourside, ourside.sweep)
+    assert sweep.startswith("*/") and sweep_hour == "*"
+    week, day = ourside.WARN_DAYS
     return [
         ("RB-27", f"`fx:fx.stale_alert` runs {_when(stale, stale.stale_alert)} (queue"),
         ("RB-27", f"`fx:fx.fetch`, {_when(feed, feed.fetch)}, only with"),
@@ -1268,6 +1291,12 @@ def thresholds() -> list[tuple[str, str]]:
         ("RB-33", f"at most {guardrails_aws.MAX_BUDGETS_INSPECTED} budgets inspected per check"),
         ("RB-33", f"up to {deploy_routes.LIMIT_FACTOR} times the planned monthly reads"),
         ("RB-34", f"In the certificate's last {rolesanywhere.EXPIRY_WARNING.days} days"),
+        ("RB-34", f"Every {sweep[2:]} minutes the worker's `connectors:ourside.sweep`"),
+        ("RB-34", f"Refused for at least {_span(ourside.PERSIST)} with no working check"),
+        ("RB-34", f"the newest refusal at most {_span(ourside.FRESH)} old"),
+        ("RB-34", f"A failure that heals within about {_span(ourside.PERSIST)}"),
+        ("RB-34", f"(RB-34)` {week} days before it expires and one"),
+        ("RB-34", f"(RB-34)` {day} day before"),
     ]
 
 

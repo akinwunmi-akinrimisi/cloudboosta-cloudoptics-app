@@ -61,6 +61,18 @@ SHARED_TABLES: dict[str, str] = {
         "a deleted workspace's provider references (0085), so a later charge is ended and "
         "reported; references and the deletion id only, no personal data"
     ),
+    "ourside_signal": (
+        "our own AWS access refused or working (0097, OURSIDE-ALERT): a time, an outcome, a "
+        "kind, a call name and AWS's code; no workspace id, account, ARN or message"
+    ),
+    "ourside_incident": (
+        "a failure of our own AWS access (0097): its times, kind, call, code and a count of "
+        "workspaces touched; no workspace id"
+    ),
+    "staff_notification": (
+        "the staff emails sent at most once (0097): a key, a staff address from the settings, a "
+        "subject and a status; no workspace data"
+    ),
     "procrastinate_jobs": (
         "job queue: arguments carry IDs, and location.prices carries public Price List names "
         "(service code, usage type, Region; no workspace id); each job sets its tenant scope"
