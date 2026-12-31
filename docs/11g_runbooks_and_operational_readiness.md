@@ -168,14 +168,15 @@ Triggers: CloudTrail alert on the broker account (trust anchor/role/policy chang
 Steps: declare P1 → contain (disable the trust anchor or broker role, revoke sessions, block IPs at the WAF) → preserve evidence → assess scope (which tenants/data) → eradicate → recover → notify per the legal timelines (72h) → post-incident review. Full plan per Phase 10 A8.
 
 ### RB-07 — Other runbooks to write before beta
-Now written for staging in §4: backup restore and DB failover (RB-11), tenant data deletion verification (RB-14). Still to write:
-- FX feed failure (stale rates).
-- Price catalogue refresh failure.
-- Notification delivery failure (Slack/Postmark).
-- PDF renderer failures.
-- Region DR (Phase 10 B5).
-- Engine kill switch & recompute.
-- Customer-side API budget exhausted.
+Now written for staging in §4: backup restore and DB failover (RB-11), tenant data deletion verification (RB-14), and the list below (31 Dec 2026). `tests/test_runbooks_sql.py` runs each one's SQL as written.
+- [x] FX feed failure (stale rates): RB-27.
+- [x] Price catalogue refresh failure: RB-28.
+- [x] Notification delivery failure (Slack/Postmark): RB-29 (Postmark; Slack and Teams are not built yet, stage 4b).
+- [x] PDF renderer failures: RB-30 (not applicable until built: nothing renders PDFs).
+- [x] Region DR (Phase 10 B5): RB-31.
+- [x] Engine kill switch & recompute: RB-32.
+- [x] Customer-side API budget exhausted: RB-33.
+- [x] Our own AWS access failing (3a-HOLD-3): RB-34.
 
 ---
 
@@ -962,6 +963,415 @@ Keep exactly one of this workspace's subscriptions that will charge, and never e
 Until that check has passed, only `x-paystack-signature` is used. The code stays fail-closed: with the secret set, a webhook without a good `Paystack-Signature` is refused, never let through on the other header.
 
 Sources (read 30 Dec 2026): Paystack Support, "Subscriptions and Plans", https://support.paystack.com/en/articles/2133058; Paystack, Subscriptions (statuses; "Cancelling a subscription will also trigger events"), https://docs-v2.paystack.com/docs/payments/subscriptions/. Read again 31 Dec 2026 (review round 6): Paystack, Subscriptions (`non-renewing`: "currently active, but we won't be charging it on the next payment date"; `subscription.create`, then `charge.success` when the subscription came from a payment); the queries above are run against these states by `tests/test_billing_change_outcomes.py` (`test_rb26_…`). Read 31 Dec 2026 (review round 7): Paystack, Webhooks ("In live mode, we'll send webhooks every 3 minutes for the first 4 tries, then we switch to sending hourly for the next 72 hours"; test mode "hourly for the next 72 hours"; a delivery fails without a `200 OK`), https://docs-v2.paystack.com/docs/payments/webhooks/; Paystack, Transaction API, Verify Transaction (`GET /transaction/verify/:reference`, "Confirm the status of a transaction"), https://docs-v2.paystack.com/docs/api/transaction/. Read again 31 Dec 2026 (review round 8): the same page's example answer has `data.paid_at` (`"2022-08-09T14:21:32.000Z"`), the time the app's 72 hours run from when it is later than the lapse; it documents no lifetime for a transaction or its `authorization_url`.
+
+### RB-27: Exchange rates stale (ADR-010)
+
+**What runs.** Exchange rates are set by hand by Cloudoptics staff (ADR-010). `fx:fx.stale_alert` runs each working day at 08:15 Lagos time (queue `notifications`). With `CLOUDOPTICS_FX_STALE_ALERTS` on (GitHub variable `FX_STALE_ALERTS`, RB-18; off by default) it emails each rate owner (`CLOUDOPTICS_FX_RATE_OWNER_EMAILS`, else every `CLOUDOPTICS_PLATFORM_ADMIN_EMAILS` address), one email each, when a currency and basis's manual rate in force is more than 3 working days old. Working days are Monday to Friday in Lagos; public holidays count as working days, so the alert comes a day early rather than late. The reference feed (`fx:fx.fetch`, daily 06:00 UTC, only with `CLOUDOPTICS_FX_FEED_URL` set) is used only for a currency that never had a manual rate, always shown as estimated; it never makes a manual rate fresh.
+
+**Signs.**
+- The email "Exchange rates more than 3 working days old" (Postmark tag `fx-stale-rates`), listing each stale currency, basis, date and age, with a link to the staff Exchange rates page (`/staff/rates`).
+- That page: a row with the badge "Stale" (in words and colour), and the line "1 rate is stale." or "N rates are stale."
+- Worker log lines (warnings, printed as the bare message):
+  - `fx stale-rate email <Lagos date> not sent: <error type>`: one owner's email failed (RB-29).
+  - `fx stale-rate alert for <date>: N of M emails sent`: the others wait for the next working day.
+  - `fx stale-rate alert for <date>: no rate owner or staff address to email`: neither setting holds an address, so nothing is sent.
+  - `fx stale-rate alert for <date>: out of time after N of M emails`.
+  - No email went to anyone: the job is tried twice more, 10 minutes apart, then logs `Job fx:fx.stale_alert[<id>](timestamp=…) ended with status: Error, …` with `StaleAlertNotSentError` (`sent to nobody`).
+- With the switch off nothing alerts: look at the page each working morning.
+
+**What customers see meanwhile.** A day without a rate of its own uses the newest earlier manual rate for up to 5 days, shown as estimated ("≈" before the amount). After 5 days that currency has no rate: amounts stay in USD and say so (for example "$1,234.00 (no NGN rate)"), and budgets in that currency are not checked at a made-up rate. Nothing is shown as zero. Over a weekend the alert can come after the 5 days have run out (a Wednesday rate is stale on the next Tuesday, 6 days later; ADR-010), so on Mondays look at the page before the alert.
+
+**Steps.**
+1. Find the stale rates: the staff page, or F1 below.
+2. Take the new rate from its source and note the source in `sourceNote`.
+3. Set it. The staff page has no form yet (WBS ADM-10): staff signed in with MFA send `POST /v1/admin/fx/rates` to the API with this body (rates are local currency per 1 USD):
+   ```json
+   {"currency": "NGN", "basis": "official", "rate": "1530.25", "rateDate": "2026-12-31", "sourceNote": "where the rate came from"}
+   ```
+   - **The Lagos date rule.** Ages, "today" and the page's dates are Lagos dates (UTC+1, no daylight saving). Without `rateDate` the API dates the rate with today's date in UTC, which from 00:00 to 01:00 Lagos time is still yesterday: the rate would start a working day old. Always send `rateDate`, the Lagos date the rate takes effect. A date before today's UTC date needs a `reason` (use it to give past days a rate after a gap). A rate dated after today in Lagos is not in force, not listed and not used until that date.
+   - **The 5% confirm rule.** A rate more than 5% away from the previous manual rate for that currency and basis, or from the feed's rate, is refused with `409`: "The new rate differs from the previous rate (…) by +6.2%. Check it and resend with confirm set to true." Check the figure against the source; if it is right, send the same body with `"confirm": true`. A move of more than 10% is recorded with `second_approval_required` in the platform audit log. The second person's approval is not built yet (ADM-10): tell the founder the same day.
+4. Check: the page shows the row "Up to date" with 0 working days, and F1 shows the new date. Pages convert amounts when they are read (`fx/shown.py`), so nothing needs recomputing.
+5. A stale rate and no email: F2 shows whether the job ran (it reports `succeeded` also when the switch is off or nothing was stale); F3 shows what each alert reported. Then the log lines above, and RB-29.
+
+Run F1 and F2 as the app role in the worker console (§4.1); F3 as the owner (§4.1), in a read-only transaction (`BEGIN READ ONLY;` first, `ROLLBACK;` after).
+
+```sql
+-- F1 (app role): each currency and basis's manual rate in force today (Lagos) and its age in
+--     working days, counted as the staff page counts it (stale when more than 3).
+WITH today AS (SELECT (now() AT TIME ZONE 'Africa/Lagos')::date AS d),
+in_force AS (
+  SELECT DISTINCT ON (currency, basis) currency, basis, rate, rate_date
+  FROM fx_rate, today
+  WHERE source = 'manual' AND rate_date <= today.d
+  ORDER BY currency, basis, rate_date DESC, created_at DESC, id DESC)
+SELECT f.currency, f.basis, f.rate, f.rate_date,
+       (SELECT count(*) FROM generate_series(f.rate_date + 1, t.d, interval '1 day') AS g(day)
+        WHERE extract(isodow FROM g.day) < 6) AS working_days
+FROM in_force f, today t
+ORDER BY f.currency, f.basis;
+```
+
+```sql
+-- F2 (app role): the stale-rate alert job's last ten runs and how each ended.
+SELECT j.id, j.status, j.attempts, min(e.at) AS queued_at, max(e.at) AS last_event
+FROM procrastinate_jobs j JOIN procrastinate_events e ON e.job_id = j.id
+WHERE j.task_name = 'fx:fx.stale_alert'
+GROUP BY j.id ORDER BY j.id DESC LIMIT 10;
+```
+
+```sql
+-- F3 (owner): the alerts that went: the Lagos date, the stale rates, the emails sent and owners.
+SELECT target_id AS lagos_date, occurred_at, jsonb_array_length(after -> 'rates') AS stale_rates,
+       after -> 'sent' AS sent, after -> 'recipients' AS owners
+FROM audit_log
+WHERE tenant_id IS NULL AND action = 'fx_rate.stale_alert'
+ORDER BY id DESC LIMIT 10;
+```
+
+### RB-28: Price catalogue refresh failure (cost map prices; ADR-024 §3.2)
+
+**What runs.** Public AWS prices are read from **our** AWS account (the broker's own session, so customers pay nothing and see no call): the Price List `GetProducts` API in us-east-1, paced under AWS's quota, cached in `aws_price_rate`; Spot prices from `DescribeSpotPriceHistory` per Region, with each Region's last good fetch in `aws_spot_fetch`. The jobs, all in queue `costmap`:
+
+| Job | When | Runs only with |
+|---|---|---|
+| `costmap:catalogue.verify_prices` | Mondays 05:10 UTC: refreshes the catalogue's prices, records one `catalogue_price_check` row per option and Region, emails what couldn't be priced | `CLOUDOPTICS_COSTMAP_DEPLOY` |
+| `costmap:catalogue.freshness` | daily 05:20 UTC: emails the options whose sources were last verified more than 120 days ago | same |
+| `costmap:pricing.spot_history` | daily 05:30 UTC | same |
+| `costmap:pricing.missing_refs` | daily 05:40 UTC: fetches up to 100 prices that reports of the last 7 days lacked, then queues those reports again | same |
+| `costmap:costmap.arch_prices` | when the architecture moves need prices; again after 15 minutes, 1 hour and 4 hours if the fetch fails | `CLOUDOPTICS_COSTMAP_MOVES` |
+| `location:location.prices` | when the region planner needs prices; each price asked for at most once an hour | `CLOUDOPTICS_DATA_LOCATION` |
+
+Today `CLOUDOPTICS_COSTMAP_DEPLOY` is set in neither app spec, so the first four return at once and call nothing, on staging and in production; the last two run only where their GitHub variable is `true` (RB-18).
+
+**What "stale" means.** For each service and Region a report reads only the newest complete fetch. A failed or partial fetch writes nothing, so the last good prices stay. Once that newest fetch is more than 35 days old (`STALE_AFTER_DAYS`, `costmap/options/rates.py`), every price from it is refused with "prices are out of date; we'll try again": a report never prices with old rates and never shows a made-up number. Spot follows the same 35 days from the Region's last good fetch. Open PR #239 changes how the newest version is chosen; this runbook is updated when it lands.
+
+**When AWS throttles.** GetProducts allows a bucket of 10 calls, refilled at 5 a second, per AWS account and Region; the app paces itself under that. If AWS still answers `ThrottlingException` (another caller in our account used the same quota), that service and Region's fetch writes nothing and the last good prices stay. The next run asks again: the weekly check next Monday, the missing prices the next day, the region planner after its one-hour pause, the moves after their 15 minutes, 1 hour and 4 hours. Do not re-run in a loop: it meets the same quota.
+
+**Signs.**
+- Email to every `CLOUDOPTICS_PLATFORM_ADMIN_EMAILS` address (tag `costmap-catalogue`): "Cost map: N deployment options couldn't be priced" (each option with its Region and reason, for example `<service>: refresh_failed`), or "Cost map: N deployment options need their sources re-checked" (a catalogue edit for engineering, not a refresh).
+- A report line reads "couldn't price: price not cached yet" (the daily missing-prices job fetches it, then queues the report again) or "prices are out of date; we'll try again".
+- Worker log lines, each with a time and a level: `costmap.catalogue.verify_prices.fetch_failed error=<type>` (nothing checked this week), `costmap.missing_refs.fetch_failed refs=N error=<type>`, `costmap.arch_prices.fetch_failed`, `location.prices.fetch_failed refs=N error=<type>`, `costmap.prices.page_cap`, `costmap.spot.region_failed region=… error=<AWS code>`, and `costmap.catalogue.no_admins` (no staff address, so the email went to nobody).
+- A job that failed outright, for example the Monday email could not be sent (RB-29): `Job costmap:catalogue.verify_prices[<id>](timestamp=…) ended with status: Error, …`, and a failed row in P5. That week's check rows were written before the email.
+
+**Steps.**
+1. Find what failed: P1 to P5 (app role, worker console, §4.1), and the log lines above.
+2. An error type about our own credentials (`ExpiredToken`, `InvalidClientTokenId`, `RolesAnywhereError`, `BrokerRenewalError`): RB-34 first; every price job uses our account.
+3. Run a job again once the cause is gone: P6 queues it now. Repeating is safe: each service and Region is written all or nothing, a price seen again only moves its `fetched_at`, and the job's lock folds a second request into one already waiting. With its switch off it does nothing. `location:location.prices` and `costmap:costmap.arch_prices` are queued by their pages: open the page again after the pause.
+4. Never add or change prices by SQL. A price past 35 days stays refused, and the reports say so, until a fetch succeeds.
+
+```sql
+-- P1 (app role): each service and Region's newest price fetch, and whether it is past the
+--     35-day rule.
+SELECT service, region, max(fetched_at) AS newest_fetch,
+       (max(fetched_at) AT TIME ZONE 'UTC')::date < (now() AT TIME ZONE 'UTC')::date - 35 AS stale
+FROM aws_price_rate
+GROUP BY service, region
+ORDER BY newest_fetch, service, region;
+```
+
+```sql
+-- P2 (app role): each Region's last good Spot price fetch (stale after 35 days too).
+SELECT region, fetched_at,
+       (fetched_at AT TIME ZONE 'UTC')::date < (now() AT TIME ZONE 'UTC')::date - 35 AS stale
+FROM aws_spot_fetch
+ORDER BY fetched_at;
+```
+
+```sql
+-- P3 (app role): the last weekly check's options that couldn't be priced, and why.
+SELECT run_at, region, option_id, reason
+FROM catalogue_price_check
+WHERE run_at = (SELECT max(run_at) FROM catalogue_price_check) AND NOT ok
+ORDER BY region, option_id;
+```
+
+```sql
+-- P4 (app role): the region planner's Price List asks of the last day that did not succeed
+--     (outcome: AWS's error code such as ThrottlingException, or partial_version,
+--     mixed_versions, PageCapError).
+SELECT service, region, outcome, count(*) AS prices, max(attempted_at) AS latest
+FROM aws_price_attempt
+WHERE attempted_at > now() - interval '1 day' AND outcome NOT IN ('ok', 'no_product')
+GROUP BY service, region, outcome
+ORDER BY latest DESC;
+```
+
+```sql
+-- P5 (app role): price jobs that failed in the last 14 days.
+SELECT j.id, j.task_name, j.attempts, max(e.at) AS failed_at
+FROM procrastinate_jobs j JOIN procrastinate_events e ON e.job_id = j.id AND e.type = 'failed'
+WHERE j.status = 'failed' AND e.at > now() - interval '14 days'
+  AND j.task_name IN ('costmap:catalogue.verify_prices', 'costmap:catalogue.freshness',
+                      'costmap:pricing.spot_history', 'costmap:pricing.missing_refs',
+                      'costmap:costmap.arch_prices', 'location:location.prices')
+GROUP BY j.id ORDER BY failed_at DESC;
+```
+
+P6, in the worker console (`doctl apps console $APP worker`). Set `TASK` and `LOCK` to one pair: `costmap:catalogue.verify_prices` and `catalogue.verify_prices`, `costmap:pricing.missing_refs` and `pricing.missing_refs`, `costmap:pricing.spot_history` and `pricing.spot_history`, or `costmap:catalogue.freshness` and `catalogue.freshness`.
+
+```bash
+python - <<'PY'
+# P6: queue one price job now, under its own lock.
+import asyncio
+import time
+
+from cloudoptics.platform.jobs import defer_once, get_job_app
+
+TASK, LOCK = "costmap:catalogue.verify_prices", "catalogue.verify_prices"
+queued = asyncio.run(defer_once(get_job_app(), TASK, LOCK, timestamp=int(time.time())))
+print("queued" if queued else "one is already waiting")
+PY
+```
+
+Sources (read 31 Dec 2026): AWS Billing User Guide, "Quotas and restrictions", AWS Price List ("Some Price List Query API and Price List Bulk API operations are throttled by using a token bucket scheme to maintain service availability. These quotas are per AWS account on a per Region basis"; GetProducts: bucket 10, refill 5 a second), https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/billing-limits.html.
+
+### RB-29: Email delivery failure (Postmark)
+
+**What runs.** Every email goes through Postmark's Email API with the server token `CLOUDOPTICS_POSTMARK_SERVER_TOKEN` (GitHub secret `POSTMARK_API`, RB-18), from `CLOUDOPTICS_EMAIL_FROM`, within 8 seconds a send. Without a token nothing is sent, and the line saying so is an info line the worker log does not print. **Slack and Microsoft Teams alerts are not built yet** (PRD v2 stage 4b): email is the only channel.
+
+**Signs.**
+- Worker or API log lines (warnings, printed): `<what> email <ref> not sent: <error type>` (the stale-rate alert, the monthly report, invites, connect-invite and support-access emails), and the older lines `budget alert <id> not sent: <error>`, `anomaly alert for <tenant> not sent: <error>`, `weekly digest for <tenant> not sent: <error>`, `connection alert for <connection> not sent: <error>`, `commitment expiry alert for <tenant> not sent: <error>`, `credits alert for <tenant> not sent: <type>`, `assignment email not sent: <error>`, `deletion email not sent: <type>`, `billing alert <reason> not sent (<type>)`, `costmap build request <id> email not sent (<type>)`.
+- The weekly review (only with `CLOUDOPTICS_WEEKLY_REVIEW` on): `weekly review email for tenant <id>: no clear answer (<type>), so it may have been sent; it is not sent again`, and on Mondays the `still 'sending' after 15 minutes` line (RB-12 step 6).
+- The email log of a workspace (E1): lines `failed`, `skipped` (an inactive address) or `sending` (outcome unknown), whose error names Postmark's status (`postmark_<status>: <ErrorCode>: …`), `postmark_unreachable: <type>`, or an error type.
+- Postmark's status page (https://status.postmarkapp.com) shows an incident or maintenance; Postmark's Activity has no message with the email's tag at that time; a customer says an email never came.
+
+**Steps.**
+1. Postmark or us? Look at Postmark's status page. Then run E2 in the worker console: it asks Postmark about the token the app runs with and prints only the HTTP status. `200`: the token works. `401` (Postmark: "Missing or incorrect API token in header"): the token was revoked or replaced; follow RB-18's Postmark row (a new token in `POSTMARK_API`, then Staging setup, whose step "Check the Postmark token works" checks it again; that run also rotates the broker's key, RB-09). "no Postmark token": `POSTMARK_API` was never set for this environment.
+2. Read the status in the error (E1, or the older log lines):
+   - `postmark_401`: as step 1.
+   - `postmark_422: 406: …`: Postmark has marked the address inactive (a hard bounce, a spam complaint or a manual suppression); sending again changes nothing. Reactivate it in Postmark first (RB-12, inactive addresses; the weekly review also needs RB-12's SQL).
+   - `postmark_422` with another ErrorCode: Postmark refused the request ("Something with the request isn't quite right"), for example a sender that is not a confirmed sender on the server: fix it in Postmark or in `POSTMARK_FROM` (RB-18).
+   - `postmark_429` (too many requests) or `postmark_503: 100: …` (offline for maintenance): refused, so nothing went; the next run or retry sends it.
+   - `postmark_500`, our 8-second limit, a read timeout or a connection lost mid-send: the outcome is unknown, so Postmark may have sent it.
+3. **The rule for an unknown outcome.** An email whose outcome is unknown is not sent again: Postmark has no idempotency key, so a second send could deliver a second copy. Today only the weekly review follows this rule (`notifications.email.attempt`): its line stays `sending`, and RB-12 step 6 settles it from Postmark's Activity. Every other email treats any failure as not sent, so its next run or retry may send it again, also after an unknown outcome, and the reader may get two copies. Open PR EMAIL-ONCE (branch `email-once`) brings the weekly digest and the alerts under the rule; this runbook is updated when it lands. Never resend an email by hand before Postmark's Activity shows that it did not go.
+4. After an outage, emails that failed go out with their next run or retry; the stale-rate alert's unsent owners wait for the next working day (RB-27).
+
+```sql
+-- E1 (app role): one workspace's emails of the last 14 days that did not go out, by kind.
+SELECT set_config('app.tenant_id', '<tenant-id>', false);
+SELECT kind, status, split_part(error, ':', 1) AS error_kind, count(*) AS emails,
+       max(created_at) AS latest
+FROM notification
+WHERE status <> 'sent' AND created_at > now() - interval '14 days'
+GROUP BY kind, status, split_part(error, ':', 1)
+ORDER BY latest DESC;
+```
+
+```bash
+python - <<'PY'
+# E2: does Postmark accept the token the app runs with? Prints the HTTP status only.
+import os
+
+import httpx
+
+token = os.environ.get("CLOUDOPTICS_POSTMARK_SERVER_TOKEN", "")
+if not token:
+    print("no Postmark token: emails are not sent")
+else:
+    headers = {"Accept": "application/json", "X-Postmark-Server-Token": token}
+    answer = httpx.get("https://api.postmarkapp.com/server", headers=headers, timeout=10)
+    print("Postmark answered HTTP", answer.status_code)
+PY
+```
+
+Sources (read 31 Dec 2026): Postmark, "API overview" (HTTP 200 "Everything went smooth"; 401 "Missing or incorrect API token in header"; 422 "Something with the request isn't quite right"; 429; 500 "an issue with Postmark's servers processing your request"; 503 for planned outages; ErrorCode 10, 300, 406 "Inactive recipient", 100 "The Postmark API is offline for maintenance"; the `X-Postmark-Server-Token` header), https://postmarkapp.com/developer/api/overview; Postmark status page (current status and notices, a status API), https://status.postmarkapp.com.
+
+### RB-30: PDF renderer failures
+
+**Not applicable until built:** nothing renders PDFs; the monthly report and the application report are saved as PDF by the reader's own browser (`window.print()` with a print stylesheet), so there is no renderer to fail.
+
+### RB-31: Region disaster recovery (docs/10 B5)
+
+**Current state (31 Dec 2026).** Everything runs in one DigitalOcean region, London: the app (`region: lon` in both app specs) and staging's database cluster (`lon1`, `provision.py` `REGION`); production, once built, is in London too (ADR-036). Backups are DigitalOcean's daily backups with point-in-time restore within 7 days, in the same region (RB-11). There is no second region, no copy of the data outside London and no tested region recovery. The docs/10 B5 plan (a weekly encrypted dump in a second region, a game day twice a year; RPO 24 hours, RTO 8 hours) is not built.
+
+**What a London outage means for customers.** The app, the API, the public site and every job stop: no sign-in, no pages, no emails, no bill loads, no budget or anomaly alerts. Nothing changes in the customers' AWS accounts: our access is read-only and their roles stay. When London is back, the regular jobs catch up on their next scheduled run; a scheduled run that was due during the outage is skipped, not run late.
+
+**What we would do.**
+1. Declare P1 (RB-10), email the design partners within an hour, and follow DigitalOcean's status page.
+2. An outage of hours: wait. Afterwards check `/api/readyz`, the queue (RB-12) and the bill loads.
+3. Past the 8-hour RTO, or London lost: the founder decides. A new environment in another region means `REGION` in `provision.py` and `region:` in the app spec changed on a branch, then `provision.py database` and `app`, as RB-11 describes. The data comes back only if DigitalOcean can still restore the London backups into the new region (couldn't check: DigitalOcean's restore page does not say whether a restore can go to another region). Without it every workspace starts empty and customers connect again: tell the founder before starting.
+4. After any restore, re-apply deletions (RB-11 step 4).
+
+Owner decision still open (RB-11): a weekly dump to a second region before production data arrives.
+
+Sources (read 31 Dec 2026): DigitalOcean, PostgreSQL features ("Full cluster backups are taken daily and write-ahead-logs are maintained"; restore "to any point-in-time within the previous seven days"), https://docs.digitalocean.com/products/databases/postgresql/details/features/; "How to Restore PostgreSQL Clusters from Backups" ("PostgreSQL cluster backups run automatically once per day and are retained for seven days"; "Restoring creates a new copy of the cluster's primary node"), https://docs.digitalocean.com/products/databases/postgresql/how-to/restore-from-backups/; App Platform, "How to Manage Deployments" ("Rolling back an app restores the app's code, configuration, and app spec, but does not affect database data"; "the deployment must be in the same region as the app"), https://docs.digitalocean.com/products/app-platform/how-to/manage-deployments/; App Platform, "How to View Logs" (`doctl apps logs <app> <component> --type build`; "To retain runtime logs, configure log forwarding to an external provider"), https://docs.digitalocean.com/products/app-platform/how-to/view-logs/.
+
+### RB-32: Engine switches and recompute
+
+**Switches that exist.** Each is a setting (RB-18) and changes only with the next Staging setup or Production setup run: none acts at once.
+
+| Engine | Switch | Off |
+|---|---|---|
+| Recommendation rules (`analysis:analysis.run`) | **None.** No platform switch stops the rules or hides recommendations. A workspace admin can turn single rules off for their own workspace (rule settings, `PUT /v1/tenants/{t}/rule-settings`, `disabledRules`), which runs the analysis again for that workspace | |
+| Budgets, anomalies, the weekly digest, bill loads, inventory scans, the cost map's builds and costs | **None.** The cost map runs per connection only where the customer turned map access on | |
+| Deployment advice (S5b): reports, price jobs, judges | `CLOUDOPTICS_COSTMAP_DEPLOY` (app specs; off in both today) with `CLOUDOPTICS_COSTMAP_DEPLOY_WORKSPACES`; judges also `CLOUDOPTICS_COSTMAP_DEPLOY_JUDGES` | every S5b job does nothing |
+| Architecture moves | `COSTMAP_MOVES` with `COSTMAP_MOVES_WORKSPACES` | the route answers 404, the price job does nothing |
+| Report wording by Claude | `NARRATIVE_ENABLED` | template text |
+| Budget guardrail check | `CLOUDOPTICS_GUARDRAIL_CHECK` (app specs) | not checked |
+| Data location and region planner | `DATA_LOCATION` | routes answer 404 |
+| Reload after a bill-mapping change | `MAPPING_RELOAD_ENABLED` | no automatic reload |
+| Weekly review | `WEEKLY_REVIEW` | the weekly digest instead |
+| Stale-rate alert | `FX_STALE_ALERTS` | no email |
+
+**To stop an engine without a switch**, deploy a change: revert the bad commit on `main` (RB-08). A rollback does not remove what the engine already wrote; the next run replaces it (below).
+
+**Recompute after a fix.**
+1. Merge and deploy the fix (RB-08).
+2. Recommendations: the analysis runs by itself after every inventory scan (`inventory:inventory.poll`, every 12 hours at :47, then the scan and the metrics pull) and after bill loads. To run it now, list the workspaces with K1 and queue the analysis for them with K3. Repeating it is safe: each recommendation is stored by workspace and fingerprint, so a run updates it in place and keeps its status, owner and history; an open one the fixed rule no longer finds is checked by the verifier (`recommendations/verification.py`) and closed by its rules. The lock `analysis:<tenant>` folds a second request into one already waiting, and the run lock `recommendations:<tenant>` keeps two runs of one workspace from overlapping.
+3. Cost map: a fix that changes `GRAPH_VERSION` (`costmap/graph.py`) or `COST_VERSION` (`costmap/costs.py`) makes `costmap:costmap.build_sweep` (hourly at :41) queue a rebuild or a cost run of every map; nothing to do by hand. A deployment-advice report runs again from its page (`POST /v1/tenants/{t}/map/applications/{g}/report/run`, any member).
+4. Check with K2; failed runs: RB-12 step 4.
+
+```sql
+-- K1 (app role): the workspaces with a usable connection.
+SELECT set_config('app.scheduler', 'on', false);
+SELECT DISTINCT tenant_id FROM cloud_connection
+WHERE status IN ('healthy', 'degraded')
+ORDER BY tenant_id;
+```
+
+```sql
+-- K2 (app role): analysis runs queued in the last day, by status.
+SELECT j.status, count(*) AS runs, max(e.at) AS latest
+FROM procrastinate_jobs j JOIN procrastinate_events e ON e.job_id = j.id AND e.type = 'deferred'
+WHERE j.task_name = 'analysis:analysis.run' AND e.at > now() - interval '1 day'
+GROUP BY j.status
+ORDER BY j.status;
+```
+
+```bash
+python - <<'PY'
+# K3: queue the recommendation engine for the workspaces K1 listed.
+import asyncio
+
+from cloudoptics.analysis.jobs import defer_analysis
+from cloudoptics.platform.jobs import get_job_app
+
+TENANTS = ["<tenant-id>"]
+
+
+async def main() -> None:
+    for tenant_id in TENANTS:
+        await defer_analysis(get_job_app(), tenant_id)
+
+
+asyncio.run(main())
+print(len(TENANTS), "workspaces asked for (one already waiting is not queued twice)")
+PY
+```
+
+### RB-33: Customer-side API budget exhausted
+
+Some AWS calls cost the customer money in their own account. What limits each:
+
+| Calls | Cost to the customer | Limit | Resets |
+|---|---|---|---|
+| Cost Explorer: each validation, the provisional costs until the month's bill export loads, reconciliation, commitments | $0.01 a call (`CE_CALL_COST_USD`), recorded per run in `sync_run.est_customer_api_cost_usd` | **No cap and no setting**, a fixed pace in code: one call per validation; provisional costs at most every 6 hours per connection; commitments at most every 20 hours per connection (8 calls, $0.08) | none |
+| CloudWatch `GetMetricData` for the rules, and the cost map's load balancer request counts | $0.01 per 1,000 metrics | `CLOUDOPTICS_METRICS_DAILY_BUDGET` metric queries per workspace per day (default 20,000, about $0.20 a day), counted in `aws_api_usage` | 00:00 UTC |
+| CloudWatch reads for deployment advice (only where it is on and an admin accepted the charge) | priced per Region from the rate card | the month's read limit per connection (`map_cw_budget`): planned monthly reads × 1.25, rounded up to 1,000, at least 1,000; at most 50 workloads per connection are read (FQ6); and the daily budget above | the 1st of the month (UTC), with last month's limit |
+| The budget guardrail check | none: reads only (ADR-026) | at most 100 budgets inspected per check | |
+
+**Signs.**
+- Metrics (daily budget): no screen names it, and no log line prints. Resources wait for the next day, those with no data first, so rules that need usage see the newest data a day later. B1 shows the day's count at the budget; B3 shows `metrics.pull` runs held for it (`scope.over_budget`, error detail `budget: N resources wait for tomorrow's budget`).
+- Deployment advice (month's limit): the application's "How it runs" page shows "Paused: this month's CloudWatch read limit is reached"; reads stop until next month and the last profiles stay. B2 shows `paused_at` set. A refused daily budget only stops that day's run.
+- Cost Explorer: nothing pauses; B3 shows the month's estimate per job type.
+
+**Steps.**
+1. Confirm with B1 to B3 for the workspace (app role, worker console).
+2. **The month's read limit** is the customer's money and the customer's choice: their admin raises it on the CloudWatch panel ("Raise the limit", `PUT /v1/tenants/{t}/connections/{c}/map/cloudwatch-limit`), up to 10 times the planned monthly reads. It is never lowered, and raising it above what was used lifts the pause. Staff do not raise it for them.
+3. **The daily metrics budget** is one setting for every workspace. Raising it costs every customer more, so it needs the founder's approval first. Then add `CLOUDOPTICS_METRICS_DAILY_BUDGET` to the `api` and `worker` envs in both app specs in one pull request (RB-18), merge, and run Staging setup (production with its next promotion). Otherwise wait: it resets at 00:00 UTC.
+4. **Cost Explorer** has nothing to raise. A cost that looks too high: B3 by job type, then report it to engineering.
+
+```sql
+-- B1 (app role): one workspace's CloudWatch metric queries counted today and yesterday (UTC
+--     days), against CLOUDOPTICS_METRICS_DAILY_BUDGET (default 20,000 a day).
+SELECT set_config('app.tenant_id', '<tenant-id>', false);
+SELECT day, api, units FROM aws_api_usage
+WHERE day >= (now() AT TIME ZONE 'UTC')::date - 1
+ORDER BY day DESC, api;
+```
+
+```sql
+-- B2 (app role): this month's deployment-advice read limit, per connection.
+SELECT set_config('app.tenant_id', '<tenant-id>', false);
+SELECT connection_id, month, cap_metrics, used_metrics, spent_usd, unpriced_metrics, paused_at
+FROM map_cw_budget
+WHERE month = date_trunc('month', now() AT TIME ZONE 'UTC')::date
+ORDER BY connection_id;
+```
+
+```sql
+-- B3 (app role): the last 30 days' runs by job type: the estimated Cost Explorer spend (empty
+--     for runs that record none) and the metrics pulls held for the daily budget.
+SELECT set_config('app.tenant_id', '<tenant-id>', false);
+SELECT job_type, count(*) AS runs, sum(est_customer_api_cost_usd) AS est_cost_usd,
+       count(*) FILTER (WHERE (scope ->> 'over_budget')::int > 0) AS held_for_budget
+FROM sync_run
+WHERE started_at > now() - interval '30 days'
+GROUP BY job_type
+ORDER BY job_type;
+```
+
+### RB-34: Our own AWS access failing (3a-HOLD-3, ADR-007)
+
+Every AWS call starts from the broker's own credentials: an access key (`iam-user`), or a session from IAM Roles Anywhere signed with our certificate (`roles-anywhere`, ADR-007). If they fail, every connection's checks fail at once. Since 3a-HOLD-3 that decides nothing about any customer: no status changes, no alert, no email.
+
+**No alert fires for this yet.** One is planned after EMAIL-ONCE lands. Until then the signs below are found by hand, for example when a customer says their data stopped updating.
+
+**Signs.**
+- Many worker log lines (errors, printed), for different workspaces at once: `connection <id> of tenant <id> not checked: AWS gave no answer at <check> (<code>)`. A code about our credentials (`ExpiredToken`, `InvalidClientTokenId`, `UnrecognizedClientException`, `IncompleteSignature`, `RequestExpired`) means ours. One workspace with `ThrottlingException` is that customer's AWS being busy, not ours.
+- `broker credentials not renewed, the current ones are used until they expire: <code>`: a renewal failed; the next one fails the calls if it is not fixed.
+- With Roles Anywhere, jobs end `Job connectors:connection.check[<id>](…) ended with status: Error, …` with `RolesAnywhereError`: "the Roles Anywhere certificate has expired: run Staging setup or Production setup …", "CreateSession failed: HTTP 403 …", "CreateSession failed: <type>" or "CreateSession answered without credentials". In the certificate's last seven days, each renewal logs the warning `roles_anywhere.certificate_expiring expires=<time>`.
+- A1 shows many connections not checked for more than 7 hours (the health check runs every 6 hours); A2 shows failed checks in many workspaces.
+- What customers see: connections keep their last status; bills, scans and prices stop updating; "Check again" with queued jobs does not say that it could not check.
+
+**Steps.**
+1. Confirm it is ours, not one customer's: A1 and A2, and the codes above.
+2. Which credentials does the app use, and when does the certificate expire? A3 prints both (never a key).
+3. `iam-user`: was a Staging setup run or a key rotation just made (RB-09: a few minutes of AWS errors until the new deployment is live)? If not, run Staging setup, which makes a new key and deploys it (RB-18).
+4. `roles-anywhere`: a certificate that has expired or is close to it means RB-20 step 7 now (Staging setup with `broker_credentials=roles-anywhere`; Production setup in production). `HTTP 403`, `AccessDenied` on the broker role, or a certificate that may have leaked: RB-20's list. There is no AWS Private CA: ADR-007's amendment chose a self-managed CA, whose certificate lives in the trust anchor and expires an hour after the certificate A3 shows, so the certificate's date is the one to watch.
+5. Nothing to clean up afterwards: checks that got no answer stored nothing, a new connection left waiting is checked again by the next 6-hourly run, and the bill and scan polls catch up on their next run.
+6. Who: the primary on call, then the secondary (§4.2; names still TODO, the founder names them). Many workspaces affected is P2 (RB-05).
+
+```sql
+-- A1 (app role): AWS connections by status, and how many the 6-hourly check has not checked
+--     for more than 7 hours.
+SELECT set_config('app.scheduler', 'on', false);
+SELECT status, count(*) AS connections,
+       count(*) FILTER (WHERE last_validated_at < now() - interval '7 hours') AS not_checked_7h,
+       min(last_validated_at) AS oldest_check
+FROM cloud_connection
+WHERE provider = 'aws' AND health IS NOT NULL AND status <> 'disconnected'
+GROUP BY status
+ORDER BY connections DESC;
+```
+
+```sql
+-- A2 (app role): connection checks and validations that failed in the last 12 hours, and in
+--     how many workspaces.
+SELECT j.task_name, count(DISTINCT j.id) AS failed_jobs,
+       count(DISTINCT j.args ->> 'tenant_id') AS workspaces, max(e.at) AS latest
+FROM procrastinate_jobs j JOIN procrastinate_events e ON e.job_id = j.id AND e.type = 'failed'
+WHERE j.status = 'failed' AND e.at > now() - interval '12 hours'
+  AND j.task_name IN ('connectors:connection.check', 'connectors:connection.validate')
+GROUP BY j.task_name;
+```
+
+```bash
+python - <<'PY'
+# A3: which credentials the broker uses, and when its certificate expires. Prints no secret.
+from cloudoptics.connectors.rolesanywhere import load_certificates
+from cloudoptics.platform.settings import get_settings
+
+settings = get_settings()
+if settings.uses_roles_anywhere:
+    certificate = load_certificates(settings.roles_anywhere_certificate)[0]
+    print("roles-anywhere; certificate expires", certificate.not_valid_after_utc.isoformat())
+else:
+    print("iam-user (access key)")
+PY
+```
+
+Sources (read 31 Dec 2026): AWS IAM Roles Anywhere, "The IAM Roles Anywhere trust model" ("IAM Roles Anywhere checks that the certificate was issued by a certificate authority configured as a trust anchor in the account"), https://docs.aws.amazon.com/rolesanywhere/latest/userguide/trust-model.html; "IAM Roles Anywhere CreateSession API" (`durationSeconds` "from 900 seconds (15 minutes) up to 43200 seconds (12 hours)"; "If the action is successful, the service sends back an HTTP 201 response"), https://docs.aws.amazon.com/rolesanywhere/latest/userguide/authentication-create-session.html; AWS Private CA, "Terms and concepts" (a client "checks that the end-entity certificate has not expired"; the certificate's validity "Not After"), https://docs.aws.amazon.com/privateca/latest/userguide/PcaTerms.html, read to confirm the expiry rule although our CA is self-managed (ADR-007 amendment).
 
 ---
 
