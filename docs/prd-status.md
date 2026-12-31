@@ -128,9 +128,9 @@ done 0, gated 3, partial 8, todo 0, owner 0, phase7 0
 done 0, gated 3, partial 0, todo 0, owner 1, phase7 0
 
 - `4a-1` owner (0 tests): Final prices per spend band
-- `4a-2` gated (12 tests): Paystack (naira) and Stripe (USD, GBP)
-- `4a-3` gated (12 tests): Plan limits, upgrade and downgrade, invoices
-- `4a-gate` gated (2 tests): Paid sign-up works end to end in both payment methods.
+- `4a-2` gated (13 tests): Paystack (naira) and Stripe (USD, GBP)
+- `4a-3` gated (14 tests): Plan limits, upgrade and downgrade, invoices
+- `4a-gate` gated (4 tests): Paid sign-up works end to end in both payment methods.
 
 ## Stage 4b · Faster alerts and integrations
 
