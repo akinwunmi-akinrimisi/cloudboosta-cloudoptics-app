@@ -574,10 +574,12 @@ def commit_order(app: FastAPI) -> Walked:
 
     Known limits, not checked here: a background task given the session
     (``BackgroundTasks.add_task(f, session)``) runs after the response, where the session is
-    released, and the walk does not look at what a route hands its tasks; and a stream built
+    released, and the walk does not look at what a route hands its tasks; a stream built
     outside the endpoint and returned under a plain ``Response`` declaration (no
     ``response_class``, no ``StreamingResponse`` return type) is not seen, since only the
-    endpoint's own source is read."""
+    endpoint's own source is read; and neither is one built in the endpoint under another
+    name, an alias (``import StreamingResponse as Stream``) or a subclass
+    (``class CsvStream(StreamingResponse)``), since the scan looks for the two names only."""
     found = Walked()
     for route in api_routes(app):
         name = f"{'/'.join(sorted(route.methods))} {route.path}"
@@ -719,6 +721,27 @@ def test_commit_order_a_stream_returned_under_a_plain_response_is_refused() -> N
         f"GET /{path}: streams its body after the commit"
         for path in ("undeclared", "undeclared-events")
     ]
+
+
+async def answer_ok(session: Session) -> dict[str, bool]:
+    """A plain endpoint that takes the session."""
+    return {"ok": True}
+
+
+def test_commit_order_a_route_whose_source_cannot_be_read_fails_the_walk() -> None:
+    """The source scan cannot read a ``functools.partial`` (``inspect.getsource`` raises
+    ``TypeError`` for it, and ``inspect.unwrap`` does not see through it). The walk then fails
+    rather than passing a route it could not check (fail closed)."""
+    inner = APIRouter()
+    inner.add_api_route("/partial", functools.partial(answer_ok), methods=["GET"])
+    probe = FastAPI()
+    probe.include_router(inner)
+    [route] = api_routes(probe)
+    # It takes the session and is no generator, so the walk reaches the source scan.
+    assert any(sub.call is db.session_dependency for sub, _ in walk(route.dependant))
+    assert (route.is_json_stream, route.is_sse_stream) == (False, False)
+    with pytest.raises(TypeError, match="partial"):
+        commit_order(probe)
 
 
 def logged(endpoint: Any) -> Any:
