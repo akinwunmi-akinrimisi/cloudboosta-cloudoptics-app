@@ -1014,6 +1014,14 @@ MESSAGES = [
         "metrics/puller.py",
         "budget: {} resources wait for tomorrow's budget",
     ),
+    # RB-34: what "Check again" says when a queued check could not run (#256).
+    (
+        "\"We couldn't check this connection just now. Nothing about it has changed; try again "
+        'in a few minutes."',
+        "apps/web/src/lib/checkAgain.ts",
+        "\"We couldn't check this connection just now. Nothing about it has changed; try again "
+        'in a few minutes."',
+    ),
 ]
 
 
@@ -1024,6 +1032,39 @@ def test_each_message_quoted_is_the_codes(quoted: str, module: str, code: str) -
         assert code in (ROOT / module).read_text(encoding="utf-8")
     else:
         assert code in _strings(SRC / module)
+
+
+#: A structured log line as the runbooks quote it: the event, then each ``key=``.
+LOG_LINE = re.compile(r"^`(?P<event>[a-z_.]+)(?P<keys>(?: [a-z_]+=(?:<[^>]*>|[^ `<]+))+)`$")
+LOG_LINES = [(q, m, c) for q, m, c in MESSAGES if LOG_LINE.match(q)]
+
+
+def _keys_logged(path: Path, event: str) -> list[set[str]]:
+    """The keyword names of each call in ``path`` whose first argument is ``event``."""
+    return [
+        {k.arg or "**" for k in node.keywords}
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if isinstance(node, ast.Call)
+        and node.args
+        and isinstance(node.args[0], ast.Constant)
+        and node.args[0].value == event
+    ]
+
+
+@pytest.mark.parametrize(("quoted", "module", "code"), LOG_LINES)
+def test_each_log_key_quoted_is_the_codes(quoted: str, module: str, code: str) -> None:
+    """The keys a runbook says a log line carries are the ones the code logs with that event
+    (review #259 R1-6): an operator searches the log for them."""
+    match = LOG_LINE.match(quoted)
+    assert match is not None and match["event"] == code
+    keys = set(re.findall(r" ([a-z_]+)=", match["keys"]))
+    calls = _keys_logged(SRC / module, code)
+    assert calls, f"no call logs {code}"
+    assert any(keys <= logged for logged in calls), (keys, calls)
+
+
+def test_every_structured_log_line_quoted_is_key_checked() -> None:
+    assert len(LOG_LINES) == 13
 
 
 def test_procrastinates_failure_line_is_as_quoted() -> None:
@@ -1043,21 +1084,134 @@ def _pct(x: float) -> str:
     return f"{round(x * 100, 6):g}"
 
 
+def _cron(module: Any, task: Any) -> tuple[list[str], str]:
+    """A periodic task's cron fields and time zone, found by the task object in its module's
+    blueprint (the task's name changes once the job app is built)."""
+    found = [
+        pt for pt in module.blueprint.periodic_registry.periodic_tasks.values() if pt.task is task
+    ]
+    assert len(found) == 1, task
+    return found[0].cron.split(), str(found[0].tzinfo or "UTC")
+
+
+def _when(module: Any, task: Any) -> str:
+    """When a periodic task runs, in the runbooks' words: "daily 05:20 UTC", "each working day
+    at 08:15 Lagos time", "every 12 hours at :47", "hourly at :41"."""
+    (minute, hour, dom, month, dow), zone = _cron(module, task)
+    assert (dom, month) == ("*", "*")
+    if hour == "*":
+        assert dow == "*"
+        return f"hourly at :{int(minute):02d}"
+    if hour.startswith("*/"):
+        assert dow == "*"
+        return f"every {hour[2:]} hours at :{int(minute):02d}"
+    at = f"{int(hour):02d}:{int(minute):02d}"
+    if zone == "Africa/Lagos":
+        days = {"1-5": "each working day at"}[dow]
+        return f"{days} {at} Lagos time"
+    assert zone == "UTC"
+    days = {"*": "daily", "1": "Mondays"}[dow]
+    return f"{days} {at} UTC"
+
+
+def _span(gap: timedelta) -> str:
+    """A wait in the runbooks' words: "15 minutes", "1 hour", "4 hours"."""
+    seconds = int(gap.total_seconds())
+    if seconds % 3600:
+        assert seconds % 60 == 0
+        return f"{seconds // 60} minutes"
+    hours = seconds // 3600
+    return "1 hour" if hours == 1 else f"{hours} hours"
+
+
 def thresholds() -> list[tuple[str, str]]:
     """(runbook, the words it states) for each number an operator acts on, built from the code's
-    own value (review #259 S3): changing either side fails."""
+    own value (review #259 S3; schedules, retries, waits and HTTP limits, R1-5): changing either
+    side fails."""
+    import procrastinate
+
+    from cloudoptics.commitments import service as commitments
+    from cloudoptics.connectors import jobs as connector_jobs
     from cloudoptics.connectors import rolesanywhere, validation
-    from cloudoptics.costmap import deploy_jobs, deploy_routes, profile_jobs
+    from cloudoptics.costmap import (
+        arch_jobs,
+        deploy_jobs,
+        deploy_routes,
+        price_source,
+        profile_jobs,
+    )
+    from cloudoptics.costmap import jobs as costmap_jobs
     from cloudoptics.costmap.deploy import workloads
-    from cloudoptics.costmap.options import rates
+    from cloudoptics.costmap.options import catalogue, rates
+    from cloudoptics.fx import feed
     from cloudoptics.fx import service as fx_service
     from cloudoptics.guardrails import aws as guardrails_aws
+    from cloudoptics.ingestion import explorer
+    from cloudoptics.inventory import jobs as inventory_jobs
     from cloudoptics.notifications import email
 
     carry = fx_service.MAX_CARRY_FORWARD.days
     days = rates.STALE_AFTER_DAYS
     budget = Settings.model_fields["metrics_daily_budget"].default
+    retry = stale.stale_alert.retry_strategy
+    assert isinstance(retry, procrastinate.RetryStrategy)
+    tries = {1: "once", 2: "twice"}[retry.max_attempts]
+    backoff = ", ".join(_span(gap) for gap in arch_jobs.BACKOFF[:-1])
+    backoff += f" and {_span(arch_jobs.BACKOFF[-1])}"
+    cooldown = {"1 hour": "an hour"}[_span(price_source.ATTEMPT_COOLDOWN)]
+    limit = email.TIMEOUT
+    assert limit.read == limit.write
+    connect, pool = limit.connect, limit.pool
+    assert connect is not None and pool is not None
+    health = _when(connector_jobs, connector_jobs.health_check)
+    every = int(health.split()[1])
     return [
+        ("RB-27", f"`fx:fx.stale_alert` runs {_when(stale, stale.stale_alert)} (queue"),
+        ("RB-27", f"`fx:fx.fetch`, {_when(feed, feed.fetch)}, only with"),
+        ("RB-27", f"the job is tried {tries} more, {retry.wait // 60} minutes apart"),
+        (
+            "RB-28",
+            f"`costmap:catalogue.verify_prices` | {_when(deploy_jobs, deploy_jobs.verify_prices)}:",
+        ),
+        ("RB-28", f"`costmap:catalogue.freshness` | {_when(deploy_jobs, deploy_jobs.freshness)}:"),
+        (
+            "RB-28",
+            f"`costmap:pricing.spot_history` | {_when(deploy_jobs, deploy_jobs.spot_history)} |",
+        ),
+        (
+            "RB-28",
+            f"`costmap:pricing.missing_refs` | {_when(deploy_jobs, deploy_jobs.missing_prices)}:",
+        ),
+        ("RB-28", f"last verified more than {catalogue.FRESH_DAYS} days ago"),
+        ("RB-28", f"again after {backoff} if the fetch fails"),
+        ("RB-28", f"the moves after their {backoff}"),
+        ("RB-28", f"tries again by itself after {backoff}"),
+        ("RB-28", f"is not asked for again for {cooldown}"),
+        ("RB-28", f"the region planner {cooldown} after the failed ask"),
+        ("RB-28", f"open it again {cooldown} after a failed ask"),
+        (
+            "RB-29",
+            f"about {2 * connect + pool:g} seconds to connect ({connect:g} for the connection "
+            f"itself, {connect:g} more for TLS, {pool:g} to get a connection from the pool), "
+            f"{limit.read:g} seconds for each read or write, and no total",
+        ),
+        (
+            "RB-32",
+            f"`inventory:inventory.poll`, {_when(inventory_jobs, inventory_jobs.poll)}, then",
+        ),
+        (
+            "RB-32",
+            f"`costmap:costmap.build_sweep` ({_when(costmap_jobs, costmap_jobs.build_sweep)})",
+        ),
+        (
+            "RB-33",
+            "provisional costs at most every "
+            f"{_span(explorer.MIN_REFRESH_INTERVAL)} per connection; commitments at most every "
+            f"{_span(commitments.MIN_EXPLORER_INTERVAL)} per connection",
+        ),
+        ("RB-34", f"(the health check runs {health.split(' at ')[0]})"),
+        ("RB-34", f"not checked for more than {every + 1} hours"),
+        ("RB-34", f"now() - interval '{every + 1} hours'"),
         ("RB-27", f"is more than {stale.STALE_AFTER} working days old"),
         ("RB-27", f"(stale when more than {stale.STALE_AFTER})"),
         ("RB-27", f"for up to {carry} days"),
