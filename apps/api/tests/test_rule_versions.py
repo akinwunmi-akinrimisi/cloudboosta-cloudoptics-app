@@ -12,12 +12,15 @@ import ast
 import dataclasses
 import json
 import re
+import uuid
+from datetime import UTC, datetime
 from pathlib import Path
 
+import pytest
 import rule_digests
 
 import cloudoptics
-from cloudoptics.analysis import registry, rules
+from cloudoptics.analysis import engine, registry, rules
 
 SRC = Path(cloudoptics.__file__).parent
 RULE_ID = re.compile(r"^(R\d+[a-z]?|GCP\d+|AZ\d+|DO\d+)_[a-z0-9_]+$")
@@ -95,6 +98,32 @@ def _module_of(path: Path) -> object:
 
     name = ".".join(("cloudoptics", *path.relative_to(SRC).with_suffix("").parts))
     return importlib.import_module(name)
+
+
+def _candidate(rule_id: str) -> rules.Candidate:
+    now = datetime(2026, 12, 31, tzinfo=UTC)
+    resource = rules.Resource(
+        id=uuid.uuid4(), account_id="111122223333", region_id="eu-west-1",
+        resource_type="ebs_volume", resource_id="vol-1", name=None, state="available",
+        config={}, tags={}, state_since=now, first_seen_at=now,
+    )  # fmt: skip
+    return rules.Candidate(
+        rule_id=rule_id, type="delete_unattached_volume", resource=resource, title="t",
+        current_config={}, recommended_config={}, cost_now=10.0, cost_after=0.0,
+        basis="list_price", effort="S", reversibility="with_snapshot", confidence="high",
+        risk_factors=[], evidence=[], fix={},
+    )  # fmt: skip
+
+
+def test_the_engine_stamps_the_registry_version_and_refuses_an_unknown_rule() -> None:
+    """The stored row carries the registry's version; a rule ID the registry does not know
+    has no version, so the run fails rather than store a row nothing can verify."""
+    row = engine._row(engine.score(_candidate("R10_idle_nat")), 1)
+    assert row["rule_version"] == registry.rule_versions()["R10_idle_nat"] == 3
+    row = engine._row(engine.score(_candidate("R1_unattached_ebs")), 1, {"R1_unattached_ebs": 7})
+    assert row["rule_version"] == 7
+    with pytest.raises(engine.UnregisteredRuleError, match="R9_retired"):
+        engine._row(engine.score(_candidate("R9_retired")), 1)
 
 
 def test_rule_versions_come_from_the_registry() -> None:
@@ -186,3 +215,27 @@ def test_the_recorded_file_is_sorted_and_names_each_rule_function() -> None:
     assert list(data) == sorted(data)
     assert {"R8_savings_plan", "R6_newer_generation, R6_graviton"} <= set(data)
     assert data["R8_savings_plan"]["function"] == "cloudoptics.commitments.service:r8_candidates"
+
+
+def test_writing_refuses_a_change_without_a_bump_unless_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``--write`` records bumps; a changed digest under the same version only with
+    ``--same-version "<rule>"``, which shows in the recorded file's diff."""
+    path = tmp_path / "rule_digests.json"
+    was = {"R1_x": {"function": "m:f", "version": 1, "digest": "a"}}
+    path.write_text(json.dumps(was), "utf-8")
+    monkeypatch.setattr(rule_digests, "PATH", path)
+    changed = {"R1_x": {"function": "m:f", "version": 1, "digest": "b"}}
+    monkeypatch.setattr(rule_digests, "current", lambda: changed)
+    assert rule_digests.main([]) == 1
+    assert rule_digests.main(["--write"]) == 1
+    assert "bump the rule version" in capsys.readouterr().out
+    assert json.loads(path.read_text("utf-8")) == was
+    assert rule_digests.main(["--write", "--same-version", "R1_x"]) == 0
+    assert json.loads(path.read_text("utf-8")) == changed
+    bumped = {"R1_x": {"function": "m:f", "version": 2, "digest": "c"}}
+    monkeypatch.setattr(rule_digests, "current", lambda: bumped)
+    assert rule_digests.main(["--write"]) == 0
+    assert json.loads(path.read_text("utf-8")) == bumped
+    assert rule_digests.main([]) == 0

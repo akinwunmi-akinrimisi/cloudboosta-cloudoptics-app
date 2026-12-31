@@ -538,18 +538,14 @@ def main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
     now = current()
     was = recorded() if PATH.exists() else {}
-    blocking = [
-        p
-        for p in problems(was, now, same_version=frozenset(args.same_version))
-        if "bump the rule version" in p or "lower than" in p
-    ]
+    found = problems(was, now, same_version=frozenset(args.same_version))
     if not args.write:
-        for line in problems(was, now):
-            print(line)
-        return 1 if problems(was, now) else 0
+        print("\n".join(found) or "every rule's digest matches its version")
+        return 1 if found else 0
+    # Writing records new versions and new or removed rules; never a change without a bump.
+    blocking = [p for p in found if "bump the rule version" in p or "lower than" in p]
     if blocking:
-        for line in blocking:
-            print(line)
+        print("\n".join(blocking))
         return 1
     PATH.parent.mkdir(parents=True, exist_ok=True)
     PATH.write_text(json.dumps(now, indent=2) + "\n", "utf-8", newline="\n")
