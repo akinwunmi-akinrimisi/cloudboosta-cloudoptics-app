@@ -527,9 +527,9 @@ def test_commit_order_every_route_commits_before_its_response(app: FastAPI) -> N
 
 def test_commit_order_fastapi_refuses_a_request_scoped_dependency_on_the_session() -> None:
     """The scope rule the design relies on (FastAPI 0.169.1, and 0.168.1): a ``"request"``-scoped
-    dependency with ``yield`` cannot depend on a ``"function"``-scoped one, so nothing can run
-    after the response with the request's session in hand (only ``session_dependency``'s
-    exit, which commits nothing)."""
+    dependency with ``yield`` cannot depend directly on a ``"function"``-scoped one. FastAPI
+    checks direct parameters only; a holder reaching the session through a plain dependency
+    finds it released after the response, and ``release()`` refuses its query."""
 
     probe = FastAPI()
     with pytest.raises(DependencyScopeError, match="cannot depend on dependencies with scope"):
