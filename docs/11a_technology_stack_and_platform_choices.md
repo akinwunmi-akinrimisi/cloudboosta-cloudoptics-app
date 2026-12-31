@@ -181,6 +181,8 @@
 
 ## 10. Decision Log (ADRs to create in Sprint 0)
 
+The statuses below date from Sprint 0 (the latest is 22 Oct 2026) and are not kept up to date. The current status of every ADR, and what is built, is in [docs/adr/README.md](adr/README.md).
+
 | ADR | Decision | Status |
 |---|---|---|
 | ADR-001 | Modular monolith + workers (Phase 9 D1) | Accepted |

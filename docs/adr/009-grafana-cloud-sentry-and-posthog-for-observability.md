@@ -1,6 +1,6 @@
 # ADR-009: Grafana Cloud, Sentry and PostHog for observability
 
-**Status:** Proposed
+**Status:** Proposed. Planned, not built as of 31 Dec 2026 (see "As built").
 
 ## Context
 
@@ -13,6 +13,15 @@ OpenTelemetry instrumentation; Grafana Cloud (Loki, Mimir, Tempo, alerting); Sen
 ## Consequences
 
 Managed and vendor-neutral at the instrumentation layer. Costs grow with volume; sampling is set per environment.
+
+## As built (checked against main, 31 Dec 2026)
+
+None of this decision is built as of 31 Dec 2026: OpenTelemetry, Grafana Cloud, Sentry, PostHog and OpenFeature are not dependencies of the API, the app or the public site, and nothing sends data to them. What runs instead:
+
+- App Platform alert rules and two DigitalOcean Uptime checks, defined in `infra/digitalocean/app.yaml` and applied by Staging setup (docs/11g §4.3), with an on-call rota (docs/11g §4.2).
+- The application's own logs, read in App Platform's log viewer (`doctl apps logs`, docs/11g RB-12).
+- Product analytics for design partners from our own tables, with no third-party tracker (ADR-034); the public site loads no third-party scripts (ADR-016).
+- Feature switches are server settings (`CLOUDOPTICS_*`, docs/11g RB-18), not OpenFeature flags.
 
 ## Alternatives considered
 

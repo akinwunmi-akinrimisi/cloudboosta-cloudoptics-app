@@ -2,6 +2,8 @@
 
 **Status:** Decided 18 Nov 2026 (stakeholder: "slack not needed, remove it from the plan")
 
+**Note (31 Dec 2026).** PRD v2 (docs/15_prd_v2.md) now plans chat delivery: stage 4b "Slack, Microsoft Teams, WhatsApp delivery (ALR)", spec ALR AC3 ("Sends to email, Slack, Microsoft Teams and WhatsApp, chosen per workspace"), and the 4b exit gate "A test spike reaches Slack within 30 minutes of the usage metric". None of the three is built as of 31 Dec 2026 (docs/prd-status.md, item `4b-2`: todo); email is still the only channel. This note records the plan only; it decides nothing and does not change the decision above.
+
 ## Context
 
 The PRD planned a customer-facing Slack app (FR-NOT-01, INT-02): an OAuth install per workspace, alerts and digests posted to chosen channels, DMs to assignees, and interactive buttons. It was scheduled for Sprint 4, moved to Sprint 5, and never started. It needs a Slack app registered and approved for distribution, token storage, rate limiting and its own tests, and it repeats what email already delivers.

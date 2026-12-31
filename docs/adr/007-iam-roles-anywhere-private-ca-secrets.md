@@ -2,7 +2,8 @@
 
 **Status:** Accepted for staging with the amendment below (19 Nov 2026). The original
 decision (Sprint 0 spike) is kept as written; the amendment replaces AWS Private CA with a
-self-managed CA on staging.
+self-managed CA on staging. For production, [ADR-036](036-production-environment.md) §7
+(proposed 25 Dec 2026) follows this amendment.
 
 ## Context
 
@@ -10,7 +11,7 @@ Workers on DigitalOcean must assume customer roles without long-lived AWS keys (
 
 ## Decision
 
-A broker AWS account. Workloads get short-lived X.509 certificates from AWS Private CA (short-lived certificate mode) and exchange them through IAM Roles Anywhere for ≤ 1 h credentials, then call `sts:AssumeRole` with the tenant's External ID. Secrets sit in AWS Secrets Manager (`eu-west-2`), synced by External Secrets Operator; envelope encryption with KMS.
+A broker AWS account. Workloads get short-lived X.509 certificates from AWS Private CA (short-lived certificate mode) and exchange them through IAM Roles Anywhere for ≤ 1 h credentials, then call `sts:AssumeRole` with the connection's External ID. (As built, checked 31 Dec 2026: the External ID is per connection, not per workspace. Each connection gets a random value of its own (`connectors/aws.py` `new_external_id`) when it, or its connection intent, is created, and a new one when a disconnected connection is connected again. It is stored encrypted on that row (`cloud_connection.external_id_enc`, `connection_intent.external_id_enc`), bound to the workspace by the encryption, so a workspace with two connections has two External IDs.) Secrets sit in AWS Secrets Manager (`eu-west-2`), synced by External Secrets Operator; envelope encryption with KMS.
 
 ## Consequences
 
