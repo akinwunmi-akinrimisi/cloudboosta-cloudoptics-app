@@ -102,12 +102,19 @@ async def get_connection(session: AsyncSession, connection_id: uuid.UUID) -> Any
 
 
 async def _store_result(
-    session: AsyncSession, connection_id: uuid.UUID, result: ValidationResult, verified: bool
+    session: AsyncSession,
+    connection_id: uuid.UUID,
+    result: ValidationResult,
+    verified: bool,
+    secret: bytes,
 ) -> bool:
-    """Store a validation result; False when the connection was disconnected meanwhile.
+    """Store a validation result; False when the connection was disconnected meanwhile, or
+    holds another External ID than ``secret``, the ciphertext the check used.
 
     Disconnect is final: a validation that was queued (or running) when an admin or the stack
-    disconnected never brings the connection back (security audit run 1, lead 4).
+    disconnected never brings the connection back (security audit run 1, lead 4). A check
+    that ran while an admin disconnected and reconnected the account answers for the old
+    External ID, so it stores nothing on the reconnected connection (3a-HOLD-3b).
     """
     stored = await session.execute(
         text(
@@ -118,7 +125,8 @@ async def _store_result(
             "cur_region = COALESCE(:region, cur_region), "
             "cur_export_arn = COALESCE(:export_arn, cur_export_arn), "
             "account_verified_at = CASE WHEN :verified THEN coalesce(account_verified_at, now()) "
-            "ELSE account_verified_at END WHERE id = :c AND status <> 'disconnected'"
+            "ELSE account_verified_at END "
+            "WHERE id = :c AND status <> 'disconnected' AND external_id_enc = :secret"
         ),
         {
             "status": result.status,
@@ -130,6 +138,7 @@ async def _store_result(
             "export_arn": result.cur_export_arn,
             "verified": verified,
             "c": connection_id,
+            "secret": secret,
         },
     )
     return bool(getattr(stored, "rowcount", 0))
@@ -194,7 +203,10 @@ async def run_validation(
     stack: dict[str, Any] | None = conn.pending_stack
     role_arn = stack["roleArn"] if stack else conn.role_arn
     account_type = stack["accountType"] if stack else conn.account_type
-    external_id = await read_external_id(session, conn, tenant_id)
+    external_id, upgraded = open_external_id(conn, tenant_id)
+    await store_external_id(session, conn, upgraded)
+    # The ciphertext this check answers for (``_store_result``).
+    secret = bytes(conn.external_id_enc) if upgraded is None else upgraded
     factory = get_session_factory()
     started = datetime.now(UTC)
 
@@ -263,7 +275,7 @@ async def run_validation(
     verified = any(c.id == "assume_role" and c.status == "ok" for c in result.checks)
     try:
         async with session.begin_nested():
-            stored = await _store_result(session, connection_id, result, verified)
+            stored = await _store_result(session, connection_id, result, verified, secret)
     except IntegrityError:
         result = ValidationResult(
             "failed",
@@ -278,7 +290,7 @@ async def run_validation(
             ],
             error={"code": "AccountInUse", "check": "assume_role"},
         )
-        stored = await _store_result(session, connection_id, result, verified=False)
+        stored = await _store_result(session, connection_id, result, False, secret)
     if not stored:
         return None
     if map_check is not None and result.status != "failed":

@@ -68,13 +68,17 @@ async def actions(client: AsyncClient, tenant: str, headers: dict[str, str]) -> 
 
 
 class QueueMode:
-    """Jobs go to the queue instead of running inline, as on staging and production."""
+    """Jobs go to the queue instead of running inline, as on staging and production.
+
+    Through the job app the suite already has: building another one (``cache_clear``) would
+    prefix every blueprint task's name with its namespace once more (Procrastinate's
+    ``add_tasks_from`` renames the shared blueprint's tasks), so after enough rebuilds a
+    name passed the 128 characters of ``procrastinate_jobs.task_name`` and a later test's
+    job could not be queued, depending on the order of the files."""
 
     def __enter__(self) -> None:
-        from cloudoptics.platform.jobs import get_job_app
         from cloudoptics.platform.settings import get_settings
 
-        get_job_app.cache_clear()
         get_settings().jobs_mode = "queue"
 
     def __exit__(self, *_: object) -> None:

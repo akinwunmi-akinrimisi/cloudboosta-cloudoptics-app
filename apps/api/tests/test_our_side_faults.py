@@ -17,9 +17,12 @@ import asyncio
 import json
 import logging
 import secrets
+import time
 import traceback
+import uuid
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, ClassVar
 
 import pytest
@@ -299,10 +302,10 @@ async def test_3a_3_a_queued_check_that_fails_on_our_side_otherwise_gives_the_st
     before = owner_sql(STATE, connection)
     owner_sql("UPDATE cloud_connection SET status = 'validating' WHERE id = %s", connection)
 
-    async def kms_down(*_: Any, **__: Any) -> str:
+    def kms_down(*_: Any, **__: Any) -> tuple[str, bytes | None]:
         raise TimeoutError
 
-    monkeypatch.setattr(service, "read_external_id", kms_down)
+    monkeypatch.setattr(service, "open_external_id", kms_down)
     with pytest.raises(TimeoutError):
         await jobs.validate_connection(tenant, connection)
     assert owner_sql(STATE, connection) == before
@@ -552,7 +555,10 @@ async def test_3a_3_a_check_queued_before_a_reconnect_leaves_the_new_connection_
     3a-HOLD-3b the connection was marked failed. The job carries a tag of the External ID it
     was queued for (never the ID: job arguments are stored and logged), so it does nothing:
     the reconnected connection stays pending, with no run, audit row or alert (the #236
-    verify's N-e, its probe P7)."""
+    verify's N-e). Nor does it queue a check for the new External ID: the new stack has not
+    reported, so its role is not there yet."""
+    from test_callback_lifecycle import jobs_for
+
     from cloudoptics.connectors import jobs
     from cloudoptics.connectors.validation import CouldNotCheck
 
@@ -571,7 +577,9 @@ async def test_3a_3_a_check_queued_before_a_reconnect_leaves_the_new_connection_
         before = owner_sql(STATE, connection)
         done = history(owner_sql, tenant, connection)
         broker("broker", sts_error("AccessDenied", 403))  # the old role, the new External ID
+        owner_sql("DELETE FROM procrastinate_jobs WHERE args->>'connection_id' = %s", connection)
         assert await jobs.validate_connection(**args) == "skipped"
+        assert jobs_for(owner_sql, connection) == []
         assert owner_sql(STATE, connection) == before
         assert before[0][:2] == ("pending", None)
         assert history(owner_sql, tenant, connection) == done
@@ -588,8 +596,8 @@ async def test_3a_3_a_check_asked_for_while_an_old_retry_waits_still_runs(
     a second defer raises AlreadyEnqueued, Procrastinate's queueing locks) but sets the
     connection validating. The old job, finding a new External ID and a connection waiting
     for a check, queues that check for the new one, after the new role's delay. Without it
-    the connection would stay validating for good: the 6-hourly check skips validating
-    connections. The new job's tag matches, so it validates as usual."""
+    the connection would stay validating until the 6-hourly run takes it up (``OWED``). The
+    new job's tag matches, so it validates as usual."""
     from test_callback_lifecycle import QueueMode, jobs_for
 
     from cloudoptics.connectors import jobs
@@ -687,6 +695,9 @@ async def test_3a_3_a_health_check_queued_before_a_reconnect_leaves_the_new_conn
         [(enc,)] = owner_sql("SELECT external_id_enc FROM cloud_connection WHERE id = %s", c)
         assert kw["tag"] == jobs.stored_tag("aws", enc) and len(kw["tag"]) == 16
     assert queued[stranded][0] == jobs.VALIDATE_TASK and stranded_tenant
+    # The other clouds' checks carry no tag: DigitalOcean's column holds its API token, which
+    # every token refresh rewrites, so a tag would make its checks skip themselves.
+    assert jobs.stored_tag("digitalocean", enc) is None and jobs.tag_arg(None) == {}
 
     await reconnect(client, f"/v1/tenants/{tenant}/connections", connection, acct, headers)
     before = owner_sql(STATE, connection)
@@ -930,9 +941,10 @@ async def test_3a_3_the_web_says_check_unavailable_in_the_apis_words(
 ) -> None:  # type: ignore[no-untyped-def]
     """The capture ``apps/web/src/api/__fixtures__/connection.check_unavailable.json`` is the
     503 "Check again" answers when the check could not run (``instance`` left out: it names
-    the request). The web shows its title, from one place, both for this answer and for a
-    queued check that stored nothing (3a-HOLD-3b): a changed title changes the capture, and
-    the web's test of the words fails."""
+    the request). The web shows its title, from one place (``apps/web/src/lib/checkAgain.ts``,
+    whose test compares it with the capture), both for this answer and for a queued check
+    that stored nothing (3a-HOLD-3b). The live answer must equal the capture: a changed title
+    fails here until the capture and the web's words are changed with it."""
     _, who, fault, _ = OURS[0]
     tenant, connection, headers = await healthy_connection(client, login, "capture@example.com")
     broker(who, fault)
@@ -941,9 +953,8 @@ async def test_3a_3_the_web_says_check_unavailable_in_the_apis_words(
     )
     assert r.status_code == 503, r.text
     body = {k: v for k, v in r.json().items() if k != "instance"}
-    path = WEB_FIXTURES / "connection.check_unavailable.json"
-    path.write_text(json.dumps(body, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    assert json.loads(path.read_text(encoding="utf-8"))["code"] == "check_unavailable"
+    capture = WEB_FIXTURES / "connection.check_unavailable.json"
+    assert json.loads(capture.read_text(encoding="utf-8")) == body
 
 
 async def test_3a_3_check_again_pressed_three_times_queues_one_tagged_check(
@@ -974,3 +985,151 @@ async def test_3a_3_check_again_pressed_three_times_queues_one_tagged_check(
         assert rows[0][2]["tag"] == jobs.stored_tag("aws", enc)
     finally:
         owner_sql("DELETE FROM procrastinate_jobs WHERE args->>'connection_id' = %s", connection)
+
+
+async def test_3a_3_a_check_left_validating_with_no_job_is_taken_up(
+    client: AsyncClient, login, owner_sql, monkeypatch
+) -> None:  # type: ignore[no-untyped-def]
+    """A check someone asked for leaves the connection validating until a job decides it. When
+    no job will (its last attempt stopped at the job deadline, a cancellation that gives
+    nothing back; stall recovery failing it; a worker still on the previous release failing
+    it before its body), the 6-hourly run queues it again, with its tag, under
+    ``validate:<id>`` (``OWED``). Never beside one that waits or runs: a running check is
+    inside its deadline and gives the status back itself."""
+    from test_callback_lifecycle import QueueMode
+
+    from cloudoptics.connectors import jobs
+
+    tenant, connection, headers = await healthy_connection(client, login, "owed@example.com")
+    [(enc,)] = owner_sql("SELECT external_id_enc FROM cloud_connection WHERE id = %s", connection)
+    queued: dict[str, tuple[str, str, dict[str, Any]]] = {}
+
+    async def capture(app: Any, name: str, lock: str, *_: Any, **kw: Any) -> None:
+        queued[kw["connection_id"]] = (name, lock, kw)
+
+    try:
+        with QueueMode():
+            r = await client.post(
+                f"/v1/tenants/{tenant}/connections/{connection}/validate", headers=headers
+            )
+        assert r.status_code == 202, r.text
+        monkeypatch.setattr(jobs, "defer_once", capture)
+        for state in ("todo", "doing"):
+            owner_sql(
+                "UPDATE procrastinate_jobs SET status = %s WHERE args->>'connection_id' = %s",
+                state,
+                connection,
+            )
+            await jobs.health_check(0)
+            assert connection not in queued, state
+        owner_sql(
+            "UPDATE procrastinate_jobs SET status = 'failed' WHERE args->>'connection_id' = %s",
+            connection,
+        )
+        await jobs.health_check(0)
+        name, lock, kw = queued[connection]
+        assert (name, lock) == (jobs.VALIDATE_TASK, f"validate:{connection}")
+        assert kw["tag"] == jobs.stored_tag("aws", enc)
+    finally:
+        owner_sql("DELETE FROM procrastinate_jobs WHERE args->>'connection_id' = %s", connection)
+
+
+async def test_3a_3_a_check_stopped_at_its_deadline_is_finished_by_the_6_hourly_run(
+    client: AsyncClient, login, owner_sql, mailer, broker, monkeypatch
+) -> None:  # type: ignore[no-untyped-def]
+    """End to end, through the worker's own deadline (``deadline_middleware``, cut to 1 s
+    while AWS takes 3 s): the check is stopped and the connection left validating; with no
+    job left, the 6-hourly run queues it again, and that check ends healthy."""
+    from test_callback_lifecycle import QueueMode, jobs_for
+
+    from cloudoptics.connectors import jobs
+    from cloudoptics.platform import jobs as platform_jobs
+
+    tenant, connection, headers = await healthy_connection(client, login, "owed-e2e@example.com")
+    [(acct,)] = owner_sql(
+        "SELECT provider_account_id FROM cloud_connection WHERE id = %s", connection
+    )
+    try:
+        with QueueMode():
+            r = await client.post(
+                f"/v1/tenants/{tenant}/connections/{connection}/validate", headers=headers
+            )
+        assert r.status_code == 202, r.text
+        [(task, args, _)] = jobs_for(owner_sql, connection)
+        broker("broker", sts_error("Throttling", 400))
+        Faulty.meanwhile = lambda: time.sleep(3)
+        monkeypatch.setitem(platform_jobs.TASK_TIMEOUTS, task, 1)
+
+        async def run() -> Any:
+            return await jobs.validate_connection(**dict(args))
+
+        with pytest.raises(TimeoutError):
+            await platform_jobs.deadline_middleware(
+                run, SimpleNamespace(job=SimpleNamespace(task_name=task)), None
+            )
+        await asyncio.sleep(3.5)  # the AssumeRole's thread ends
+        assert owner_sql("SELECT status FROM cloud_connection WHERE id = %s", connection) == [
+            ("validating",)
+        ]
+        # That was its last attempt: the job is closed.
+        owner_sql(
+            "UPDATE procrastinate_jobs SET status = 'failed' WHERE args->>'connection_id' = %s",
+            connection,
+        )
+        queued: dict[str, dict[str, Any]] = {}
+
+        async def capture(app: Any, name: str, lock: str, *_: Any, **kw: Any) -> None:
+            queued[kw["connection_id"]] = kw
+
+        monkeypatch.setattr(jobs, "defer_once", capture)
+        await jobs.health_check(0)
+        service.set_session_factory(FakeSessionFactory(healthy_clients(acct.strip())))
+        with QueueMode():
+            assert await jobs.validate_connection(**queued[connection]) == "healthy"
+        assert owner_sql("SELECT status FROM cloud_connection WHERE id = %s", connection) == [
+            ("healthy",)
+        ]
+    finally:
+        owner_sql("DELETE FROM procrastinate_jobs WHERE args->>'connection_id' = %s", connection)
+
+
+async def test_3a_3_a_check_that_ran_across_a_reconnect_stores_nothing(
+    client: AsyncClient, login, owner_sql, mailer, queued_alerts
+) -> None:  # type: ignore[no-untyped-def]
+    """A check already past its tag check while an admin disconnects and reconnects the
+    account answers for the old External ID. Its result is stored only while the row still
+    holds the ciphertext the check used (``service._store_result``), so the reconnected
+    connection is left as the reconnect made it."""
+    from cloudoptics.connectors import jobs
+    from cloudoptics.connectors.crypto import get_encryptor
+
+    tenant, connection, _ = await healthy_connection(client, login, "n-e-midway@example.com")
+    [(acct, before)] = owner_sql(
+        "SELECT provider_account_id, last_validated_at FROM cloud_connection WHERE id = %s",
+        connection,
+    )
+    new = get_encryptor().encrypt(secrets.token_hex(16), uuid.UUID(tenant))
+
+    class Reconnected(FakeSessionFactory):
+        """AWS answers, but while the check waits for it the account is reconnected."""
+
+        reconnected = False
+
+        def assume(self, *a: Any, **kw: Any) -> Any:
+            if not self.reconnected:
+                self.reconnected = True
+                owner_sql(
+                    "UPDATE cloud_connection SET external_id_enc = %s, status = 'pending', "
+                    "health = NULL WHERE id = %s",
+                    new,
+                    connection,
+                )
+            return super().assume(*a, **kw)
+
+    service.set_session_factory(Reconnected(healthy_clients(acct.strip())))
+    await jobs.validate_connection(tenant, connection)
+    assert owner_sql(
+        "SELECT status, health, last_validated_at FROM cloud_connection WHERE id = %s",
+        connection,
+    ) == [("pending", None, before)]
+    assert queued_alerts == [] and mailer.sent == []

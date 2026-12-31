@@ -83,7 +83,13 @@ def stored_tag(provider: str, external_id_enc: bytes | None) -> str | None:
     nothing about the ID). Job arguments are stored in the queue and logged, so the ID itself
     never goes there. A reconnect stores a new External ID; the same ID's ciphertext changes
     only once, when a secret from before KMS is rewritten under KMS (ADR-029 §8). None for the
-    other clouds, whose checks carry no tag."""
+    other clouds, whose checks carry no tag (DigitalOcean's column holds its API token, which
+    every token refresh rewrites).
+
+    Not ``service.secret_tag``, which hashes the decrypted ID so that re-encryption keeps it:
+    that needs the data key, and the 6-hourly run would then call KMS for every workspace
+    before queueing anything. This one is computed from the row alone; its cost is the one
+    skip at re-encryption (ADR-029 §8)."""
     if provider != "aws" or external_id_enc is None:
         return None
     return hashlib.sha256(bytes(external_id_enc)).hexdigest()[:16]
@@ -100,7 +106,7 @@ def tag_arg(tag: str | None) -> TagArg:
 
 async def _queued_before_a_reconnect(tenant_id: str, connection_id: str, tag: str | None) -> Any:
     """The connection's row when the job was queued for another External ID (an admin
-    reconnected the account meanwhile: the #236 verify's N-e), else None. A job with no tag
+    reconnected the account meanwhile), else None. A job with no tag
     (queued before 3a-HOLD-3b, or for another cloud) runs as before."""
     if tag is None:
         return None
@@ -168,8 +174,9 @@ async def validate_connection(tenant_id: str, connection_id: str, tag: str | Non
         result = await _validate(tenant_id, connection_id)
     except Exception:
         # Nothing was decided (AWS gave no answer, KMS failed): the check's transaction rolled
-        # back, so the "validating" the route set is undone too. Never left for good: the
-        # 6-hourly check skips validating connections. The job is retried within its bounds.
+        # back, so the "validating" the route set is undone too. The job is retried within its
+        # bounds. A check stopped at its deadline (a cancellation, not an Exception) is left
+        # validating: the 6-hourly run takes it up once no job holds its lock (``OWED``).
         async with get_sessionmaker()() as session, session.begin():
             await scope(session, tenant_id=uuid.UUID(tenant_id))
             await session.execute(GIVE_STATUS_BACK, {"c": uuid.UUID(connection_id)})
@@ -295,13 +302,27 @@ STRANDED = text(
     "AND created_at < now() - interval '30 minutes'"
 )
 
+#: A check someone asked for (status 'validating') that no job will finish: its last attempt
+#: was stopped at the job deadline or failed by stall recovery (neither gives the status
+#: back), it never ran its body (a worker still on the previous release during a deploy), or
+#: an old job read the status just before the request that asked for it committed
+#: (3a-HOLD-3b). Only while no validation waits or runs under its queueing lock: one that is
+#: running is inside its deadline and gives the status back itself, so a check is never
+#: queued beside one still running. Every cloud.
+OWED = text(
+    "SELECT c.tenant_id, c.id, c.provider, c.external_id_enc FROM cloud_connection c "
+    "WHERE c.status = 'validating' AND NOT EXISTS (SELECT 1 FROM procrastinate_jobs j "
+    "WHERE j.queueing_lock = 'validate:' || c.id::text AND j.status IN ('todo', 'doing'))"
+)
+
 
 @blueprint.periodic(cron="17 */6 * * *")
 @blueprint.task(name="connections.health", queue="connections", queueing_lock="connections.health")
 async def health_check(timestamp: int) -> int:
     """Every 6 hours: re-check every connection that has been validated (FR-CON-09), so a
-    broken role or export is noticed and its admins are told; and validate again a new
-    connection left without an answer (``STRANDED``)."""
+    broken role or export is noticed and its admins are told; validate again a new
+    connection left without an answer (``STRANDED``), and one left validating with no job to
+    finish it (``OWED``)."""
     async with get_sessionmaker()() as session, session.begin():
         await scheduler_scope(session)
         rows = (
@@ -313,6 +334,7 @@ async def health_check(timestamp: int) -> int:
             )
         ).all()
         stranded = (await session.execute(STRANDED)).all()
+        owed = (await session.execute(OWED)).all()
     from cloudoptics.platform.jobs import get_job_app
 
     app = get_job_app()
@@ -326,7 +348,7 @@ async def health_check(timestamp: int) -> int:
             connection_id=str(connection_id),
             **tag_arg(stored_tag(provider, secret)),
         )
-    for tenant_id, connection_id, provider, secret in stranded:
+    for tenant_id, connection_id, provider, secret in [*stranded, *owed]:
         # The validation a first check queues (with its follow-ups), under its queueing lock:
         # nothing more while one is still queued.
         await defer_once(
@@ -337,7 +359,7 @@ async def health_check(timestamp: int) -> int:
             connection_id=str(connection_id),
             **tag_arg(stored_tag(provider, secret)),
         )
-    return len(rows) + len(stranded)
+    return len(rows) + len(stranded) + len(owed)
 
 
 REFRESH_TASK = "connectors:connection.refresh_token"

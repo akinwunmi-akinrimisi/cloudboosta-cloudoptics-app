@@ -413,8 +413,12 @@ function nextSteps(provider: string): NextStep[] {
 /**
  * How long Check access waits before offering "Check again" and asking less often (3a-HOLD-3b):
  * the stack's callback holds a check back up to 60 s, and a check AWS gave no answer to is tried
- * again after 33, 39, 57 and 111 s (VALIDATE_RETRY, connectors/jobs.py). Past that nothing runs
- * on its own until the 6-hourly safety net, so the page stops spinning in silence.
+ * again after 33, 39, 57 and 111 s (VALIDATE_RETRY, connectors/jobs.py), 300 s in all. That is
+ * about when the queue makes its last attempt (the waits leave out each attempt's own run, a
+ * few seconds, and the page's clock starts a poll after the callback); a press then is folded
+ * into that attempt or runs once after it. Past that nothing runs on its own until the
+ * 6-hourly safety net, so the page stops spinning in silence. The words name no cloud: every
+ * cloud's connect flow ends here.
  */
 const STILL_WAITING_MS = 5 * 60_000
 
@@ -480,7 +484,7 @@ function CheckAccess({ tenantId, connectionId }: { tenantId: string; connectionI
       {running && (
         <div className="ed-wait" role="status">
           <span className="dot" aria-hidden="true" />
-          <p>{waited && !checking ? 'Still waiting to hear from AWS.' : 'Testing each permission…'}</p>
+          <p>{waited && !checking ? 'Still waiting for an answer.' : 'Testing each permission…'}</p>
         </div>
       )}
       {running && waited && <div className="ed-actions">{againButton}</div>}

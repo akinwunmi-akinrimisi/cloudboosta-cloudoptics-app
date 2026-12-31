@@ -19,10 +19,12 @@ import { createAppRouter } from '../app/router'
 // that is on the page before the words are (WCAG 2.2 SC 4.1.3, technique ARIA22).
 //
 // Onboarding's Check access used to spin on "Checking access" with no way out while a new
-// connection stayed pending: after STILL_WAITING_MS it says it is still waiting to hear from AWS,
-// offers "Check again" and asks every 15 s instead of every 3 s.
+// connection stayed pending: after STILL_WAITING_MS it says it is still waiting for an answer
+// (every cloud's connect flow ends there), offers "Check again" and asks every 15 s instead of
+// every 3 s, until the connection resolves.
 
 const COULDNT = problem.title
+const STILL_WAITING = 'Still waiting for an answer.'
 
 async function workspace(validate = true) {
   const api = new DemoApi(0)
@@ -128,7 +130,7 @@ describe('3a-3 Check again when the check could not run', () => {
     expect((await within(c).findByRole('alert')).textContent).toBe(COULDNT)
   })
 
-  it('3a-3 Check access: Check again appears only after the wait, then polls less and says when it could not check', async () => {
+  it('3a-3 Check access: Check again appears only after the wait, then polls less and says when it could not check, until it resolves', async () => {
     const { api, tenantId, id, now } = await workspace(false)
     expect((await now()).status).toBe('pending')
     vi.useFakeTimers({ shouldAdvanceTime: true })
@@ -144,12 +146,12 @@ describe('3a-3 Check again when the check could not run', () => {
     expect(firstMinute).toBeGreaterThanOrEqual(15)
     await act(() => vi.advanceTimersByTimeAsync(3.5 * 60_000))
     expect(screen.queryByRole('button', { name: 'Check again' })).toBeNull()
-    expect(screen.queryByText('Still waiting to hear from AWS.')).toBeNull()
+    expect(screen.queryByText(STILL_WAITING)).toBeNull()
 
     // Past the wait: still checking access, a plain line, the button, and a slower poll.
     await act(() => vi.advanceTimersByTimeAsync(40_000))
     expect(screen.getByRole('heading', { name: 'Checking access' })).toBeTruthy()
-    expect(screen.getByText('Still waiting to hear from AWS.')).toBeTruthy()
+    expect(screen.getByText(STILL_WAITING)).toBeTruthy()
     const button = screen.getByRole('button', { name: 'Check again' })
     const atWait = listed.mock.calls.length
     await act(() => vi.advanceTimersByTimeAsync(60_000))
@@ -162,5 +164,17 @@ describe('3a-3 Check again when the check could not run', () => {
     await userEvent.setup({ advanceTimers: vi.advanceTimersByTime }).click(button)
     expect(validate).toHaveBeenCalledWith(tenantId, id)
     await waitFor(() => expect(region?.textContent).toBe(COULDNT))
+
+    // The queue's check stores a result: the words go, the page says where to go next, and
+    // the poll stops.
+    validate.mockRestore()
+    await api.validateConnection(tenantId, id)
+    expect((await now()).status).toBe('healthy')
+    await act(() => vi.advanceTimersByTimeAsync(20_000))
+    expect(screen.queryByText(STILL_WAITING)).toBeNull()
+    expect(region?.textContent).toBe('')
+    const settled = listed.mock.calls.length
+    await act(() => vi.advanceTimersByTimeAsync(10 * 60_000))
+    expect(listed.mock.calls.length).toBe(settled)
   })
 })
