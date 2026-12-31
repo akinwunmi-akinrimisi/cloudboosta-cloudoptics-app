@@ -168,15 +168,15 @@ Triggers: CloudTrail alert on the broker account (trust anchor/role/policy chang
 Steps: declare P1 → contain (disable the trust anchor or broker role, revoke sessions, block IPs at the WAF) → preserve evidence → assess scope (which tenants/data) → eradicate → recover → notify per the legal timelines (72h) → post-incident review. Full plan per Phase 10 A8.
 
 ### RB-07 — Other runbooks to write before beta
-Now written for staging in §4: backup restore and DB failover (RB-11), tenant data deletion verification (RB-14), and the list below (31 Dec 2026). `tests/test_runbooks_sql.py` runs each one's SQL as written.
-- [x] FX feed failure (stale rates): RB-27.
-- [x] Price catalogue refresh failure: RB-28.
-- [x] Notification delivery failure (Slack/Postmark): RB-29 (Postmark; Slack and Teams are not built yet, stage 4b).
+Now written for staging in §4: backup restore and DB failover (RB-11), tenant data deletion verification (RB-14), and the list below (31 Dec 2026). `apps/api/tests/test_runbooks_sql.py` runs each one's SQL as written.
+- [x] FX feed failure (stale rates): RB-27, written; usable once §4.2 names the on-call rota.
+- [x] Price catalogue refresh failure: RB-28, written; usable once §4.2 names the on-call rota.
+- [x] Notification delivery failure (Slack/Postmark): RB-29 (Postmark; Slack and Teams are not built yet, stage 4b), written; usable once §4.2 names the on-call rota.
 - [x] PDF renderer failures: RB-30 (not applicable until built: nothing renders PDFs).
-- [x] Region DR (Phase 10 B5): RB-31.
-- [x] Engine kill switch & recompute: RB-32.
-- [x] Customer-side API budget exhausted: RB-33.
-- [x] Our own AWS access failing (3a-HOLD-3): RB-34.
+- [x] Region DR (Phase 10 B5): RB-31, written; usable once §4.2 names the on-call rota.
+- [x] Engine kill switch & recompute: RB-32, written; usable once §4.2 names the on-call rota.
+- [x] Customer-side API budget exhausted: RB-33, written; usable once §4.2 names the on-call rota.
+- [x] Our own AWS access failing (3a-HOLD-3): RB-34, written; usable once §4.2 names the on-call rota.
 
 ---
 
@@ -296,15 +296,24 @@ doctl databases get $DB                               # status, size, connection
 doctl databases backups $DB                           # daily backups (7 days kept)
 ```
 
-**Shell in a running component** (for the SQL in these runbooks): `doctl apps console $APP worker`. The container has Python and psycopg, and `CLOUDOPTICS_APP_DATABASE_URL` in its environment, which connects as `cloudoptics_app` (row-level security applies; the queue tables have no RLS):
+**Shell in a running component** (for the SQL in these runbooks): `doctl apps console $APP worker`. The container has Python and psycopg, and `CLOUDOPTICS_APP_DATABASE_URL` in its environment, which connects as `cloudoptics_app` (row-level security applies; the queue tables have no RLS). Put the whole block in place of `SELECT 1;`, every statement of it: each statement's column names and rows print in turn, so a block that first scopes the session (`set_config`) prints that value, then the rows (`apps/api/tests/test_runbooks_sql.py` runs RB-27 to RB-34's blocks through this code):
 
 ```bash
 python - <<'PY'
 import os, psycopg
 url = os.environ["CLOUDOPTICS_APP_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://")
+QUERY = """
+SELECT 1;
+"""
 with psycopg.connect(url) as c:
-    for row in c.execute("SELECT 1"):   # replace with the query you need
-        print(row)
+    cur = c.execute(QUERY)
+    while True:  # one result per statement: print each
+        if cur.description:
+            print(" | ".join(col.name for col in cur.description))
+            for row in cur:
+                print(row)
+        if not cur.nextset():
+            break
 PY
 ```
 
@@ -332,6 +341,8 @@ Cloudoptics has no 24/7 team yet. Until the beta grows past the design partners,
 | Escalation | TODO: founder / CTO | Any time for P1 | Then security and legal (TODO: name) for a personal-data breach (72-hour notification, docs/10 A8) |
 
 Severity and response times follow RB-05. Handover: the outgoing primary writes open issues, running deployments and anything left half-done (an owner firewall rule, a kept restore cluster) into the on-call channel (TODO: name it) on Friday.
+
+Daily checks, by the primary: each working morning, the staff Exchange rates page (RB-27; on Mondays before the stale-rate alert) and RB-34's queries A1 and A2.
 
 Before the rota counts as staffed (docs/11g §3.3): every person on it is a member of the DigitalOcean team (alert emails go only to team members), is in `ALERT_EMAILS`, has GitHub write access to the repository, and has received one test alert (run Staging setup, then trigger a failed deployment on a branch or wait for the next real alert).
 
@@ -1039,34 +1050,41 @@ ORDER BY id DESC LIMIT 10;
 | `costmap:pricing.spot_history` | daily 05:30 UTC | same |
 | `costmap:pricing.missing_refs` | daily 05:40 UTC: fetches up to 100 prices that reports of the last 7 days lacked, then queues those reports again | same |
 | `costmap:costmap.arch_prices` | when the architecture moves need prices; again after 15 minutes, 1 hour and 4 hours if the fetch fails | `CLOUDOPTICS_COSTMAP_MOVES` |
-| `location:location.prices` | when the region planner needs prices; each price asked for at most once an hour | `CLOUDOPTICS_DATA_LOCATION` |
+| `location:location.prices` | when the region planner needs prices; a price whose last ask failed is not asked for again for an hour | `CLOUDOPTICS_DATA_LOCATION` |
 
 Today `CLOUDOPTICS_COSTMAP_DEPLOY` is set in neither app spec, so the first four return at once and call nothing, on staging and in production; the last two run only where their GitHub variable is `true` (RB-18).
 
-**What "stale" means.** For each service and Region a report reads only the newest complete fetch. A failed or partial fetch writes nothing, so the last good prices stay. Once that newest fetch is more than 35 days old (`STALE_AFTER_DAYS`, `costmap/options/rates.py`), every price from it is refused with "prices are out of date; we'll try again": a report never prices with old rates and never shows a made-up number. Spot follows the same 35 days from the Region's last good fetch. Open PR #239 changes how the newest version is chosen; this runbook is updated when it lands.
+**Which prices a report reads, and what "stale" means.** For each service and Region a report reads one Price List version: the newest AWS published, by publication date, then version, then the latest fetch (`CURRENT_RATES`, `costmap/price_source.py`), never the run that started last. A fetch writes its service and Region all or nothing, one writer at a time: a failed call, an incomplete fetch of a new version (`partial_version`) or one that mixes versions (`mixed_versions`) writes nothing, so the current version stays. A fetch older than the current version writes nothing either (`stale_version`; the next fetch gets the newer one). A fetch that would switch to a new version first fetches every price already cached under the current one, so every caller moves together; if that cannot finish, the switch is refused (`group_busy`, an AWS error code, or `mixed_versions`), and the current version stays for everyone. Once the current version was last fetched more than 35 days ago (`STALE_AFTER_DAYS`, `costmap/options/rates.py`), every price from it is refused with "prices are out of date; we'll try again": a report never prices with old rates and never shows a made-up number. Spot follows the same 35 days from the Region's last good fetch.
 
-**When AWS throttles.** GetProducts allows a bucket of 10 calls, refilled at 5 a second, per AWS account and Region; the app paces itself under that. If AWS still answers `ThrottlingException` (another caller in our account used the same quota), that service and Region's fetch writes nothing and the last good prices stay. The next run asks again: the weekly check next Monday, the missing prices the next day, the region planner after its one-hour pause, the moves after their 15 minutes, 1 hour and 4 hours. Do not re-run in a loop: it meets the same quota.
+**When AWS throttles.** GetProducts allows a bucket of 10 calls, refilled at 5 a second, per AWS account and Region; the app paces itself under that. If AWS still answers `ThrottlingException` (another caller in our account used the same quota), that service and Region's fetch writes nothing and the last good prices stay. The next run asks again: the weekly check next Monday, the missing prices the next day, the region planner an hour after the failed ask, the moves after their 15 minutes, 1 hour and 4 hours. Do not re-run in a loop: it meets the same quota.
 
 **Signs.**
 - Email to every `CLOUDOPTICS_PLATFORM_ADMIN_EMAILS` address (tag `costmap-catalogue`): "Cost map: N deployment options couldn't be priced" (each option with its Region and reason, for example `<service>: refresh_failed`), or "Cost map: N deployment options need their sources re-checked" (a catalogue edit for engineering, not a refresh).
 - A report line reads "couldn't price: price not cached yet" (the daily missing-prices job fetches it, then queues the report again) or "prices are out of date; we'll try again".
 - Worker log lines, each with a time and a level: `costmap.catalogue.verify_prices.fetch_failed error=<type>` (nothing checked this week), `costmap.missing_refs.fetch_failed refs=N error=<type>`, `costmap.arch_prices.fetch_failed`, `location.prices.fetch_failed refs=N error=<type>`, `costmap.prices.page_cap`, `costmap.spot.region_failed region=… error=<AWS code>`, and `costmap.catalogue.no_admins` (no staff address, so the email went to nobody).
+- When AWS has published a new version: `costmap.prices.widen service=… region=… refs=N` (info: the switch first fetches the prices cached under the current version); `costmap.prices.switch_refused service=… region=…` (our own writers kept adding prices meanwhile, `group_busy`: the current version stays and the next run asks again); `costmap.prices.widen_unfetched service=… region=… error=<type>` (one cached price that fails the same way every time; it does not hold the switch, and its callers read it as couldn't price until their own fetch of it succeeds); `costmap.prices.listed_unreadable service=… region=…` (a cached price's record could not be rebuilt, so the switch does not fetch it); `costmap.prices.stale_version service=… region=…` (info: a fetch older than the current version wrote nothing; nothing to do).
+- The region planner: `location.prices.cancelled refs=N` (the job's time limit stopped the fetch; those prices wait an hour), `location.prices.attempt_not_recorded error=<type>` (the ask could not be recorded, so the next one may come within the hour), and `location.prices.cooling_down refs=N` (info: every price asked for failed within the last hour, so nothing was fetched).
 - A job that failed outright, for example the Monday email could not be sent (RB-29): `Job costmap:catalogue.verify_prices[<id>](timestamp=…) ended with status: Error, …`, and a failed row in P5. That week's check rows were written before the email.
 
 **Steps.**
 1. Find what failed: P1 to P5 (app role, worker console, §4.1), and the log lines above.
 2. An error type about our own credentials (`ExpiredToken`, `InvalidClientTokenId`, `RolesAnywhereError`, `BrokerRenewalError`): RB-34 first; every price job uses our account.
-3. Run a job again once the cause is gone: P6 queues it now. Repeating is safe: each service and Region is written all or nothing, a price seen again only moves its `fetched_at`, and the job's lock folds a second request into one already waiting. With its switch off it does nothing. `location:location.prices` and `costmap:costmap.arch_prices` are queued by their pages: open the page again after the pause.
+3. Run a job again once the cause is gone: P6 queues it now. A second request while one is waiting is folded into it, but a job queued while a scheduled run is already going can run beside it. Repeating is safe because each service and Region is written all or nothing, one writer at a time (a lock per service and Region), and a price seen again only moves its `fetched_at`. With its switch off it does nothing. `location:location.prices` is queued by the region planner's page: open it again an hour after a failed ask. `costmap:costmap.arch_prices` is queued by the moves page and tries again by itself after 15 minutes, 1 hour and 4 hours.
 4. Never add or change prices by SQL. A price past 35 days stays refused, and the reports say so, until a fetch succeeds.
 
 ```sql
--- P1 (app role): each service and Region's newest price fetch, and whether it is past the
---     35-day rule.
-SELECT service, region, max(fetched_at) AS newest_fetch,
-       (max(fetched_at) AT TIME ZONE 'UTC')::date < (now() AT TIME ZONE 'UTC')::date - 35 AS stale
-FROM aws_price_rate
-GROUP BY service, region
-ORDER BY newest_fetch, service, region;
+-- P1 (app role): each service and Region's current version (the one reports read: newest
+--     publication date, then version, then fetch), when it was last fetched, and whether it is
+--     past the 35-day rule.
+WITH cur AS (
+  SELECT DISTINCT ON (service, region) service, region, version, publication_date
+  FROM aws_price_rate
+  ORDER BY service, region, publication_date DESC, version DESC, fetched_at DESC)
+SELECT c.service, c.region, c.version, c.publication_date, max(r.fetched_at) AS last_fetched,
+       (max(r.fetched_at) AT TIME ZONE 'UTC')::date < (now() AT TIME ZONE 'UTC')::date - 35 AS stale
+FROM cur c JOIN aws_price_rate r USING (service, region, version)
+GROUP BY c.service, c.region, c.version, c.publication_date
+ORDER BY last_fetched, c.service, c.region;
 ```
 
 ```sql
@@ -1088,7 +1106,7 @@ ORDER BY region, option_id;
 ```sql
 -- P4 (app role): the region planner's Price List asks of the last day that did not succeed
 --     (outcome: AWS's error code such as ThrottlingException, or partial_version,
---     mixed_versions, PageCapError).
+--     mixed_versions, group_busy, cancelled, PageCapError; stale_version needs nothing).
 SELECT service, region, outcome, count(*) AS prices, max(attempted_at) AS latest
 FROM aws_price_attempt
 WHERE attempted_at > now() - interval '1 day' AND outcome NOT IN ('ok', 'no_product')
@@ -1127,7 +1145,7 @@ Sources (read 31 Dec 2026): AWS Billing User Guide, "Quotas and restrictions", A
 
 ### RB-29: Email delivery failure (Postmark)
 
-**What runs.** Every email goes through Postmark's Email API with the server token `CLOUDOPTICS_POSTMARK_SERVER_TOKEN` (GitHub secret `POSTMARK_API`, RB-18), from `CLOUDOPTICS_EMAIL_FROM`, within 8 seconds a send. Without a token nothing is sent, and the line saying so is an info line the worker log does not print. **Slack and Microsoft Teams alerts are not built yet** (PRD v2 stage 4b): email is the only channel.
+**What runs.** Every email goes through Postmark's Email API with the server token `CLOUDOPTICS_POSTMARK_SERVER_TOKEN` (GitHub secret `POSTMARK_API`, RB-18), from `CLOUDOPTICS_EMAIL_FROM`. An email sent through `deliver` or `attempt` (`notifications/email.py`) gets 8 seconds in all; one that calls the mailer directly (the alerts, the weekly digest, the assignment and deletion emails, the catalogue and build-request emails) has only the HTTP client's limits, 2 seconds to connect and 10 seconds for each read or write. Without a token nothing is sent, and the line saying so is an info line the worker log does not print. **Slack and Microsoft Teams alerts are not built yet** (PRD v2 stage 4b): email is the only channel.
 
 **Signs.**
 - Worker or API log lines (warnings, printed): `<what> email <ref> not sent: <error type>` (the stale-rate alert, the monthly report, invites, connect-invite and support-access emails), and the older lines `budget alert <id> not sent: <error>`, `anomaly alert for <tenant> not sent: <error>`, `weekly digest for <tenant> not sent: <error>`, `connection alert for <connection> not sent: <error>`, `commitment expiry alert for <tenant> not sent: <error>`, `credits alert for <tenant> not sent: <type>`, `assignment email not sent: <error>`, `deletion email not sent: <type>`, `billing alert <reason> not sent (<type>)`, `costmap build request <id> email not sent (<type>)`.
@@ -1182,23 +1200,29 @@ Sources (read 31 Dec 2026): Postmark, "API overview" (HTTP 200 "Everything went 
 
 ### RB-31: Region disaster recovery (docs/10 B5)
 
-**Current state (31 Dec 2026).** Everything runs in one DigitalOcean region, London: the app (`region: lon` in both app specs) and staging's database cluster (`lon1`, `provision.py` `REGION`); production, once built, is in London too (ADR-036). Backups are DigitalOcean's daily backups with point-in-time restore within 7 days, in the same region (RB-11). There is no second region, no copy of the data outside London and no tested region recovery. The docs/10 B5 plan (a weekly encrypted dump in a second region, a game day twice a year; RPO 24 hours, RTO 8 hours) is not built.
+**Current state (31 Dec 2026).** Everything runs in one DigitalOcean region, London: staging's app (`region: lon`, `infra/digitalocean/app.yaml`) and database cluster (`lon1`, `provision.py` `REGION`), and production's app once built (`region: lon`, `app.production.yaml`). Backups are DigitalOcean's daily backups with point-in-time restore within the last 7 days (RB-11); no DigitalOcean page read says where the backups are stored. There is no second region, no copy of the data outside London and no tested region recovery. The docs/10 B5 plan is not built. It has two recovery points for two different losses: point-in-time restore, RPO 24 hours or less, for a database lost or damaged while London runs (that part exists, RB-11); and a weekly encrypted dump in a second region for London lost, whose RPO is the age of the last dump, up to 7 days. Its RTO is 8 hours, and a game day twice a year tests the region-loss path.
 
 **What a London outage means for customers.** The app, the API, the public site and every job stop: no sign-in, no pages, no emails, no bill loads, no budget or anomaly alerts. Nothing changes in the customers' AWS accounts: our access is read-only and their roles stay. When London is back, the regular jobs catch up on their next scheduled run; a scheduled run that was due during the outage is skipped, not run late.
 
 **What we would do.**
 1. Declare P1 (RB-10), email the design partners within an hour, and follow DigitalOcean's status page.
 2. An outage of hours: wait. Afterwards check `/api/readyz`, the queue (RB-12) and the bill loads.
-3. Past the 8-hour RTO, or London lost: the founder decides. A new environment in another region means `REGION` in `provision.py` and `region:` in the app spec changed on a branch, then `provision.py database` and `app`, as RB-11 describes. The data comes back only if DigitalOcean can still restore the London backups into the new region (couldn't check: DigitalOcean's restore page does not say whether a restore can go to another region). Without it every workspace starts empty and customers connect again: tell the founder before starting.
+3. Past the 8-hour RTO, or London lost: the founder decides. A new environment in another region means `REGION` in `provision.py` and `region:` in the app spec changed on a branch, then `provision.py database` and `app`, as RB-11 describes. Changing the app's region redeploys the app there; the database stays where it is. What DigitalOcean documents for the data (read 31 Dec 2026):
+   - a fork of the cluster, from any point in the last 7 days, into a different datacenter region (console or API: `doctl databases fork` has no region option);
+   - a read-only node in another region, promoted to an independent cluster there (only if one was added beforehand);
+   - relocation of a cluster to another datacenter, for Standard Edition clusters only;
+   - a restore from backup into another region: not documented.
+
+   No page says that any of these works while London is down. If none does, every workspace starts empty and customers connect again: tell the founder before starting.
 4. After any restore, re-apply deletions (RB-11 step 4).
 
-Owner decision still open (RB-11): a weekly dump to a second region before production data arrives.
+Owner decision still open (RB-11), before production data arrives: a standing read-only node in another region (copied continuously; its promotion is documented, but not during an outage of London), or a weekly encrypted dump to a second region (docs/10 B5: works with London gone, with an RPO up to 7 days). Asking DigitalOcean support whether a fork or a promotion works while the source region is down would settle the first.
 
-Sources (read 31 Dec 2026): DigitalOcean, PostgreSQL features ("Full cluster backups are taken daily and write-ahead-logs are maintained"; restore "to any point-in-time within the previous seven days"), https://docs.digitalocean.com/products/databases/postgresql/details/features/; "How to Restore PostgreSQL Clusters from Backups" ("PostgreSQL cluster backups run automatically once per day and are retained for seven days"; "Restoring creates a new copy of the cluster's primary node"), https://docs.digitalocean.com/products/databases/postgresql/how-to/restore-from-backups/; App Platform, "How to Manage Deployments" ("Rolling back an app restores the app's code, configuration, and app spec, but does not affect database data"; "the deployment must be in the same region as the app"), https://docs.digitalocean.com/products/app-platform/how-to/manage-deployments/; App Platform, "How to View Logs" (`doctl apps logs <app> <component> --type build`; "To retain runtime logs, configure log forwarding to an external provider"), https://docs.digitalocean.com/products/app-platform/how-to/view-logs/.
+Sources (read 31 Dec 2026): DigitalOcean, PostgreSQL features ("Full cluster backups are taken daily and write-ahead-logs are maintained"; restore "to any point-in-time within the previous seven days"), https://docs.digitalocean.com/products/databases/postgresql/details/features/; "How to Restore PostgreSQL Clusters from Backups" ("PostgreSQL cluster backups run automatically once per day and are retained for seven days"; "Restoring creates a new copy of the cluster's primary node"; nothing about another region or where backups are stored), https://docs.digitalocean.com/products/databases/postgresql/how-to/restore-from-backups/; "How to Fork PostgreSQL Clusters" ("You can select the same datacenter or a different datacenter for the forked cluster"; "any point in time within the last 7 days"), https://docs.digitalocean.com/products/databases/postgresql/how-to/fork-clusters/; doctl reference, `databases fork` (flags `--restore-from-cluster-id`, `--restore-from-timestamp`, `--wait`, `--wait-timeout`; none for the region), https://docs.digitalocean.com/reference/doctl/reference/databases/fork/; "How to Add Read-Only Nodes" (nodes "located in additional geographical regions"; "promote a read-only node to create a new database cluster in a different datacenter region"; the two "do not remain in sync"), https://docs.digitalocean.com/products/databases/postgresql/how-to/add-read-only-nodes/; "How to Relocate" ("Cluster relocation is available for PostgreSQL Standard Edition clusters only"), https://docs.digitalocean.com/products/databases/postgresql/how-to/relocate/; App Platform, "How to Change an App's Region" ("This automatically triggers a redeployment into the new region"; a managed database "remains in the original region"), https://docs.digitalocean.com/products/app-platform/how-to/change-region/; App Platform, "How to Manage Deployments" ("Rolling back an app restores the app's code, configuration, and app spec, but does not affect database data"; "the deployment must be in the same region as the app"), https://docs.digitalocean.com/products/app-platform/how-to/manage-deployments/; App Platform, "How to View Logs" (`doctl apps logs <app> <component> --type build`; "To retain runtime logs, configure log forwarding to an external provider"), https://docs.digitalocean.com/products/app-platform/how-to/view-logs/.
 
 ### RB-32: Engine switches and recompute
 
-**Switches that exist.** Each is a setting (RB-18) and changes only with the next Staging setup or Production setup run: none acts at once.
+**Switches that exist.** Each is a setting (RB-18), and none acts at once. A GitHub variable reaches staging with the next Staging setup run and production with the next Production setup run. A switch set in the app specs (`CLOUDOPTICS_COSTMAP_DEPLOY`, `CLOUDOPTICS_GUARDRAIL_CHECK`) is changed in both specs in one pull request; it reaches staging with the next Staging setup run and production with the next promotion (RB-25).
 
 | Engine | Switch | Off |
 |---|---|---|
@@ -1217,7 +1241,9 @@ Sources (read 31 Dec 2026): DigitalOcean, PostgreSQL features ("Full cluster bac
 
 **Recompute after a fix.**
 1. Merge and deploy the fix (RB-08).
-2. Recommendations: the analysis runs by itself after every inventory scan (`inventory:inventory.poll`, every 12 hours at :47, then the scan and the metrics pull) and after bill loads. To run it now, list the workspaces with K1 and queue the analysis for them with K3. Repeating it is safe: each recommendation is stored by workspace and fingerprint, so a run updates it in place and keeps its status, owner and history; an open one the fixed rule no longer finds is checked by the verifier (`recommendations/verification.py`) and closed by its rules. The lock `analysis:<tenant>` folds a second request into one already waiting, and the run lock `recommendations:<tenant>` keeps two runs of one workspace from overlapping.
+2. Recommendations: the analysis runs by itself after every inventory scan (`inventory:inventory.poll`, every 12 hours at :47, then the scan and the metrics pull) and after bill loads. To run it now, list the workspaces with K1 and queue the analysis for them with K3. With the rules unchanged, repeating it is safe: each recommendation is stored by workspace and fingerprint, so a run updates it in place and keeps its status, owner and history. The lock `analysis:<tenant>` folds a second request into one already waiting, and the run lock `recommendations:<tenant>` keeps two runs of one workspace from overlapping.
+
+   **A rule change needs its open recommendations withdrawn first.** After a change to a rule, an open recommendation the changed rule no longer finds is marked `verified` by the next check and counted in realised savings, as if the customer had made the change, for every rule without a check of its own (`recommendations/verification.py`: `default_check`, `decide`). A rule with a check of its own (registered in `CHECKS` by `check` or `bill_check`) ends `expired` or `resolved_externally` instead. There is no way yet to withdraw them first. Until there is, do not run K3 after a rule change, and tell the founder before such a change is deployed: the analysis also runs by itself after the next inventory scan.
 3. Cost map: a fix that changes `GRAPH_VERSION` (`costmap/graph.py`) or `COST_VERSION` (`costmap/costs.py`) makes `costmap:costmap.build_sweep` (hourly at :41) queue a rebuild or a cost run of every map; nothing to do by hand. A deployment-advice report runs again from its page (`POST /v1/tenants/{t}/map/applications/{g}/report/run`, any member).
 4. Check with K2; failed runs: RB-12 step 4.
 
@@ -1313,24 +1339,24 @@ ORDER BY job_type;
 
 ### RB-34: Our own AWS access failing (3a-HOLD-3, ADR-007)
 
-Every AWS call starts from the broker's own credentials: an access key (`iam-user`), or a session from IAM Roles Anywhere signed with our certificate (`roles-anywhere`, ADR-007). If they fail, every connection's checks fail at once. Since 3a-HOLD-3 that decides nothing about any customer: no status changes, no alert, no email.
+Every AWS call starts from the broker's own credentials: an access key (`iam-user`), or a session from IAM Roles Anywhere signed with our certificate (`roles-anywhere`, ADR-007). If they fail, every connection's checks fail at once. Since 3a-HOLD-3 that decides nothing about any customer: no status change, and no alert or email to the customer.
 
-**No alert fires for this yet.** One is planned after EMAIL-ONCE lands. Until then the signs below are found by hand, for example when a customer says their data stopped updating.
+Detection is manual until the planned alert: run A1 and A2 each working morning and when a customer reports stale data.
 
 **Signs.**
-- Many worker log lines (errors, printed), for different workspaces at once: `connection <id> of tenant <id> not checked: AWS gave no answer at <check> (<code>)`. A code about our credentials (`ExpiredToken`, `InvalidClientTokenId`, `UnrecognizedClientException`, `IncompleteSignature`, `RequestExpired`) means ours. One workspace with `ThrottlingException` is that customer's AWS being busy, not ours.
+- Many worker log lines (errors, printed), for different workspaces at once: `connection <id> of tenant <id> not checked: AWS gave no answer at <check> (<code>)`. A code about our credentials (`ExpiredToken`, `InvalidClientTokenId`, `UnrecognizedClientException`, `IncompleteSignature`, `RequestExpired`) means ours. One workspace with `ThrottlingException` is AWS throttling that check, not our credentials failing.
 - `broker credentials not renewed, the current ones are used until they expire: <code>`: a renewal failed; the next one fails the calls if it is not fixed.
-- With Roles Anywhere, jobs end `Job connectors:connection.check[<id>](…) ended with status: Error, …` with `RolesAnywhereError`: "the Roles Anywhere certificate has expired: run Staging setup or Production setup …", "CreateSession failed: HTTP 403 …", "CreateSession failed: <type>" or "CreateSession answered without credentials". In the certificate's last seven days, each renewal logs the warning `roles_anywhere.certificate_expiring expires=<time>`.
+- With Roles Anywhere, jobs end `Job connectors:connection.check[<id>](…) ended with status: Error, …` with `RolesAnywhereError`: "the Roles Anywhere certificate has expired: run Staging setup or Production setup …", "CreateSession failed: HTTP 403 …", "CreateSession failed: <type>" or "CreateSession answered without credentials". In the certificate's last 7 days, each renewal logs the warning `roles_anywhere.certificate_expiring expires=<time>`.
 - A1 shows many connections not checked for more than 7 hours (the health check runs every 6 hours); A2 shows failed checks in many workspaces.
 - What customers see: connections keep their last status; bills, scans and prices stop updating; "Check again" with queued jobs does not say that it could not check.
 
 **Steps.**
 1. Confirm it is ours, not one customer's: A1 and A2, and the codes above.
 2. Which credentials does the app use, and when does the certificate expire? A3 prints both (never a key).
-3. `iam-user`: was a Staging setup run or a key rotation just made (RB-09: a few minutes of AWS errors until the new deployment is live)? If not, run Staging setup, which makes a new key and deploys it (RB-18).
+3. `iam-user`: was a Staging setup run or a key rotation just made (RB-09: a few minutes of AWS errors until the new deployment is live)? If not, run Staging setup, which makes a new key and deploys it (RB-18); in production, Production setup with `broker_credentials=iam-user` (RB-25).
 4. `roles-anywhere`: a certificate that has expired or is close to it means RB-20 step 7 now (Staging setup with `broker_credentials=roles-anywhere`; Production setup in production). `HTTP 403`, `AccessDenied` on the broker role, or a certificate that may have leaked: RB-20's list. There is no AWS Private CA: ADR-007's amendment chose a self-managed CA, whose certificate lives in the trust anchor and expires an hour after the certificate A3 shows, so the certificate's date is the one to watch.
 5. Nothing to clean up afterwards: checks that got no answer stored nothing, a new connection left waiting is checked again by the next 6-hourly run, and the bill and scan polls catch up on their next run.
-6. Who: the primary on call, then the secondary (§4.2; names still TODO, the founder names them). Many workspaces affected is P2 (RB-05).
+6. Who: the primary in §4.2's on-call rota, then the secondary. Many workspaces affected is P2 (RB-05).
 
 ```sql
 -- A1 (app role): AWS connections by status, and how many the 6-hourly check has not checked

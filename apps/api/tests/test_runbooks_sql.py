@@ -3,10 +3,13 @@
 - Every SQL block runs as written, as the role its first line names (``app role`` or ``owner``),
   on seeded data, inside a read-only transaction (no block writes), and returns the columns
   and rows the runbook says.
+- Every app-role block also runs through §4.1's worker-console code, taken from the doc text,
+  as one ``execute``, and prints every statement's columns and rows (review #259 B1: a block
+  that starts with ``set_config`` printed only that value).
 - The console snippets run as written against the same database: P6 and K3 queue their jobs
   once each, E2 prints Postmark's status and never the token, A3 never prints a secret.
 - Every setting, switch, GitHub name, task, code constant and log line the runbooks name
-  exists in the code.
+  exists in the code, and every threshold they state is the code's value (review #259 S3).
 
 The database is this module's own: migrated to head, then handed to a NOSUPERUSER NOBYPASSRLS
 owner, as on the managed cluster, where ``doadmin`` owns the tables and FORCE row-level
@@ -94,6 +97,22 @@ def statements(block: str) -> list[str]:
     return [s.strip() for s in re.split(r";\s*(?:\n|$)", block) if s.strip()]
 
 
+#: Where §4.1's worker-console code takes the block: the line ``SELECT 1;`` alone.
+TEMPLATE_SLOT = '\nQUERY = """\nSELECT 1;\n"""\n'
+
+
+def console_template() -> str:
+    """§4.1's worker-console code for the runbooks' SQL, as the doc writes it."""
+    text = RUNBOOKS.read_text(encoding="utf-8")
+    part = text[text.index("### 4.1 Access and handles") : text.index("### 4.2 ")]
+    after = part[part.index("**Shell in a running component**") :]
+    found = SNIPPET.search(after)
+    assert found, "§4.1 has no worker-console code"
+    code = found["code"]
+    assert code.count(TEMPLATE_SLOT) == 1, "§4.1's code takes the block in place of SELECT 1;"
+    return code
+
+
 # --- the database, as on the managed cluster ---------------------------------------------------
 
 
@@ -177,15 +196,20 @@ def _seed(conn: psycopg.Connection[Any], tenant: str, other: str, connection: st
     )
     _job(conn, "fx:fx.stale_alert", {"timestamp": 0}, "succeeded")
 
-    # RB-28: one service and Region fetched 40 days ago (stale), one today; Spot; two weekly
-    # checks, the newer with one option that couldn't be priced; the planner's asks.
+    # RB-28: one service and Region fetched 40 days ago (stale), one an hour ago; and one with
+    # two versions, where the older one AWS published was fetched last: the newer one is
+    # current (price_source.CURRENT_RATES), and stale. Spot; two weekly checks, the newer with
+    # one option that couldn't be priced; the planner's asks.
     price = (
         "INSERT INTO aws_price_rate (service, region, sku, term, unit, usd, version, "
-        "publication_date, effective_date, fetched_at) VALUES (%s, %s, 'SKU1', 'OnDemand', 'Hrs', "
-        "0.1, 'v1', now(), now(), now() - %s::interval)"
+        "publication_date, effective_date, fetched_at) VALUES (%s, 'eu-west-2', 'SKU1', "
+        "'OnDemand', 'Hrs', 0.1, %s, now() - %s::interval, now() - %s::interval, "
+        "now() - %s::interval)"
     )
-    conn.execute(price, ("AmazonEC2", "eu-west-2", "40 days"))
-    conn.execute(price, ("AWSLambda", "eu-west-2", "1 hour"))
+    conn.execute(price, ("AmazonEC2", "20261101000000", "60 days", "60 days", "40 days"))
+    conn.execute(price, ("AWSLambda", "20261225000000", "6 days", "6 days", "1 hour"))
+    conn.execute(price, ("AmazonS3", "20261101000000", "60 days", "60 days", "1 hour"))
+    conn.execute(price, ("AmazonS3", "20261201000000", "30 days", "30 days", "50 days"))
     conn.execute(
         "INSERT INTO aws_spot_fetch (region, fetched_at) "
         "VALUES ('eu-west-2', now() - '2 days'::interval)"
@@ -297,21 +321,33 @@ def seeded() -> Iterator[Seeded]:
         admin.close()
 
 
-def run_block(db: Seeded, role: str, block: str) -> tuple[list[str], list[tuple[Any, ...]]]:
+def filled(db: Seeded, block: str) -> str:
+    out = block.replace("<tenant-id>", db.tenant)
+    assert not re.search(r"<[a-z][a-z-]*>", out), out
+    return out
+
+
+Result = tuple[list[str], list[tuple[Any, ...]]]
+
+
+def run_all(db: Seeded, role: str, block: str) -> list[Result]:
     """The block as written (placeholders filled), statement by statement on one connection, in
-    one read-only transaction, as ``role``. The last statement's columns and rows."""
-    filled = block.replace("<tenant-id>", db.tenant)
-    assert not re.search(r"<[a-z][a-z-]*>", filled), filled
+    one read-only transaction, as ``role``. Each statement's columns and rows."""
+    out: list[Result] = []
     with psycopg.connect(db.owner if role == "owner" else db.app) as conn:
         conn.read_only = True
         cur = conn.cursor()
-        for statement in statements(filled):
+        for statement in statements(filled(db, block)):
             cur.execute(statement)  # a runbook's own SQL, as written
-        assert cur.description is not None
-        names = [c.name for c in cur.description]
-        rows = cur.fetchall()
+            assert cur.description is not None
+            out.append(([c.name for c in cur.description], cur.fetchall()))
         conn.rollback()
-    return names, rows
+    return out
+
+
+def run_block(db: Seeded, role: str, block: str) -> Result:
+    """The last statement's columns and rows (``run_all``)."""
+    return run_all(db, role, block)[-1]
 
 
 def _as_owner_reads(db: Seeded) -> list[tuple[Any, ...]]:
@@ -349,9 +385,12 @@ def _f3(db: Seeded, rows: list[tuple[Any, ...]]) -> None:
 
 
 def _p1(db: Seeded, rows: list[tuple[Any, ...]]) -> None:
-    assert [(r[0], r[1], r[3]) for r in rows] == [
-        ("AmazonEC2", "eu-west-2", True),
-        ("AWSLambda", "eu-west-2", False),
+    # S3's current version is the newer one AWS published, last fetched 50 days ago: stale,
+    # although its older version was fetched an hour ago (review #259 S1).
+    assert [(r[0], r[1], r[2], r[5]) for r in rows] == [
+        ("AmazonS3", "eu-west-2", "20261201000000", True),
+        ("AmazonEC2", "eu-west-2", "20261101000000", True),
+        ("AWSLambda", "eu-west-2", "20261225000000", False),
     ]
 
 
@@ -414,7 +453,10 @@ EXPECTED: dict[str, tuple[list[str], Check]] = {
     "F1": (["currency", "basis", "rate", "rate_date", "working_days"], _f1),
     "F2": (["id", "status", "attempts", "queued_at", "last_event"], _f2),
     "F3": (["lagos_date", "occurred_at", "stale_rates", "sent", "owners"], _f3),
-    "P1": (["service", "region", "newest_fetch", "stale"], _p1),
+    "P1": (
+        ["service", "region", "version", "publication_date", "last_fetched", "stale"],
+        _p1,
+    ),
     "P2": (["region", "fetched_at", "stale"], _p2),
     "P3": (["run_at", "region", "option_id", "reason"], _p3),
     "P4": (["service", "region", "outcome", "prices", "latest"], _p4),
@@ -472,6 +514,59 @@ def test_the_owner_here_is_bound_by_row_security(seeded: Seeded) -> None:
     # F3 reads platform rows only through the owner's own policy, which the app role lacks.
     _, block = sql_blocks()["F3"]
     assert run_block(seeded, "app role", block)[1] == []
+
+
+APP_ROLE_BLOCKS = sorted(label for label, (role, _) in sql_blocks().items() if role == "app role")
+
+
+def printed(results: list[Result]) -> list[str]:
+    """What the operator must see for these results: each one's column names, then its rows."""
+    lines: list[str] = []
+    for names, rows in results:
+        lines.append(" | ".join(names))
+        lines.extend(str(row) for row in rows)
+    return lines
+
+
+@pytest.mark.parametrize("label", APP_ROLE_BLOCKS)
+def test_each_app_role_block_prints_its_rows_through_the_console_template(
+    seeded: Seeded, label: str
+) -> None:
+    """The block goes into §4.1's code where the doc says, and that code runs as written, as one
+    ``execute`` in the worker console's way (``python -``, the app role's URL): every result,
+    the ``set_config`` one included, is printed, and the last is the block's answer."""
+    _, block = sql_blocks()[label]
+    assert '"""' not in block and "\\" not in block  # pasted between the quotes as it is
+    slot = f'\nQUERY = """\n{filled(seeded, block)}"""\n'
+    out = console(seeded, console_template().replace(TEMPLATE_SLOT, slot)).splitlines()
+    results = run_all(seeded, "app role", block)
+    assert out == printed(results)
+    names, rows = results[-1]
+    columns, check = EXPECTED[label]
+    assert names == columns
+    check(seeded, rows)
+
+
+def _order_by(sql_text: str) -> str:
+    """The order that picks each (service, Region)'s current version."""
+    found = re.search(r"ORDER BY (service, region, [^)\n;]+)", sql_text)
+    assert found, sql_text
+    return " ".join(found[1].split())
+
+
+def test_p1_reads_the_version_the_reports_read(seeded: Seeded) -> None:
+    from cloudoptics.costmap import price_source
+
+    current = str(price_source.CURRENT_RATES)
+    _, block = sql_blocks()["P1"]
+    assert _order_by(block) == _order_by(current)
+    with psycopg.connect(seeded.app) as conn:
+        conn.read_only = True
+        cards = conn.execute(
+            current.replace(":regions", "%(regions)s"), {"regions": ["eu-west-2"]}
+        ).fetchall()
+    _, rows = run_block(seeded, "app role", block)
+    assert {(r[0], r[1]): r[2] for r in rows} == {(r[0], r[1]): r[7] for r in cards}
 
 
 # --- the console snippets ----------------------------------------------------------------------
@@ -626,9 +721,11 @@ def _provision() -> Any:
 #: snippets' own variables.
 CONSTANTS = {
     "costmap/options/rates.py": {"STALE_AFTER_DAYS"},
+    "costmap/price_source.py": {"CURRENT_RATES"},
     "connectors/validation.py": {"CE_CALL_COST_USD"},
     "costmap/graph.py": {"GRAPH_VERSION"},
     "costmap/costs.py": {"COST_VERSION"},
+    "recommendations/verification.py": {"CHECKS"},
 }
 SNIPPET_NAMES = {"TASK", "LOCK", "TENANTS"}
 
@@ -645,7 +742,8 @@ def test_every_github_name_and_constant_named_exists() -> None:
             assert provision.REGION == "lon1"
         elif n in constants:
             module = next(m for m, names in CONSTANTS.items() if n in names)
-            assert re.search(rf"^{n} = ", (SRC / module).read_text(encoding="utf-8"), re.M), n
+            source = (SRC / module).read_text(encoding="utf-8")
+            assert re.search(rf"^{n}\b[^=\n]*= ", source, re.M), n
         else:
             assert n in carried | SNIPPET_NAMES, f"{n} is not a GitHub name Staging setup carries"
     assert set(provision.RUNTIME_SWITCHES.values()) >= {
@@ -658,20 +756,21 @@ def test_every_github_name_and_constant_named_exists() -> None:
     }
 
 
-def test_every_task_named_is_registered() -> None:
-    from cloudoptics.platform.jobs import get_job_app
+#: Lists the job names as the worker registers them: a fresh interpreter builds the job app
+#: once. In this process an earlier test may have cleared ``get_job_app``'s cache, and
+#: procrastinate prefixes each blueprint's namespace again on every build
+#: (``Blueprint.add_tasks_from``), so names read here could be doubled (review #259 N7).
+LIST_TASKS = (
+    "from cloudoptics.platform.jobs import get_job_app\n"
+    "print('\\n'.join(sorted(get_job_app().tasks)))\n"
+)
 
+
+def test_every_task_named_is_registered(seeded: Seeded) -> None:
     named = set(re.findall(r"\b([a-z_]+:[a-z_]+\.[a-z_.]+)\b", section()))
     assert "fx:fx.stale_alert" in named
-    # get_job_app() is cached. A test that clears the cache builds it again, and procrastinate
-    # prefixes each blueprint's namespace once more on every build (Blueprint.add_tasks_from),
-    # so read each name as the worker, which builds the app once, has it.
-    registered = set()
-    for name in get_job_app().tasks:
-        *spaces, task = name.split(":")
-        if spaces:  # procrastinate's own tasks have no namespace
-            assert len(set(spaces)) == 1, name
-            registered.add(f"{spaces[0]}:{task}")
+    registered = set(console(seeded, LIST_TASKS).split())
+    assert "fx:fx.stale_alert" in registered
     assert named <= registered
 
 
@@ -856,13 +955,72 @@ MESSAGES = [
         "apps/web/src/pages/applications/words.ts",
         "Paused: this month's CloudWatch read limit is reached",
     ),
+    ('("Raise the limit",', "apps/web/src/pages/applications/words.ts", "'Raise the limit'"),
+    # RB-28: the Price List version switch (#239) and the region planner.
+    (
+        "`costmap.prices.widen service=… region=… refs=N`",
+        "costmap/price_source.py",
+        "costmap.prices.widen",
+    ),
+    (
+        "`costmap.prices.switch_refused service=… region=…`",
+        "costmap/price_source.py",
+        "costmap.prices.switch_refused",
+    ),
+    (
+        "`costmap.prices.widen_unfetched service=… region=… error=<type>`",
+        "costmap/price_source.py",
+        "costmap.prices.widen_unfetched",
+    ),
+    (
+        "`costmap.prices.listed_unreadable service=… region=…`",
+        "costmap/price_source.py",
+        "costmap.prices.listed_unreadable",
+    ),
+    (
+        "`costmap.prices.stale_version service=… region=…`",
+        "costmap/price_source.py",
+        "costmap.prices.stale_version",
+    ),
+    ("`group_busy`", "costmap/price_source.py", "group_busy"),
+    ("`stale_version`", "costmap/price_source.py", "stale_version"),
+    ("(`partial_version`)", "costmap/price_source.py", "partial_version"),
+    ("(`mixed_versions`)", "costmap/price_source.py", "mixed_versions"),
+    ("`location.prices.cancelled refs=N`", "location/jobs.py", "location.prices.cancelled"),
+    (
+        "`location.prices.attempt_not_recorded error=<type>`",
+        "location/jobs.py",
+        "location.prices.attempt_not_recorded",
+    ),
+    (
+        "`location.prices.cooling_down refs=N`",
+        "location/jobs.py",
+        "location.prices.cooling_down",
+    ),
+    # RB-27, RB-29 and RB-33: the words on the pages and in the workflows (review #259 N8).
+    ('the badge "Stale"', "apps/web/src/pages/staff/rateWords.ts", "stale: 'Stale',"),
+    ('the row "Up to date"', "apps/web/src/pages/staff/rateWords.ts", "fresh: 'Up to date',"),
+    ('"1 rate is stale."', "apps/web/src/pages/staff/rateWords.ts", "'1 rate is stale.'"),
+    ('"N rates are stale."', "apps/web/src/pages/staff/rateWords.ts", "rates are stale.`"),
+    ('("≈" before the amount)', "apps/web/src/lib/money.ts", "`≈${text}`"),
+    ('"$1,234.00 (no NGN rate)"', "apps/web/src/lib/money.ts", "`${text} (no ${wanted} rate)`"),
+    (
+        '"Check the Postmark token works"',
+        ".github/workflows/staging-setup.yml",
+        "- name: Check the Postmark token works",
+    ),
+    (
+        "`budget: N resources wait for tomorrow's budget`",
+        "metrics/puller.py",
+        "budget: {} resources wait for tomorrow's budget",
+    ),
 ]
 
 
 @pytest.mark.parametrize(("quoted", "module", "code"), MESSAGES)
 def test_each_message_quoted_is_the_codes(quoted: str, module: str, code: str) -> None:
     assert quoted in section()
-    if module.startswith("apps/"):
+    if module.startswith(("apps/", ".github/")):
         assert code in (ROOT / module).read_text(encoding="utf-8")
     else:
         assert code in _strings(SRC / module)
@@ -876,3 +1034,62 @@ def test_procrastinates_failure_line_is_as_quoted() -> None:
     assert 'f"Job {context.job.call_string} ended with status: {log_title}, "' in source
     assert '"job_error", "Error"' in source
     assert "ended with status: Error, …`" in section()
+
+
+# --- every threshold an operator acts on is the code's -----------------------------------------
+
+
+def _pct(x: float) -> str:
+    return f"{round(x * 100, 6):g}"
+
+
+def thresholds() -> list[tuple[str, str]]:
+    """(runbook, the words it states) for each number an operator acts on, built from the code's
+    own value (review #259 S3): changing either side fails."""
+    from cloudoptics.connectors import rolesanywhere, validation
+    from cloudoptics.costmap import deploy_jobs, deploy_routes, profile_jobs
+    from cloudoptics.costmap.deploy import workloads
+    from cloudoptics.costmap.options import rates
+    from cloudoptics.fx import service as fx_service
+    from cloudoptics.guardrails import aws as guardrails_aws
+    from cloudoptics.notifications import email
+
+    carry = fx_service.MAX_CARRY_FORWARD.days
+    days = rates.STALE_AFTER_DAYS
+    budget = Settings.model_fields["metrics_daily_budget"].default
+    return [
+        ("RB-27", f"is more than {stale.STALE_AFTER} working days old"),
+        ("RB-27", f"(stale when more than {stale.STALE_AFTER})"),
+        ("RB-27", f"for up to {carry} days"),
+        ("RB-27", f"After {carry} days that currency has no rate"),
+        ("RB-27", f"more than {_pct(fx_service.WARN_CHANGE)}% away from the previous manual rate"),
+        ("RB-27", f"A move of more than {_pct(fx_service.SECOND_ADMIN_CHANGE)}%"),
+        (
+            "RB-28",
+            f"fetches up to {deploy_jobs.MISSING_REFS_MAX} prices that reports of the last "
+            f"{deploy_jobs.MISSING_REFS_DAYS} days lacked",
+        ),
+        ("RB-28", f"last fetched more than {days} days ago (`STALE_AFTER_DAYS`"),
+        ("RB-28", f"Spot follows the same {days} days"),
+        ("RB-28", f"A price past {days} days stays refused"),
+        ("RB-28", f"past the {days}-day rule"),
+        ("RB-28", f"(stale after {days} days too)"),
+        ("RB-29", f"gets {email.SEND_TIMEOUT_S:g} seconds in all"),
+        ("RB-33", f"${validation.CE_CALL_COST_USD:.2f} a call (`CE_CALL_COST_USD`)"),
+        ("RB-33", f"(default {budget:,}, about"),
+        ("RB-33", f"(default {budget:,} a day)"),
+        ("RB-33", f"at least {profile_jobs.MIN_CAP:,}"),
+        ("RB-33", f"at most {workloads.WORKLOAD_CEILING} workloads per connection"),
+        ("RB-33", f"at most {guardrails_aws.MAX_BUDGETS_INSPECTED} budgets inspected per check"),
+        ("RB-33", f"up to {deploy_routes.LIMIT_FACTOR} times the planned monthly reads"),
+        ("RB-34", f"In the certificate's last {rolesanywhere.EXPIRY_WARNING.days} days"),
+    ]
+
+
+def test_every_threshold_written_is_the_codes() -> None:
+    from cloudoptics.costmap.options import rates
+
+    missing = [(rb, words) for rb, words in thresholds() if words not in runbook(rb)]
+    assert not missing, missing
+    # P1 and P2 apply the same rule in SQL.
+    assert runbook("RB-28").count(f"::date - {rates.STALE_AFTER_DAYS} AS stale") == 2
