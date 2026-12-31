@@ -279,18 +279,22 @@ export function FourQuestions({
       {save.error && (
         <Alert tone="error">
           <span>{groupProblem(save.error)}</span>
+          {/* A space, not only a margin: the alert is read as one text ("latest.Reload"). */}
           {save.error instanceof ApiError && save.error.status === 409 && onReload && (
-            <Button
-              type="button"
-              variant="secondary"
-              className="ml-3 h-8"
-              onClick={() => {
-                save.reset()
-                onReload()
-              }}
-            >
-              Reload
-            </Button>
+            <>
+              {' '}
+              <Button
+                type="button"
+                variant="secondary"
+                className="ml-2 h-8"
+                onClick={() => {
+                  save.reset()
+                  onReload()
+                }}
+              >
+                Reload
+              </Button>
+            </>
           )}
         </Alert>
       )}

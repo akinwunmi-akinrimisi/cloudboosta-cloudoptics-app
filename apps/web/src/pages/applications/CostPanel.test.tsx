@@ -317,6 +317,8 @@ describe('Cost panel', () => {
     await user.click(screen.getByRole('button', { name: 'Save split' }))
     const alert = await screen.findByRole('alert')
     expect(alert.textContent).toContain(CHANGED)
+    // A space before the button (SplitEditor), not only a margin: the alert is read as one text.
+    expect(alert.textContent).toMatch(/\S Reload$/)
     expect(put).toHaveBeenCalledTimes(1)
     const before = get.mock.calls.length
     await user.click(within(alert).getByRole('button', { name: 'Reload' }))

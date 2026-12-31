@@ -76,6 +76,14 @@ describe('plan and billing page', () => {
     expect(start).toHaveBeenCalledWith(tenant.id, { plan: 'growth', currency: 'GBP', interval: 'year' })
   })
 
+  it('a launch price is read as its own words after the price', async () => {
+    const view = structuredClone(FREE)
+    view.plans[1]!.prices[0]!.partner = true
+    await mount({ view })
+    // A margin alone is not a space: screen readers would read "£1.00 a monthlaunch price".
+    expect((await screen.findByText('launch price')).parentElement!.textContent).toBe('£1.00 a month launch price')
+  })
+
   it('never sends the browser to a page that is not the payment provider’s', async () => {
     const { api, user } = await mount()
     vi.spyOn(api, 'startCheckout').mockResolvedValue({ checkoutId: 'c1', url: 'https://evil.example/pay' })

@@ -122,6 +122,8 @@ describe('Four questions', () => {
     await user.click(screen.getByRole('button', { name: 'Save answers' }))
     expect(save.mock.calls[0]![2].answeredAt).toBe(STORED.answeredAt)
     expect(await screen.findByText('These answers changed. Reload to see the latest.')).toBeTruthy()
+    // A space before the button, not only a margin: the alert is read as one text.
+    expect(screen.getByRole('alert').textContent).toMatch(/\S Reload$/)
     await user.click(screen.getByRole('button', { name: 'Reload' }))
     expect(onReload).toHaveBeenCalledOnce()
   })

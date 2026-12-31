@@ -77,6 +77,8 @@ describe('Group review', () => {
     await user.click(screen.getByRole('button', { name: 'Reject' }))
     const alert = await screen.findByRole('alert')
     expect(alert.textContent).toContain(CHANGED)
+    // A space before the button, not only a margin: the alert is read as one text.
+    expect(alert.textContent).toMatch(/\S Reload$/)
     expect(decide).toHaveBeenCalledTimes(1)
     const calls = get.mock.calls.length
     await user.click(within(alert).getByRole('button', { name: 'Reload' }))

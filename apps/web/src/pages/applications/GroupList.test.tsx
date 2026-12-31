@@ -94,6 +94,8 @@ describe('Applications: groups', () => {
     await user.click(screen.getByRole('button', { name: 'Restore batch' }))
     const alert = await screen.findByRole('alert')
     expect(alert.textContent).toContain('This group changed. Reload to see the latest.')
+    // A space before the button, not only a margin: the alert is read as one text.
+    expect(alert.textContent).toMatch(/\S Reload$/)
     await waitFor(() => expect(list.mock.calls.length).toBeGreaterThan(before))
     await user.click(within(alert).getByRole('button', { name: 'Reload' }))
     await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())

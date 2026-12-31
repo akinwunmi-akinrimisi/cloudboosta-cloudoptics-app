@@ -224,7 +224,13 @@ export function Billing({ checkout }: { checkout?: string }) {
                     <h3 className="font-semibold">{PLAN_NAMES[offer.plan]}</h3>
                     <p className="text-lg">
                       {offer.plan === 'free' ? 'Free' : price ? `${formatAmount(price.amount, b.currency)} a ${interval}` : '—'}
-                      {price?.partner && <span className="ml-2 text-sm text-secondary">launch price</span>}
+                      {/* A space, not only a margin: screen readers otherwise read "monthlaunch price". */}
+                      {price?.partner && (
+                        <>
+                          {' '}
+                          <span className="ml-1 text-sm text-secondary">launch price</span>
+                        </>
+                      )}
                     </p>
                     <p className="text-sm text-secondary">{previous ? `Everything in ${PLAN_NAMES[previous.plan]}, plus:` : 'Includes:'}</p>
                     <ul className="list-disc pl-5 text-sm">

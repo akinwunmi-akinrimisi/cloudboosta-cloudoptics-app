@@ -192,10 +192,14 @@ function Review({ tenantId, group: g, canWrite, role }: { tenantId: string; grou
       {error && (
         <Alert tone="error">
           <span>{error.text}</span>
+          {/* A space, not only a margin: the alert is read as one text ("latest.Reload"). */}
           {error.reload && (
-            <Button variant="secondary" className="ml-3 h-8" onClick={reload}>
-              Reload
-            </Button>
+            <>
+              {' '}
+              <Button variant="secondary" className="ml-2 h-8" onClick={reload}>
+                Reload
+              </Button>
+            </>
           )}
         </Alert>
       )}
