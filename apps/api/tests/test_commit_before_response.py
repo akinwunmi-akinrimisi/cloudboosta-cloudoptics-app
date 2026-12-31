@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import gzip
+import inspect
 import logging
 import secrets
 from collections.abc import AsyncIterator, Callable
@@ -30,10 +31,13 @@ from typing import Annotated, Any
 import psycopg
 import pytest
 from fastapi import APIRouter, Depends, FastAPI
+from fastapi.datastructures import DefaultPlaceholder
 from fastapi.dependencies.models import _get_cache_key
+from fastapi.dependencies.utils import get_typed_return_annotation
 from fastapi.exceptions import DependencyScopeError
 from fastapi.responses import StreamingResponse
-from fastapi.routing import APIRoute
+from fastapi.routing import APIRoute, iter_route_contexts
+from fastapi.sse import EventSourceResponse
 from httpx import AsyncClient
 from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -497,32 +501,155 @@ def walk(node: Any) -> Any:
         yield from walk(sub)
 
 
-def api_routes(app: FastAPI) -> list[APIRoute]:
+def api_routes(app: FastAPI) -> list[Any]:
+    """Every API route as the app serves it. For a route of an included router, FastAPI 0.169
+    builds a context per inclusion and solves its ``dependant``, which adds the include-time
+    ``dependencies`` to the route's own (``fastapi/routing.py``,
+    ``_EffectiveRouteContext.from_api_route`` and ``APIRoute.get_route_handler``); the
+    router's own ``APIRoute.dependant`` leaves them out."""
     from test_connection_budget import _api_routes
 
-    return list(_api_routes(app.routes))
+    found = [r for r in iter_route_contexts(app.routes) if isinstance(r.original_route, APIRoute)]
+    # Nothing the router tree holds is missed (the walk used to go through original_router).
+    assert {id(r.original_route) for r in found} == {id(r) for r in _api_routes(app.routes)}
+    return found
 
 
-def test_commit_order_every_route_commits_before_its_response(app: FastAPI) -> None:
-    """Every route that takes the request's session takes it through
-    ``transaction_dependency`` with ``scope="function"`` (commit before the response), never
-    ``session_dependency`` alone; each is solved with one cache key, so the route, the access
-    checks and the signed-in user share one session."""
-    routes = api_routes(app)
-    assert len(routes) > 100
-    with_session = 0
-    for route in routes:
+#: Routes that stream their body and take the session, each with why that body never reads it.
+STREAMS_WITHOUT_THE_SESSION: dict[tuple[str, str], str] = {
+    ("GET", "/v1/tenants/{tenant_id}/exports/{export_id}/download"): (
+        "the file is read before the commit; the body only inflates those bytes (_inflate)"
+    ),
+}
+
+
+def streams(route: Any) -> bool:
+    """The route's body is sent after the commit: a generator endpoint, which FastAPI 0.169
+    streams as JSON Lines (``is_json_stream``), as Server-Sent Events (``is_sse_stream``) or
+    raw (``response_class=StreamingResponse``), or a route declared to answer a
+    ``StreamingResponse``."""
+    endpoint = route.endpoint
+    if route.is_json_stream or route.is_sse_stream:
+        return True
+    if inspect.isasyncgenfunction(endpoint) or inspect.isgeneratorfunction(endpoint):
+        return True
+    declared = route.response_class
+    if isinstance(declared, DefaultPlaceholder):
+        declared = declared.value
+    returns = get_typed_return_annotation(endpoint)
+    return any(
+        isinstance(c, type) and issubclass(c, StreamingResponse) for c in (declared, returns)
+    )
+
+
+@dataclass
+class Walked:
+    """What the walk of an app's routes found."""
+
+    problems: list[str] = field(default_factory=list)
+    with_session: list[Any] = field(default_factory=list)
+
+
+def commit_order(app: FastAPI) -> Walked:
+    """Every route that takes the request's session takes it through ``transaction_dependency``
+    with ``scope="function"`` (commit before the response), never ``session_dependency``
+    alone; each is solved with one cache key, so the route, the access checks and the signed-in
+    user share one session; and its body is not streamed after the commit (that body would be
+    refused at its first read, ``release``), unless it is listed with why it never reads."""
+    found = Walked()
+    for route in api_routes(app):
+        name = f"{'/'.join(sorted(route.methods))} {route.path}"
         keys: dict[Any, set[Any]] = {db.session_dependency: set(), db.transaction_dependency: set()}
         for sub, parent in walk(route.dependant):
             if sub.call is db.transaction_dependency:
-                assert sub.scope == "function", route.path
+                if sub.scope != "function":
+                    found.problems.append(f"{name}: transaction_dependency is not function-scoped")
                 keys[sub.call].add(_get_cache_key(dependant=sub))
             if sub.call is db.session_dependency:
-                assert parent.call is db.transaction_dependency, route.path
+                if parent.call is not db.transaction_dependency:
+                    by = getattr(parent.call, "__name__", parent.call)
+                    found.problems.append(f"{name}: {by} takes session_dependency directly")
                 keys[sub.call].add(_get_cache_key(dependant=sub))
-        assert all(len(k) <= 1 for k in keys.values()), route.path
-        with_session += bool(keys[db.session_dependency])
-    assert with_session > 100
+        if any(len(k) > 1 for k in keys.values()):
+            found.problems.append(f"{name}: more than one session")
+        if not keys[db.session_dependency]:
+            continue
+        found.with_session.append(route)
+        listed = all((m, route.path) in STREAMS_WITHOUT_THE_SESSION for m in route.methods)
+        if streams(route) and not listed:
+            found.problems.append(f"{name}: streams its body after the commit")
+    return found
+
+
+def test_commit_order_every_route_commits_before_its_response(app: FastAPI) -> None:
+    """The rule (``commit_order``) holds for every route of the app, and each listed stream is
+    still a stream that takes the session (the list does not outlive its reason)."""
+    found = commit_order(app)
+    assert found.problems == []
+    assert len(found.with_session) > 100
+    listed = {(m, r.path) for r in found.with_session if streams(r) for m in r.methods}
+    assert listed == set(STREAMS_WITHOUT_THE_SESSION)
+
+
+async def plain(session: Annotated[AsyncSession, Depends(db.session_dependency)]) -> None:
+    """A plain dependency (no ``yield``) over the session, not through the transaction."""
+
+
+def test_commit_order_the_walk_sees_include_time_dependencies() -> None:
+    """A dependency given where a router is included (``include_router(dependencies=...)``)
+    is solved for each of its routes: FastAPI 0.169 builds each included route's dependant
+    per inclusion, with those dependencies first (``fastapi/routing.py``,
+    ``_EffectiveRouteContext.from_api_route``). The walk sees it, so a session taken there
+    without ``transaction_dependency`` is found."""
+    inner = APIRouter()
+
+    @inner.post("/saves")
+    async def saves(session: Session) -> None:
+        return None
+
+    probe = FastAPI()
+    probe.include_router(inner, prefix="/p", dependencies=[Depends(plain)])
+    assert commit_order(probe).problems == [
+        "POST /p/saves: plain takes session_dependency directly"
+    ]
+
+
+def test_commit_order_a_stream_that_takes_the_session_is_refused() -> None:
+    """A streamed body runs after the commit, where the session refuses its first read: a
+    generator endpoint (JSON Lines, Server-Sent Events, raw) or a route that answers a
+    ``StreamingResponse`` may not take the session unless listed with its reason."""
+    inner = APIRouter()
+
+    @inner.get("/lines")
+    async def lines(session: Session) -> AsyncIterator[str]:
+        yield "a"
+
+    @inner.get("/events", response_class=EventSourceResponse)
+    async def events(session: Session) -> AsyncIterator[str]:
+        yield "a"
+
+    @inner.get("/raw", response_class=StreamingResponse)
+    async def raw(session: Session) -> AsyncIterator[bytes]:
+        yield b"a"
+
+    @inner.get("/answer")
+    async def answer(session: Session) -> StreamingResponse:
+        return StreamingResponse(iter([b"a"]))
+
+    @inner.get("/plain")
+    async def not_streamed(session: Session) -> dict[str, bool]:
+        return {"ok": True}
+
+    @inner.get("/no-session")
+    async def no_session() -> AsyncIterator[str]:
+        yield "a"
+
+    probe = FastAPI()
+    probe.include_router(inner)
+    assert commit_order(probe).problems == [
+        f"GET /{path}: streams its body after the commit"
+        for path in ("lines", "events", "raw", "answer")
+    ]
 
 
 def test_commit_order_fastapi_refuses_a_request_scoped_dependency_on_the_session() -> None:
