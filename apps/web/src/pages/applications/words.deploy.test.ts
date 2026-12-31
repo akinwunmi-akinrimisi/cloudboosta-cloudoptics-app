@@ -143,6 +143,8 @@ describe('PR 10b words', () => {
     expect(trafficTimes(0.0512)).toBe("0.05 times today's traffic")
     // A tiny level is not shown as none, and none is none.
     expect(trafficTimes(0.0004)).toBe("under 0.01 times today's traffic")
+    expect(trafficTimes(0.0049)).toBe("under 0.01 times today's traffic")
+    expect(trafficTimes(0.005)).toBe("0.01 times today's traffic")
     expect(trafficTimes(0)).toBe("0 times today's traffic")
     expect(trafficTimes(12.3)).toBe("12 times today's traffic")
   })
