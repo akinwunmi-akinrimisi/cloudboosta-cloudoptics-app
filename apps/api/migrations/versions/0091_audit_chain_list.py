@@ -15,13 +15,13 @@ the job needs the list of chains first:
   row. The owner can already disable RLS on its own table; this adds no power.
 
 Revision ID: 0091
-Revises: 0086
+Revises: 0085
 """
 
 from cloudoptics.platform.migration_sql import run_sql
 
 revision = "0091"
-down_revision = "0086"
+down_revision = "0085"
 branch_labels = None
 depends_on = None
 

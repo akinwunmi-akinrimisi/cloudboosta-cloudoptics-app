@@ -443,7 +443,7 @@ def test_the_job_runs_daily() -> None:
 def test_0091_lists_the_chains_for_a_table_owner_that_is_not_a_superuser() -> None:
     """On staging the table owner is not a superuser, so FORCE row-level security binds it and
     the SECURITY DEFINER function sees rows only through the owner's own policy."""
-    with plain_owner("0086") as (cfg, name):
+    with plain_owner("0085") as (cfg, name):
         command.upgrade(cfg, "0091")
         tenants = [str(uuid.uuid4()) for _ in range(2)]
         with psycopg.connect(_with_db(ADMIN_URL, name), autocommit=True) as conn:
@@ -462,7 +462,7 @@ def test_0091_lists_the_chains_for_a_table_owner_that_is_not_a_superuser() -> No
             # The app role still reads no workspace's rows outside its scope.
             assert conn.execute("SELECT count(*) FROM audit_log").fetchone() == (0,)
             conn.execute("RESET ROLE")
-            command.downgrade(cfg, "0086")
+            command.downgrade(cfg, "0085")
             assert conn.execute("SELECT to_regprocedure('audit_chain_tenants()')").fetchone() == (
                 None,
             )
