@@ -107,23 +107,17 @@ async def saved(token: str, session: Session) -> dict[str, bool]:
     return {"ok": True}
 
 
-@router.post("/fails-at-commit/{token}")
-async def fails_at_commit(token: str, session: Session) -> dict[str, bool]:
+@router.post("/fails")
+async def fails(token: str, session: Session, in_handler: bool = False) -> dict[str, bool]:
+    """A unique constraint broken, checked at COMMIT; or, ``in_handler``, the same failure
+    raised inside the handler (main.py's path for database errors). One path for both, so a
+    problem answer's ``instance`` is the same."""
     await session.execute(SAVE, {"b": bucket(token, "saved")})
     await session.execute(DEFERRED_CHECK)
     await session.execute(BREAK_IT)
     queue_after(session, token)
-    return {"ok": True}
-
-
-@router.post("/fails-in-handler/{token}")
-async def fails_in_handler(token: str, session: Session) -> dict[str, bool]:
-    """The same failure, raised inside the handler: main.py's path for database errors."""
-    await session.execute(SAVE, {"b": bucket(token, "saved")})
-    await session.execute(DEFERRED_CHECK)
-    await session.execute(BREAK_IT)
-    queue_after(session, token)
-    await session.execute(CHECK_NOW)
+    if in_handler:
+        await session.execute(CHECK_NOW)
     return {"ok": True}
 
 
@@ -198,7 +192,11 @@ async def streams_from_the_database(token: str, session: Session) -> StreamingRe
 
     async def rows() -> AsyncIterator[bytes]:
         yield b"first line\n"
-        found = (await session.execute(READ, {"b": bucket(token, "saved")})).scalar_one()
+        try:
+            found = (await session.execute(READ, {"b": bucket(token, "saved")})).scalar_one()
+        except db.ConnectionReleasedError:
+            note(token, "refused")
+            raise
         yield f"{found} rows\n".encode()
 
     return StreamingResponse(rows(), media_type="text/plain")
@@ -309,6 +307,23 @@ def token(owner_sql: Sql) -> Any:
     AFTER.pop(value, None)
 
 
+@pytest.fixture
+def sqlstates(app) -> Any:  # type: ignore[no-untyped-def]
+    """The SQLSTATE of each database error the request pool's connections raise, with the
+    statement it came from ("COMMIT" for the commit itself), by SQLAlchemy's ``handle_error``
+    event (which also wraps a failed commit)."""
+    seen: list[tuple[str, str]] = []
+
+    def record(context: Any) -> None:
+        state = getattr(context.original_exception, "sqlstate", None)
+        seen.append((str(state), context.statement or "COMMIT"))
+
+    engine = db.get_engine().sync_engine
+    event.listen(engine, "handle_error", record)
+    yield seen
+    event.remove(engine, "handle_error", record)
+
+
 def saved_names(owner_sql: Sql, token: str) -> list[str]:
     return [str(r[0]).rsplit(":", 1)[1] for r in owner_sql(SAVED, f"commit-order:{token}:%")]
 
@@ -339,14 +354,15 @@ async def test_commit_order_a_save_is_committed_before_the_response_starts(
 
 
 async def test_commit_order_a_failed_commit_answers_500_never_2xx(
-    probe_app: FastAPI, owner_sql: Sql, token: str
+    probe_app: FastAPI, owner_sql: Sql, token: str, sqlstates: list[tuple[str, str]]
 ) -> None:
     """A unique constraint checked at COMMIT (``DEFERRABLE INITIALLY DEFERRED``) fails: the
     answer is a 500, never the route's 200, nothing the request wrote is kept, and the work
     it queued for after its commit never runs."""
-    r = await call(probe_app, "POST", f"{PREFIX}/fails-at-commit/{token}", token=token)
+    r = await call(probe_app, "POST", f"{PREFIX}/fails?token={token}", token=token)
     assert r.status == 500, (r.status, r.body)
     assert not r.json_ok()
+    assert sqlstates == [("23505", "COMMIT")]
     assert saved_names(owner_sql, token) == []
     assert EVENTS[token] == ["response_start"]  # no after_commit
     assert token not in AFTER
@@ -360,8 +376,8 @@ async def test_commit_order_a_failed_commit_takes_the_path_of_every_database_err
     handler and its headers, when it has one, apply to both alike)."""
     at_commit, in_handler = secrets.token_hex(6), secrets.token_hex(6)
     try:
-        late = await call(probe_app, "POST", f"{PREFIX}/fails-at-commit/{at_commit}")
-        early = await call(probe_app, "POST", f"{PREFIX}/fails-in-handler/{in_handler}")
+        late = await call(probe_app, "POST", f"{PREFIX}/fails?token={at_commit}")
+        early = await call(probe_app, "POST", f"{PREFIX}/fails?token={in_handler}&in_handler=1")
     finally:
         for t in (at_commit, in_handler):
             owner_sql(FORGET, f"commit-order:{t}:%")
@@ -377,7 +393,7 @@ async def test_commit_order_a_failed_commit_takes_the_path_of_every_database_err
 
 
 async def test_commit_order_a_serialization_failure_at_commit_is_a_500_without_retry_after(
-    probe_app: FastAPI, owner_sql: Sql, token: str
+    probe_app: FastAPI, owner_sql: Sql, token: str, sqlstates: list[tuple[str, str]]
 ) -> None:
     """SQLSTATE 40001 at COMMIT (a serializable transaction that lost to a concurrent one) is
     answered like any other database error: 500, no ``Retry-After``, nothing kept, no
@@ -386,8 +402,7 @@ async def test_commit_order_a_serialization_failure_at_commit_is_a_500_without_r
     r = await call(probe_app, "POST", f"{PREFIX}/serialization/{token}", token=token)
     assert r.status == 500, (r.status, r.body)
     assert "retry-after" not in r.headers
-    sqlstate = getattr(getattr(r.raised, "orig", None), "sqlstate", None)
-    assert sqlstate == "40001", repr(r.raised)
+    assert sqlstates == [("40001", "COMMIT")]
     assert saved_names(owner_sql, token) == ["a"]  # the concurrent writer's row only
     assert EVENTS[token] == ["response_start"]
 
@@ -443,7 +458,8 @@ async def test_commit_order_a_stream_that_reads_after_the_commit_is_refused_not_
     request's save is committed either way."""
     r = await call(probe_app, "GET", f"{PREFIX}/streams-from-the-database/{token}", token=token)
     assert r.status == 200
-    assert isinstance(r.raised, db.ConnectionReleasedError), type(r.raised)
+    assert r.raised is not None  # the response is cut off, not completed
+    assert EVENTS[token] == ["response_start", "refused"]
     assert r.body == b"first line\n"
     assert saved_names(owner_sql, token) == ["saved"]
 
