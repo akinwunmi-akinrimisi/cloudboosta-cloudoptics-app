@@ -62,13 +62,13 @@ Expand only: six new tables and three lookup functions; nothing existing changes
   ``billing_checkout_lapsed``, reads only the window and the newest before it.
 
 Revision ID: 0085
-Revises: 0090
+Revises: 0094
 """
 
 from cloudoptics.platform.migration_sql import run_sql
 
 revision = "0085"
-down_revision = "0090"
+down_revision = "0094"
 branch_labels = None
 depends_on = None
 
