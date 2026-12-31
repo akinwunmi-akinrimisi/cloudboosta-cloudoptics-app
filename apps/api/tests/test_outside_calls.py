@@ -1614,7 +1614,7 @@ async def test_3a_3_the_monthly_reports_emails_go_out_after_the_report_row_is_re
     [after] = owner_sql(
         "SELECT after FROM audit_log WHERE tenant_id = %s AND action = 'report.sent'", tenant
     )[0]
-    assert after == {"sentTo": 2}
+    assert after == {"sentTo": 2, "heldBack": 0}
     # The job: the report is stored already; this month's emails are "done", so they are
     # logged as not yet sent first, to be sent again.
     owner_sql(

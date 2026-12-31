@@ -723,6 +723,15 @@ def report_lines(owner_sql, tenant: dict[str, Any]) -> list[tuple[Any, ...]]:  #
     )
 
 
+def report_audits(owner_sql, tenant: dict[str, Any]) -> list[Any]:  # type: ignore[no-untyped-def]
+    """What each ``report.sent`` audit row says went out: counts only, no address."""
+    rows = owner_sql(
+        "SELECT after FROM audit_log WHERE tenant_id = %s AND action = 'report.sent' ORDER BY id",
+        tenant["id"],
+    )
+    return [after for (after,) in rows]
+
+
 @pytest.mark.parametrize("then", ["time_out", "stop"])
 async def test_once_an_admins_resend_with_no_clear_answer_is_not_sent_again_by_the_job(
     client: AsyncClient, login, owner_sql, postmark: Postmark, then: str
@@ -740,6 +749,7 @@ async def test_once_an_admins_resend_with_no_clear_answer_is_not_sent_again_by_t
         r = await client.post(url, headers=admin)
         assert r.status_code == 200, r.text
         assert (r.json()["sentTo"], r.json()["heldBack"]) == (0, 1)
+        assert report_audits(owner_sql, tenant) == [{"sentTo": 0, "heldBack": 1}]
     postmark.then = "answer"
     for hour in range(2):
         await monthly_run(tenant["id"], REPORT_DUE + timedelta(hours=hour))
@@ -787,7 +797,8 @@ async def test_once_an_admins_resend_holds_back_a_line_whose_earlier_send_is_unk
 ) -> None:
     """The job's send to the reader had no clear answer (its line stays ``sending``), then
     the admin sends the report again: that reader may have it already, so it is not sent to
-    them again; the answer counts them as held back, and the line stays ``sending``."""
+    them again; the answer and the audit row count them as held back (a count, no address),
+    and the line stays ``sending``."""
     tenant, admin, me, url = await report_world(client, login, owner_sql)
     mailer = GatedMailer()
     mailer.then("lost")
@@ -802,6 +813,7 @@ async def test_once_an_admins_resend_holds_back_a_line_whose_earlier_send_is_unk
     assert mailer.calls == [("lost", [me])]  # the job's only
     assert report_lines(owner_sql, tenant) == [("sending",)]
     assert (r.json()["sentTo"], r.json()["heldBack"]) == (0, 1)
+    assert report_audits(owner_sql, tenant) == [{"sentTo": 0, "heldBack": 1}]
 
 
 async def test_once_an_admins_resend_never_takes_a_line_the_job_is_sending(

@@ -150,7 +150,7 @@ function ReportView({ tenantId, month, isAdmin }: { tenantId: string; month: str
         <div className="print:hidden">
           <Alert tone="info">
             {send.data.sentTo ? `Sent to ${send.data.sentTo} recipient${send.data.sentTo === 1 ? '' : 's'}.` : send.data.heldBack ? 'Saved.' : 'Saved; nobody gets it by email.'}
-            {!!send.data.heldBack && ` ${send.data.heldBack} may have it already; it is not sent to them again.`}
+            {!!send.data.heldBack && ` We can't confirm delivery to ${send.data.heldBack} recipient${send.data.heldBack === 1 ? '' : 's'}; they may have it, so it won't be sent to them again.`}
           </Alert>
         </div>
       )}

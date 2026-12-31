@@ -217,8 +217,8 @@ async def send_report(
     # releases its row (the upsert's lock) and gives the connection back before Postmark is
     # called (ADR-029 §8). A line already ``sending`` is held back and its email not sent;
     # an email whose answer never came stays ``sending``, so the job's next run does not
-    # send it again. The outcomes and the audit row, which says how many went out, are
-    # written after the send.
+    # send it again. The outcomes and the audit row, which says how many went out and how
+    # many were held back (counts only, as the answer), are written after the send.
     claimed, lines = await monthly.claim_again(session, access.tenant_id, built.month, emails)
     await db.release(session)
     results = await monthly.attempt_all(claimed, access.tenant_id)
@@ -235,7 +235,7 @@ async def send_report(
             action="report.sent",
             target_type="report",
             target_id=month,
-            after={"sentTo": sent},
+            after={"sentTo": sent, "heldBack": held_back},
         )
     except Exception as exc:
         if not db.is_busy(exc):

@@ -36,8 +36,10 @@ describe('Monthly report: sending it again', () => {
   afterEach(cleanup)
 
   it.each([
-    [0, 1, 'Saved. 1 may have it already; it is not sent to them again.'],
-    [2, 1, 'Sent to 2 recipients. 1 may have it already; it is not sent to them again.'],
+    // Held back: an earlier send's answer never came, or this send's did not; either way
+    // delivery is not confirmed, and it is not sent to them again.
+    [0, 1, "Saved. We can't confirm delivery to 1 recipient; they may have it, so it won't be sent to them again."],
+    [2, 3, "Sent to 2 recipients. We can't confirm delivery to 3 recipients; they may have it, so it won't be sent to them again."],
     [0, 0, 'Saved; nobody gets it by email.'],
   ])('says who got it when %s went and %s were held back', async (sentTo, heldBack, words) => {
     const api = new DemoApi(0)
