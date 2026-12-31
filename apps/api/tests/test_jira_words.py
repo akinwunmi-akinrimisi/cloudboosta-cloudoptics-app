@@ -95,8 +95,25 @@ def money() -> Any:
         ({"kind": "monitoredObjects", "value": 8000000}, "8,000,000"),
         (
             {"kind": "bucketVersioning", "value": "unknown"},
-            "Not on the bill: the first step checks it",
+            "Not on the bill: the first steps check it",
         ),
+        # The second set of rules from the bill (ADR-031, #235).
+        ({"kind": "storageUsd", "value": 41.4, "days": 30}, "$41.40 over 30 days"),
+        ({"kind": "throughputUsd", "value": 12.5, "days": 30}, "$12.50 over 30 days"),
+        ({"kind": "provisionedConcurrencyUsd", "value": 108, "days": 30}, "$108.00 over 30 days"),
+        (
+            {"kind": "capacityCommitment", "value": "unknown"},
+            "Not on the bill: the first steps check it",
+        ),
+        (
+            {"kind": "provisionedGbSeconds", "value": 25920000.4, "days": 30},
+            "25,920,000 over 30 days",
+        ),
+        ({"kind": "provisionedGbSeconds", "value": 1234.5}, "1,235"),
+        ({"kind": "provisionedRequestGbSeconds", "value": 0, "days": 30}, "0 over 30 days"),
+        ({"kind": "volumeGib", "value": 500.0}, "500"),
+        ({"kind": "streamMode", "value": "ON_DEMAND"}, "ON_DEMAND"),
+        ({"kind": "dataWritten", "value": 0, "days": 30}, "0 over 30 days"),
         ({"kind": "nonProduction", "value": "tag env=dev"}, "tagged env=dev"),
         ({"kind": "nonProduction", "value": "name staging-db"}, "named staging-db"),
         ({"kind": "created", "value": "2026-03-04T10:00:00Z"}, "4 Mar 2026"),

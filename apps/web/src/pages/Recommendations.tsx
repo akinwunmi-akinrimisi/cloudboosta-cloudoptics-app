@@ -20,6 +20,7 @@ import { ExportButton } from '../components/exports'
 import { NatRoutes } from '../components/natRoutes'
 import { useEscapeToClose } from '../components/overlay'
 import { Alert, Button, Card, cx } from '../components/ui'
+import { checkSaid, notVerifiedSaid } from '../lib/checkWords'
 import { accountLabel, accountNoun } from '../lib/providers'
 import { RULES } from '../lib/rules'
 import { formatAmount } from '../lib/money'
@@ -56,6 +57,11 @@ const FACTORS: Record<string, string> = {
   lower_latency_lost: 'gp3 responds more slowly than io2',
   loses_automatic_tiering: 'Data no longer moves to a cheaper tier when reads stop',
   rare_jobs_may_use_it: 'A job that runs less than monthly may need it',
+  performance_99_percent: 'gp3 delivers its IOPS 99% of the time, io1 99.9%',
+  table_class_change_limit: 'The table class can change only twice in 30 days',
+  emergency_access_stops: 'Nobody can connect through it until a subnet is added back',
+  capacity_may_not_come_back: 'AWS may not have the capacity if you need it again',
+  cold_starts_return: 'Some requests start more slowly without it',
 }
 
 const NOTES: Record<string, string> = {
@@ -96,6 +102,14 @@ const NOTES: Record<string, string> = {
   one_off_copy_cost: 'Moving the objects already there costs a one-off amount, shown below with how long the saving takes to pay it back.',
   access_pattern_may_change: 'Based on the last 30 days: if reads stop, Intelligent-Tiering would save.',
   throughput_not_on_bill: 'The bill does not show disk throughput: check it in CloudWatch first.',
+  gp3_list_price: 'gp3 is priced at the AWS list price for this region; with a discount the saving is larger.',
+  requests_cost_more_in_ia: 'Reads and writes cost more in Standard-IA; the saving already counts that.',
+  routes_removed_with_subnet:
+    'Removing a subnet also removes the routes made for it; add them back if you associate it again.',
+  end_date_not_on_bill:
+    'The bill does not show when the reservation ends or whether it has a commitment: the first steps check both. Cancelling cannot be undone.',
+  covered_by_savings_plan:
+    'A Savings Plan covered part of this charge: the saving is the discounted amount. The plan then covers other usage, so the Savings Plan suggestion can be a little high until the bill shows the change.',
 }
 
 const REVERSIBILITY: Record<Recommendation['reversibility'], string> = {
@@ -491,23 +505,6 @@ function VerifiedBadge() {
   )
 }
 
-const CHECKS: Record<string, string> = {
-  volume_deleted: 'The volume is deleted.',
-  snapshot_deleted: 'The snapshot is deleted.',
-  snapshot_archived: 'The snapshot is in the archive tier.',
-  address_released: 'The address is released.',
-  load_balancer_deleted: 'The load balancer is deleted.',
-  volume_type_gp3: 'The volume is gp3 now.',
-  instance_stopped: 'The server is stopped.',
-  instance_terminated: 'The server is terminated.',
-  database_stopped: 'The database is stopped.',
-  database_deleted: 'The database is deleted.',
-  instance_type_changed: 'The server has the recommended type now.',
-  resource_gone: 'The resource no longer exists.',
-  rule_no_longer_applies: 'The rule no longer finds anything to change.',
-  unchanged: 'The latest scan shows no change yet.',
-}
-
 function shortDate(iso: string): string {
   return new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })
 }
@@ -543,9 +540,9 @@ function realisedNote(rec: Recommendation, money: (usd: number) => string): { la
 }
 
 /** After the fix (PRD US-5.1/5.2): what the scans saw and the saving it made. */
-function Outcome({ rec, money }: { rec: Recommendation; money: (usd: number) => string }) {
+export function Outcome({ rec, money }: { rec: Recommendation; money: (usd: number) => string }) {
   const v = rec.verification
-  const seen = v ? (CHECKS[v.check] ?? v.check) : null
+  const seen = v ? (checkSaid(v.check, rec.regionId) ?? v.check) : null
   if (rec.status === 'done') {
     return (
       <Alert tone="info">
@@ -556,10 +553,15 @@ function Outcome({ rec, money }: { rec: Recommendation; money: (usd: number) => 
     )
   }
   if (rec.status === 'not_verified') {
+    const why = v ? notVerifiedSaid(v.check, rec.regionId) : null
     return (
       <Alert tone="warning">
-        Marked done, but 72 hours later the scans still do not show the change. Check it was made in{' '}
-        {accountLabel(rec.provider, rec.accountId)}; it is verified as soon as a scan sees it.
+        {why ?? (
+          <>
+            Marked done, but 72 hours later the scans still do not show the change. Check it was made in{' '}
+            {accountLabel(rec.provider, rec.accountId)}; it is verified as soon as a scan sees it.
+          </>
+        )}
       </Alert>
     )
   }
@@ -800,6 +802,24 @@ const EVIDENCE: Record<string, string> = {
   provisionedIops: 'Provisioned IOPS (highest)',
   gp3IncludedIops: 'IOPS gp3 includes',
   iopsUsdMonth: 'IOPS charge',
+  volumeIops: 'Provisioned IOPS',
+  volumeGib: 'Size (GiB)',
+  gp3Throughput: 'gp3 throughput set to (MiB/s)',
+  storageUsd: 'Storage charge',
+  throughputUsd: 'Read and write charge',
+  storedGbMonth: 'Data stored (GB-months)',
+  dataWritten: 'Data written',
+  streamMode: 'Capacity mode',
+  shards: 'Shards',
+  connectionHours: 'Connection hours',
+  subnetAssociations: 'Subnets associated',
+  instanceType: 'Instance type',
+  reservedInstances: 'Instances reserved',
+  usedHours: 'Hours an instance ran in it',
+  capacityCommitment: 'Commitment',
+  provisionedConcurrencyUsd: 'Provisioned concurrency charge',
+  provisionedGbSeconds: 'Provisioned concurrency billed (GB-seconds)',
+  provisionedRequestGbSeconds: 'Requests it served (GB-seconds)',
   endpointBytes: 'Data processed (GB)',
   availabilityZones: 'Availability Zones',
   extendedSupportUsd: 'Extended Support charge',
@@ -828,7 +848,16 @@ const PERCENT = new Set([
 ])
 const MONEY = new Set(['stopSavesUsdMonth', 'volumesUsdMonth', 'nettedSavingsUsdMonth', 'iopsUsdMonth'])
 // Amounts over the window shown (or once, without days).
-const MONEY_WINDOW = new Set(['extendedSupportUsd', 'retrievalUsd', 'earlyDeleteUsd', 'monitoringUsd', 'oneOffUsd'])
+const MONEY_WINDOW = new Set([
+  'extendedSupportUsd',
+  'retrievalUsd',
+  'earlyDeleteUsd',
+  'monitoringUsd',
+  'oneOffUsd',
+  'storageUsd',
+  'throughputUsd',
+  'provisionedConcurrencyUsd',
+])
 const MONEY_HOUR = new Set(['eligibleOnDemandUsdHour', 'baselineP10UsdHour', 'awsHourlyCommitmentUsd'])
 const DATES = new Set(['created', 'lastSnapshot', 'started', 'billedThrough'])
 
@@ -843,7 +872,10 @@ function evidenceValue(e: Recommendation['evidence'][number], money: (usd: numbe
     return `${String(v)} of the last ${e.days}`
   if (e.kind === 'paybackMonths' && typeof v === 'number') return `${v} months`
   if (e.kind === 'monitoredObjects' && typeof v === 'number') return v.toLocaleString('en-GB')
-  if (e.kind === 'bucketVersioning' && v === 'unknown') return 'Not on the bill: the first step checks it'
+  if ((e.kind === 'bucketVersioning' || e.kind === 'capacityCommitment') && v === 'unknown')
+    return 'Not on the bill: the first steps check it'
+  if ((e.kind === 'provisionedGbSeconds' || e.kind === 'provisionedRequestGbSeconds') && typeof v === 'number')
+    return `${v.toLocaleString('en-GB', { maximumFractionDigits: 0 })}${days}`
   // Hourly prices AWS sets in USD stay in USD, labelled (CUR AC4 exception), as the API sent them.
   if (MONEY_HOUR.has(e.kind) && typeof v === 'number') return `${formatAmount(String(v), 'USD', { code: true })}/h${days}`
   if (e.kind === 'busiestDayNetworkMb' && typeof v === 'number') return `${v} MB${days}`

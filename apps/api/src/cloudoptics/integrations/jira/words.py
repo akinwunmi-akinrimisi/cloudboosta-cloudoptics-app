@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import re
 from datetime import date
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
 from cloudoptics.fx.view import Wording
@@ -37,6 +38,12 @@ RULES: dict[str, str] = {
     "R14_s3_ia_reads": "S3 data read too often for its class",
     "R14_s3_int_frequent": "S3 Intelligent-Tiering with nothing to tier",
     "R15_idle_vpc_endpoint": "Unused VPC endpoint",
+    "R3c_ebs_io1_gp3": "Volume io1 to gp3",
+    "R17_dynamodb_standard_ia": "DynamoDB table to Standard-IA",
+    "R19_idle_kinesis_stream": "Unused Kinesis data stream",
+    "R20_idle_client_vpn": "Unused Client VPN endpoint",
+    "R22_unused_capacity_reservation": "Unused capacity reservation",
+    "R16_lambda_provisioned_idle": "Unused Lambda provisioned concurrency",
     "R8_savings_plan": "Savings Plan",
     "DO1_unattached_volume": "Unattached volume (DigitalOcean)",
     "DO2_unassigned_reserved_ip": "Unassigned reserved IP (DigitalOcean)",
@@ -92,6 +99,24 @@ EVIDENCE: dict[str, str] = {
     "provisionedIops": "Provisioned IOPS (highest)",
     "gp3IncludedIops": "IOPS gp3 includes",
     "iopsUsdMonth": "IOPS charge",
+    "volumeIops": "Provisioned IOPS",
+    "volumeGib": "Size (GiB)",
+    "gp3Throughput": "gp3 throughput set to (MiB/s)",
+    "storageUsd": "Storage charge",
+    "throughputUsd": "Read and write charge",
+    "storedGbMonth": "Data stored (GB-months)",
+    "dataWritten": "Data written",
+    "streamMode": "Capacity mode",
+    "shards": "Shards",
+    "connectionHours": "Connection hours",
+    "subnetAssociations": "Subnets associated",
+    "instanceType": "Instance type",
+    "reservedInstances": "Instances reserved",
+    "usedHours": "Hours an instance ran in it",
+    "capacityCommitment": "Commitment",
+    "provisionedConcurrencyUsd": "Provisioned concurrency charge",
+    "provisionedGbSeconds": "Provisioned concurrency billed (GB-seconds)",
+    "provisionedRequestGbSeconds": "Requests it served (GB-seconds)",
     "endpointBytes": "Data processed (GB)",
     "availabilityZones": "Availability Zones",
     "extendedSupportUsd": "Extended Support charge",
@@ -123,7 +148,16 @@ PERCENT = frozenset(
 MONEY = frozenset({"stopSavesUsdMonth", "volumesUsdMonth", "nettedSavingsUsdMonth", "iopsUsdMonth"})
 # Amounts over the window shown (or once, without days).
 MONEY_WINDOW = frozenset(
-    {"extendedSupportUsd", "retrievalUsd", "earlyDeleteUsd", "monitoringUsd", "oneOffUsd"}
+    {
+        "extendedSupportUsd",
+        "retrievalUsd",
+        "earlyDeleteUsd",
+        "monitoringUsd",
+        "oneOffUsd",
+        "storageUsd",
+        "throughputUsd",
+        "provisionedConcurrencyUsd",
+    }
 )
 MONEY_HOUR = frozenset({"eligibleOnDemandUsdHour", "baselineP10UsdHour", "awsHourlyCommitmentUsd"})
 DATES = frozenset({"created", "lastSnapshot", "started", "billedThrough"})
@@ -155,6 +189,12 @@ def _grouped(value: float) -> str:
     return f"{value:,.3f}".rstrip("0").rstrip(".")
 
 
+def _whole(value: float) -> str:
+    """``toLocaleString('en-GB', { maximumFractionDigits: 0 })``: thousands grouped, rounded
+    to a whole number, halves away from zero (``Intl.NumberFormat``'s ``halfExpand``)."""
+    return f"{int(Decimal(str(value)).quantize(Decimal(1), rounding=ROUND_HALF_UP)):,}"
+
+
 def _day(value: str) -> str:
     try:
         d = date.fromisoformat(value[:10])
@@ -181,8 +221,10 @@ def evidence_value(item: dict[str, Any], words: Wording) -> str:
         return f"{_js(v)} months"
     if kind == "monitoredObjects" and _number(v):
         return _grouped(v)
-    if kind == "bucketVersioning" and v == "unknown":
-        return "Not on the bill: the first step checks it"
+    if kind in ("bucketVersioning", "capacityCommitment") and v == "unknown":
+        return "Not on the bill: the first steps check it"
+    if kind in ("provisionedGbSeconds", "provisionedRequestGbSeconds") and _number(v):
+        return f"{_whole(v)}{days}"
     # Hourly prices AWS sets in USD stay in USD, labelled (CUR AC4 exception).
     if kind in MONEY_HOUR and _number(v):
         return f"USD {_js(v)} an hour{days}"

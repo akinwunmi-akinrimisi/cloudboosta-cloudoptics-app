@@ -1,0 +1,32 @@
+{
+  "said": {
+    "volume_deleted": "The volume is deleted.",
+    "snapshot_deleted": "The snapshot is deleted.",
+    "snapshot_archived": "The snapshot is in the archive tier.",
+    "address_released": "The address is released.",
+    "load_balancer_deleted": "The load balancer is deleted.",
+    "volume_type_gp3": "The volume is gp3 now.",
+    "instance_stopped": "The server is stopped.",
+    "instance_terminated": "The server is terminated.",
+    "database_stopped": "The database is stopped.",
+    "database_deleted": "The database is deleted.",
+    "instance_type_changed": "The server has the recommended type now.",
+    "resource_gone": "The resource no longer exists.",
+    "rule_no_longer_applies": "The rule no longer finds anything to change.",
+    "nat_gateway_not_billed": "The bill shows no hours for the NAT gateway on two full days.",
+    "vpc_endpoint_not_billed": "The bill shows no hours for the endpoint on two full days.",
+    "rds_storage_gp3_billed": "The bill shows gp3 storage and no provisioned IOPS on two full days.",
+    "s3_class_not_billed": "The bill shows the bucket's data moved into S3 Standard on two full days.",
+    "ebs_gp3_billed": "The bill shows gp3 storage and no io1 IOPS for the volume on two full days.",
+    "dynamodb_ia_billed": "The bill shows the table's storage in Standard-IA on two full days.",
+    "kinesis_stream_not_billed": "The bill shows no hours for the stream on two full days.",
+    "client_vpn_not_billed": "The bill shows no association hours for the endpoint on two full days.",
+    "capacity_reservation_not_billed": "The bill shows no hours for the reservation on two full days.",
+    "provisioned_concurrency_not_billed": "The bill shows no provisioned concurrency for the function on two full days.",
+    "kinesis_on_demand_advantage": "This account was billed for Kinesis in {region} under On-demand Advantage this bill month or the month before. On-demand Advantage has no per-stream charge, so the bill cannot show whether the stream was deleted.",
+    "unchanged": "The latest scan shows no change yet."
+  },
+  "notVerified": {
+    "kinesis_on_demand_advantage": "Marked done more than 72 hours ago. This account was billed for Kinesis in {region} under On-demand Advantage this bill month or the month before. On-demand Advantage has no per-stream charge, so the bill cannot show whether the stream was deleted. It is checked again after each scan, and verified once two full bill days without On-demand Advantage show no charge for the stream."
+  }
+}

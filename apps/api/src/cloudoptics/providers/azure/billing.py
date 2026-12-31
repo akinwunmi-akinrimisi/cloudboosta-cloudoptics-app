@@ -287,6 +287,8 @@ def normalise(batch: pa.RecordBatch, default_account: str = "unassigned") -> pa.
         "x_LineItemId": _text(batch, "x_ChargeId"),
         "x_TimeInterval": pa.nulls(n, pa.string()),
         "x_CommitmentKind": pa.nulls(n, pa.string()),
+        "x_CapacityReservationStatus": pa.nulls(n, pa.string()),
+        "x_CapacityReservationType": pa.nulls(n, pa.string()),
         # AWS split cost allocation data only (cost map stage 3); Azure has no split lines.
         "x_SplitParentResourceId": pa.nulls(n, pa.string()),
         "x_SplitCost": pa.nulls(n, pa.float64()),

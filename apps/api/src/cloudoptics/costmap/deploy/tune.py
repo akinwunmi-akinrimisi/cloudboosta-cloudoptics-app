@@ -59,7 +59,8 @@ a configuration plus, per draw, the savings of kept moves it can't hold (``Tuned
 - **M21** provisioned concurrency off in quiet hours (Q-A6 "no" or "dont_know": schedule only)
   or, with "yes", also halved in the hours its utilisation peaked at most at half; the
   provisioned GB-s removed at the provisioned rate, the duration they served moved from the
-  provisioned duration rate to the on-demand rate.
+  provisioned duration rate to the on-demand rate. Nothing when the bill shows provisioned
+  concurrency and no provisioned duration: rule R16_lambda_provisioned_idle says remove it.
 - **M22** extended-support cluster-hours x (extended - standard) rate.
 - **M23** the Aurora cluster's quantities priced under the other storage configuration.
 
@@ -937,10 +938,14 @@ def _bill_qty(run: _Run, *drivers: str) -> dict[str, Decimal] | _Stop:
     return out
 
 
-def _m21(run: _Run, f: Mapping[str, object], partial: bool) -> _Outcome | _Stop:
+def _m21(run: _Run, f: Mapping[str, object], partial: bool) -> _Outcome | _Stop | None:
     q = _bill_qty(run, "provisioned_gb_seconds", "provisioned_duration_gb_seconds")
     if isinstance(q, _Stop):
         return q
+    if q["provisioned_duration_gb_seconds"] <= 0 < q["provisioned_gb_seconds"]:
+        # Provisioned concurrency that served no request: removing it is rule
+        # R16_lambda_provisioned_idle's advice (ADR-031); scheduling it would contradict it.
+        return None
     quiet = f.get("profile.quiet_hour_share")
     if not isinstance(quiet, int | float):
         return _Stop("couldnt_check", vetoes.fix_key("profile.quiet_hour_share", f))

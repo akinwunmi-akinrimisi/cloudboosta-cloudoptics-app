@@ -226,6 +226,9 @@ def _volumes(ec2: Any) -> Iterator[ResourceRecord]:
                 "createTime": v.get("CreateTime"),
                 "availabilityZone": v.get("AvailabilityZone"),
                 "encrypted": v.get("Encrypted"),
+                # DescribeVolumes Volume.MultiAttachEnabled (EC2 API, read 25 Dec 2026): R3c
+                # changes an io1 volume to gp3 only when the scan says it is off.
+                "multiAttachEnabled": v.get("MultiAttachEnabled"),
                 "attachments": [
                     {"instanceId": a.get("InstanceId"), "state": a.get("State")}
                     for a in v.get("Attachments", [])
