@@ -1,6 +1,6 @@
 # ADR-024: Deployment-model recommendations on AWS: workload profile, deployment-option catalogue, cost models and break-even
 
-**Status:** Accepted 15 Dec 2026 (proposed and revised after independent review the same day; founder answers under "Decisions (15 Dec 2026)"). Parent: ADR-023 (application cost map on AWS, accepted 15 Dec 2026). **Amendments X1–X15 proposed 20 Dec 2026** with the S5b implementation plan, which moves all of S5b into the January 2027 client pilot (PRD v2 stage 3d). They are under "Amendments (proposed, 20 Dec 2026)". Until the founder accepts them, the sections above them stand as written.
+**Status:** Accepted 15 Dec 2026 (proposed and revised after independent review the same day; founder answers under "Decisions (15 Dec 2026)"). Parent: ADR-023 (application cost map on AWS, accepted 15 Dec 2026). **Amendments X1–X15 proposed 20 Dec 2026** with the S5b implementation plan, which moves all of S5b into the January 2027 client pilot (PRD v2 stage 3d); X16 (24–25 Dec 2026) and X20 (22 Dec 2026) record decisions taken while S5b was built, which the founder can override. They are under "Amendments (proposed, 20 Dec 2026)". **X3 was accepted on 20 Dec 2026** (FQ9 = a); every other amendment is still proposed. **State on 31 Dec 2026:** most of S5b is built. An amendment marked **BUILT** names the code that does what it says. Where a built amendment changes a section above, the code follows the amendment, and the section keeps its original text until the founder accepts the amendment set; an *As built* note in that section says where the two differ. Built is not accepted: the founder can still change what was built for a proposed amendment.
 
 This ADR specifies a new cost-map stage **S5b**. It runs after ADR-023's S5 (moves); its output is consumed by S6 (architecture report). ADR-023's stages S1 to S5 keep their scope. The ADR-023 data, permissions and report pieces that S5b changes are listed in one place, "Amendments to ADR-023", with the reason for each.
 
@@ -57,7 +57,7 @@ Every number or limit below traces to those files, or is marked **to verify** wi
 ## Decision summary
 
 1. **Stage S5b: deployment-model recommendations.** Advisory only (MAP AC8). Fully deterministic. The model writes prose from the evidence pack (ADR-023 §10.4) and never chooses, ranks or prices.
-2. **Template 2.2.0** adds the six founder-approved scaling-setting reads (D2) and the Q8, Q9 and Q16 reads to the opt-in **map** role (`CloudopticsMapReader`), not the resource role (Q15) (§1).
+2. **Template 2.2.0** adds the six founder-approved scaling-setting reads (D2) and the Q8, Q9 and Q16 reads to the opt-in **map** role (`CloudopticsMapReader`), not the resource role (Q15) (§1). *As built, these reads shipped in template 2.3.0 (X1, §1).*
    - The map role's Deny entry `lambda:GetFunction*` becomes exact action names, so `lambda:GetFunctionScalingConfig` can be allowed, and the Deny gains the §1.3 entries.
    - The resource role, which billing-only connections also have, gets nothing new.
 3. **Workload profile** from CloudWatch `GetMetricData`:
@@ -82,7 +82,7 @@ Every number or limit below traces to those files, or is marked **to verify** wi
 9. **Daily drift check** on hourly data, with stable seeds and hysteresis (§7).
 10. **Outside judges** (§8):
     - (a) price-the-present: ±5% for ≥ 90% of judged applications, with a minimum judged share and count so it cannot pass with too few;
-    - (a2) a staging round trip that runs the same synthetic load on two deployment models;
+    - (a2) a staging round trip that runs the same synthetic load on three deployments of one service (servers, Lambda and Fargate) and checks the predicted cost of the other two against their bills;
     - (b) back-test, reported, not gating;
     - (c) Compute Optimizer cross-check, reported;
     - (d) a property test proving no recommendation violates a veto.
@@ -107,6 +107,8 @@ Every number or limit below traces to those files, or is marked **to verify** wi
 ---
 
 ## 1. Permissions: template 2.2.0
+
+*As built (X1, proposed, BUILT; checked against main 31 Dec 2026).* Template 2.2.0 had already shipped the split cost data parameter (ADR-023) before S5b started, so the reads in this section shipped in **template 2.3.0**. The code checks for `SCALING_TEMPLATE_VERSION = "2.3.0"` (`apps/api/src/cloudoptics/connectors/aws.py:49`), the map role's `ScalingConfiguration` statement is in the published 2.3.0 template (`infra/cloudformation/published/cloudoptics-access.yaml:984`), and the customer is told to "update Cloudoptics access to 2.3.0" (`costmap/deploy/simulate.py:193`; the §11 rows, `costmap/deploy_couldnt_see.py:68`). `resource-role.yaml` is 1.2.0. Read every "2.2.0" that names these reads in §1 to §12 as 2.3.0. The "Decisions (15 Dec 2026)" keep 2.2.0, as decided that day. Since then the repository's `cloudoptics-access.yaml` has moved to 2.4.0 (one budgets read on the billing role, nothing for S5b; ADR-023 §2 says which version customers are sent).
 
 ### 1.1 Who receives these permissions: the map role (Q15)
 
@@ -577,9 +579,9 @@ One function, `simulate(option_config, demand_series, calibration, sample) -> dr
   - This is circular by construction: memory is derived from the billed GB-s. So the gate checks only requests, provisioned concurrency and front door for Lambda present models. The memory derivation is validated by T14 instead.
 - **Lambda as a target**, per hour:
   - `requests_h = r_h`;
-  - `gb_seconds_h = r_h × max(b × 1.769, latency_avg_s × mem_gb)`.
+  - `gb_seconds_h = r_h × max(b × 1769/1024, latency_avg_s × mem_gb)`.
 
-  `1.769` GB-s per vCPU-s restates "1,769 MB = 1 vCPU" (quotas page per the research, not in the judge's sample, DC32). The translation is **our model**, validated by the round trip (a2) in §8. `mem_gb` is sampled from {0.5, 1, 2} (design parameter). Provisioned concurrency is added when Q-A6 is "no" or unanswered for a live application.
+  `1769/1024` (about 1.7275) GB-s per vCPU-s restates "At 1,769 MB, a function has the equivalent of one vCPU (one vCPU-second of credits per second)" (Lambda developer guide, configuring memory, and the Lambda quotas page; DC32, confirmed) in the gigabytes Lambda bills, which are 1,024 MB: the Lambda pricing page's examples divide by 1,024 ("360,000 * 1536MB/1024 MB = 540,000 GB-s"; all three read 31 Dec 2026). The code has `GB_S_PER_VCPU_S = 1769 / 1024` (`costmap/deploy/simulate.py:150`, pinned by `test_deploy_simulate.py::test_one_vcpu_is_1769_mb_in_lambda_gb`). *Corrected 31 Dec 2026:* this section and §8 said `1.769`, the MB figure read as GB (#172 review I6, 22 Dec 2026, fixed the code then), which is about 2.4% too high. The translation is **our model**, validated by the round trip (a2) in §8. `mem_gb` is sampled from {0.5, 1, 2} (design parameter). Provisioned concurrency is added when Q-A6 is "no" or unanswered for a live application.
 - **Front doors:**
   - present ALB from `ConsumedLCUs`; a new ALB from the four LCU dimensions (DC17);
   - API Gateway: tiered requests;
@@ -977,6 +979,8 @@ No language question in v1; Web Functions are in §3.4. `map_group_answer` gains
 
 **Job.** `costmap.drift(connection)` runs daily at `53 4 * * *` for connections with the map on and template ≥ 2.2.0. For each confirmed application with a report:
 
+*As built (X8, proposed, BUILT; checked against main 31 Dec 2026).* There is no fixed time and no template check. The drift check runs once a day for each connection, **20 minutes after that connection's profile slot**: 04:00 UTC plus the slot (0 to 239 minutes, spread by connection) plus 20 minutes (`DRIFT_AFTER_SLOT` and `drift_at`, `costmap/jobs.py:51` and `:285`). The profile tick, every 10 minutes from 04:00 to 07:59 UTC, queues each due connection's profile and its drift check together (`profile_tick`, `costmap/jobs.py:318`). It covers AWS connections with the map on and the CloudWatch charge accepted (`PROFILED_CONNECTIONS`, `costmap/jobs.py:111`), in a workspace where deployment advice is on. No template version is checked: on a stack below 2.3.0 (X1) the scaling settings are "couldn't check" (§11). Details under "As built (S5b PR 11)" below.
+
 1. Append tier D (every tier-H query for the last 48 hours: 34 queries for the §2.3 example).
 2. Recompute the hourly features on the rolling 28 days.
 3. Re-run the simulator, with N = 2,000 and the stable seeds (§4.7), for the present (or the T-present once the customer marks tune moves done) and the top three alternatives. The numbers are the same as a report would produce on the same data, so no tolerance is needed.
@@ -1020,19 +1024,21 @@ These run on staging and the design-partner accounts. Results go to `map_judge_r
 
 The 70% stops a pass that excludes the hard cases. 20 applications means 90% tolerates at most two misses; with fewer, one application is worth 5 points or more and the 90% bar means little. Until 20 exist, (a) is "not yet passed", never "passed".
 
-**(a2) Staging round trip** (validates alternative pricing, including the `b × 1.769` translation). T25:
+**(a2) Staging round trip** (validates alternative pricing, including the `b × 1769/1024` translation, §4.2). T25:
 
-1. In the staging account, run the same synthetic load (a load generator with a fixed daily shape and spikes) for 7 days on each of two deployments of one test service: an ASG behind an ALB, and the same code as Lambda behind the same ALB. Add Fargate as a third deployment if the budget allows.
-2. Profile deployment A and predict B's cost with the simulator.
-3. Compare with B's billed list cost for the same 7 days.
+1. In the staging account, run the same synthetic load (a load generator with a fixed daily shape and spikes) for 7 days on each of **three** deployments of one test service, **each behind its own internal ALB**: A, an Auto Scaling group of arm64 servers; B, the same code as an arm64 Lambda function; C, the same code on Fargate (arm64).
+2. Profile deployment A and predict B's and C's cost with the simulator.
+3. Compare each prediction with that deployment's billed **compute** list cost for the same days.
 
-**Pass:** the prediction is within ±15% (design parameter: looser than (a) because it tests a translation between models, tighter than the typical saving we would recommend on), and B's billed figure lies inside the P10–P90 band. A failing pair caps that translation's moves at confidence low (never recommended) until fixed.
+*As built (checked against main 31 Dec 2026).* The stacks are in `infra/roundtrip/` (`asg-alb.yaml`, `lambda-alb.yaml`, `fargate-alb.yaml`, each with its own load balancer, `Scheme: internal`); its `README.md` says how the owner runs them (owner action O3) and that C is optional but fits the US$70 budget (FQ5). The judge has the three deployments and the two pairs, A to B (M25, `lambda_event`) and A to C (M24, `ecs_fargate`) (`DEPLOYMENTS` and `PAIRS`, `costmap/deploy/roundtrip.py:154` and `:183`). Both sides count compute lines only: the usage types in `COMPUTE_USAGE_TYPES` (`roundtrip.py:211`; the table under "What the comparison measures" in the README), with the load balancers, public IPv4, data transfer and CloudWatch left out of the prediction and the bill alike (`EXCLUDED_USAGE_TYPES`, `roundtrip.py:226`). The S5b plan numbers this compute-only rule X16, and the README and `roundtrip.py` cite it so; it is not this ADR's X16 (drift at the report boundary). The plan's text had two deployments, with Lambda behind the same ALB as the servers and Fargate only if the budget allowed.
 
-*Scope of a pass (#179 review M6, 22 Dec 2026; deliberate).* A pass lifts the cap on the option the stacks ran, (M25, `lambda_event`) or (M24, `ecs_fargate`), for every present that move starts from: an ASG, plain EC2 or ECS source, and x86 as well as arm64. The round trip tests the step from measured load to the target's compute (the `b × 1.769` translation and the task-count simulation), and that step is the same formula whatever the source and architecture. The source only changes how `b` is measured, and each present is checked by its own ±5% gate (a) before any move from it is priced. The architecture only changes the rate, and the rates are read from the price list. The round trip checks only the arm64 rates against a bill (the stacks run arm64: B's Lambda and C's Fargate rates are price-checked within 1%); the x86 rates rely on the report's own price check (§4.3) and on the catalogue's tests against real Price List rows (#181), and no bill has yet priced an x86 Lambda or Fargate target (#179 verify N4). Narrowing the lift to ASG/arm64 would leave the other sources at medium with nothing more to test, because a second round trip from EC2 or x86 would exercise the same formula. A failed Fargate run also caps (M24, `ecs_express_mode`) at low, since Express Mode runs on Fargate; a pass does not lift it, because the stacks did not run it.
+**Pass:** the prediction is within ±15% (design parameter: looser than (a) because it tests a translation between models, tighter than the typical saving we would recommend on; `ROUNDTRIP_TOLERANCE`, `roundtrip.py:150`), and the billed figure lies inside the P10–P90 band. Each pair is judged on its own. A failing pair caps that translation's moves at confidence low (never recommended) until fixed.
+
+*Scope of a pass (#179 review M6, 22 Dec 2026; deliberate).* A pass lifts the cap on the option the stacks ran, (M25, `lambda_event`) or (M24, `ecs_fargate`), for every present that move starts from: an ASG, plain EC2 or ECS source, and x86 as well as arm64. The round trip tests the step from measured load to the target's compute (the `b × 1769/1024` translation and the task-count simulation), and that step is the same formula whatever the source and architecture. The source only changes how `b` is measured, and each present is checked by its own ±5% gate (a) before any move from it is priced. The architecture only changes the rate, and the rates are read from the price list. The round trip checks only the arm64 rates against a bill (the stacks run arm64: B's Lambda and C's Fargate rates are price-checked within 1%); the x86 rates rely on the report's own price check (§4.3) and on the catalogue's tests against real Price List rows (#181), and no bill has yet priced an x86 Lambda or Fargate target (#179 verify N4). Narrowing the lift to ASG/arm64 would leave the other sources at medium with nothing more to test, because a second round trip from EC2 or x86 would exercise the same formula. A failed Fargate run also caps (M24, `ecs_express_mode`) at low, since Express Mode runs on Fargate; a pass does not lift it, because the stacks did not run it.
 
 *Tiered rates in the round trip (#179 verify N1, decided 22 Dec 2026).* Lambda's Arm GB-seconds are tiered (eu-west-2 Price List, read 22 Dec 2026: 0.0000133334 USD up to 7.5 billion GB-seconds a month, 0.0000120001 to 18.75 billion, 0.0000106667 above). The price check's strict rule (§4.3) leaves such a SKU not judged until owner action O5 settles which tier CUR's `pricing_public_on_demand_cost` reports, which would leave B with no verdict. **In the round trip only**, B's GB-seconds are priced at the staging account's monthly tier position with `RateCard.tiered`, on both sides: the position is the connection's GB-seconds billed in the Region earlier in the month than the judged days, the billed GB-seconds priced from that position must match the bill's list cost within 1%, and the prediction is priced at the rate of the same tier. Judged days that cross a tier boundary or span two months are no verdict. Usage by accounts of the billing family that the connection doesn't load is not counted in the position, and the row records the position and this limit. The customer gate (a) keeps the strict rule.
 
-*One pair's problem is that pair's no verdict (#179 follow-up, 22 Dec 2026).* The judge checks A's bill once for the run: an unknown usage type of A, a judged day under A's minimum, commitment cover of A's compute, A outside its Region or another instance type stops the comparison, because A's own check tests every pair. B's and C's bill lines get the same checks (usage types, every judged day at or above the minimum, list cost, commitment cover, Region, C's task shape) inside that pair's own no verdict, so the other pair is still judged and its row records why the first has none. A usage type of B or C that X16 neither counts nor excludes (for example a Lambda free-tier line billed as `Global-Lambda-GB-Second-ARM`) is that pair's no verdict and is never dropped: a dropped free-tier line would understate B's bill. The judge exits 0 only when it judged at least one pair, and 2 otherwise (nothing deployed included).
+*One pair's problem is that pair's no verdict (#179 follow-up, 22 Dec 2026).* The judge checks A's bill once for the run: an unknown usage type of A, a judged day under A's minimum, commitment cover of A's compute, A outside its Region or another instance type stops the comparison, because A's own check tests every pair. B's and C's bill lines get the same checks (usage types, every judged day at or above the minimum, list cost, commitment cover, Region, C's task shape) inside that pair's own no verdict, so the other pair is still judged and its row records why the first has none. A usage type of B or C that the compute-only lists (`COMPUTE_USAGE_TYPES`, `EXCLUDED_USAGE_TYPES`, above) neither count nor exclude, for example a Lambda free-tier line billed as `Global-Lambda-GB-Second-ARM`, is that pair's no verdict and is never dropped: a dropped free-tier line would understate B's bill. The judge exits 0 only when it judged at least one pair, and 2 otherwise (nothing deployed included).
 
 **(b) Back-test** (reported, **does not gate**). For applications with ≥ 12 months of tier H:
 
@@ -1220,6 +1226,8 @@ A recommended re-platform move is drawn in the optimised diagram as a graph tran
 
 ## 11. "What we couldn't see" additions
 
+*As built (X1):* each "Update to 2.2.0" below is version 2.3.0 in the code: the rows say "We read these with the map on and access version 2.3.0 or later", with the link "Update Cloudoptics access to 2.3.0" (`costmap/deploy_couldnt_see.py:66` to `:68`).
+
 | Item | How to let us see more |
 |---|---|
 | Scaling settings (template below 2.2.0) | Update to 2.2.0 with the map on |
@@ -1267,7 +1275,7 @@ A recommended re-platform move is drawn in the optimised diagram as a graph tran
 | T22 | `units_h` fallback order with ASG group metrics off |
 | T23 | App Runner CloudWatch namespace and dimensions |
 | T24 | `DescribeSpotPriceHistory` from our account gives AZ IDs usable against the customer's |
-| T25 | Round trip (a2): same synthetic load on ASG + ALB and Lambda + ALB (and Fargate if budget allows) for 7 days each; predicted against billed list cost |
+| T25 | Round trip (a2): same synthetic load for 7 days on an ASG, a Lambda function and Fargate, each behind its own internal ALB (`infra/roundtrip/`); Lambda's and Fargate's predicted cost against their billed compute list cost (§8 (a2), *As built*) |
 
 ### Documentation checks
 
@@ -1374,6 +1382,8 @@ The founder's answers to the questions raised in review. The design above alread
 
 **Status: PROPOSED.** These come from the S5b implementation plan (written 17 Dec 2026, revised after independent review 20 Dec 2026; kept with the research files in `cloudoptics-reports/costmap-s5b-sdd/`). That plan builds the whole of this ADR in 41 tasks and 17 PRs. Nothing below changes the sections above until the founder accepts it. On acceptance, the plan's records task (Task 40, the last PR) folds each one into the section it names, adds the founder's answers with dates, and fills in the DC and T results.
 
+**State on 31 Dec 2026** (checked against main). X3 is **ACCEPTED** (20 Dec 2026, FQ9 = a); every other amendment is still **PROPOSED**. Many are already built. X1, X2, X4, X8, X12, X16 and X20 are marked **BUILT** below with the code that does what they say; the others were not re-checked for this note, so no BUILT mark does not mean not built. Where a built amendment differs from the section it amends, the code follows the amendment, and that section carries an *As built* note. Built is not accepted: the founder can still change or reverse what was built for a proposed amendment, and Task 40 still folds each one in only on acceptance.
+
 Each amendment carries one of three labels:
 
 - **PROPOSED — correction.** The ADR text is stale or contradicts itself, and the plan raises no founder question. It takes effect when the founder accepts the amendment set.
@@ -1407,19 +1417,25 @@ The two pilot safety nets, summarised here and detailed in X2, X5, X6 and X13:
 - **Review gate.** Every re-platform recommendation (M24–M29, M31, M32, M35, M36 with status `recommended`) is shown to customers only after Cloudboosta's technical lead approves it on a staff screen. Until then the customer sees "Being checked by Cloudboosta" with no number, plan, chart or wording, and after approval "Reviewed by Cloudboosta". Flag `costmap_deploy_review`, default on. Staff reads are written to the tenant's audit log.
 - **Report wording by Claude (ADR-023 Q7 = A, 17 Dec 2026).** Claude writes only the summary and the "why" paragraphs, from the frozen customer evidence pack, through the official `anthropic` Python SDK in one module (`costmap/report/narrative.py`). Names are replaced by generic labels by default. The validator and the template fallback work as in ADR-023 §10.4 with A9. The model that served is stored per report.
 
-### X1. Template 2.3.0, not 2.2.0 — PROPOSED — correction
+### X1. Template 2.3.0, not 2.2.0 — PROPOSED — correction — BUILT
 
 The cost map S3 split-data opt-in shipped template 2.2.0 (ADR-023 "Stage 3 amendments"; `test_version_is_2_2_0`) before S5b started. Every "2.2.0" in this ADR (§1, §7, §10 jobs, §11, §12, T11, A2) therefore becomes **2.3.0**, which includes 2.2.0, and `resource-role.yaml` becomes **1.2.0**. §1.3's sentence "The map role is defined on the S1 branch and is not in this branch's template" is also stale: `MapRole` is in `cloudoptics-access.yaml` and, conditionally, in `resource-role.yaml`, so the CI wildcard check runs against the real map role.
 
-### X2. Report wording with names redacted by default — PROPOSED — follows a founder decision (Q7 = A, 17 Dec 2026)
+*Built (checked against main 31 Dec 2026):* `SCALING_TEMPLATE_VERSION = "2.3.0"` (`apps/api/src/cloudoptics/connectors/aws.py:49`); the map role's `ScalingConfiguration` statement in the published 2.3.0 template (`infra/cloudformation/published/cloudoptics-access.yaml:984`); `resource-role.yaml` at 1.2.0 (`infra/cloudformation/resource-role.yaml:9`). §1 and §11 carry *As built* notes; the body still says 2.2.0 until Task 40 folds this in.
+
+### X2. Report wording with names redacted by default — PROPOSED — follows a founder decision (Q7 = A, 17 Dec 2026) — BUILT
 
 ADR-023 §10.4 turned "Redact names sent to AI" on by default only for workspaces with a sensitive answer. Q7 = A came with the condition that names are hidden by default. So the setting becomes `narrative_real_names`, **off by default for every workspace**: the pack carries generic labels ("web service", "worker 2", "database 1", "load balancer") instead of names, ARNs, ids, tags or account ids. Labels are mapped back to real names only after validation, and only when an admin turns real names on. Otherwise the customer sees the labels next to a legend that links each label to its resource, and we render that legend, not the model. A second setting, `narrative_enabled` (default on), turns the wording off entirely and gives template text (ADR-023 §10.4). A9 applies in full. Any `stop_reason` other than `end_turn` (including a refusal or running out of tokens), an API error or the 60-second time-box gives template text. Re-rendering never calls the model. The pilot uses `claude-opus-5-5`, one setting (`CLOUDOPTICS_NARRATIVE_MODEL`). The choice of model (FQ2) and whether to enable the server-side refusal fallback (FQ10) are **pending founder approval**. Before the first pilot report with wording, Anthropic goes on the sub-processor list and into the privacy notice (owner action O11). Until then every report uses template text through the same, tested code path.
+
+*Built (checked against main 31 Dec 2026):* `costmap/report/narrative.py` (`write_narrative`, :245; any `stop_reason` other than `end_turn` gives template text, :307), `labels.py` (`make_labels`, :83), `pack.py` and `validate.py`; `tenant.narrative_real_names`, default false (migration 0071). Two differences from the text above: **`narrative_enabled` is off by default**, both the platform switch (`CLOUDOPTICS_NARRATIVE_ENABLED`, `platform/settings.py:319`) and the workspace setting (0071 added it with default true; 0072 set the default and every row to false); and the request already asks for the server-side refusal fallback (`fallbacks="default"`, `narrative.py:292`) while FQ10 is pending, though nothing is sent while the platform switch is off. The model is the setting `narrative_model` (`settings.py:320`, `claude-opus-5-5`), and the time-box is 60 seconds (`narrative_timeout_s`, `:322`). ADR-023 "Decisions for S5b" says the same.
 
 ### X3. Price List calls from our identity need one IAM change — ACCEPTED 20 Dec 2026 (FQ9 = a)
 
 §3.2 and ADR-023 §10.1 say the Price List is read "from **our** account". The worker's only AWS identity of our own is the IAM Roles Anywhere broker role, which allows `sts:AssumeRole` only. The plan adds `pricing:GetProducts`, `pricing:DescribeServices`, `pricing:GetAttributeValues` and `ec2:DescribeSpotPriceHistory` to the broker, applied by a Staging setup run (owner action O2). No customer role gains anything for pricing. The customer billing role's existing `pricing:GetProducts` is not used, because ADR-023 §2 says the customer's role needs no pricing permission. FQ9 asks whether to keep that (recommended) or use the customer's billing role.
 
-### X4. ADR-023 S5 and S6 prerequisites built here, minimally — PROPOSED — correction
+*As built (checked against main 31 Dec 2026):* the broker role gains two actions, `pricing:GetProducts` and `ec2:DescribeSpotPriceHistory` (`PRICE_LIST_READS`, `infra/aws/bootstrap.py:229`); `DescribeServices` and `GetAttributeValues` are left out because nothing calls them (ADR-023 §10.1 says the same).
+
+### X4. ADR-023 S5 and S6 prerequisites built here, minimally — PROPOSED — correction — BUILT
 
 S5b needs pieces that ADR-023 places in S5 and S6, and those stages are not built yet. S5b builds them in their smallest form:
 
@@ -1429,6 +1445,8 @@ S5b needs pieces that ADR-023 places in S5 and S6, and those stages are not buil
 - the report page with ADR-023 §10.6 sections 1 (summary), 4a–4c, 5 (couldn't see) and 6 (appendix), with a print layout.
 
 The current and optimised **diagrams** in the report (ADR-023 §10.6 items 2 and 3) stay in S6. With them goes §10's "A recommended re-platform move is drawn in the optimised diagram as a graph transform". Until S6, the report links to the S4 diagram page instead.
+
+*Built (checked against main 31 Dec 2026):* the move catalogue in `costmap/moves/` (`schema.py`, `catalogue.py`, `wa_ids.yaml`); the planner's conflict order, `CONFLICT_ORDER` in `costmap/deploy/plan.py:111`; `map_report` (migration 0066); the evidence pack, checker and wording in `costmap/report/`; and the report page with its print layout (`apps/web/src/pages/applications/Report.tsx`, `report.print.css`). Two differences: the conflict order is the full ADR-023 §10.3 list (#184), never the empty list planned; and the S5 work has since built M1–M8 and M10–M12 with their move cards, behind the `costmap_moves` setting, which is off (`platform/settings.py:299`; ADR-023 "Amendments for S5 moves").
 
 ### X5. Pilot review gate — PROPOSED — pending founder approval (FQ1)
 
@@ -1444,9 +1462,11 @@ Judge (a) needs at least 20 judged applications, so with 3 to 5 pilot clients it
 
 §3.6 says a failed weekly `catalogue.verify_prices` "opens an issue labelled `catalogue`". The worker holds no GitHub credentials, and giving it some would widen what a compromised worker could do. Instead, a failure emails staff and shows a red row on the staff acceptance page. The option is still marked couldn't price until fixed.
 
-### X8. Drift runs 20 minutes after the profile slot — PROPOSED — correction
+### X8. Drift runs 20 minutes after the profile slot — PROPOSED — correction — BUILT
 
 §7 gives the drift job the fixed time `53 4 * * *`. §10, written later for Q17, gives "20 minutes after that connection's profile slot", with profile slots spread across 04:00–08:00 UTC. The later decision wins: drift runs at each connection's profile slot plus 20 minutes. Otherwise drift would read data that the day's profile had not yet written.
+
+*Built (checked against main 31 Dec 2026):* `DRIFT_AFTER_SLOT`, `drift_at` and the profile tick that queues both jobs (`costmap/jobs.py:51`, `:285`, `:318`). The tick runs every 10 minutes from 04:00 to 07:59 UTC, so slots run 04:00 to 07:59 and the drift checks 04:20 to 08:19. No template version is checked (§7, *As built*).
 
 ### X9. Commitment-covered cost on bill rows — PROPOSED — pending founder approval (O4)
 
@@ -1460,9 +1480,11 @@ Judge (a) needs at least 20 judged applications, so with 3 to 5 pilot clients it
 
 §10 lists `PATCH /v1/tenants/{t}/settings` (`engineer_day_cost`). The workspace already has an admin-only, audited `PATCH /v1/tenants/{t}`, so the day rate goes there as `engineerDayCost` and `engineerDayCurrency`, stored on `tenant` (migration 0065), and clearing sends `null` for both. This avoids a second route that would update the same row. Q11 (no default rate) is unchanged.
 
-### X12. New global price tables — PROPOSED — pending founder approval (O4)
+### X12. New global price tables — PROPOSED — pending founder approval (O4) — BUILT
 
 §3.2 and ADR-023 §10.1 say prices are cached in "the existing `price_catalog`". Its rows are static items loaded by migration and carry no Price List version, so it cannot hold `version`, `publicationDate` and `effectiveDate` per rate. Migration 0062 adds two global reference tables, `aws_price_rate` and `aws_spot_price`. They hold only public AWS prices, have no `tenant_id`, and are allow-listed in the RLS lint with that reason. A failed refresh keeps the last good rows with their date, and a report never prices with rates older than 35 days. **Accepted risk (proposed).** The API and the worker share one database role, so "only the worker writes the price tables" is enforced by code and a scan, not by the database. Mitigations: the tables hold public data only, every report records the Price List version it used, and the weekly check compares against the live Price List. Revisit before general availability.
+
+*Built (checked against main 31 Dec 2026):* the tables are created by migration **0064** (`0064_aws_price_cache.py`), not 0062, with `aws_spot_fetch` and `catalogue_price_check` beside them, all listed with their reason in the RLS lint (`tests/test_rls_lint.py:41`). Rates older than 35 days are stale (`STALE_AFTER_DAYS`, `costmap/options/rates.py:58`). Migration 0088 added `aws_price_listed`, the refs fetched in full per Price List version, which `costmap/price_source.py` uses to keep one version per (service, Region) for every caller (PRICE-GROUP, #239).
 
 ### X13. Approvals keyed on the decision, not on `facts_hash` — PROPOSED — pending founder approval (O4, FQ11)
 
@@ -1476,7 +1498,9 @@ Judge (a) needs at least 20 judged applications, so with 3 to 5 pilot clients it
 
 The plan confirms §4.5: break-even is each sign change of P50(C_P) − P50(C_A) on the grid, bisected. It adds one bound. When a report would pass half its 120-second time-box, break-even is worked out only for the three options with the largest P50 saving (`BREAKEVEN_TOP_N = 3`, design parameter). The others show their comparison without a break-even point, and the report says so. This keeps a large application's report from timing out with no result.
 
-### X16. Drift at the report boundary — PROPOSED — DECISIONS by the S5b controller (PR 11 fix rounds 1 to 4 and PR 11b rounds 5 and 6, 24 to 25 Dec 2026), the founder can override
+### X16. Drift at the report boundary — PROPOSED — DECISIONS by the S5b controller (PR 11 fix rounds 1 to 4 and PR 11b rounds 5 and 6, 24 to 25 Dec 2026), the founder can override — BUILT
+
+*Built:* `rank.Boundary` (`costmap/deploy/rank.py:157`), `drift.step` and `drift.boundary` (`costmap/deploy/drift.py:186`, `:303`), the job in `costmap/drift_jobs.py`, migrations 0073 and 0082.
 
 PR 11's first state machine matched §7, but the report re-ranked every day on that day's numbers: a recommendation whose P10 fell to zero became `costs_more` the same day, so it was never "shown" for 14 days and never withdrawn, and a new option was recommended the day its numbers allowed, with no hysteresis. ARC-AC6's "without flapping" must hold for what the client sees, so:
 
@@ -1485,6 +1509,21 @@ PR 11's first state machine matched §7, but the report re-ranked every day on t
 3. **DECISION 3: shown** is "recommended in a ready report since the last crossing", sticky, no longer "approved with review on": the report holds an incumbent whether or not it is approved, so its days at or below zero must count.
 4. **Corrections.** *Fix round 3:* the drift route and the digest decide what is hidden by the customer read routes' own rule (`deploy_views.is_hidden` with the review setting, #192), so a rejected option, dropped from the pack, and an option hidden at read time after review is switched off and on again show no margin and no digest line; the boundary carries each crossed item's last margin (`Boundary.crossed_margin`; PR 11b: its last 7, then 28 in round 6, `Boundary.crossed_margins`). *Fix round 2:* the previous report is the latest ready one whose gate passed (S8); an item no longer advised loses `shown` and its run, so it has to cross again (N5); the run's log counts unreadable workloads with their exception types only (N6). *Fix round 1:* A gate other than `pass` gives no reading and destroys no state; rows go only when their item is really gone (25b's rule); a run restarts after more than 2 days without a step; "fresh" is new tier-D data (`window_h`'s end, stored as `data_end`), not the profile's `computed_at`; times are read in UTC; the route and the digest take visibility from the report's customer pack (round 3 replaces this with the read routes' rule); the digest amount never passes through a float; the digest sends no line unless it can name a number or a review is pending.
 5. **Open question for the founder (N7).** When a held recommendation's P10 saving is at or below zero while its margin stays above zero, it is not withdrawn (withdrawal counts days at m ≤ 0), so the note "Traffic has changed; we're re-checking this recommendation." can stay indefinitely. Should the note change after, say, 14 days?
+
+### X20. An adjustable AWS quota is a caveat, never a hard veto — PROPOSED — DECISION by the S5b controller (#174 review I1 and round 2, 22 Dec 2026), the founder can override — BUILT
+
+*Recorded here 31 Dec 2026.* §6.1, §6.3 and the Sources have cited X20 and X20a since #174 (22 Dec 2026), but the amendment was written only in the S5b plan's list. The number is the plan's. The plan's X16 to X19 are other items: its X16 is the round trip's compute-only comparison (§8 (a2), *As built*), and X17 to X19 are not recorded in this ADR yet. This ADR's X16 above (drift at the report boundary) is a different item.
+
+**X20.** A veto marked `adjustable` is an AWS quota the customer can ask AWS to raise. When its rule is true, the option is not blocked: it is a caveat (confidence at most medium) whose "before you move" line says to ask AWS for the increase. Two vetoes are adjustable (§6.3):
+
+- V-LAMBDA-CONCURRENCY: Lambda's default of 1,000 concurrent executions per Region "Can be increased up to" "Tens of thousands", and "New AWS accounts have reduced concurrency and memory quotas" (Lambda quotas page, read 31 Dec 2026);
+- V-APIGW-REST-TIMEOUT: the 29-second integration timeout of Regional and private REST APIs can be raised, "but this might require a reduction in your Region-level throttle quota for your account"; for edge-optimized REST APIs it can't (API Gateway REST quotas page, read 31 Dec 2026).
+
+HTTP APIs over 30 seconds and edge-optimized REST APIs over 29 seconds stay hard blocks (V-APIGW-TIMEOUT). Reading the account's own Lambda quota (`lambda:GetAccountSettings`) is a follow-up.
+
+**X20a** (#174 review round 2). All adjustable-quota caveats together count as one caveat in the §6.1 confidence rule: quota caveats alone cap confidence at medium and never compound to low, and a quota caveat plus any other caveat gives low.
+
+*Built:* `adjustable: true` on the two vetoes (`costmap/options/vetoes.yaml:38`, `:80`); the schema requires an adjustable veto to be a caveat with a "before you move" line (`costmap/options/schema.py:331`); a true rule gives `caveat`, not `blocked` (`costmap/deploy/vetoes.py:160`, `costmap/options/catalogue.py:329`); `VetoHit.quota` marks the caveat (`vetoes.py:129`) and `confidence_cap` counts them as one (`vetoes.py:338`).
 
 ### Founder questions raised by the plan
 
@@ -1591,6 +1630,13 @@ These pages back catalogue entries, vetoes and the price cache built in PR 4 (pl
 - EC2 InstanceTypeInfo (#174 review round 2, follow-up: instance-store volumes are local state for V-LOCAL-STATE; `instanceStorageSupported` is the documented field, not read yet): https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_InstanceTypeInfo.html
 - API Gateway endpoint type changes (#174 review round 2: an edge-optimized REST API over 29 s is still blocked, and the "before you move" line says AWS supports switching it to Regional, whose timeout can be raised): https://docs.aws.amazon.com/apigateway/latest/developerguide/apigateway-api-migration.html
 - Fargate task ephemeral storage (#174 review round 2: V-LOCAL-STATE exempts ECS on Fargate because its 20 to 200 GiB disk is disposable, not absent): https://docs.aws.amazon.com/AmazonECS/latest/developerguide/fargate-task-storage.html
+
+**Read again 31 Dec 2026 (ADR text checked against the code, #239)**
+
+- Lambda memory (§4.2, DC32: "At 1,769 MB, a function has the equivalent of one vCPU (one vCPU-second of credits per second)"): https://docs.aws.amazon.com/lambda/latest/dg/configuration-memory.html
+- Lambda pricing (GB-seconds use 1,024 MB per GB: "Total compute (GB-s) = 360,000 * 1536MB/1024 MB = 540,000 GB-s"): https://aws.amazon.com/lambda/pricing/
+- Lambda quotas (X20: "Concurrent executions | 1,000 | Tens of thousands"; "New AWS accounts have reduced concurrency and memory quotas"; the memory row repeats the 1,769 MB sentence): https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html
+- API Gateway REST quotas (X20: Regional and private integration timeout "Yes *", edge-optimized "No"; the footnote on the Region-level throttle quota): https://docs.aws.amazon.com/apigateway/latest/developerguide/api-gateway-execution-service-limits-table.html
 
 **Added by S5b PR 7 (stay and tune, M13–M23; read 22 Dec 2026)**
 
