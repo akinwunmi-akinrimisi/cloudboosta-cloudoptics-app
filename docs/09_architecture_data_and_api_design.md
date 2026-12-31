@@ -138,7 +138,7 @@ The module interface (`CostQueryService`) hides the store, so the migration does
 - An **engine registry** (`R1…R8`, anomaly, forecast, what-changed, credits) with an `engine_version` stored on every output, for reproducibility and the M2 outcome dataset.
 - Engines run as jobs triggered by data events (`cur.loaded`, `inventory.refreshed`, `metrics.refreshed`) and a daily schedule.
 - The **Scoring service** applies risk, confidence and priority (PRD FR-REC-03/04/05) and de-duplicates by resource.
-- The **Verification service** compares resource state and CUR cost before and after for items in Done or with detected change.
+- The **Verification service** compares resource state and CUR cost before and after for items in Done or with detected change. A rule that stops finding an item counts as evidence of a fix only while that rule is the version that found it (each stored recommendation keeps its rule's version, set in one place, the rule registry). After a rule change, only the resource gone, the change seen or the bill counts; an open item with none of these is `expired` with the check `rule_changed`, not verified or counted as savings (ADR-031, "Rule changes are not the customer's fix").
 - Rules are explainable for the MVP. An ML risk model is introduced later behind the same scoring interface, using the outcome dataset.
 
 ### 1.3.4 API layer

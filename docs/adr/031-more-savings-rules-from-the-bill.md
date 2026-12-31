@@ -1017,6 +1017,95 @@ before building.
   - AWSCloudTrail 20261210175351;
   - AWSLambda 20261210235912.
 
+## Rule changes are not the customer's fix (RULE-FIX-VERIFY, 31 Dec 2026)
+
+Verification read "the rule no longer finds it" as the fix: an open recommendation of a rule
+without a check of its own (R6b, R7, R8, and the GCP, Azure and DigitalOcean rules) went to
+`verified` and was credited its estimate; the others went to `resolved_externally`. When we
+change a rule (a threshold, a filter, the bill window), the rows the changed rule withdraws
+were never touched by the customer, yet they would count as realised savings and as "fixed"
+lines in the monthly report. The FinOps Framework asks that the "actual impact of completed
+optimization activities" be measured "against initial estimates"; a change on our side is
+not a completed activity of the customer's. AWS Trusted Advisor likewise keeps "resolved" for
+a step the customer takes and records why a recommendation stops applying apart from that.
+
+Decision:
+
+1. One version per rule, set in one place: `RuleSpec.version` in the registry
+   (`registry.rule_versions()`). `Candidate` has no version field; the engine stamps the
+   registry's version on every stored row (`engine._row`), and a candidate with a rule ID the
+   registry does not know fails the run (`UnregisteredRuleError`). A test reads every
+   `Candidate(...)` in the source and checks its rule ID is registered and that no emit site
+   sets a version.
+2. A row's rule changed when its stored `rule_version` is not its rule's current version
+   (older: the rule was fixed since; newer: the code was rolled back) or the rule is no longer
+   registered (`Item.rule_changed`).
+3. Open, rule changed, no longer found: the evidence decides, as for any row. The resource
+   gone: `resolved_externally`. The rule's own check sees the change (gp3, stopped, new type)
+   or the bill shows the charge stopped on two full days: `verified`. Nothing of that:
+   `expired` with check `rule_changed`. It is not done, not a saving and not a "fixed" line,
+   and the analysis run reopens it, stamped with the new version, if the changed rule finds it
+   again. The brief asked for "never verified"; a fix the scan or the bill shows is real
+   whoever changed the rule, so only the rule's silence is ignored.
+4. Marked done, rule changed: the check runs as if the rule still found it, so
+   `rule_no_longer_applies` can never be the reason. Verified only from the resource gone, the
+   rule's own check or the bill; otherwise `not_verified` after 72 hours, as any fix the scans
+   do not show, and a later scan can still verify it.
+5. A CI guard (`apps/api/tests/test_rule_versions.py`) fails with "bump the rule version" when
+   the code that decides what a rule finds changes under the same version.
+   `apps/api/tests/data/rule_digests.json` keeps each rule's version and a digest of that
+   code (`apps/api/tests/rule_digests.py`): the rule function and every function, class,
+   method and constant of `cloudoptics` it reaches, the settings it reads (with their
+   defaults), the `PriceBook` methods it calls and the loader behind each context input it
+   reads. Wording does not count: docstrings, comments, annotations, the emitted candidate's
+   fields other than `rule_id` and `resource`, and the locals only those fields read. A digest
+   of the rule function alone was rejected: it fails on every title or fix-step edit, and it
+   misses the helpers, loaders and setting defaults that decide most findings (the R6b change
+   of #224 is in `_window` and `newest_days`, not in `extended_support`). A version computed
+   at run time from the digest was rejected too: every refactor of a shared helper would
+   expire real fixes without anyone deciding it. A false alarm costs a bump, or
+   `--same-version`, which shows in the diff of the recorded file.
+6. Versions bumped here, from the history of each rule's code since migration 0009 (which
+   added `rule_version`): R6b to 2 (#224: each account's window ends on its own newest bill
+   day, which can stop finding a cluster) and R8 to 2 (#235: open R16 savings are netted,
+   which can shrink the plan below the minimum). R10 was already bumped in #75 and #224. R1 and
+   R2 changed in #41 only to find more (flagged from the first scan; the load balancer age
+   skip removed), which withdraws nothing, so they keep version 1. R3 to R7, R3b, R3c, R14 to
+   R22 and the GCP, Azure and DigitalOcean rules have not changed what they find since they
+   were added (the R7 pattern moved to the `regex` engine with a timeout in #83: the same
+   matches, except a pattern that times out).
+7. What a bump costs: in the first analysis run after the deploy, a row of that rule the
+   customer did fix, whose resource still exists and whose fix neither the rule's own check
+   nor the bill can see, expires instead of being verified. That under-counts savings; the
+   old behaviour over-counted them.
+8. Not covered: a customer's own setting change. `suppressed` covers a rule turned off and
+   the ignore tag only. A changed idle threshold, idle days, non-production pattern or tag
+   keys, or schedule hours withdraws rows the same way (R7: `verified` and credited its
+   estimate; R4: `resolved_externally`). docs/11b §3.5 plans a settings version stored with
+   each recommendation; it is not built. The same comparison with a settings fingerprint per
+   row would close it (a follow-up).
+
+Sources for this section, all read 31 Dec 2026:
+
+- FinOps Foundation, Workload Optimization ("measure the actual impact of completed
+  optimization activities against initial estimates"; "analysis of actual versus estimated
+  impact performed regularly"):
+  https://www.finops.org/framework/capabilities/workload-optimization/
+- FinOps Foundation, FinOps Terminology & Definitions ("Savings", "Cost Avoidance"):
+  https://www.finops.org/resource/terminology/
+- AWS Cost Optimization Hub FAQs ("estimated monthly savings is a quick approximation of
+  future savings potential"; "The actual savings you will realize is dependent on your AWS
+  usage patterns"): https://aws.amazon.com/aws-cost-management/cost-optimization-hub/faqs/
+- AWS Cost Optimization Hub, cost efficiency (a remaining-potential metric refreshed daily,
+  not a measure of savings made):
+  https://docs.aws.amazon.com/cost-management/latest/userguide/coh-cost-efficiency.html
+- AWS Trusted Advisor Priority (a recommendation is resolved by the customer's action;
+  dismissed when acknowledged but not addressed):
+  https://docs.aws.amazon.com/awssupport/latest/user/trusted-advisor-priority.html
+- AWS Trusted Advisor API, UpdateRecommendationLifecycle (lifecycle stages `pending_response`,
+  `in_progress`, `dismissed`, `resolved`, with a reason code such as `not_applicable`):
+  https://docs.aws.amazon.com/trustedadvisor/latest/APIReference/API_UpdateRecommendationLifecycle.html
+
 ## Consequences
 
 - Ten new rule ids (four in 4c-1, six in 4c-2), switchable in Settings (`RULE_IDS`), with
