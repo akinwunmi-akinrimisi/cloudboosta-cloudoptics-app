@@ -670,7 +670,9 @@ def _raises(exc: type[httpx.HTTPError]) -> Any:
         (_answer(404, {"ErrorCode": 0, "Message": "Not found"}), "failed"),
         (_answer(413), "failed"),
         (_answer(415), "failed"),
-        (_answer(422, {"ErrorCode": 406, "Message": "Inactive recipient"}), "failed"),
+        # 406: Postmark suppresses the address (a hard bounce, a spam complaint or by hand)
+        # until someone reactivates it there, so it is not tried again.
+        (_answer(422, {"ErrorCode": 406, "Message": "Inactive recipient"}), "inactive"),
         (_answer(422, {"ErrorCode": 300, "Message": "Invalid email request"}), "failed"),
         (_answer(429), "failed"),
         # 503 with the documented body: "The Postmark API is offline for maintenance".
@@ -774,9 +776,11 @@ async def test_rev_ac2_an_account_whose_bills_stopped_is_named_and_the_others_co
         "both weeks.",
         words.SPEND_NO_TAX,
     ]
-    assert lines_[words.FORECAST_TITLE][0].endswith(
-        "counting complete days of bills up to Sun 25 Oct."
-    )
+    forecast = lines_[words.FORECAST_TITLE]
+    assert forecast[0].endswith("counting complete days of bills up to Sun 25 Oct.")
+    assert forecast[1:] == [
+        "AWS account 999988887777 has no bills after Mon 19 Oct, so it is left out of the forecast."
+    ]
     assert "444455556666" not in r.text
 
 
@@ -851,13 +855,14 @@ async def test_rev_ac4_links_30_days_past_their_expiry_are_deleted_daily(
     ids = [str(i) for (i,) in owner_sql(
         "SELECT id FROM review_link WHERE tenant_id = %s ORDER BY id", tid)]  # fmt: skip
     assert len(ids) == 6
-    # One link expired 31 days ago, one a day ago (it still answers "expired"); four live.
-    for link, days in ((ids[0], 31), (ids[1], 1)):
+    # One link expired 31 days ago, one a day ago (it still answers "expired"), and one made 60
+    # days ago that expired 25 days ago (kept: the 30 days run from the expiry); three live.
+    for link, days, made in ((ids[0], 31, 38), (ids[1], 1, 8), (ids[2], 25, 60)):
         owner_sql(
             "UPDATE review_link SET expires_at = now() - make_interval(days => %s), "
             "created_at = now() - make_interval(days => %s) WHERE id = %s",
             days,
-            days + 7,
+            made,
             link,
         )
     # The switch goes off again: the clean-up still runs.
@@ -870,3 +875,306 @@ async def test_rev_ac4_links_30_days_past_their_expiry_are_deleted_daily(
     periodic = get_job_app().periodic_registry.periodic_tasks.values()
     task = next(p for p in periodic if p.task.name.endswith("review_link.expire"))
     assert task.cron == "33 3 * * *" and task.task.queueing_lock == "review_link.expire"
+
+
+# Round 2: a stalled connection to Postmark, one person's error, inactive addresses ----------
+
+
+class SilentServer:
+    """A server that accepts the connection, reads and never answers: a TLS handshake to it
+    hangs, so no byte of the HTTP request is ever sent (a network stall on the way to
+    Postmark: DNS, TCP or TLS)."""
+
+    def __init__(self) -> None:
+        self.got: list[bytes] = []
+        self.writers: list[asyncio.StreamWriter] = []
+        self.server: asyncio.Server | None = None
+
+    async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        self.writers.append(writer)
+        with contextlib.suppress(Exception):
+            while data := await reader.read(4096):
+                self.got.append(data)
+
+    async def start(self) -> int:
+        self.server = await asyncio.start_server(self.handle, "127.0.0.1", 0)
+        return int(self.server.sockets[0].getsockname()[1])
+
+    async def stop(self) -> None:
+        """Closes what a client left open too: ``wait_closed`` waits for every connection."""
+        for writer in self.writers:
+            writer.close()
+        if self.server is not None:
+            self.server.close()
+            await asyncio.wait_for(self.server.wait_closed(), 5)
+
+
+@pytest.mark.usefixtures("switched_on")
+async def test_rev_ac1_a_connection_that_hangs_is_refused_and_sent_at_the_next_run(
+    client: AsyncClient, login, owner_sql, monkeypatch
+) -> None:
+    """The production client, our real limits, a real socket: httpx's connect timeout ends a
+    hanging connection before our own limit does, so the line is "failed" (nothing was sent)
+    and the next run sends it. With the connect timeout at or past our limit, ours fires
+    first, the line reads "unknown" and the week's email is lost."""
+    tenant, _, connection = await workspace(client, login, owner_sql)
+    tid = tenant["id"]
+    owner_sql("UPDATE tenant SET time_zone = 'Africa/Lagos' WHERE id = %s", tid)
+    two_weeks(owner_sql, tenant, connection)
+    recommendation(owner_sql, tenant, "Delete volume one", 40, MONDAY)
+    silent = SilentServer()
+    port = await silent.start()
+    monkeypatch.setattr(email_mod, "POSTMARK_URL", f"https://127.0.0.1:{port}/email")
+    set_mailer(PostmarkMailer("token", "from@example.com"))  # the production path: its own client
+    try:
+        assert await send(tid) == 0
+    finally:
+        set_mailer(None)
+        await silent.stop()
+    raw = b"".join(silent.got)
+    assert raw[:1] == b"\x16" and b"POST" not in raw  # a TLS ClientHello, never the request
+    assert owner_sql("SELECT status, error FROM notification WHERE tenant_id = %s", tid) == [
+        ("failed", "postmark_unreachable: ConnectTimeout")
+    ]
+    box = Outbox()
+    set_mailer(box)
+    try:
+        assert await send(tid, MONDAY + timedelta(hours=1)) == 1
+    finally:
+        set_mailer(None)
+    assert len(box.sent) == 1
+    # The order that makes it so: connect and pool both end inside our limit.
+    assert email_mod.TIMEOUT.connect is not None and email_mod.TIMEOUT.pool is not None
+    assert email_mod.TIMEOUT.connect < email_mod.SEND_TIMEOUT_S
+    assert email_mod.TIMEOUT.pool < email_mod.SEND_TIMEOUT_S
+
+
+@pytest.mark.usefixtures("switched_on")
+async def test_rev_ac1_one_persons_error_does_not_stop_the_others(
+    client: AsyncClient, login, owner_sql, monkeypatch, caplog
+) -> None:
+    """Making the first person's email fails: the other two are still sent in the same run,
+    the first person's line is not claimed, and the next run sends theirs. The log says so
+    with the error's type and the workspace, never an address."""
+    caplog.set_level(logging.INFO)
+    tenant, _, connection = await workspace(client, login, owner_sql)
+    tid = tenant["id"]
+    owner_sql("UPDATE tenant SET time_zone = 'Africa/Lagos' WHERE id = %s", tid)
+    await member(client, login, owner_sql, tenant, "member")
+    await member(client, login, owner_sql, tenant, "member")
+    two_weeks(owner_sql, tenant, connection)
+    recommendation(owner_sql, tenant, "Delete volume one", 40, MONDAY)
+    real = review.render
+    calls = {"n": 0}
+
+    def render(*a: Any, **kw: Any) -> Any:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("the first person's email")
+        return real(*a, **kw)
+
+    monkeypatch.setattr(review, "render", render)
+    box = Outbox()
+    set_mailer(box)
+    try:
+        assert await send(tid) == 2
+        assert sorted(s for _, s, _ in lines(owner_sql, tid)) == ["sent", "sent"]
+        assert await send(tid, MONDAY + timedelta(hours=1)) == 1
+    finally:
+        set_mailer(None)
+    assert len(box.sent) == 3 and len({m.to[0] for m in box.sent}) == 3
+    said = [r.getMessage() for r in caplog.records if "could not be made" in r.getMessage()]
+    assert len(said) == 1 and "RuntimeError" in said[0] and tid in said[0]
+    assert "@" not in said[0]
+
+
+@pytest.mark.usefixtures("switched_on")
+async def test_rev_ac1_an_inactive_address_is_not_tried_again_until_it_changes(
+    client: AsyncClient, login, owner_sql
+) -> None:
+    """Postmark answers 422 with ErrorCode 406 for an address it has suppressed (a hard
+    bounce, a spam complaint or by hand) until someone reactivates it there. The line is
+    "skipped", never tried again that week, and in later weeks the review is not sent to that
+    address at all; once the person's address changes, it is sent again."""
+    tenant, _, connection = await workspace(client, login, owner_sql)
+    tid = tenant["id"]
+    owner_sql("UPDATE tenant SET time_zone = 'Africa/Lagos' WHERE id = %s", tid)
+    gone, _ = await member(client, login, owner_sql, tenant, "member")
+    two_weeks(owner_sql, tenant, connection)
+    recommendation(owner_sql, tenant, "Delete volume one", 40, MONDAY)
+    calls: list[str] = []
+
+    def postmark(request: httpx.Request) -> httpx.Response:
+        to = json.loads(request.content)["To"]
+        calls.append(to)
+        if to == gone:
+            return httpx.Response(
+                422, json={"ErrorCode": 406, "Message": "You tried to send to a recipient that "
+                           "has been marked as inactive."})  # fmt: skip
+        return httpx.Response(200, json={"ErrorCode": 0, "Message": "OK", "MessageID": "m"})
+
+    transport = httpx.AsyncClient(transport=httpx.MockTransport(postmark))
+    set_mailer(PostmarkMailer("token", "from@example.com", transport))
+    try:
+        assert await send(tid) == 1
+        assert await send(tid, MONDAY + timedelta(hours=1)) == 0  # not tried again this week
+        assert calls.count(gone) == 1
+        [(status, error)] = owner_sql(
+            "SELECT status, error FROM notification WHERE tenant_id = %s AND recipients[1] = %s",
+            tid,
+            gone,
+        )
+        assert status == "skipped" and error.startswith("inactive recipient: postmark_422: 406")
+        # The next week: not sent to that address at all, and the week's line says why.
+        assert await send(tid, MONDAY + timedelta(days=7)) == 1
+        assert calls.count(gone) == 1
+        week2 = "digest:2026-10-26:%"
+        assert owner_sql(
+            "SELECT status, error FROM notification WHERE tenant_id = %s AND dedupe_key LIKE %s "
+            "AND recipients[1] = %s",
+            tid,
+            week2,
+            gone,
+        ) == [("skipped", "inactive recipient: Postmark refused this address before")]
+        # The person changes their address: the review goes to the new one.
+        new = "new-" + gone
+        owner_sql("UPDATE app_user SET email = %s WHERE email = %s", new, gone)
+        assert await send(tid, MONDAY + timedelta(days=7, hours=1)) == 1
+        assert calls.count(new) == 1
+    finally:
+        set_mailer(None)
+        await transport.aclose()
+
+
+# Round 2: lateness against today, the forecast without a late account, the boundaries --------
+
+
+async def review_lines(
+    client: AsyncClient, tid: str, admin: dict[str, str], today: str = "2026-10-26"
+) -> dict[str, list[str]]:
+    r = await client.get(f"/v1/tenants/{tid}/review?today={today}", headers=admin)
+    assert r.status_code == 200, r.text
+    return {s["title"]: s["lines"] for s in r.json()["sections"]}
+
+
+@pytest.mark.usefixtures("switched_on")
+async def test_rev_ac2_the_only_account_stalled_says_how_late_its_bills_are(
+    client: AsyncClient, login, owner_sql
+) -> None:
+    """The only account's bills stop on Mon 19 Oct. On Mon 26 Oct that is a week, not "a day
+    or two late": the review names the account and its newest bill day, compares nothing, and
+    makes no forecast from the missing days."""
+    tenant, admin, connection = await workspace(client, login, owner_sql)
+    tid = tenant["id"]
+    owner_sql("UPDATE tenant SET time_zone = 'Africa/Lagos' WHERE id = %s", tid)
+    for i in range(8):  # 10 a day from Mon 12 Oct to Mon 19 Oct, then nothing for a week
+        cost(owner_sql, tenant, connection, WEEK - timedelta(days=7 - i), 10)
+    lines_ = await review_lines(client, tid, admin)
+    assert lines_[words.SPEND_TITLE] == [
+        words.SPEND_ALL_LATE,
+        "AWS account 111122223333 has no bills after Mon 19 Oct, so its spend is left out of "
+        "both weeks.",
+    ]
+    assert lines_[words.FORECAST_TITLE] == [
+        words.FORECAST_ALL_LATE,
+        "AWS account 111122223333 has no bills after Mon 19 Oct, so it is left out of the "
+        "forecast.",
+    ]
+
+
+@pytest.mark.usefixtures("switched_on")
+async def test_rev_ac2_every_account_stalled_mid_week_names_each(
+    client: AsyncClient, login, owner_sql
+) -> None:
+    tenant, admin, connection = await workspace(client, login, owner_sql)
+    tid = tenant["id"]
+    owner_sql("UPDATE tenant SET time_zone = 'Africa/Lagos' WHERE id = %s", tid)
+    second = await second_connection(client, tid, admin, "999988887777")
+    for i in range(10):  # Mon 12 Oct to Wed 21 Oct, then both stop
+        cost(owner_sql, tenant, connection, WEEK - timedelta(days=7 - i), 10)
+        cost(owner_sql, tenant, second, WEEK - timedelta(days=7 - i), 5, account="999988887777")
+    spend = (await review_lines(client, tid, admin))[words.SPEND_TITLE]
+    assert spend == [
+        words.SPEND_ALL_LATE,
+        "AWS account 111122223333 has no bills after Wed 21 Oct, so its spend is left out of "
+        "both weeks.",
+        "AWS account 999988887777 has no bills after Wed 21 Oct, so its spend is left out of "
+        "both weeks.",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("newest", "late"),
+    [
+        (date(2026, 10, 23), False),  # Fri: 3 days before Mon 26 Oct, the usual lag and a day
+        (date(2026, 10, 22), True),  # Thu: 4 days
+    ],
+)
+@pytest.mark.usefixtures("switched_on")
+async def test_rev_ac2_an_account_is_late_four_days_after_its_newest_bill(
+    client: AsyncClient, login, owner_sql, newest: date, late: bool
+) -> None:
+    tenant, admin, connection = await workspace(client, login, owner_sql)
+    tid = tenant["id"]
+    owner_sql("UPDATE tenant SET time_zone = 'Africa/Lagos' WHERE id = %s", tid)
+    day = WEEK - timedelta(days=7)
+    while day <= newest:
+        cost(owner_sql, tenant, connection, day, 10)
+        day += timedelta(days=1)
+    spend = (await review_lines(client, tid, admin))[words.SPEND_TITLE]
+    named = f"AWS account 111122223333 has no bills after {newest:%a} {newest.day} Oct, so its"
+    assert any(s.startswith(named) for s in spend) is late, spend
+    if not late:
+        last = newest - timedelta(days=1)
+        assert spend[0].startswith(f"Spent USD {10 * (last - WEEK).days + 10}.00 from Mon 19 Oct")
+
+
+@pytest.mark.parametrize(("behind", "late"), [(2, False), (3, True)])
+@pytest.mark.usefixtures("switched_on")
+async def test_rev_ac2_an_account_two_days_behind_the_others_is_not_late(
+    client: AsyncClient, login, owner_sql, behind: int, late: bool
+) -> None:
+    """``LATE_AFTER``: a second account whose newest bill day is 2 days behind the first's is
+    counted (to the day before its newest); 3 days behind, it is named and left out."""
+    tenant, admin, connection = await workspace(client, login, owner_sql)
+    tid = tenant["id"]
+    owner_sql("UPDATE tenant SET time_zone = 'Africa/Lagos' WHERE id = %s", tid)
+    two_weeks(owner_sql, tenant, connection)  # newest Mon 26 Oct
+    other = await second_connection(client, tid, admin, "999988887777")
+    newest = date(2026, 10, 26) - timedelta(days=behind)
+    day = WEEK - timedelta(days=7)
+    while day <= newest:
+        cost(owner_sql, tenant, other, day, 1, account="999988887777")
+        day += timedelta(days=1)
+    spend = (await review_lines(client, tid, admin))[words.SPEND_TITLE]
+    assert any("999988887777 has no bills after" in s for s in spend) is late, spend
+    if not late:  # both count to Fri 23 Oct: 5 days of 20 + 1 against 5 of 10 + 1
+        assert spend[0] == (
+            "Spent USD 105.00 from Mon 19 Oct to Fri 23 Oct, against USD 55.00 on the same days "
+            "the week before."
+        )
+
+
+@pytest.mark.usefixtures("switched_on")
+async def test_rev_ac2_the_forecast_leaves_out_a_late_account_and_says_so(
+    client: AsyncClient, login, owner_sql
+) -> None:
+    """One account spends USD 10 a day all month; a second spends USD 100 a day and its bills
+    stop on Mon 19 Oct. The forecast is the first account's alone, as the spend is, and names
+    the second: its missing days are not counted as no spend."""
+    tenant, admin, connection = await workspace(client, login, owner_sql)
+    tid = tenant["id"]
+    owner_sql("UPDATE tenant SET time_zone = 'Africa/Lagos' WHERE id = %s", tid)
+    for d in range(1, 27):  # 10 a day from 1 Oct to Mon 26 Oct
+        cost(owner_sql, tenant, connection, date(2026, 10, d), 10)
+    alone = (await review_lines(client, tid, admin))[words.FORECAST_TITLE]
+    stalled = await second_connection(client, tid, admin, "999988887777")
+    for d in range(1, 20):  # 100 a day from 1 Oct to Mon 19 Oct, then nothing
+        cost(owner_sql, tenant, stalled, date(2026, 10, d), 100, account="999988887777")
+    forecast = (await review_lines(client, tid, admin))[words.FORECAST_TITLE]
+    assert forecast == [
+        alone[0],
+        "AWS account 999988887777 has no bills after Mon 19 Oct, so it is left out of the "
+        "forecast.",
+    ]
+    assert alone[0].startswith("October 2026 is likely to end at about USD 310.00")

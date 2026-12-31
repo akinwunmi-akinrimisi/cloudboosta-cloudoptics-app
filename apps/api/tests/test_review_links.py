@@ -18,6 +18,7 @@ import uuid
 from datetime import timedelta
 from typing import Any
 
+import psycopg
 import pytest
 from httpx import AsyncClient
 from test_budgets import workspace
@@ -383,3 +384,40 @@ def test_rev_ac4_a_token_round_trips() -> None:
     assert review_links.url("https://app.example/", token) == (
         f"https://app.example/review/act#{token}"
     )
+
+
+async def test_rev_ac4_the_clean_up_sees_and_deletes_expired_links_only(
+    client: AsyncClient,
+    login,
+    owner_sql,
+    outbox: Outbox,  # noqa: F811
+    database: dict[str, str],
+) -> None:
+    """The daily clean-up runs without a workspace (``app.scheduler``, migration 0094): as the
+    app's role it sees only links past their expiry, in every workspace, and even a DELETE with
+    no WHERE removes only those. Without a scope it sees none."""
+    one = await setup(client, login, owner_sql, outbox)
+    ours = [str(i) for (i,) in owner_sql(
+        "SELECT id FROM review_link WHERE tenant_id = %s ORDER BY id", one["tid"])]  # fmt: skip
+    for link, days in ((ours[0], 31), (ours[1], 1)):
+        owner_sql(
+            "UPDATE review_link SET expires_at = now() - make_interval(days => %s), "
+            "created_at = now() - make_interval(days => %s) WHERE id = %s",
+            days,
+            days + 7,
+            link,
+        )
+    expired = owner_sql("SELECT count(*) FROM review_link WHERE expires_at < now()")[0][0]
+    app_url = database["app"].replace("postgresql+psycopg://", "postgresql://")
+    with psycopg.connect(app_url) as conn:
+        assert conn.execute("SELECT count(*) FROM review_link").fetchone() == (0,)
+        conn.rollback()
+        conn.execute("SELECT set_config('app.scheduler', 'on', true)")
+        seen = {str(i) for (i,) in conn.execute("SELECT id FROM review_link").fetchall()}
+        assert seen & set(ours) == {ours[0], ours[1]}
+        assert len(seen) == expired
+        assert conn.execute("DELETE FROM review_link").rowcount == expired
+        conn.rollback()
+    assert owner_sql("SELECT count(*) FROM review_link WHERE tenant_id = %s", one["tid"]) == [
+        (len(ours),)
+    ]

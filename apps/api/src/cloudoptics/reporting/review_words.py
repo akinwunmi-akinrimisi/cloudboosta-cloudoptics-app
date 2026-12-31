@@ -31,8 +31,13 @@ SPEND_NOTHING_BEFORE = "There was no spend the week before to compare with."
 #: One connection whose bills stopped coming (``review.LATE_AFTER``): named, with its newest bill
 #: day, and left out of both weeks so the two are compared on the same accounts.
 SPEND_LATE = "{account} has no bills after {day}, so its spend is left out of both weeks."
+#: Every connection's bills stopped coming: each is named (``SPEND_LATE``), nothing compared.
+SPEND_ALL_LATE = "No account's bills are up to date, so there is nothing to compare."
 FORECAST_TITLE = "Month-end forecast"
 FORECAST_NONE = "No forecast yet: there are no complete days of bills this month."
+#: The same late connection in the forecast: its missing days are not counted as no spend.
+FORECAST_LATE = "{account} has no bills after {day}, so it is left out of the forecast."
+FORECAST_ALL_LATE = "No forecast: no account's bills are up to date."
 GUARDRAIL_TITLE = "Budget alerts"
 GUARDRAIL_OFF = "Not checked: Cloudoptics is not checking budget alerts for this workspace yet."
 GUARDRAIL_NO_AWS = "Not checked: there is no working AWS connection to check yet."

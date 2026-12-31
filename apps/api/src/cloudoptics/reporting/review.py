@@ -10,10 +10,13 @@ What it says (AC2), each amount in the reader's own currency and rate basis (CUR
 - spend last week against the week before, over complete days only. The newest bill day of each
   connection is still filling, so the review counts up to the day before the earliest such
   newest day, and compares the same weekdays of the week before (``completeness``). A
-  connection whose newest bill day is more than ``LATE_AFTER`` behind the newest of any (its
-  export stopped, say) holds nobody back: its spend is left out of both weeks, and one line
-  names it and its newest bill day;
-- the month-end forecast (``trends.forecast.outlook``) as of that same complete day;
+  connection whose newest bill day is more than ``LATE_AFTER`` behind the newest of any, or
+  more than ``LATE_AFTER`` and a day behind the workspace's date (its export stopped, say),
+  holds nobody back: its spend is left out of both weeks, and one line names it and its newest
+  bill day. When every connection is late, each is named and nothing is compared;
+- the month-end forecast (``trends.forecast.outlook``) as of that same complete day, from the
+  same connections: a late one is left out and named there too, so its missing days are never
+  counted as no spend;
 - the budget alert check (PRD v2 GRD, ADR-026): "not checked" while it is off or could not
   finish, never "missing" or "fine";
 - the credits (CRD AC3) and, from 90 days before they run out, the cut list (CRD AC4,
@@ -28,11 +31,13 @@ both, and never two of either. One person at a time: their line is claimed (``se
 short transaction that commits, then Postmark is called with no connection held (ADR-029 §8),
 then the outcome is written (``notifications.email.attempt``). A worker that stops mid-run so
 loses at most the one email in flight. A definite refusal is ``failed`` and tried again at the
-next hourly run that Monday. An unknown outcome (our time limit, a lost connection after the
-request was written, a 500) stays ``sending``, as does the line of a worker that stopped: it
-may have been sent, so it is never sent again (at most once). Each run on Monday counts the
-lines still ``sending`` after ``STUCK_AFTER`` and logs a warning with the count and the
-workspace (docs/11g RB-12 says what to do).
+next hourly run that Monday. An address Postmark refuses as inactive (406) is ``skipped``: not
+tried again that week, nor in later weeks while the person's address is the same. An unknown
+outcome (our time limit, a lost connection after the request was written, a 500) stays
+``sending``, as does the line of a worker that stopped: it may have been sent, so it is never
+sent again (at most once). One person's error is logged and the run goes on to the next
+person. Each run on Monday counts the lines still ``sending`` after ``STUCK_AFTER`` and logs a
+warning with the count and the workspace (docs/11g RB-12 says what to do).
 
 The first send of a week stores its five actions (``weekly_review``), so the app's review page
 shows the same five, each with what happened to it since. Admins and members get a "Mark as
@@ -83,9 +88,10 @@ NOT_RELEVANT_WEIGHT = Decimal("0.5")
 STEP_LIMIT = 8
 KIND = "weekly_review"
 TAG = "weekly-review"
-#: A connection whose newest bill day is more than this before the newest of any connection is
-#: left out of the spend and named (two days: one provider's bills can come a day later than
-#: another's without that).
+#: A connection whose newest bill day is more than this before the newest of any connection, or
+#: more than this and a day before the workspace's date (a day's bill comes a day or two
+#: late), is left out of the spend and the forecast and named (two days: one provider's bills
+#: can come a day later than another's without that).
 LATE_AFTER = timedelta(days=2)
 #: A line still ``sending`` this long after its claim has an unknown outcome: one send takes at
 #: most ``SEND_TIMEOUT_S`` (8 s), so the run that claimed it stopped, or Postmark's answer was
@@ -138,11 +144,12 @@ DONE = text(
 # One line per person and week in the email log, shared with the digest (its key): claimed
 # here, and claimed again only after a failed send.
 CLAIM = text(
-    "INSERT INTO notification (id, tenant_id, kind, dedupe_key, recipients, subject, status) "
-    "VALUES (:id, :t, 'weekly_review', :k, :to, :subject, 'sending') "
+    "INSERT INTO notification "
+    "(id, tenant_id, kind, dedupe_key, recipients, subject, status, error) "
+    "VALUES (:id, :t, 'weekly_review', :k, :to, :subject, :status, :error) "
     "ON CONFLICT (tenant_id, dedupe_key) DO UPDATE SET kind = EXCLUDED.kind, "
-    "subject = EXCLUDED.subject, status = 'sending', error = NULL, created_at = now() "
-    "WHERE notification.status = 'failed' RETURNING id"
+    "subject = EXCLUDED.subject, status = EXCLUDED.status, error = EXCLUDED.error, "
+    "created_at = now() WHERE notification.status = 'failed' RETURNING id"
 )
 RECORD = text(
     "UPDATE notification SET status = :status, error = :error WHERE id = :id AND status = 'sending'"
@@ -151,6 +158,15 @@ RECORD = text(
 STUCK = text(
     "SELECT count(*) FROM notification WHERE dedupe_key LIKE :prefix AND status = 'sending' "
     "AND created_at < now() - make_interval(mins => :minutes)"
+)
+#: The start of a line's error when Postmark refused the address itself (406): such lines are
+#: ``skipped``, and the review is not sent to that address again (``INACTIVE``).
+INACTIVE_NOTE = "inactive recipient"
+# An earlier review to this same address was refused as inactive: Postmark keeps an address
+# suppressed until someone reactivates it there (docs/11g RB-12 step 6 lifts this).
+INACTIVE = text(
+    "SELECT 1 FROM notification WHERE kind = 'weekly_review' AND status = 'skipped' "
+    "AND recipients = CAST(:to AS text[]) AND error LIKE :note LIMIT 1"
 )
 
 
@@ -301,16 +317,18 @@ async def _spend(
 async def completeness(session: AsyncSession, first: date, today: date) -> Completeness:
     """Which bill days are complete, connection by connection, for the connections with bills
     since ``first``. Each connection's newest day is still filling. A connection whose newest
-    day is more than ``LATE_AFTER`` before the newest of any is late: it is named and left out.
-    The others are complete up to the day before the earliest of their newest days."""
+    day is more than ``LATE_AFTER`` before the newest of any, or more than ``LATE_AFTER`` and a
+    day before ``today`` (the bills of the day before come a day or two late), is late: it is
+    named and left out. The others are complete up to the day before the earliest of their
+    newest days; when every connection is late, no day is."""
     rows = list(await session.execute(NEWEST_BY_SOURCE, {"first": first, "today": today}))
     if not rows:
         return Completeness(None)
-    cutoff = max(r.newest for r in rows) - LATE_AFTER
+    cutoff = max(max(r.newest for r in rows) - LATE_AFTER, today - LATE_AFTER - timedelta(days=1))
     late = sorted((r for r in rows if r.newest < cutoff), key=lambda r: (r.newest, r.id))
     current = [r for r in rows if r.newest >= cutoff]
     return Completeness(
-        min(r.newest for r in current) - timedelta(days=1),
+        min(r.newest for r in current) - timedelta(days=1) if current else None,
         tuple(
             Late(naming.connection_label(r.provider, r.account, r.account_type), r.newest)
             for r in late
@@ -343,7 +361,11 @@ async def build(
         spend = await _spend(session, week_start, through, known.late_ids)
         week = timedelta(days=7)
         previous = await _spend(session, week_start - week, through - week, known.late_ids)
-    outlook = None if complete is None else await forecasts.outlook(session, tenant_id, complete)
+    outlook = (
+        None
+        if complete is None
+        else await forecasts.outlook(session, tenant_id, complete, leave_out=known.late_ids)
+    )
     checks = (
         tuple(await guardrails.checks(session, now)) if get_settings().guardrail_check else None
     )
@@ -429,13 +451,19 @@ def _things(n: int) -> str:
     return "nothing to do" if n == 0 else f"{n} thing{'s' if n > 1 else ''} to do"
 
 
-def late_lines(r: Review) -> list[str]:
-    return [words.SPEND_LATE.format(account=x.label, day=_day(x.newest)) for x in r.late]
+def late_lines(r: Review, line: str = words.SPEND_LATE) -> list[str]:
+    return [line.format(account=x.label, day=_day(x.newest)) for x in r.late]
+
+
+def all_late(r: Review) -> bool:
+    """Every connection with bills in the two weeks is late: no day is complete."""
+    return bool(r.late) and r.complete is None
 
 
 def spend_lines(r: Review, shower: fx_shown.Shower) -> list[str]:
     if r.through is None:
-        return [words.SPEND_NONE_COMPLETE, *late_lines(r)]
+        first = words.SPEND_ALL_LATE if all_late(r) else words.SPEND_NONE_COMPLETE
+        return [first, *late_lines(r)]
     now = shower.days(r.spend_days).words()
     before = shower.days(r.previous_days).words()
     whole = r.through == r.week_end
@@ -465,14 +493,17 @@ def spend_lines(r: Review, shower: fx_shown.Shower) -> list[str]:
 
 
 def forecast_lines(r: Review, latest: Callable[[Decimal | float], str]) -> list[str]:
+    """The month-end forecast from the connections that are up to date; each late one named."""
+    late = late_lines(r, words.FORECAST_LATE)
     o = r.outlook
     if o is None or o.month_end is None or o.month_end_month is None:
-        return [words.FORECAST_NONE]
+        return [words.FORECAST_ALL_LATE if all_late(r) else words.FORECAST_NONE, *late]
     line = f"{o.month_end_month:%B %Y} is likely to end at about {latest(o.month_end.amount)}"
     if o.month_end_range is not None:
         low, high = o.month_end_range
         line += f" (most likely between {latest(low)} and {latest(high)})"
-    return [f"{line}, counting complete days of bills up to {_day(o.data_through or r.week_end)}."]
+    through = _day(o.data_through or r.week_end)
+    return [f"{line}, counting complete days of bills up to {through}.", *late]
 
 
 #: Why a budget alert check did not finish, in a few words (the Overview says more;
@@ -812,6 +843,9 @@ async def claim(
     run since ``plan`` read the log."""
     review = due.review
     written = await due.readers.get(session, person.currency)
+    inactive = (
+        await session.execute(INACTIVE, {"to": [person.email], "note": f"{INACTIVE_NOTE}:%"})
+    ).first() is not None
     claimed = (
         await session.execute(
             CLAIM,
@@ -821,10 +855,15 @@ async def claim(
                 "k": dedupe_key(due.week_start, person.email),
                 "to": [person.email],
                 "subject": written.subject,
+                # Postmark refused this address before: the week's line says so, and no email.
+                "status": "skipped" if inactive else "sending",
+                "error": f"{INACTIVE_NOTE}: Postmark refused this address before"
+                if inactive
+                else None,
             },
         )
     ).scalar_one_or_none()
-    if claimed is None:
+    if claimed is None or inactive:
         return None
     links: dict[uuid.UUID, Links] | None = None
     if can_act and not review.mfa_required:
@@ -851,8 +890,15 @@ async def claim(
     )
 
 
-#: The line's status after each outcome: an unknown one stays ``sending`` (never sent again).
-STATUS_AFTER: dict[Outcome, str] = {"sent": "sent", "failed": "failed", "unknown": "sending"}
+#: The line's status after each outcome: an unknown one stays ``sending`` (never sent again);
+#: an inactive address is ``skipped`` (never tried again, ``INACTIVE``).
+STATUS_AFTER: dict[Outcome, str] = {
+    "sent": "sent",
+    "failed": "failed",
+    "inactive": "skipped",
+    "unknown": "sending",
+}
+NOTE_AFTER: dict[Outcome, str] = {"unknown": "outcome unknown", "inactive": INACTIVE_NOTE}
 
 
 async def send_due(tenant_id: uuid.UUID, now: datetime) -> int:
@@ -861,7 +907,9 @@ async def send_due(tenant_id: uuid.UUID, now: datetime) -> int:
     One transaction reads who waits and makes the review. Then, one person at a time: a short
     transaction claims their line and makes their email; the email goes out with no connection
     held; a third writes the outcome (ADR-029 §8). A run that stops loses at most the email in
-    flight, whose line stays ``sending``.
+    flight, whose line stays ``sending``. One person's error is logged (its type and the
+    workspace) and the run goes on: a claim that failed was rolled back, so the next run tries
+    that person again; a line already claimed keeps its status (``sending``: never twice).
     """
     maker = get_sessionmaker()
     async with maker() as session, session.begin():
@@ -871,26 +919,47 @@ async def send_due(tenant_id: uuid.UUID, now: datetime) -> int:
         return 0
     sent = 0
     for person, can_act in due.waiting:
-        async with maker() as session, session.begin():
-            await scope(session, tenant_id=tenant_id)
-            outgoing = await claim(session, tenant_id, due, person, can_act)
-        if outgoing is None:
-            continue
-        outcome, error = await attempt(
-            outgoing.email, what="weekly review", ref=f"for tenant {tenant_id}"
-        )
-        async with maker() as session, session.begin():
-            await scope(session, tenant_id=tenant_id)
-            await session.execute(
-                RECORD,
-                {
-                    "id": outgoing.notification_id,
-                    "status": STATUS_AFTER[outcome],
-                    "error": f"outcome unknown: {error}" if outcome == "unknown" else error,
-                },
+        try:
+            sent += await _send_one(maker, tenant_id, due, person, can_act) == "sent"
+        except Exception as exc:  # one person's error never stops the others'
+            log.warning(
+                "weekly review for tenant %s: one person's email could not be made or "
+                "recorded (%s); the others go on, and the next run tries that person again "
+                "unless their line is already 'sending'",
+                tenant_id,
+                type(exc).__name__,
             )
-        sent += outcome == "sent"
     return sent
+
+
+async def _send_one(
+    maker: Any,
+    tenant_id: uuid.UUID,
+    due: Plan,
+    person: preferences.Recipient,
+    can_act: bool,
+) -> Outcome | None:
+    """One person: claim (a transaction), send (no connection held), record (another)."""
+    async with maker() as session, session.begin():
+        await scope(session, tenant_id=tenant_id)
+        outgoing = await claim(session, tenant_id, due, person, can_act)
+    if outgoing is None:
+        return None
+    outcome, error = await attempt(
+        outgoing.email, what="weekly review", ref=f"for tenant {tenant_id}"
+    )
+    note = NOTE_AFTER.get(outcome)
+    async with maker() as session, session.begin():
+        await scope(session, tenant_id=tenant_id)
+        await session.execute(
+            RECORD,
+            {
+                "id": outgoing.notification_id,
+                "status": STATUS_AFTER[outcome],
+                "error": f"{note}: {error}" if note else error,
+            },
+        )
+    return outcome
 
 
 async def latest(

@@ -20,13 +20,21 @@ log = logging.getLogger(__name__)
 
 POSTMARK_URL = "https://api.postmarkapp.com/email"
 #: The longest a request waits for one email (``send_now``), the whole send included: httpx's
-#: own timeout (10 s) applies to each step (connect, write, each read) and so bounds no total
-#: (ADR-029 §8). Postmark answers in well under a second.
+#: own timeouts apply to each step (connect, write, each read) and so bound no total (ADR-029
+#: §8). Postmark answers in well under a second.
 SEND_TIMEOUT_S = 8.0
+#: httpx's limits for the production client (httpx, "Timeouts", read 31 Dec 2026): 10 s for
+#: each write and read, and 3 s to connect ("until a socket connection to the requested host is
+#: established": DNS, TCP and TLS; past it, ``ConnectTimeout``) and to get a connection from
+#: the pool (``PoolTimeout``). Both end inside ``SEND_TIMEOUT_S``, so a connection that hangs
+#: ends as httpx's "not connected", which is certain (nothing was sent), and not as our own
+#: time limit, which ``attempt`` must read as "unknown".
+TIMEOUT = httpx.Timeout(10.0, connect=3.0, pool=3.0)
 
 #: What became of one email (``attempt``): Postmark accepted it; it definitely did not (a send
-#: again cannot make two); or nobody knows (a send again could make two).
-Outcome = Literal["sent", "failed", "unknown"]
+#: again cannot make two); Postmark refuses the address itself (``INACTIVE_RECIPIENT``); or
+#: nobody knows (a send again could make two).
+Outcome = Literal["sent", "failed", "inactive", "unknown"]
 #: The HTTP statuses Postmark documents as refusing the request, so nothing was sent (Postmark,
 #: "API overview", HTTP response codes, read 31 Dec 2026): 401 no or wrong token, 404 no such
 #: resource, 413 over the size limit, 415 missing headers, 422 a bad request (with an
@@ -37,6 +45,12 @@ REFUSED_STATUSES = frozenset({401, 404, 413, 415, 422, 429})
 #: 503 with this ``ErrorCode``: "The Postmark API is offline for maintenance" (the same page).
 #: A 500 is not a refusal: "In most cases the message is lost", so not in every case.
 MAINTENANCE = 100
+#: 422 with this ``ErrorCode``: "Inactive recipient" (the same page): an address Postmark
+#: suppressed after "a hard bounce, a spam complaint, or a manual suppression" (Postmark,
+#: "Templates API", batch example), until someone reactivates it in Postmark ("An address has
+#: been marked as inactive. How can I reactivate it?", updated 2 Dec 2026). Sending again
+#: changes nothing until then.
+INACTIVE_RECIPIENT = 406
 #: No connection was made, so no byte of the request was sent (httpx, "Exceptions": "Failed to
 #: establish a connection", "Timed out while connecting to the host", "Timed out waiting to
 #: acquire a connection from the pool"). A read or write error, or a read timeout, may come
@@ -59,11 +73,13 @@ class Email:
 
 class EmailError(Exception):
     """The mailer did not send it. ``refused``: certainly not (a documented refusal, or no
-    connection made); otherwise Postmark may have accepted it before the error."""
+    connection made); otherwise Postmark may have accepted it before the error. ``code``:
+    Postmark's ``ErrorCode``, when it gave one."""
 
-    def __init__(self, message: str, *, refused: bool = False) -> None:
+    def __init__(self, message: str, *, refused: bool = False, code: int | None = None) -> None:
         super().__init__(message)
         self.refused = refused
+        self.code = code
 
 
 class Mailer(Protocol):
@@ -102,7 +118,7 @@ class PostmarkMailer:
             if self.client is not None:
                 response = await self.client.post(POSTMARK_URL, json=body, headers=headers)
             else:
-                async with httpx.AsyncClient(timeout=10) as client:
+                async with httpx.AsyncClient(timeout=TIMEOUT) as client:
                     response = await client.post(POSTMARK_URL, json=body, headers=headers)
         except httpx.HTTPError as exc:
             raise EmailError(
@@ -121,7 +137,11 @@ class PostmarkMailer:
                 message = response.text[:200]
             status = response.status_code
             refused = status in REFUSED_STATUSES or (status == 503 and code == MAINTENANCE)
-            raise EmailError(f"postmark_{status}: {message}", refused=refused)
+            raise EmailError(
+                f"postmark_{status}: {message}",
+                refused=refused,
+                code=code if isinstance(code, int) else None,
+            )
 
 
 async def _send(email: Email) -> Exception | None:
@@ -156,16 +176,17 @@ async def deliver(email: Email, *, what: str, ref: object) -> tuple[str, str | N
 async def attempt(email: Email, *, what: str, ref: object) -> tuple[Outcome, str | None]:
     """``deliver`` for an email that must never go twice (the weekly review, ADR-038 §1):
     "failed" only when Postmark certainly did not accept it (``EmailError.refused``: a
-    documented refusal, or no connection made), so it can be sent again; "unknown" when it
-    may have (our time limit, a read timeout, a connection lost after the request was
-    written, a 500, an answer Postmark does not document), so it must not be. The same log
-    rules as ``deliver``."""
+    documented refusal, or no connection made), so it can be sent again; "inactive" when the
+    refusal is the address itself (``INACTIVE_RECIPIENT``), which a send again cannot change;
+    "unknown" when it may have accepted it (our time limit, a read timeout, a connection lost
+    after the request was written, a 500, an answer Postmark does not document), so it must
+    not be sent again. The same log rules as ``deliver``."""
     exc = await _send(email)
     if exc is None:
         return "sent", None
     if isinstance(exc, EmailError) and exc.refused:
         log.warning("%s email %s not sent: %s", what, ref, type(exc).__name__)
-        return "failed", _error(exc)
+        return ("inactive" if exc.code == INACTIVE_RECIPIENT else "failed"), _error(exc)
     log.warning(
         "%s email %s: no clear answer (%s), so it may have been sent; it is not sent again",
         what,

@@ -349,7 +349,7 @@ Defined in `infra/digitalocean/app.yaml`, applied by `provision.py` during **Sta
 
 To change recipients: update the `ALERT_EMAILS` secret in the GitHub environment that Staging setup uses, then run **Actions → Staging setup**.
 
-**Not covered by an alert yet** (check by hand, §4.5 and RB-12): queue depth and age, failed jobs, data freshness, audit-chain verification (only the restore test checks it), database CPU and storage (managed database alerts are configured in the DigitalOcean console under Monitoring, not in the app spec; add CPU > 80 %, disk > 75 % there).
+**Not covered by an alert yet** (check by hand, §4.5 and RB-12): queue depth and age, failed jobs, weekly review emails with an unknown outcome (only with `CLOUDOPTICS_WEEKLY_REVIEW` on: every Monday from about 08:10 in the workspaces' time zones (the job runs hourly at :07 and reports a line from the first run after it has waited 15 minutes), search the worker log for `still 'sending' after 15 minutes`; RB-12 step 6, the same Monday), data freshness, audit-chain verification (only the restore test checks it), database CPU and storage (managed database alerts are configured in the DigitalOcean console under Monitoring, not in the app spec; add CPU > 80 %, disk > 75 % there).
 
 ### 4.4 Image signing and the admission check (OPS-9)
 
@@ -521,7 +521,7 @@ Or **Actions → Restore test** (type `restore` to confirm; the schedule is comm
 
 ### RB-12: Worker stuck or backlog
 
-**Signs:** worker `CPU_UTILIZATION` or `RESTART_COUNT` alert, users see "pending" for long, budgets or digests late.
+**Signs:** worker `CPU_UTILIZATION` or `RESTART_COUNT` alert, users see "pending" for long, budgets or digests late; with the weekly review on, on a Monday, a worker log line `weekly review for tenant <id>: N email(s) of the week of <date> still 'sending' after 15 minutes: the outcome is unknown, so not sent again (docs/11g RB-12)` (step 6; no alert fires for it, so look for it by hand every Monday) or `weekly review for tenant <id>: one person's email could not be made or recorded (<error type>); the others go on, and the next run tries that person again unless their line is already 'sending'` (a line left `sending` is step 6's case).
 
 1. Is the worker running? `doctl apps get $APP` (worker instance status) and `doctl apps logs $APP worker --type run --tail 300`. Look for `ran for more than ... and was stopped` (deadline), `Stalled job ... queued again`, out-of-memory kills, AWS errors, and `weekly review for tenant ... still 'sending'` (step 6).
 2. Run the queue queries in §4.5 from `doctl apps console $APP worker`. (`oldest_ready` counts from when a job was first queued, so a job retried by hand looks old.) Many ready jobs in one queue with nothing running there → the worker is busy elsewhere or dead; a job running far past its deadline → blocked in a thread.
@@ -537,7 +537,16 @@ Or **Actions → Restore test** (type `restore` to confirm; the schedule is comm
    SELECT id, recipients, created_at, error FROM notification
    WHERE status = 'sending' AND dedupe_key LIKE 'digest:<week date>:%';
    ```
-   Look each address up in Postmark's Activity (tag `weekly-review`, that Monday). Delivered or sent: `UPDATE notification SET status = 'sent' WHERE id = '<id>';`. No trace in Postmark: `UPDATE notification SET status = 'failed' WHERE id = '<id>';`, and the next hourly run that Monday sends it (after Monday it is not sent; the week's actions are on the app's review page). Note the change in the incident record. Never set it to `failed` while Postmark shows it sent: the person would get a second email with a second set of links.
+   Look each address up in Postmark's Activity (tag `weekly-review`, that Monday). Delivered or sent: `UPDATE notification SET status = 'sent' WHERE id = '<id>';`. No trace in Postmark: `UPDATE notification SET status = 'failed' WHERE id = '<id>';`, and the next hourly run that Monday sends it (after Monday it is not sent; the week's actions are on the app's review page). Note the change in the incident record. Never set it to `failed` while Postmark shows it sent: the person would get a second email with a second set of links. An error `outcome unknown: postmark_400: ...` (a status Postmark does not document for sending) is checked the same way: with no trace in Postmark, set it `failed`.
+
+   **Inactive addresses.** Postmark refuses an address it has marked inactive (a hard bounce, a spam complaint or a manual suppression) with `422`, `ErrorCode` 406. That line is `skipped` with the error `inactive recipient: postmark_422: 406: ...`, and in later weeks the workspace's line for that address is `skipped` with `inactive recipient: Postmark refused this address before`, without calling Postmark, until the person's address changes. To send to the same address again, first reactivate it in Postmark (the server's Suppressions tab, or Postmark's support for a spam complaint), then, as the owner for that workspace:
+   ```sql
+   SELECT set_config('app.tenant_id', '<tenant-id>', false);
+   UPDATE notification SET error = 'reactivated: ' || error
+   WHERE kind = 'weekly_review' AND status = 'skipped' AND error LIKE 'inactive recipient:%'
+     AND recipients = ARRAY['<address>'];
+   ```
+   The next week's review goes to it (that week's line stays skipped; the week's actions are on the app's review page).
 
 ### RB-13: Rate limiting and abuse
 
@@ -634,7 +643,7 @@ The log prints names, never values. Where a setting belongs:
 | `JIRA_CLIENT_SECRET` | secret | `CLOUDOPTICS_JIRA_CLIENT_SECRET` |
 | `CLOUDOPTICS_ANTHROPIC_API_KEY` (production: `PRODUCTION_ANTHROPIC_API_KEY`) | secret | `CLOUDOPTICS_ANTHROPIC_API_KEY` (unused while `NARRATIVE_ENABLED` is off, O11). Not `ANTHROPIC_API_KEY`: that is the repository secret the Claude GitHub App's setup asks for (CI's own key), and Staging setup would read it whenever its environment held none |
 | `MAP_GATE_EXCLUDED_WORKSPACES`, `COSTMAP_DEPLOY_WORKSPACES`, `COSTMAP_MOVES_WORKSPACES`, `COSTMAP_ROUNDTRIP_WORKSPACE` | secret (workspace ids: each step's settings are printed in the public log, and only secrets are masked) | the same names with `CLOUDOPTICS_` in front |
-| `JIRA_ISSUES`, `COSTMAP_MOVES`, `DATA_LOCATION`, `FX_STALE_ALERTS`, `MAPPING_RELOAD_ENABLED`, `NARRATIVE_ENABLED` | variable, `true` or `false` (the switches below) | the same names with `CLOUDOPTICS_` in front |
+| `JIRA_ISSUES`, `COSTMAP_MOVES`, `DATA_LOCATION`, `FX_STALE_ALERTS`, `MAPPING_RELOAD_ENABLED`, `NARRATIVE_ENABLED`, `WEEKLY_REVIEW` | variable, `true` or `false` (the switches below) | the same names with `CLOUDOPTICS_` in front |
 | `CLOUDOPTICS_DO_OAUTH_CLIENT_ID`, `CLOUDOPTICS_DO_OAUTH_CLIENT_SECRET` (secret), `CLOUDOPTICS_GCP_WORKLOAD_PROVIDER`, `CLOUDOPTICS_GCP_SERVICE_ACCOUNT_PROJECT` | as named | the same names; staging only until other clouds reach production (PRD Phase 7) |
 | none: made by the run | | the broker's credentials, role ARN, template URLs and KMS key (`infra/aws/bootstrap.py`); Azure's certificate (`infra/azure/entra_certificate.py`, staging); database URLs and the data key (from the cluster) |
 
@@ -648,6 +657,7 @@ The log prints names, never values. Where a setting belongs:
 | `FX_STALE_ALERTS` | `CLOUDOPTICS_FX_STALE_ALERTS` | the stale exchange-rate email (ADR-010) |
 | `MAPPING_RELOAD_ENABLED` | `CLOUDOPTICS_MAPPING_RELOAD_ENABLED` | the automatic reload after a bill-mapping change (RB-02, ADR-035) |
 | `NARRATIVE_ENABLED` | `CLOUDOPTICS_NARRATIVE_ENABLED` | the report's wording by Claude (O11; needs `CLOUDOPTICS_ANTHROPIC_API_KEY`) |
+| `WEEKLY_REVIEW` | `CLOUDOPTICS_WEEKLY_REVIEW` | the founder weekly review in place of the weekly digest (ADR-038; before it goes on, the Monday checks in RB-12) |
 
 - **Switch on (staging):** Settings → Environments → `github-pages` (Staging setup's default) → Variables → add the variable with the value `true`; then run Staging setup. The run puts it on the API and the worker as a plain value.
 - **Switch off:** set the same variable to `false`, then run Staging setup. Deleting the variable does **not** switch it off: a run without it keeps the value already on the app.
@@ -858,7 +868,7 @@ Production is staging's App Platform layout again, in its **own DigitalOcean tea
 | Workflows | Production setup, Deploy production (promote, rollback), Restore test (`target: production`); all from `main` only, all in the GitHub environment `production` (no other job can name it), one at a time (concurrency group `production`, which the production restore test joins too) |
 | Rulesets | `main`: changes only through pull requests, no force push, no deletion (step 0). `production/**`: production static-site branches are protected: created once by the workflows, never updated, force-pushed or deleted (step 6) |
 | Secrets (environment `production`) | `PRODUCTION_DIGITALOCEAN_TOKEN`, `PRODUCTION_AWS_DEPLOYER_ROLE_ARN`, `PRODUCTION_WORKOS_API_KEY`, `PRODUCTION_POSTMARK_API`, `PRODUCTION_ALERT_EMAILS`; optional `PRODUCTION_PLATFORM_ADMIN_EMAILS`, `PRODUCTION_FX_RATE_OWNER_EMAILS`, `PRODUCTION_FX_FEED_URL`, `PRODUCTION_JIRA_CLIENT_SECRET` (ADR-033 §8), `PRODUCTION_ANTHROPIC_API_KEY` (O11), and the pilot customers' workspace ids `PRODUCTION_MAP_GATE_EXCLUDED_WORKSPACES`, `PRODUCTION_COSTMAP_DEPLOY_WORKSPACES`, `PRODUCTION_COSTMAP_MOVES_WORKSPACES`, `PRODUCTION_COSTMAP_ROUNDTRIP_WORKSPACE` (secrets: each step's settings are printed in the public log, and only secrets are masked) |
-| Variables (environment `production`) | `PRODUCTION_PUBLIC_HOST`, `PRODUCTION_WORKOS_CLIENT_ID`, `PRODUCTION_POSTMARK_FROM`; optional `PRODUCTION_JIRA_CLIENT_ID` (variable or secret) and the switches, `true` or `false` (RB-18): `PRODUCTION_JIRA_ISSUES`, `PRODUCTION_COSTMAP_MOVES`, `PRODUCTION_DATA_LOCATION`, `PRODUCTION_FX_STALE_ALERTS`, `PRODUCTION_MAPPING_RELOAD_ENABLED`, `PRODUCTION_NARRATIVE_ENABLED` |
+| Variables (environment `production`) | `PRODUCTION_PUBLIC_HOST`, `PRODUCTION_WORKOS_CLIENT_ID`, `PRODUCTION_POSTMARK_FROM`; optional `PRODUCTION_JIRA_CLIENT_ID` (variable or secret) and the switches, `true` or `false` (RB-18): `PRODUCTION_JIRA_ISSUES`, `PRODUCTION_COSTMAP_MOVES`, `PRODUCTION_DATA_LOCATION`, `PRODUCTION_FX_STALE_ALERTS`, `PRODUCTION_MAPPING_RELOAD_ENABLED`, `PRODUCTION_NARRATIVE_ENABLED`, `PRODUCTION_WEEKLY_REVIEW` |
 | Anything else the app needs | Nothing is typed into production's DigitalOcean console: Production setup removes any setting it does not carry, puts back any value the spec sets, and names both in its log (RB-18). A new one gets a `PRODUCTION_` name here and a line in `provision.py` and both setup workflows (tested). A setting production cannot start without also goes in the setup job's "Check the credentials are present" step, and reaches production as below ("A release that adds a required setting") |
 | Cost | about $53 a month; about $83 with the standby node (ADR-036 §9; at most $3 more if DigitalOcean bills the static components) |
 

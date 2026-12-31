@@ -534,7 +534,7 @@ items:
       - "apps/api/tests/test_review_links.py::test_rev_ac4_a_link_asks_first_and_its_button_works_once_as_its_person"
       - "apps/api/tests/test_review_words.py::test_rev_ac5_a_review_lists_the_meaning_of_every_term_it_uses"
       - "apps/web/src/pages/WeeklyReview.test.tsx::REV-AC2 AC3: one page, as the API words it, with five actions: owner, saving, risk and steps"
-    note: "The founder weekly review (ADR-038): one page by email every Monday and in the app (/review), replacing the weekly digest. Built but off (ADR-038): CLOUDOPTICS_WEEKLY_REVIEW is off by default and no deployment sets it; turning it on is an owner decision per deployment."
+    note: "The founder weekly review (ADR-038): one page by email every Monday and in the app (/review), replacing the weekly digest. Built but off (ADR-038): CLOUDOPTICS_WEEKLY_REVIEW is off by default and no deployment spec sets it; turning it on is an owner decision per deployment (the GitHub variable WEEKLY_REVIEW, in production PRODUCTION_WEEKLY_REVIEW, then that environment's setup run)."
   - id: 3b-gate
     text: "All ACs for CUR, FXT, GRD, CRD and REV pass."
     status: todo
@@ -1622,7 +1622,7 @@ items:
       - "apps/api/tests/test_crd.py::test_crd_ac4_overlapping_recommendations_count_once"
       - "apps/api/tests/test_review.py::test_crd_ac4_the_review_carries_the_cut_list_from_90_days_out"
       - "apps/web/src/app/App.test.tsx::shows the credits runway and warns on the overview when they end soon"
-    note: "The list (credits/cliff.py: the open recommendations, biggest monthly saving first, at most five) is in the API (/costs/credits/cliff, cuts), on the Costs page, and from 90 days out in the weekly review's email and page (ADR-038), each cut with its monthly saving. Built but off (ADR-038): CLOUDOPTICS_WEEKLY_REVIEW is off by default and no deployment sets it; turning it on is an owner decision per deployment. While it is off, the weekly digest carries the list."
+    note: "The list (credits/cliff.py: the open recommendations, biggest monthly saving first, at most five) is in the API (/costs/credits/cliff, cuts), on the Costs page, and from 90 days out in the weekly review's email and page (ADR-038), each cut with its monthly saving. Built but off (ADR-038): CLOUDOPTICS_WEEKLY_REVIEW is off by default and no deployment spec sets it; turning it on is an owner decision per deployment (the GitHub variable WEEKLY_REVIEW, in production PRODUCTION_WEEKLY_REVIEW, then that environment's setup run). While it is off, the weekly digest carries the list."
   - id: CRD-AC5
     text: "Alerts at 90, 30 and 7 days to workspace admins."
     status: done
@@ -1666,9 +1666,12 @@ items:
       - "apps/api/tests/test_review.py::test_rev_ac1_an_unknown_outcome_is_never_sent_again"
       - "apps/api/tests/test_review.py::test_rev_ac1_postmark_answers_are_sent_refused_or_unknown"
       - "apps/api/tests/test_review.py::test_rev_ac1_two_workers_at_once_send_one_email_each"
+      - "apps/api/tests/test_review.py::test_rev_ac1_a_connection_that_hangs_is_refused_and_sent_at_the_next_run"
+      - "apps/api/tests/test_review.py::test_rev_ac1_one_persons_error_does_not_stop_the_others"
+      - "apps/api/tests/test_review.py::test_rev_ac1_an_inactive_address_is_not_tried_again_until_it_changes"
       - "apps/api/tests/test_review_migration.py::test_0094_tables_checks_and_round_trip_as_a_plain_owner"
       - "apps/web/src/pages/WeeklyReview.test.tsx::REV-AC1: while off there is no link, /review goes to the Overview and nothing is asked"
-    note: "On, the hourly weekly job sends the review instead of the digest, Monday from 07:00 in the workspace's time zone, under the digest's own key per person and week: never both, never twice, across a retry or a switch during the day (one person at a time: their line is claimed and committed before Postmark, so a stopped worker loses at most the email in flight; only a documented refusal is retried, an unknown outcome stays 'sending' and is never sent again, and each Monday run logs the count of such lines). Built but off (ADR-038): CLOUDOPTICS_WEEKLY_REVIEW is off by default and no deployment sets it; turning it on is an owner decision per deployment."
+    note: "On, the hourly weekly job sends the review instead of the digest, Monday from 07:00 in the workspace's time zone, under the digest's own key per person and week: never both, never twice, across a retry or a switch during the day (one person at a time: their line is claimed and committed before Postmark, so a stopped worker loses at most the email in flight; only a documented refusal is retried, an unknown outcome stays 'sending' and is never sent again, and each Monday run logs the count of such lines; a connection that hangs ends as a refusal inside the 8-second limit; an address Postmark marks inactive (422, ErrorCode 406) is not tried again until it changes; one person's error does not stop the others). Built but off (ADR-038): CLOUDOPTICS_WEEKLY_REVIEW is off by default and no deployment spec sets it; turning it on is an owner decision per deployment (the GitHub variable WEEKLY_REVIEW, in production PRODUCTION_WEEKLY_REVIEW, then that environment's setup run)."
   - id: REV-AC2
     text: "One page: spend last week versus the week before, month-end forecast, guardrail status, credits status, and at most five actions."
     status: gated
@@ -1679,15 +1682,20 @@ items:
       - "apps/api/tests/test_review.py::test_rev_ac2_an_account_whose_bills_stopped_is_named_and_the_others_counted"
       - "apps/api/tests/test_review.py::test_rev_ac2_two_accounts_a_day_apart_count_to_the_earlier_ones_complete_day"
       - "apps/api/tests/test_review.py::test_rev_ac2_read_mid_week_the_page_counts_last_week_only"
+      - "apps/api/tests/test_review.py::test_rev_ac2_the_only_account_stalled_says_how_late_its_bills_are"
+      - "apps/api/tests/test_review.py::test_rev_ac2_every_account_stalled_mid_week_names_each"
+      - "apps/api/tests/test_review.py::test_rev_ac2_an_account_is_late_four_days_after_its_newest_bill"
+      - "apps/api/tests/test_review.py::test_rev_ac2_an_account_two_days_behind_the_others_is_not_late"
+      - "apps/api/tests/test_review.py::test_rev_ac2_the_forecast_leaves_out_a_late_account_and_says_so"
       - "apps/web/src/pages/WeeklyReview.test.tsx::REV-AC2 AC3: one page, as the API words it, with five actions: owner, saving, risk and steps"
-    note: "Spend over complete days only (the day before the earliest newest bill day of the connections; a connection more than two days behind the others is named and left out of both weeks) against the same weekdays a week earlier, the month-end forecast as of that day, budget alerts ('not checked' while off or unfinished), credits, at most five actions; in each reader's currency. Built but off (ADR-038): CLOUDOPTICS_WEEKLY_REVIEW is off by default and no deployment sets it; turning it on is an owner decision per deployment."
+    note: "Spend over complete days only (the day before the earliest newest bill day of the connections; a connection more than two days behind the others, or more than three behind the workspace's today, is named and left out of both weeks and of the forecast) against the same weekdays a week earlier, the month-end forecast as of that day from the up-to-date connections, budget alerts ('not checked' while off or unfinished), credits, at most five actions; in each reader's currency. Built but off (ADR-038): CLOUDOPTICS_WEEKLY_REVIEW is off by default and no deployment spec sets it; turning it on is an owner decision per deployment (the GitHub variable WEEKLY_REVIEW, in production PRODUCTION_WEEKLY_REVIEW, then that environment's setup run)."
   - id: REV-AC3
     text: "Each action has an owner (assignable), the saving, the risk and the exact steps."
     status: gated
     tests:
       - "apps/api/tests/test_review.py::test_rev_ac2_ac3_ac4_five_ranked_actions_with_owner_saving_risk_and_steps"
       - "apps/web/src/pages/WeeklyReview.test.tsx::REV-AC2 AC3: one page, as the API words it, with five actions: owner, saving, risk and steps"
-    note: "Each action: the monthly saving (a single figure: no recommendation carries a range), the risk and whether it can be undone, the owner or 'no one yet' with a link to choose one (the app page assigns with the recommendation's own change), the console steps and checklist or else the commands. Built but off (ADR-038): CLOUDOPTICS_WEEKLY_REVIEW is off by default and no deployment sets it; turning it on is an owner decision per deployment."
+    note: "Each action: the monthly saving (a single figure: no recommendation carries a range), the risk and whether it can be undone, the owner or 'no one yet' with a link to choose one (the app page assigns with the recommendation's own change), the console steps and checklist or else the commands. Built but off (ADR-038): CLOUDOPTICS_WEEKLY_REVIEW is off by default and no deployment spec sets it; turning it on is an owner decision per deployment (the GitHub variable WEEKLY_REVIEW, in production PRODUCTION_WEEKLY_REVIEW, then that environment's setup run)."
   - id: REV-AC4
     text: "Each action can be marked done or \"not relevant\" from the email or the app; dismissed items feed recommendation ranking."
     status: gated
@@ -1702,13 +1710,14 @@ items:
       - "apps/api/tests/test_review_links.py::test_rev_ac4_done_and_not_relevant_links_at_once_act_once"
       - "apps/api/tests/test_review_links.py::test_rev_ac4_the_app_and_an_email_link_at_once_act_once"
       - "apps/api/tests/test_review.py::test_rev_ac4_links_30_days_past_their_expiry_are_deleted_daily"
+      - "apps/api/tests/test_review_links.py::test_rev_ac4_the_clean_up_sees_and_deletes_expired_links_only"
       - "apps/web/src/pages/WeeklyReview.test.tsx::REV-AC4: after a mark, focus moves to the action's title and the page says what it now is"
       - "apps/web/src/pages/WeeklyReview.test.tsx::REV-AC4: Done and Not relevant from the app, for the action named by its title"
       - "apps/web/src/pages/WeeklyReview.test.tsx::REV-AC4: the email link page asks first, takes the secret out of the address, and acts only on its button"
       - "apps/api/tests/test_review_links.py::test_rev_ac4_a_token_round_trips"
       - "apps/api/tests/test_review_links.py::test_rev_ac4_only_a_token_this_module_made_parses"
       - "apps/web/src/pages/WeeklyReview.test.tsx::REV-AC4: viewers read the review with no buttons"
-    note: "Done and Not relevant (the existing dismissed status) from the app and from the email: a link opens a page that asks and only its button POSTs; the secret is in the URL fragment, one person's, one action, 7 days, once, refused after access is lost; audited as the person. Not relevant halves the ranking of the same kind in later reviews (ADR-038 §4). Built but off (ADR-038): CLOUDOPTICS_WEEKLY_REVIEW is off by default and no deployment sets it; turning it on is an owner decision per deployment."
+    note: "Done and Not relevant (the existing dismissed status) from the app and from the email: a link opens a page that asks and only its button POSTs; the secret is in the URL fragment, one person's, one action, 7 days, once, refused after access is lost; audited as the person. Not relevant halves the ranking of the same kind in later reviews (ADR-038 §4). Built but off (ADR-038): CLOUDOPTICS_WEEKLY_REVIEW is off by default and no deployment spec sets it; turning it on is an owner decision per deployment (the GitHub variable WEEKLY_REVIEW, in production PRODUCTION_WEEKLY_REVIEW, then that environment's setup run)."
   - id: REV-AC5
     text: "Readable by someone non-technical; no item needs a term we don't explain."
     status: gated
@@ -1721,7 +1730,7 @@ items:
       - "apps/api/tests/test_review_words.py::test_rev_ac5_each_written_field_is_text"
       - "apps/api/tests/test_review_words.py::test_rev_ac5_the_rules_titles_and_steps_find_their_sources"
       - "apps/api/tests/test_review_words.py::test_rev_ac5_the_terms_used_include_those_their_meanings_use"
-    note: "Every term the review may use has a plain meaning, and the page lists the meaning of each term it used; the check reads every rule's titles, console steps and checklists from source, so a new rule cannot add an unexplained term. Values inside titles (server types other than AWS's, Azure disk kinds) are not checked. Built but off (ADR-038): CLOUDOPTICS_WEEKLY_REVIEW is off by default and no deployment sets it; turning it on is an owner decision per deployment."
+    note: "Every term the review may use has a plain meaning, and the page lists the meaning of each term it used; the check reads every rule's titles, console steps and checklists from source, so a new rule cannot add an unexplained term. Values inside titles (server types other than AWS's, Azure disk kinds) are not checked. Built but off (ADR-038): CLOUDOPTICS_WEEKLY_REVIEW is off by default and no deployment spec sets it; turning it on is an owner decision per deployment (the GitHub variable WEEKLY_REVIEW, in production PRODUCTION_WEEKLY_REVIEW, then that environment's setup run)."
   - id: ALR-AC1
     text: "Reads usage metrics read-only (for example request and token counts, instance counts) for the services that spike most, starting with AI model APIs, compute and data transfer."
     status: partial

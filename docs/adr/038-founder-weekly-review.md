@@ -1,7 +1,8 @@
 # ADR-038: Founder weekly review
 
 Status: Proposed 30 Dec 2026; sending, completeness, link clean-up and accessibility revised
-31 Dec 2026 (review round 1).
+31 Dec 2026 (review round 1); timeouts, inactive addresses, one person at a time, late accounts
+in the forecast and the switch's route revised 31 Dec 2026 (review round 2).
 
 PRD v2 REV (docs/15_prd_v2.md, "REV — Founder weekly review", AC1 to AC5) and CRD AC4.
 
@@ -27,6 +28,14 @@ preference (the members who get the weekly digest), the same email log key per p
 both, and never two of either, including when the switch changes during a Monday (a deploy):
 whichever kind went first holds the key.
 
+Each environment turns it on by itself, staging first, so it is a GitHub variable, not a spec
+value (docs/11g RB-18, switches): the variable `WEEKLY_REVIEW` = `true` in Staging setup's
+environment, then a Staging setup run; after the test on staging, `PRODUCTION_WEEKLY_REVIEW` =
+`true` in `production`, then Production setup with `release: current`. To switch it off, set the
+variable to `false` and run the setup again (deleting the variable keeps the value on the app).
+Never in the DigitalOcean console: the next run undoes it. Before the first Monday with it on,
+read the Monday checks in docs/11g RB-12 (step 6).
+
 At most once is the choice. Postmark documents no idempotency key ("At this time, Postmark does
 not currently support an idempotency key feature": Postmark, "What is an idempotency key?",
 updated 2 Dec 2026, read 31 Dec 2026), and its Email API page documents no retry or
@@ -42,24 +51,58 @@ time** (`review.send_due`):
 
 A worker that stops mid-run (a deploy's SIGTERM past its grace period, an out-of-memory kill, a
 cancelled job) so loses at most the one email in flight; the next hourly run sends everyone else.
+An error in one person's claim, email or record (`review._send_one`) is logged with its type and
+the workspace id, never an address (`weekly review for tenant <id>: one person's email could not
+be made or recorded (<type>); the others go on, and the next run tries that person again unless
+their line is already 'sending'`), and the run goes on to the next person. An error before the
+claim commits leaves the line as it was (none, or `failed`), so the next run tries that person;
+one after it leaves the line `sending`, which is never sent again (as for any unknown outcome).
 
-The outcome (`notifications.email.attempt`) is one of three:
+The outcome (`notifications.email.attempt`) is one of four:
 
 - **sent**: Postmark answered 200.
 - **failed**, only for a definite refusal, so a send again cannot make two: an HTTP status that
   Postmark documents as a refusal: 401 (no or wrong token), 404, 413 (over the size limit), 415
-  (missing headers), 422 (a bad request, with an `ErrorCode` such as 300 or 406), 429 (too
-  fast); a 503 with `ErrorCode` 100 ("The Postmark API is offline for maintenance"); or no
-  connection made, so no byte of the request was sent (httpx `ConnectError`, `ConnectTimeout`,
-  `PoolTimeout`: "Failed to establish a connection", "Timed out while connecting to the host",
-  "Timed out waiting to acquire a connection from the pool"). A failed line is tried again at the
-  next hourly run that Monday, as the digest's is. (Postmark, "API overview", HTTP response codes
-  and API error codes, read 31 Dec 2026; httpx, "Exceptions", read 31 Dec 2026.)
+  (missing headers), 422 (a bad request, with an `ErrorCode` such as 300) except `ErrorCode`
+  406, 429 (too fast); a 503 with `ErrorCode` 100 ("The Postmark API is offline for
+  maintenance"); or no connection made, so no byte of the request was sent (httpx
+  `ConnectError`, `ConnectTimeout`, `PoolTimeout`: "Failed to establish a connection", "Timed out
+  while connecting to the host", "Timed out waiting to acquire a connection from the pool"). A
+  failed line is tried again at the next hourly run that Monday, as the digest's is. (Postmark,
+  "API overview", HTTP response codes and API error codes, read 31 Dec 2026; httpx, "Exceptions",
+  read 31 Dec 2026.)
+
+  For a stall before the connection is made (a DNS lookup, a TCP connect or a TLS handshake that
+  never answers) to end as `ConnectTimeout` rather than as our 8-second limit, the production
+  client's timeouts are `httpx.Timeout(10.0, connect=3.0, pool=3.0)` (`email.TIMEOUT`): connect,
+  "the maximum amount of time to wait until a socket connection to the requested host is
+  established", and pool, "the maximum duration to wait for acquiring a connection from the
+  connection pool", both end inside the 8 seconds; read and write stay at 10, so once the request
+  is written our limit decides, and the outcome is unknown either way (httpx, "Timeouts", no page
+  date, read 31 Dec 2026). A single number (`timeout=10`) sets all four, which let our limit fire
+  first on a stalled handshake. `test_rev_ac1_a_connection_that_hangs_is_refused_and_sent_at_the_next_run`
+  shows it on a real socket that accepts and never answers.
+- **inactive**: 422 with `ErrorCode` 406, "Inactive recipient" (Postmark, "API overview"):
+  "You tried to send to a recipient that has been marked as inactive. Inactive recipients are
+  ones that have generated a hard bounce, a spam complaint, or a manual suppression" (Postmark,
+  "Templates API", batch example, read 31 Dec 2026). The address stays inactive until someone
+  reactivates it in Postmark (the Suppressions tab or the Suppressions API; a spam complaint only
+  through Postmark's support), and "this will only allow for sending new messages to this
+  recipient again" (Postmark, "An address has been marked as inactive. How can I reactivate
+  it?", updated 2 Dec 2026, read 31 Dec 2026). So the line is `skipped` with the error
+  "inactive recipient: ...", never tried again that week, and in later weeks the workspace's line
+  for that same address is claimed `skipped` ("inactive recipient: Postmark refused this address
+  before") with no call to Postmark, until the person's address changes or staff clear the note
+  after reactivating the address (docs/11g RB-12, step 6).
 - **unknown**, for everything else: our 8-second limit, a read timeout, a read or write error or a
   connection lost after the request was written, a protocol error, and any 5xx or status Postmark
   does not document as a refusal. Of a 500 Postmark says "In most cases the message is lost
   during the process", which is not every case. The line stays `sending`, with the error noted
-  ("outcome unknown: ..."), and is **never sent again**.
+  ("outcome unknown: ..."), and is **never sent again**. A 400 is in this group: Postmark's
+  overview documents no 400 for `/email`, so it is not a known refusal, and as the request is the
+  same on every try a send again would most likely get the same answer. The cost is one line that
+  waits for a person: RB-12 step 6 says to set it `failed` when Postmark's Activity has no trace
+  of it.
 
 Every other email keeps `deliver`, where any failure is "failed" and tried again (the digest
 does the same today; see Left out).
@@ -80,16 +123,24 @@ One email and one app page (`/review`), the same text from the same code (`revie
   connection's newest bill day is still filling, so the review counts up to the day before the
   earliest newest day across the workspace's connections, and says which days are not counted.
   Tax is left out, as in the digest. Completeness is judged per connection (`review.completeness`):
-  a connection whose newest bill day is more than two days (`LATE_AFTER`) behind the newest of any
-  connection (its export stopped, say, while it is still connected) holds nobody back. Its spend is
-  left out of both weeks, so they are compared on the same accounts, and one line names it and its
-  newest bill day: "AWS account 999988887777 has no bills after Mon 19 Oct, so its spend is left
-  out of both weeks." A disconnected connection sends no more bills: it is not judged, and its
-  bills still count. Two days lets one provider's bills come a day after another's without a
-  line.
-- The month-end forecast (`trends.forecast.outlook`) as of that same complete day, with its range.
-  (The forecast itself is the workspace's, as on the Costs page: a late connection's days up to
-  its newest are in it.)
+  a connection is late when its newest bill day is more than two days (`LATE_AFTER`) behind the
+  newest of any connection, or more than three days behind the workspace's today (its export
+  stopped, say, while it is still connected; bills come about a day behind, so the day before
+  yesterday is usually the newest). A late connection holds nobody back. Its spend is left out of
+  both weeks, so they are compared on the same accounts, and one line names it and its newest
+  bill day: "AWS account 999988887777 has no bills after Mon 19 Oct, so its spend is left out of
+  both weeks." When every connection is late, nothing is compared ("No account's bills are up to
+  date, so there is nothing to compare.") and each is named the same way, so a week-old stop never
+  reads as "a day or two late". A disconnected connection sends no more bills: it is not judged,
+  and its bills still count. Two days lets one provider's bills come a day after another's
+  without a line.
+- The month-end forecast (`trends.forecast.outlook`) as of that same complete day, with its range,
+  from the up-to-date connections only (`leave_out`, threaded through the forecast's queries in
+  `ingestion.queries`): a late connection's missing days would otherwise count as no spend and
+  pull the forecast down. One line names each one left out: "AWS account 999988887777 has no bills
+  after Mon 19 Oct, so it is left out of the forecast." With every connection late there is no
+  forecast ("No forecast: no account's bills are up to date."). The Costs page's forecast is
+  unchanged.
 - Budget alerts (ADR-026): "Not checked" while the check is off for the deployment or could not
   finish, with the reason; never "missing" or "fine" for something not read.
 - Credits (`credits.describe`) and, from 90 days before they run out, the cut list
@@ -221,7 +272,8 @@ action now is, in the API's words (4.1.3). The E2E suite runs axe on `/review` a
 
 ## Consequences
 
-- Turning the switch on is an owner decision per deployment (staging first). Off, nothing changes.
+- Turning the switch on is an owner decision per deployment (staging first), by the GitHub
+  variable and a setup run (§1). Off, nothing changes.
 - The digest keeps carrying the cut list while the switch is off (CRD AC4 with REV off).
 - The app page adds about 2 KB gzipped (its own lazy chunk) and the nav link about 0.3 KB.
 

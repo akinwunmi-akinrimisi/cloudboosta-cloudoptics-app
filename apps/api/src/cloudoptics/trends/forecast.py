@@ -226,21 +226,31 @@ class Outlook:
     first_day: date | None = None
 
 
-async def outlook(session: AsyncSession, tenant_id: uuid.UUID, today: date) -> Outlook:
+async def outlook(
+    session: AsyncSession,
+    tenant_id: uuid.UUID,
+    today: date,
+    *,
+    leave_out: Sequence[uuid.UUID] = (),
+) -> Outlook:
     """The USD forecast, the same for every member (cached by the route). Inside a
-    tenant-scoped transaction. ``in_view`` adds the viewer's currency."""
-    span = await queries.data_range(session, today)
+    tenant-scoped transaction. ``in_view`` adds the viewer's currency. ``leave_out``: the
+    connections whose bills are not counted at all (the weekly review's late ones, ADR-038
+    §2), so their missing days are never read as no spend."""
+    span = await queries.data_range(session, today, leave_out=leave_out)
     if span is None:
         return Outlook(
             "no_data", "USD", "official", None, None, None, None, None, [], 0.0, 0.0, 0, None
         )
     first, last = span
     start = month_start(last)
-    effective = (await queries.period_totals(session, start, last)).total
-    month_end = await queries.month_end_forecast(session, start, last, effective)
+    effective = (await queries.period_totals(session, start, last, leave_out=leave_out)).total
+    month_end = await queries.month_end_forecast(
+        session, start, last, effective, leave_out=leave_out
+    )
 
     days = await queries.trend_days(
-        session, max(first, last - timedelta(days=TREND_DAYS - 1)), last
+        session, max(first, last - timedelta(days=TREND_DAYS - 1)), last, leave_out=leave_out
     )
     by_day = {d.usage_date: d for d in days}
     window_first = max(first, last - timedelta(days=TREND_DAYS - 1))
@@ -250,7 +260,7 @@ async def outlook(session: AsyncSession, tenant_id: uuid.UUID, today: date) -> O
         for d in (window_first + timedelta(days=i) for i in range(span_days))
     ]
     line = fit(series, month_end.daily_run_rate)
-    charges = await queries.monthly_charges(session, start, last, last)
+    charges = await queries.monthly_charges(session, start, last, last, leave_out=leave_out)
     monthly = sum(c.expected for c in charges)
     if not charges:
         # Last month had none; take the ones this month's bills already show.

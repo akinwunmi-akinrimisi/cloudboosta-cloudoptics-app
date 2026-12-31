@@ -4,6 +4,8 @@ inside a tenant-scoped transaction; row-level security limits every query to tha
 from __future__ import annotations
 
 import calendar
+import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal
@@ -22,6 +24,13 @@ TOP_ITEMS = 8
 FINAL_AFTER_DAYS = 5
 RUN_RATE_DAYS = 7
 MONTHLY_CHARGE_MIN_USD = 1.0
+# ``leave_out`` (the forecast's functions): connections whose bills are left out, the weekly
+# review's late ones (ADR-038 §2). Every statement tests it as ``(CAST(:leave_out AS uuid[]) IS
+# NULL OR connection_id <> ALL(...))``, as ``accounts`` is tested: NULL for every other caller.
+
+
+def _leaving(leave_out: Sequence[uuid.UUID] | None) -> list[uuid.UUID] | None:
+    return list(leave_out) if leave_out else None
 
 
 @dataclass(frozen=True)
@@ -285,6 +294,8 @@ WITH firsts AS (
       AND charge_category NOT IN ('Tax', 'Credit')
       AND (CAST(:accounts AS text[]) IS NULL
            OR provider_account_id = ANY(CAST(:accounts AS text[])))
+      AND (CAST(:leave_out AS uuid[]) IS NULL
+           OR connection_id <> ALL(CAST(:leave_out AS uuid[])))
     GROUP BY provider_account_id, service_code, coalesce(usage_type, ''), charge_category
     HAVING abs(sum(effective_cost_usd)) >= :min
 )
@@ -296,12 +307,16 @@ FROM firsts m LEFT JOIN LATERAL (
                AS in_window
     FROM cost_daily d
     WHERE d.usage_date >= :start AND d.usage_date <= :last
+      AND (CAST(:leave_out AS uuid[]) IS NULL
+           OR d.connection_id <> ALL(CAST(:leave_out AS uuid[])))
       AND d.provider_account_id = m.provider_account_id AND d.service_code = m.service_code
       AND coalesce(d.usage_type, '') = m.usage_type AND d.charge_category = m.charge_category
 ) c ON true
 WHERE NOT EXISTS (
     SELECT 1 FROM cost_daily o
     WHERE o.usage_date > :prev AND o.usage_date < :start
+      AND (CAST(:leave_out AS uuid[]) IS NULL
+           OR o.connection_id <> ALL(CAST(:leave_out AS uuid[])))
       AND o.provider_account_id = m.provider_account_id AND o.service_code = m.service_code
       AND coalesce(o.usage_type, '') = m.usage_type AND o.charge_category = m.charge_category
 )
@@ -315,6 +330,8 @@ async def monthly_charges(
     last_day: date,
     window_start: date,
     accounts: list[str] | None = None,
+    *,
+    leave_out: Sequence[uuid.UUID] | None = None,
 ) -> list[MonthlyCharge]:
     """Last month's once-a-month charges (billed on the 1st only, at least USD 1), and
     whether this month's bills up to ``last_day`` have them yet."""
@@ -327,6 +344,7 @@ async def monthly_charges(
             "last": last_day,
             "window": window_start,
             "accounts": accounts,
+            "leave_out": _leaving(leave_out),
             "min": MONTHLY_CHARGE_MIN_USD,
         },
     )
@@ -344,12 +362,21 @@ async def month_end_forecast(
     last_day: date,
     effective: float,
     accounts: list[str] | None = None,
+    *,
+    leave_out: Sequence[uuid.UUID] | None = None,
 ) -> Forecast:
     """FR-ANA-09: ``effective`` (month to date) + the average daily spend over the last 7
     days of bills (fewer when the bills start later; tax and the monthly charges left out)
     x the days left + the monthly charges not billed yet this month."""
+    left = _leaving(leave_out)
     first_day = (
-        await session.execute(text("SELECT min(usage_date) FROM cost_daily"))
+        await session.execute(
+            text(
+                "SELECT min(usage_date) FROM cost_daily WHERE (CAST(:leave_out AS uuid[]) IS NULL "
+                "OR connection_id <> ALL(CAST(:leave_out AS uuid[])))"
+            ),
+            {"leave_out": left},
+        )
     ).scalar_one() or start
     window_start = max(last_day - timedelta(days=RUN_RATE_DAYS - 1), first_day)
     window_days = (last_day - window_start).days + 1
@@ -359,12 +386,16 @@ async def month_end_forecast(
                 "SELECT coalesce(sum(effective_cost_usd), 0) FROM cost_daily "
                 "WHERE usage_date BETWEEN :first AND :last AND charge_category <> 'Tax' "
                 "AND (CAST(:accounts AS text[]) IS NULL "
-                "OR provider_account_id = ANY(CAST(:accounts AS text[])))"
+                "OR provider_account_id = ANY(CAST(:accounts AS text[]))) "
+                "AND (CAST(:leave_out AS uuid[]) IS NULL "
+                "OR connection_id <> ALL(CAST(:leave_out AS uuid[])))"
             ),
-            {"first": window_start, "last": last_day, "accounts": accounts},
+            {"first": window_start, "last": last_day, "accounts": accounts, "leave_out": left},
         )
     ).scalar_one()
-    charges = await monthly_charges(session, start, last_day, window_start, accounts)
+    charges = await monthly_charges(
+        session, start, last_day, window_start, accounts, leave_out=leave_out
+    )
     daily = (float(window_total) - sum(c.in_window for c in charges)) / window_days
     to_come = sum(c.expected for c in charges if not c.billed)
     days_in_month = calendar.monthrange(start.year, start.month)[1]
@@ -754,12 +785,18 @@ class ScopeCost:
     amount: float
 
 
-async def data_range(session: AsyncSession, today: date) -> tuple[date, date] | None:
+async def data_range(
+    session: AsyncSession, today: date, *, leave_out: Sequence[uuid.UUID] | None = None
+) -> tuple[date, date] | None:
     """The first and latest days with bills (CUR), up to ``today``."""
     row = (
         await session.execute(
-            text("SELECT min(usage_date), max(usage_date) FROM cost_daily WHERE usage_date <= :t"),
-            {"t": today},
+            text(
+                "SELECT min(usage_date), max(usage_date) FROM cost_daily WHERE usage_date <= :t "
+                "AND (CAST(:leave_out AS uuid[]) IS NULL "
+                "OR connection_id <> ALL(CAST(:leave_out AS uuid[])))"
+            ),
+            {"t": today, "leave_out": _leaving(leave_out)},
         )
     ).one()
     return None if row[0] is None else (row[0], row[1])
@@ -874,15 +911,23 @@ class PeriodTotals:
         return round(sum(self.by_day.values()), 2)
 
 
-async def period_totals(session: AsyncSession, first: date, last: date) -> PeriodTotals:
+async def period_totals(
+    session: AsyncSession,
+    first: date,
+    last: date,
+    *,
+    leave_out: Sequence[uuid.UUID] | None = None,
+) -> PeriodTotals:
     rows = await session.execute(
         text(
             "SELECT usage_date, sum(effective_cost_usd) AS amount, "
             "coalesce(sum(effective_cost_usd) FILTER (WHERE charge_category = 'Credit'), 0) "
             "AS credits FROM cost_daily WHERE usage_date BETWEEN :first AND :last "
+            "AND (CAST(:leave_out AS uuid[]) IS NULL "
+            "OR connection_id <> ALL(CAST(:leave_out AS uuid[]))) "
             "GROUP BY usage_date"
         ),
-        {"first": first, "last": last},
+        {"first": first, "last": last, "leave_out": _leaving(leave_out)},
     )
     by_day: dict[date, float] = {}
     days: ByDay = {}
@@ -947,6 +992,8 @@ WITH s AS (
            charge_category, sum(effective_cost_usd) AS amount,
            coalesce(sum(effective_cost_usd) FILTER (WHERE provider = 'aws'), 0) AS aws_amount
     FROM cost_daily WHERE usage_date BETWEEN :first AND :last
+      AND (CAST(:leave_out AS uuid[]) IS NULL
+           OR connection_id <> ALL(CAST(:leave_out AS uuid[])))
     GROUP BY usage_date, provider_account_id, service_code, coalesce(usage_type, ''),
              charge_category
 ), k AS (
@@ -968,13 +1015,25 @@ FROM k GROUP BY usage_date ORDER BY usage_date
 """
 
 
-async def trend_days(session: AsyncSession, first: date, last: date) -> list[TrendDay]:
+async def trend_days(
+    session: AsyncSession,
+    first: date,
+    last: date,
+    *,
+    leave_out: Sequence[uuid.UUID] | None = None,
+) -> list[TrendDay]:
     """Days with bills from ``first`` to ``last``, split for forecasting. A charge counts
     as monthly when it is the only one of its kind (account, service, usage type, charge
     category) in its month, on the 1st, and at least USD 1 (in the latest month, only once
     a week of bills has followed without it)."""
     rows = await session.execute(
-        text(_TREND_DAYS), {"first": first, "last": last, "min": MONTHLY_CHARGE_MIN_USD}
+        text(_TREND_DAYS),
+        {
+            "first": first,
+            "last": last,
+            "min": MONTHLY_CHARGE_MIN_USD,
+            "leave_out": _leaving(leave_out),
+        },
     )
     return [
         TrendDay(

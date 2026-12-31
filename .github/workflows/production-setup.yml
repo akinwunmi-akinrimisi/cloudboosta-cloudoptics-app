@@ -165,6 +165,7 @@ jobs:
           FX_STALE_ALERTS: ${{ vars.PRODUCTION_FX_STALE_ALERTS }}
           MAPPING_RELOAD_ENABLED: ${{ vars.PRODUCTION_MAPPING_RELOAD_ENABLED }}
           NARRATIVE_ENABLED: ${{ vars.PRODUCTION_NARRATIVE_ENABLED }}
+          WEEKLY_REVIEW: ${{ vars.PRODUCTION_WEEKLY_REVIEW }}
         run: |
           missing=""
           for v in DIGITALOCEAN_TOKEN AWS_DEPLOYER_ROLE_ARN WORKOS_API_KEY POSTMARK_API ALERT_EMAILS; do
@@ -179,7 +180,7 @@ jobs:
           fi
           # A switch is true or false, any case, spaces around it ignored; empty: not set.
           bad=""
-          for switch in JIRA_ISSUES COSTMAP_MOVES DATA_LOCATION FX_STALE_ALERTS MAPPING_RELOAD_ENABLED NARRATIVE_ENABLED; do
+          for switch in JIRA_ISSUES COSTMAP_MOVES DATA_LOCATION FX_STALE_ALERTS MAPPING_RELOAD_ENABLED NARRATIVE_ENABLED WEEKLY_REVIEW; do
             value=${!switch}
             [ -n "$value" ] || continue
             value=${value,,}
@@ -345,6 +346,7 @@ jobs:
           FX_STALE_ALERTS: ${{ vars.PRODUCTION_FX_STALE_ALERTS }}
           MAPPING_RELOAD_ENABLED: ${{ vars.PRODUCTION_MAPPING_RELOAD_ENABLED }}
           NARRATIVE_ENABLED: ${{ vars.PRODUCTION_NARRATIVE_ENABLED }}
+          WEEKLY_REVIEW: ${{ vars.PRODUCTION_WEEKLY_REVIEW }}
         run: uv run python infra/digitalocean/provision.py app
       - name: Wait for the deployment
         env:

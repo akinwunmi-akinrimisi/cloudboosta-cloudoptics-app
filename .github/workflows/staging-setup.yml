@@ -95,6 +95,7 @@ jobs:
           FX_STALE_ALERTS: ${{ vars.FX_STALE_ALERTS }}
           MAPPING_RELOAD_ENABLED: ${{ vars.MAPPING_RELOAD_ENABLED }}
           NARRATIVE_ENABLED: ${{ vars.NARRATIVE_ENABLED }}
+          WEEKLY_REVIEW: ${{ vars.WEEKLY_REVIEW }}
         run: |
           missing=""
           for v in AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY WORKOS_API_KEY DIGITALOCEAN_TOKEN; do
@@ -107,7 +108,7 @@ jobs:
           fi
           # A switch is true or false, any case, spaces around it ignored; empty: not set.
           bad=""
-          for switch in JIRA_ISSUES COSTMAP_MOVES DATA_LOCATION FX_STALE_ALERTS MAPPING_RELOAD_ENABLED NARRATIVE_ENABLED; do
+          for switch in JIRA_ISSUES COSTMAP_MOVES DATA_LOCATION FX_STALE_ALERTS MAPPING_RELOAD_ENABLED NARRATIVE_ENABLED WEEKLY_REVIEW; do
             value=${!switch}
             [ -n "$value" ] || continue
             value=${value,,}
@@ -227,6 +228,7 @@ jobs:
           FX_STALE_ALERTS: ${{ vars.FX_STALE_ALERTS }}
           MAPPING_RELOAD_ENABLED: ${{ vars.MAPPING_RELOAD_ENABLED }}
           NARRATIVE_ENABLED: ${{ vars.NARRATIVE_ENABLED }}
+          WEEKLY_REVIEW: ${{ vars.WEEKLY_REVIEW }}
         run: uv run python infra/digitalocean/provision.py app
       - name: Wait for the deployment
         env:
