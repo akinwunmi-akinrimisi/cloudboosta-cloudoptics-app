@@ -911,6 +911,7 @@ items:
       - "apps/api/tests/test_bill_rules_4c2.py::test_a_new_on_demand_advantage_usage_type_counts_too"
       - "apps/api/tests/test_bill_rules_4c2.py::test_an_advantage_day_with_no_listed_line_is_not_a_fix"
       - "apps/api/tests/test_bill_rules_4c2.py::test_on_demand_advantage_counts_for_its_whole_bill_month"
+      - "apps/api/tests/test_bill_rules_4c2.py::test_on_demand_advantage_is_carried_into_the_next_bill_month_only"
       - "apps/api/tests/test_bill_rules_4c2.py::test_the_timeline_says_why_a_bill_checked_row_is_not_done"
       - "apps/api/tests/test_bill_rules_4c2.py::test_marked_done_under_on_demand_advantage_waits_for_a_month_without_it"
       - "apps/api/tests/test_bill_rules_4c2.py::test_every_check_code_has_words_in_the_api_and_the_web"

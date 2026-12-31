@@ -24,8 +24,9 @@ scan saw it:
   bucket's data moved into S3 Standard), both days are known (the account has bill lines in
   the Region that day: a missing day is a late bill, not a stop; for R19, no day of a bill
   month in which the account bills Kinesis On-demand Advantage, which bills no stream-hours,
-  and the check then says so: review of #235, round 2: S-r2-1; round 3) and the newest day,
-  still filling, shows no hours or IOPS (review of #224, round 3: B1, B2, S2).
+  nor of the month after unless it bills stream-hours, and the check then says so: review
+  of #235, round 2: S-r2-1; rounds 3 and 5) and the newest day, still filling, shows no
+  hours or IOPS (review of #224, round 3: B1, B2, S2).
   The S3 move counts only on bill days up to 10 days after the row was marked done (72
   hours, then 7 more): S3 Standard also grows from the bucket's other writes, so later a
   deleted class could pass for a moved one (review of #224, round 4: S-r4-1).
@@ -690,7 +691,8 @@ BILLED_DAYS = text(
     "AND provider_account_id = :a AND region_id = :r AND usage_date = ANY(:days)"
 )
 # The usage types of one service that the account bills in the row's Region in each bill
-# month from the first day read to the newest, with a resource ID or without:
+# month from the month before the first day read to the newest day, with a resource ID or
+# without:
 # ``cost_resource_daily`` keeps only lines with one, so an account-level line (such as the
 # On-demand Advantage shortfall) is read from ``cost_daily``.
 ACCOUNT_USAGE_IN = text(
@@ -710,8 +712,33 @@ class AccountMode:
 
     # The usage types billed only in that mode (bare or with a Region prefix).
     billed: Callable[[str], bool]
+    # Usage types billed only outside it: a month that bills one is not under the mode of
+    # the month before (``under_account_mode``).
+    cleared_by: Callable[[str], bool]
     # What the check returns when a complete day is under it (``SAID``, ``EXPIRED_SAID``).
     code: str
+
+
+def _month_before(month: date) -> date:
+    return (month - timedelta(days=1)).replace(day=1)
+
+
+def under_account_mode(mode: AccountMode, billed: dict[date, set[str]], month: date) -> bool:
+    """Whether the account bills in ``mode`` in ``month`` (its first day), from the usage
+    types it bills in each bill month: a line of the mode in that month, or in the month
+    before unless that month bills a usage type billed only outside the mode
+    (``mode.cleared_by``). A bill month without a line of the mode ends it: two months back
+    is not carried."""
+    now = billed.get(month, set())
+    if any(mode.billed(u) for u in now):
+        return True
+    before = billed.get(_month_before(month), set())
+    return any(mode.billed(u) for u in before) and not any(mode.cleared_by(u) for u in now)
+
+
+def _standard_stream_hours(usage_type: str) -> bool:
+    """On-demand Standard's stream-hour, which On-demand Advantage does not bill."""
+    return bare_usage_type(usage_type) == _STREAM_HOURS
 
 
 # R19: under On-demand Advantage, an account-level setting for every on-demand stream in the
@@ -719,9 +746,14 @@ class AccountMode:
 # either (review of #235, round 2: S-r2-1). AWS does not say how often the shortfall under
 # its commitment is metered, so a day without an Advantage line may still be under it: once
 # the account bills one in a bill month, every day of that month is (round 3: the metering
-# gap; at worst a real deletion is verified the month after).
+# gap), and of the month after, until that month bills ``OnDemand-StreamHour`` for any
+# stream in the Region (On-demand Standard in effect) or a whole month passes without an
+# Advantage line (round 5: the month boundary). We never credit a saving we cannot prove: a
+# row may stay not verified for up to a month after the account leaves Advantage.
 ACCOUNT_MODE: dict[str, AccountMode] = {
-    "R19_idle_kinesis_stream": AccountMode(on_demand_advantage, "kinesis_on_demand_advantage"),
+    "R19_idle_kinesis_stream": AccountMode(
+        on_demand_advantage, _standard_stream_hours, "kinesis_on_demand_advantage"
+    ),
 }
 
 
@@ -757,7 +789,8 @@ async def _with_bill(session: AsyncSession, item: Item, newest: dict[str, dict[s
     on its newest day, still filling. The account's newest day comes from
     ``newest_bill_days``, as for the rules: each account's own (review of #224, round 3:
     B2). A day of a bill month in which the account bills its service in another mode
-    (``ACCOUNT_MODE``), on any day to the newest, is not known: on the two complete days, the
+    (``ACCOUNT_MODE``), on any day to the newest, or of the month after unless that month
+    shows the mode ended (``under_account_mode``), is not known: on the two complete days, the
     check then cannot say the charge stopped, and says why (the mode's code); the row stays
     open (expires once the rule no longer finds it), or marked done, is not verified, and
     nothing is credited (review of #235, round 2: S-r2-1; round 3: S-r3-1, the metering gap,
@@ -775,12 +808,15 @@ async def _with_bill(session: AsyncSession, item: Item, newest: dict[str, dict[s
     mode = ACCOUNT_MODE.get(item.rule_id)
     under: set[date] = set()
     if mode is not None:
-        since = days[0].replace(day=1)
+        since = _month_before(days[0].replace(day=1))
         lines = await session.execute(
             ACCOUNT_USAGE_IN, {**where, "s": service, "since": since, "until": last}
         )
-        months = {month for month, usage_type in lines if usage_type and mode.billed(usage_type)}
-        under = {day for day in days if day.replace(day=1) in months}
+        by_month: dict[date, set[str]] = {}
+        for month, usage_type in lines:
+            if usage_type:
+                by_month.setdefault(month, set()).add(usage_type)
+        under = {day for day in days if under_account_mode(mode, by_month, day.replace(day=1))}
         known -= under
     keys, patterns = _bill_ids(item)
     rows = await session.execute(

@@ -2059,8 +2059,9 @@ async def test_on_demand_advantage_is_read_on_the_account_s_own_days(
     """Review of #235, round 2: S-r2-1 with an account behind another (shape 28). PROD's bill
     ends on 1 Oct, still filling (its complete days are 29 and 30 Sep); DEV's goes on to
     3 Oct. PROD's idle stream bills no hours from 29 Sep. With PROD on On-demand Advantage
-    on 29 and 30 Sep (none yet on 1 Oct), the stop says nothing: expired. Without it, the
-    stream's stop is read on PROD's own days: verified."""
+    on 29 and 30 Sep (none yet on 1 Oct, which September's is carried into: no stream-hours
+    in October), the stop says nothing: expired. Without it, the stream's stop is read on
+    PROD's own days: verified."""
     tenant, connection = await without_r8(client, login, owner_sql)
     stream = [x for x in bill(kinesis("od-idle", "OnDemand-StreamHour", "StreamHr", 0.04, 24))
               if x.day.day <= 28]  # fmt: skip
@@ -2074,7 +2075,7 @@ async def test_on_demand_advantage_is_read_on_the_account_s_own_days(
     insert(owner_sql, tenant, connection, lines)
     got, days = await read_check(tenant, KDS, STREAM)
     read = (date(2026, 9, 29), date(2026, 9, 30), date(2026, 10, 1))
-    assert days == list(zip(read, (not advantage, not advantage, True), strict=True))
+    assert days == list(zip(read, (not advantage,) * 3, strict=True))
     want = ADVANTAGE_EXPIRED if advantage else ("implemented", "kinesis_stream_not_billed",
                                                 "verified")  # fmt: skip
     assert got == want
@@ -2204,55 +2205,70 @@ async def test_an_advantage_day_with_no_listed_line_is_not_a_fix(
     client: AsyncClient, login: Any, owner_sql: Any, case: str
 ) -> None:
     """Review of #235, round 3: S-r3-1, the reviewer's two RISK probes (strict xfail at
-    fb8248bd: the idle stream was verified), as repo tests. The idle on-demand stream bills
-    no hours from 1 Oct. ``new_type_only``: the only Advantage line, 1 to 3 Oct, is of a type
-    the list does not name (the fallback reads it). ``no_line_on_the_days``: the account
-    bills Advantage on 1 to 3 Oct and none on 4 and 5 Oct, the complete days (6 Oct still
-    filling), as when every on-demand stream is idle and the shortfall is metered over more
-    than a day (decision 2: the bill month counts). The reviewer dated these lines 25 to 30
-    Sep, the month before: by decision 2 that is
-    ``test_on_demand_advantage_counts_for_its_whole_bill_month[advantage_last_month]``."""
+    fb8248bd: the idle stream was verified), as repo tests, on the reviewer's dates. The idle
+    on-demand stream bills no hours from 1 Oct (bill to 3 Oct). ``new_type_only``: the only
+    Advantage line, 1 to 3 Oct, is of a type the list does not name (the fallback reads it).
+    ``no_line_on_the_days``: the account bills Advantage on 25 to 30 Sep and no Advantage
+    line on 1 and 2 Oct, as when every on-demand stream is idle and the shortfall is metered
+    over more than a day: September's Advantage is carried into October, which bills no
+    stream-hours (round 5)."""
     tenant, connection = await without_r8(client, login, owner_sql)
     bg = background()
+    lines = idle_on_demand_sept() + bg + later(bg, (1, 2, 3))
     if case == "new_type_only":
-        october = later(bg, (1, 2, 3)) + later(advantage_sept(NEW_ADVANTAGE_TYPE), (1, 2, 3))
+        lines += later(advantage_sept(NEW_ADVANTAGE_TYPE), (1, 2, 3))
     else:
-        october = later(bg, range(1, 7)) + later(advantage_sept(), (1, 2, 3))
-    insert(owner_sql, tenant, connection, idle_on_demand_sept() + bg + partial_newest(october))
+        lines += [x for x in advantage_sept() if x.day.day >= 25]
+    insert(owner_sql, tenant, connection, lines)
     got, days = await read_check(tenant, KDS, STREAM)
     assert [known for _, known in days] == [False, False, False], days
     assert got == ADVANTAGE_EXPIRED
 
 
 OCT_1, OCT_31, NOV_1 = date(2026, 10, 1), date(2026, 10, 31), date(2026, 11, 1)
-MONTH_CASES: dict[str, tuple[list[date], list[date], list[date], tuple[str, ...], tuple[bool, ...]]]
+SEP_1_10 = span(date(2026, 9, 1), date(2026, 9, 10))
+STREAM_VERIFIED = ("implemented", "kinesis_stream_not_billed", "verified")
+Days = list[date]
+MONTH_CASES: dict[str, tuple[Days, Days, Days, Days, tuple[str, ...], tuple[bool, ...]]]
 MONTH_CASES = {
-    # case: (stream hours, the account's Advantage line, its other lines (from 1 Oct; every
-    # day of September has some), the outcome, whether each day read counts)
+    # case: (the stream's hours from 1 Oct (in September: every day without an Advantage
+    # line), the account's Advantage line, another stream's hours (from 1 Oct), the account's
+    # other lines (from 1 Oct; every day of September has some), the outcome, whether each
+    # day read counts)
     "advantage_on_day_1_only": (
-        [], [OCT_1], span(OCT_1, date(2026, 10, 4)), ADVANTAGE_EXPIRED, (False, False, False)),
+        [], [OCT_1], [], span(OCT_1, date(2026, 10, 4)), ADVANTAGE_EXPIRED,
+        (False, False, False)),
     "advantage_last_month": (
-        [], span(date(2026, 9, 1), date(2026, 9, 10)), span(OCT_1, date(2026, 10, 3)),
-        ("implemented", "kinesis_stream_not_billed", "verified"), (True, True, True)),
+        [], SEP_1_10, [], span(OCT_1, date(2026, 10, 3)), ADVANTAGE_EXPIRED,
+        (False, False, False)),
+    "advantage_last_month_another_stream_bills_hours": (
+        [], SEP_1_10, span(OCT_1, date(2026, 10, 3)), span(OCT_1, date(2026, 10, 3)),
+        STREAM_VERIFIED, (True, True, True)),
     "advantage_last_month_stream_still_billed": (
-        span(OCT_1, date(2026, 10, 3)), span(date(2026, 9, 1), date(2026, 9, 10)),
-        span(OCT_1, date(2026, 10, 3)), EXPIRED, (True, True, True)),
+        span(OCT_1, date(2026, 10, 3)), SEP_1_10, [], span(OCT_1, date(2026, 10, 3)), EXPIRED,
+        (True, True, True)),
+    "advantage_two_months_back": (
+        span(OCT_1, OCT_31), SEP_1_10, [], span(OCT_1, date(2026, 11, 3)), STREAM_VERIFIED,
+        (True, True, True)),
     "advantage_on_the_partial_newest_day_only": (
-        [], [date(2026, 10, 3)], span(OCT_1, date(2026, 10, 3)), ADVANTAGE_EXPIRED,
+        [], [date(2026, 10, 3)], [], span(OCT_1, date(2026, 10, 3)), ADVANTAGE_EXPIRED,
         (False, False, False)),
     "advantage_from_a_new_month_on_the_partial_newest_day": (
-        span(OCT_1, date(2026, 10, 29)), [NOV_1], span(OCT_1, NOV_1),
-        ("implemented", "kinesis_stream_not_billed", "verified"), (True, True, False)),
+        span(OCT_1, date(2026, 10, 29)), [NOV_1], [], span(OCT_1, NOV_1), STREAM_VERIFIED,
+        (True, True, False)),
     "advantage_earlier_in_the_month_of_the_day_before": (
-        span(OCT_1, date(2026, 10, 4)), [date(2026, 10, 5)], span(OCT_1, date(2026, 11, 2)),
-        ADVANTAGE_EXPIRED, (False, True, True)),
+        span(OCT_1, date(2026, 10, 4)), [date(2026, 10, 5)], [], span(OCT_1, date(2026, 11, 2)),
+        ADVANTAGE_EXPIRED, (False, False, False)),
+    "advantage_earlier_in_the_month_of_the_day_before_cleared_in_november": (
+        span(OCT_1, date(2026, 10, 4)), [date(2026, 10, 5)], [NOV_1],
+        span(OCT_1, date(2026, 11, 2)), ADVANTAGE_EXPIRED, (False, True, True)),
     "advantage_in_the_month_of_the_newest_complete_day": (
-        span(OCT_1, date(2026, 10, 30)), [date(2026, 11, 2)], span(OCT_1, date(2026, 11, 2)),
+        span(OCT_1, date(2026, 10, 30)), [date(2026, 11, 2)], [], span(OCT_1, date(2026, 11, 2)),
         ADVANTAGE_EXPIRED, (True, False, False)),
     # 30 Oct missing (no line at all), Advantage only on the newest day, 1 Nov: the reason is
     # the missing day, not Advantage (mutant M4-10 of round 4).
     "a_missing_day_beside_advantage_on_the_newest_day_of_a_new_month": (
-        span(OCT_1, date(2026, 10, 28)), [NOV_1],
+        span(OCT_1, date(2026, 10, 28)), [NOV_1], [],
         [*span(OCT_1, date(2026, 10, 29)), OCT_31, NOV_1], EXPIRED, (False, True, False)),
 }  # fmt: skip
 
@@ -2261,35 +2277,63 @@ MONTH_CASES = {
 async def test_on_demand_advantage_counts_for_its_whole_bill_month(
     client: AsyncClient, login: Any, owner_sql: Any, case: str
 ) -> None:
-    """Review of #235, round 3: the metering gap (coordinator's decision 2). Neither AWS page
-    says how often the Advantage shortfall is metered, so a day with no Advantage line may
-    still be under Advantage. Once the account bills any Advantage line in the stream's
-    Region in a bill month, every day of that month counts as Advantage for R19's check;
-    a day of another month does not. The idle stream bills hours every day of September;
-    the newest day, still filling, is the last of the account's other lines.
+    """Review of #235, round 3: the metering gap (coordinator's decisions 2 and, in round 5,
+    the month boundary). Neither AWS page says how often the Advantage shortfall is metered,
+    so a day with no Advantage line may still be under Advantage. For R19's check a day is
+    under Advantage when the account bills any Advantage line in the stream's Region in the
+    day's bill month, or in the month before, unless the day's month bills
+    ``OnDemand-StreamHour`` for any stream there (On-demand Standard is in effect). Two
+    months back is not carried. We never credit a saving we cannot prove: a row may stay
+    not verified for up to a month after the account leaves Advantage.
 
     - Advantage on 1 Oct only, then two clean complete days (2 and 3 Oct): not verified.
-    - Advantage in September only (1 to 10 Sep), two clean days in October: verified when the
-      stream hours are gone (and not while they are still billed).
+    - Advantage in September only (1 to 10 Sep), two clean days in October: not verified,
+      unless another stream bills stream-hours in October: then verified once the stream's
+      own hours are gone (and not while they are still billed).
+    - Advantage two months back (September, read in November): verified.
     - The partial newest day: an Advantage line on it makes its month's complete days count
       as Advantage (3 Oct); in a new month (1 Nov), it says nothing of October's.
-    - Complete days in two months (31 Oct and 1 Nov): each counts by its own month.
+    - Complete days in two months (31 Oct and 1 Nov): each counts by its own month, and
+      October's Advantage is carried into November unless November bills stream-hours.
     - A complete day missing beside Advantage on the newest day of a new month: the check
       says the day is missing (``unchanged``), not Advantage."""
-    hours, advantage, other, want, counts = MONTH_CASES[case]
+    hours, advantage, busy, other, want, counts = MONTH_CASES[case]
     tenant, connection = await without_r8(client, login, owner_sql)
     sept = bill(kinesis("od-idle", "OnDemand-StreamHour", "StreamHr", 0.04, 24))
     sept_adv = advantage_sept()
-    late = case.startswith("advantage_last_month")  # the stream billed from 11 Sep only
-    lines = [x for x in sept if not late or x.day.day > 10]
+    lines = [x for x in sept if x.day not in advantage]  # no stream-hours under Advantage
     lines += [x for x in sept_adv if x.day in advantage]
     lines += on(sept, hours) + on(sept_adv, [d for d in advantage if d >= OCT_1])
+    lines += on(bill(busy_on_demand()), busy)
     bg = background()
     lines += bg + partial_newest(on(bg, other))
     insert(owner_sql, tenant, connection, lines)
     got, days = await read_check(tenant, KDS, STREAM)
     assert [known for _, known in days] == list(counts), days
     assert got == want
+
+
+def test_on_demand_advantage_is_carried_into_the_next_bill_month_only() -> None:
+    """Round 5 (the coordinator's month boundary): a line of the mode in the month, or in
+    the month before unless the month bills ``OnDemand-StreamHour`` (with any Region prefix;
+    a shard-hour, PUT or data-in line proves nothing: provisioned streams and data in are
+    billed under Advantage too, or under its own type). Two months back is not carried."""
+    mode = verification.ACCOUNT_MODE[KDS]
+    aug, sept, octo, dec = (date(2026, m, 1) for m in (8, 9, 10, 12))
+    adv = {"EU-Advantage-BilledIncomingBytes"}
+    under = verification.under_account_mode
+    assert under(mode, {octo: adv}, octo)
+    assert under(mode, {octo: {NEW_ADVANTAGE_TYPE}}, octo)  # the fallback too
+    assert under(mode, {sept: adv}, octo)  # carried
+    assert not under(mode, {sept: adv, octo: {"EU-OnDemand-StreamHour"}}, octo)  # cleared
+    assert under(mode, {octo: adv | {"OnDemand-StreamHour"}}, octo)  # the month's own
+    others = {"Storage-ShardHour", "OnDemand-BilledIncomingBytes", "PutRequestPayloadUnits"}
+    assert under(mode, {sept: adv, octo: others}, octo)
+    assert not under(mode, {aug: adv}, octo)  # two months back: lapsed
+    assert not under(mode, {aug: adv, sept: {"OnDemand-StreamHour"}}, octo)
+    assert not under(mode, {sept: {"OnDemand-StreamHour"}, octo: set()}, octo)
+    assert not under(mode, {}, octo)
+    assert under(mode, {dec: adv}, date(2027, 1, 1))  # across the year end
 
 
 def test_the_timeline_says_why_a_bill_checked_row_is_not_done() -> None:
