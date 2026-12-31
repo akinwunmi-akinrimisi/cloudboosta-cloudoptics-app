@@ -66,11 +66,19 @@ test('an admin connects DigitalOcean with a read-only token and sees its costs',
   await test.step('last month is the invoice, by service', async () => {
     await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Cost Explorer' }).click()
     await expect(page.getByRole('heading', { name: 'Cost Explorer' })).toBeVisible()
-    const month = page.getByRole('combobox', { name: /month/i })
-    if (await month.count()) {
-      await month.selectOption({ index: 1 })
-      await expect(page.getByRole('row', { name: /^Droplets / }).first()).toBeVisible()
-    }
+    // The fake's two closed invoices are last month and the one before: the Month list offers
+    // them after "This month". toHaveCount waits for the list; locator.count() did not, so the
+    // step used to pass without checking anything whenever the list had not rendered yet.
+    const month = page.getByRole('combobox', { name: 'Month' })
+    const options = month.getByRole('option')
+    await expect(options).toHaveCount(3)
+    const last = (await options.nth(1).textContent()) ?? ''
+    expect(last).toMatch(/^[A-Z][a-z]+ \d{4}$/)
+    await month.selectOption({ index: 1 })
+    // The breakdown is last month's invoice: both Droplets lines (24.00 + 12.00), the service's
+    // name then its key, as a screen reader reads the row.
+    await expect(page.getByRole('heading', { name: `Spend by service · ${last}` })).toBeVisible()
+    await expect(page.getByRole('row', { name: /^Droplets droplets \$36\.00 \d+%$/ })).toBeVisible()
   })
 
   await test.step('the Connections page offers Replace token, not the AWS stack', async () => {

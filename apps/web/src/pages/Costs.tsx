@@ -239,8 +239,12 @@ export function Costs() {
                 <tr key={item.key} className="border-b border-border last:border-0">
                   <td className="max-w-0 truncate py-2 pr-3" title={item.label}>
                     {item.label}
+                    {/* A space, not only a margin: screen readers otherwise read "Dropletsdroplets". */}
                     {item.label !== item.key && item.key !== 'other' && (
-                      <span className="ml-2 text-xs text-muted">{item.key}</span>
+                      <>
+                        {' '}
+                        <span className="ml-1 text-xs text-muted">{item.key}</span>
+                      </>
                     )}
                   </td>
                   <td className="py-2 text-right tabular-nums">
