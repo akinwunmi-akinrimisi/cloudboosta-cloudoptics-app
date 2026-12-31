@@ -19,7 +19,7 @@ class Outbox:
 
     async def send(self, email: Email) -> None:
         if self.fail:
-            raise EmailError("postmark_422: test")
+            raise EmailError("postmark_422: test", refused=True)
         self.sent.append(email)
 
 

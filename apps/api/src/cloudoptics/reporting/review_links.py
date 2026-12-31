@@ -52,7 +52,11 @@ from cloudoptics.reporting import review_words as words
 Action = Literal["done", "not_relevant"]
 LinkState = Literal["ready", "done", "not_relevant", "used", "expired", "changed", "refused"]
 
+#: How long a link works; the link page's words say it from here (ADR-038 §5).
 LINK_DAYS = 7
+#: How long a link row is kept after it expires, so the link still says "expired" rather than
+#: "does not work"; then the daily ``review_link.expire`` job deletes it (about 37 days in all).
+KEPT_DAYS = 30
 SECRET_BYTES = 32
 TOKEN_LENGTH = 86
 TOKEN_PATTERN = re.compile(r"[A-Za-z0-9_-]{86}")
@@ -88,6 +92,9 @@ MOVED = text(
     "AND kind = 'status_changed' AND created_at > :since)"
 )
 USED = text("UPDATE review_link SET used_at = now() WHERE id = :id AND used_at IS NULL")
+# Across workspaces (``scheduler_scope``): the policy lets the job see and delete only expired
+# links (migration 0094).
+EXPIRE = text("DELETE FROM review_link WHERE expires_at < now() - make_interval(days => :days)")
 
 
 def _hash(secret: bytes) -> bytes:
@@ -176,6 +183,7 @@ def page(
         "title": title,
         "workspace": workspace,
         "verify": words.VERIFY,
+        "days": LINK_DAYS,
     }
     return Page(
         state,
@@ -252,6 +260,13 @@ async def use(session: AsyncSession, request: Request, token: object) -> Page:
     )  # fmt: skip
     await session.execute(USED, {"id": link.id})
     return page(found.action, title=found.title, workspace=found.workspace, action=found.action)
+
+
+async def expire(session: AsyncSession) -> int:
+    """Delete the links ``KEPT_DAYS`` past their expiry, in every workspace. Inside a
+    ``scheduler_scope`` transaction; whether or not the review is on."""
+    result = await session.execute(EXPIRE, {"days": KEPT_DAYS})
+    return int(getattr(result, "rowcount", 0) or 0)
 
 
 async def mark(

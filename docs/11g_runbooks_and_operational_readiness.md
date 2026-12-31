@@ -523,7 +523,7 @@ Or **Actions → Restore test** (type `restore` to confirm; the schedule is comm
 
 **Signs:** worker `CPU_UTILIZATION` or `RESTART_COUNT` alert, users see "pending" for long, budgets or digests late.
 
-1. Is the worker running? `doctl apps get $APP` (worker instance status) and `doctl apps logs $APP worker --type run --tail 300`. Look for `ran for more than ... and was stopped` (deadline), `Stalled job ... queued again`, out-of-memory kills, AWS errors.
+1. Is the worker running? `doctl apps get $APP` (worker instance status) and `doctl apps logs $APP worker --type run --tail 300`. Look for `ran for more than ... and was stopped` (deadline), `Stalled job ... queued again`, out-of-memory kills, AWS errors, and `weekly review for tenant ... still 'sending'` (step 6).
 2. Run the queue queries in §4.5 from `doctl apps console $APP worker`. (`oldest_ready` counts from when a job was first queued, so a job retried by hand looks old.) Many ready jobs in one queue with nothing running there → the worker is busy elsewhere or dead; a job running far past its deadline → blocked in a thread.
 3. **Mitigate:**
    - Worker dead or wedged: redeploy (`doctl apps create-deployment $APP --wait`). Jobs the old worker held are queued again by `jobs.recover_stalled` within about 10 minutes (at most twice per job; then marked failed).
@@ -531,6 +531,13 @@ Or **Actions → Restore test** (type `restore` to confirm; the schedule is comm
    - General backlog: raise capacity (§4.5).
 4. **Failed jobs:** `SELECT task_name, count(*) FROM procrastinate_jobs WHERE status = 'failed' AND id > (SELECT max(id) - 5000 FROM procrastinate_jobs) GROUP BY 1 ORDER BY 2 DESC;`. Polls re-create most work on their next run (bill polls, health checks, analysis). To run one failed job again, as the app role in the console: `UPDATE procrastinate_jobs SET status = 'todo', attempts = 0, scheduled_at = now() WHERE id = <id> AND status = 'failed';` (only for jobs that are safe to repeat; all Cloudoptics jobs re-read their inputs).
 5. Do not delete rows from `procrastinate_jobs` by hand; failed rows are the record.
+6. **Weekly review emails with an unknown outcome** (ADR-038 §1; only with `CLOUDOPTICS_WEEKLY_REVIEW` on). The worker logs, on Monday, `weekly review for tenant <id>: N email(s) of the week of <date> still 'sending' after 15 minutes: the outcome is unknown, so not sent again`. Those people may or may not have the week's review: the worker stopped while Postmark was called, or Postmark's answer was unclear (a timeout, a lost connection, a 5xx). The job never sends them again by itself. As the owner, for that workspace:
+   ```sql
+   SELECT set_config('app.tenant_id', '<tenant-id>', false);
+   SELECT id, recipients, created_at, error FROM notification
+   WHERE status = 'sending' AND dedupe_key LIKE 'digest:<week date>:%';
+   ```
+   Look each address up in Postmark's Activity (tag `weekly-review`, that Monday). Delivered or sent: `UPDATE notification SET status = 'sent' WHERE id = '<id>';`. No trace in Postmark: `UPDATE notification SET status = 'failed' WHERE id = '<id>';`, and the next hourly run that Monday sends it (after Monday it is not sent; the week's actions are on the app's review page). Note the change in the incident record. Never set it to `failed` while Postmark shows it sent: the person would get a second email with a second set of links.
 
 ### RB-13: Rate limiting and abuse
 

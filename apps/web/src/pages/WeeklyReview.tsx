@@ -1,9 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, Navigate } from '@tanstack/react-router'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import { useApi } from '../app/context'
-import { ApiError, type ReviewAction, type ReviewMark } from '../api/types'
+import { ApiError, type ReviewAction, type ReviewMark, type WeeklyReview as Review } from '../api/types'
 import { Alert, Button, Card, Logo } from '../components/ui'
 import { useWorkspace } from './Workspace'
 
@@ -14,20 +14,38 @@ import { useWorkspace } from './Workspace'
 
 const failed = (e: unknown, fallback: string) => (e instanceof ApiError ? e.message : fallback)
 
-function Action({ a, tenantId, canAct }: { a: ReviewAction; tenantId: string; canAct: boolean }) {
+function Action({
+  a,
+  tenantId,
+  canAct,
+  say,
+}: {
+  a: ReviewAction
+  tenantId: string
+  canAct: boolean
+  say: (words: string) => void
+}) {
   const api = useApi()
   const qc = useQueryClient()
+  const heading = useRef<HTMLHeadingElement>(null)
   // A mark changes the recommendation everywhere it shows (its page, lists, counts, this review).
+  // Its buttons go once it is marked, so focus moves to its title first (WCAG 2.2 2.4.3), and
+  // the page's status line says what it now is, in the API's words (4.1.3).
   const mark = useMutation({
     mutationFn: (m: ReviewMark) => api.markReviewAction(tenantId, a.id, m),
-    onSuccess: () => qc.invalidateQueries(),
+    onSuccess: async () => {
+      heading.current?.focus()
+      await qc.invalidateQueries()
+      const now = qc.getQueryData<Review>(['weekly-review', tenantId])?.actions.find((x) => x.id === a.id)
+      if (now?.stateText) say(`${a.title}: ${now.stateText}`)
+    },
   })
   const titleId = `review-${a.id}`
   const open = a.state === 'open'
   const page = { to: '/recommendations/$recommendationId', params: { recommendationId: a.id } } as const
   return (
     <li className="flex flex-col gap-2 border-t border-border pt-4">
-      <h3 id={titleId} className="font-semibold">
+      <h3 id={titleId} ref={heading} tabIndex={-1} className="font-semibold">
         {a.title}
       </h3>
       {a.stateText && <p className="text-sm font-medium">{a.stateText}</p>}
@@ -85,6 +103,7 @@ export function WeeklyReview() {
   const api = useApi()
   const { tenantId, tenant } = useWorkspace()
   const on = tenant.data?.weeklyReview === true
+  const [said, setSaid] = useState('')
   const review = useQuery({
     queryKey: ['weekly-review', tenantId],
     queryFn: () => api.weeklyReview(tenantId as string),
@@ -105,6 +124,9 @@ export function WeeklyReview() {
   const r = review.data
   return (
     <div className="flex max-w-3xl flex-col gap-6">
+      <p role="status" className="sr-only">
+        {said}
+      </p>
       <div>
         <h1 className="text-2xl font-semibold">{r.heading}</h1>
         <p className="text-sm text-secondary">{r.intro}</p>
@@ -129,7 +151,7 @@ export function WeeklyReview() {
         ) : (
           <ol className="mt-2 flex flex-col gap-4">
             {r.actions.map((a) => (
-              <Action key={a.id} a={a} tenantId={tenantId} canAct={r.canAct} />
+              <Action key={a.id} a={a} tenantId={tenantId} canAct={r.canAct} say={setSaid} />
             ))}
           </ol>
         )}
@@ -165,7 +187,9 @@ export function ReviewLink() {
     if (window.location.hash) window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search)
   }, [])
   const check = useQuery({ queryKey: ['review-link'], queryFn: () => api.checkReviewLink(token), retry: false, gcTime: 0 })
-  const use = useMutation({ mutationFn: () => api.applyReviewLink(token) })
+  const heading = useRef<HTMLHeadingElement>(null)
+  // The button goes once the link is used: focus moves to the new heading; the status line says it.
+  const use = useMutation({ mutationFn: () => api.applyReviewLink(token), onSuccess: () => heading.current?.focus() })
   const page = use.data ?? check.data
   return (
     <main id="main" className="mx-auto flex max-w-lg flex-col gap-4 px-4 py-10">
@@ -174,7 +198,9 @@ export function ReviewLink() {
       </p>
       {page ? (
         <>
-          <h1 className="text-2xl font-semibold">{page.heading}</h1>
+          <h1 ref={heading} tabIndex={-1} className="text-2xl font-semibold">
+            {page.heading}
+          </h1>
           <p role="status">{page.message}</p>
           {page.button && !use.data && (
             <div>

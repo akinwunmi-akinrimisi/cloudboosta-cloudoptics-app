@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Literal, Protocol
 
 import httpx
 
@@ -23,6 +23,25 @@ POSTMARK_URL = "https://api.postmarkapp.com/email"
 #: own timeout (10 s) applies to each step (connect, write, each read) and so bounds no total
 #: (ADR-029 §8). Postmark answers in well under a second.
 SEND_TIMEOUT_S = 8.0
+
+#: What became of one email (``attempt``): Postmark accepted it; it definitely did not (a send
+#: again cannot make two); or nobody knows (a send again could make two).
+Outcome = Literal["sent", "failed", "unknown"]
+#: The HTTP statuses Postmark documents as refusing the request, so nothing was sent (Postmark,
+#: "API overview", HTTP response codes, read 31 Dec 2026): 401 no or wrong token, 404 no such
+#: resource, 413 over the size limit, 415 missing headers, 422 a bad request (with an
+#: ``ErrorCode``, such as 300 invalid request or 406 inactive recipient), 429 too fast. Postmark
+#: documents no idempotency key ("What is an idempotency key?", updated 2 Dec 2026), so a send
+#: again after any other answer could deliver a second copy.
+REFUSED_STATUSES = frozenset({401, 404, 413, 415, 422, 429})
+#: 503 with this ``ErrorCode``: "The Postmark API is offline for maintenance" (the same page).
+#: A 500 is not a refusal: "In most cases the message is lost", so not in every case.
+MAINTENANCE = 100
+#: No connection was made, so no byte of the request was sent (httpx, "Exceptions": "Failed to
+#: establish a connection", "Timed out while connecting to the host", "Timed out waiting to
+#: acquire a connection from the pool"). A read or write error, or a read timeout, may come
+#: after Postmark had the whole request.
+NOT_CONNECTED = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
 
 
 @dataclass(frozen=True)
@@ -39,7 +58,12 @@ class Email:
 
 
 class EmailError(Exception):
-    pass
+    """The mailer did not send it. ``refused``: certainly not (a documented refusal, or no
+    connection made); otherwise Postmark may have accepted it before the error."""
+
+    def __init__(self, message: str, *, refused: bool = False) -> None:
+        super().__init__(message)
+        self.refused = refused
 
 
 class Mailer(Protocol):
@@ -81,29 +105,74 @@ class PostmarkMailer:
                 async with httpx.AsyncClient(timeout=10) as client:
                     response = await client.post(POSTMARK_URL, json=body, headers=headers)
         except httpx.HTTPError as exc:
-            raise EmailError(f"postmark_unreachable: {type(exc).__name__}") from exc
+            raise EmailError(
+                f"postmark_unreachable: {type(exc).__name__}",
+                refused=isinstance(exc, NOT_CONNECTED),
+            ) from exc
         if response.status_code != 200:
+            code = None
             try:
                 detail = response.json()
-                message = f"{detail.get('ErrorCode')}: {detail.get('Message')}"
+                code = detail.get("ErrorCode") if isinstance(detail, dict) else None
+                message = (
+                    f"{code}: {detail.get('Message')}" if isinstance(detail, dict) else str(detail)
+                )
             except ValueError:
                 message = response.text[:200]
-            raise EmailError(f"postmark_{response.status_code}: {message}")
+            status = response.status_code
+            refused = status in REFUSED_STATUSES or (status == 503 and code == MAINTENANCE)
+            raise EmailError(f"postmark_{status}: {message}", refused=refused)
+
+
+async def _send(email: Email) -> Exception | None:
+    """Send one email within ``SEND_TIMEOUT_S``; the error, if any. Cancellation is not caught."""
+    try:
+        async with asyncio.timeout(SEND_TIMEOUT_S):
+            await get_mailer().send(email)
+    except Exception as exc:  # the caller says what it means; never a 500
+        return exc
+    return None
+
+
+def _error(exc: Exception) -> str:
+    """For the email log: the mailer's own words for an ``EmailError``, else the type."""
+    return str(exc) if isinstance(exc, EmailError) else type(exc).__name__
 
 
 async def deliver(email: Email, *, what: str, ref: object) -> tuple[str, str | None]:
     """Send one email with no database connection held (ADR-029 §8), within
     ``SEND_TIMEOUT_S``: ``("sent", None)``, or ``("failed", error)`` for the email log (the
-    mailer's own words for an ``EmailError``, else the exception's type). Never raises; the
-    log line, ``<what> email <ref> not sent: <type>``, has the exception's type only (its
-    message can hold an address, and Postmark's words) and no traceback."""
-    try:
-        async with asyncio.timeout(SEND_TIMEOUT_S):
-            await get_mailer().send(email)
-    except Exception as exc:  # any failure is "not sent": the answer says so, never a 500
+    mailer's own words for an ``EmailError``, else the exception's type). Any failure is
+    "failed", which its callers try again; an email sent at most once uses ``attempt``. Never
+    raises; the log line, ``<what> email <ref> not sent: <type>``, has the exception's type
+    only (its message can hold an address, and Postmark's words) and no traceback."""
+    exc = await _send(email)
+    if exc is None:
+        return "sent", None
+    log.warning("%s email %s not sent: %s", what, ref, type(exc).__name__)
+    return "failed", _error(exc)
+
+
+async def attempt(email: Email, *, what: str, ref: object) -> tuple[Outcome, str | None]:
+    """``deliver`` for an email that must never go twice (the weekly review, ADR-038 §1):
+    "failed" only when Postmark certainly did not accept it (``EmailError.refused``: a
+    documented refusal, or no connection made), so it can be sent again; "unknown" when it
+    may have (our time limit, a read timeout, a connection lost after the request was
+    written, a 500, an answer Postmark does not document), so it must not be. The same log
+    rules as ``deliver``."""
+    exc = await _send(email)
+    if exc is None:
+        return "sent", None
+    if isinstance(exc, EmailError) and exc.refused:
         log.warning("%s email %s not sent: %s", what, ref, type(exc).__name__)
-        return "failed", str(exc) if isinstance(exc, EmailError) else type(exc).__name__
-    return "sent", None
+        return "failed", _error(exc)
+    log.warning(
+        "%s email %s: no clear answer (%s), so it may have been sent; it is not sent again",
+        what,
+        ref,
+        type(exc).__name__,
+    )
+    return "unknown", _error(exc)
 
 
 async def send_now(email: Email, *, what: str, ref: object) -> bool:

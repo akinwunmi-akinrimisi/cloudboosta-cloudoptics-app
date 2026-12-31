@@ -134,6 +134,23 @@ describe('Weekly review (REV)', () => {
     await waitFor(() => expect(marked.slice(1)).toEqual([REVIEW.actions[0]!.id, 'not_relevant']))
   })
 
+  it('REV-AC4: after a mark, focus moves to the action\'s title and the page says what it now is', async () => {
+    const marked = { ...REVIEW, actions: [action(1, { state: 'done', stateText: 'Marked done.' }), ...REVIEW.actions.slice(1)] }
+    mount('/review', (api) => {
+      switchedOn(api)
+      vi.spyOn(api, 'weeklyReview').mockResolvedValueOnce(REVIEW).mockResolvedValue(marked)
+      vi.spyOn(api, 'markReviewAction').mockResolvedValue(undefined)
+    })
+    const title = await screen.findByRole('heading', { level: 3, name: REVIEW.actions[0]!.title })
+    const status = screen.getByRole('status')
+    expect(status.textContent).toBe('')
+    fireEvent.click(within(title.closest('li')!).getByRole('button', { name: 'Mark as done' }))
+    // WCAG 2.2 4.1.3: a polite status message, in the API's words; 2.4.3: focus is not lost.
+    await waitFor(() => expect(status.textContent).toBe(`${REVIEW.actions[0]!.title}: Marked done.`))
+    expect(document.activeElement).toBe(title)
+    expect(within(title.closest('li')!).queryByRole('button')).toBeNull()
+  })
+
   it('REV-AC4: viewers read the review with no buttons', async () => {
     mount('/review', (api) => switchedOn(api, { ...REVIEW, canAct: false }))
     await screen.findByRole('heading', { level: 1, name: REVIEW.heading })
@@ -165,7 +182,9 @@ describe('Weekly review (REV)', () => {
     expect(window.location.hash).toBe('')
     expect(apply).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: 'Mark as done' }))
-    await screen.findByRole('heading', { level: 1, name: 'Marked as done' })
+    const marked = await screen.findByRole('heading', { level: 1, name: 'Marked as done' })
+    // The button is gone: focus is on the new heading, not lost to the page (WCAG 2.2 2.4.3).
+    expect(document.activeElement).toBe(marked)
     expect(apply).toHaveBeenCalledTimes(1)
     expect(apply).toHaveBeenCalledWith('s3cret-token')
     expect(screen.queryByRole('button', { name: 'Mark as done' })).toBeNull()

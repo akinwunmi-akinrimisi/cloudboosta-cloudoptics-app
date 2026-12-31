@@ -28,6 +28,9 @@ SPEND_NONE_COMPLETE = (
     "provider sends each day's bill a day or two late."
 )
 SPEND_NOTHING_BEFORE = "There was no spend the week before to compare with."
+#: One connection whose bills stopped coming (``review.LATE_AFTER``): named, with its newest bill
+#: day, and left out of both weeks so the two are compared on the same accounts.
+SPEND_LATE = "{account} has no bills after {day}, so its spend is left out of both weeks."
 FORECAST_TITLE = "Month-end forecast"
 FORECAST_NONE = "No forecast yet: there are no complete days of bills this month."
 GUARDRAIL_TITLE = "Budget alerts"
@@ -98,7 +101,7 @@ LINK_PAGE = {
     "used": ("This link was already used", "Each link in a weekly review works once."),
     "expired": (
         "This link has expired",
-        "Links in a weekly review work for 7 days. Mark it in Cloudoptics instead.",
+        "Links in a weekly review work for {days} days. Mark it in Cloudoptics instead.",
     ),
     "changed": (
         "Nothing to change",

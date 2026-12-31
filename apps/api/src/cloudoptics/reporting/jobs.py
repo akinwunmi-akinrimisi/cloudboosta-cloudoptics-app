@@ -11,7 +11,7 @@ from sqlalchemy import text
 from cloudoptics.platform.db import get_sessionmaker, scheduler_scope, scope
 from cloudoptics.platform.jobs import defer_once
 from cloudoptics.platform.settings import get_settings
-from cloudoptics.reporting import monthly, review
+from cloudoptics.reporting import monthly, review, review_links
 from cloudoptics.reporting.digest import send
 
 blueprint = procrastinate.Blueprint()
@@ -56,6 +56,19 @@ async def poll(timestamp: int) -> int:
         await defer_once(app, DIGEST_TASK, f"digest:{tenant_id}", tenant_id=tenant_id)
         await defer_once(app, REPORT_TASK, f"report:{tenant_id}", tenant_id=tenant_id)
     return len(tenant_ids)
+
+
+@blueprint.periodic(cron="33 3 * * *")
+@blueprint.task(
+    name="review_link.expire", queue="notifications", queueing_lock="review_link.expire"
+)
+async def expire_review_links(timestamp: int) -> int:
+    """Daily: delete the weekly review's email links 30 days after they expired (ADR-038 §5),
+    as ``export.expire`` does for exports. It runs whether or not the review is on, so links
+    from a time it was on do not stay until the workspace is deleted."""
+    async with get_sessionmaker()() as session, session.begin():
+        await scheduler_scope(session)
+        return await review_links.expire(session)
 
 
 @blueprint.task(name="report.monthly", queue="notifications", retry=2)

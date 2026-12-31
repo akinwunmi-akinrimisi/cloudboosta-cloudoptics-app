@@ -263,3 +263,53 @@ test('axe on each main page at 390 px', async ({ browser, request }) => {
 
   await report('phone', results)
 })
+
+// The founder weekly review (PRD v2 REV, ADR-038), on in this test-only stack (server/serve.py):
+// the app's page, and the page a "Mark as done" link in the email opens, before and after its
+// button. After a mark, focus moves to a heading and a polite status line says what happened.
+test('axe on the weekly review and its email link page', async ({ page, browser, request }) => {
+  test.setTimeout(240_000)
+  const ws = await seedWorkspace(request)
+  const results: PageResult[] = []
+  const sent = await request.post(`${API_URL}/__e2e/weekly-review`, { data: { tenantId: ws.tenantId } })
+  expect(sent.ok()).toBeTruthy()
+  expect(((await sent.json()) as { sent: number }).sent).toBe(1)
+  const inbox = await request.get(`${API_URL}/__e2e/emails`, { params: { to: ws.email } })
+  const mail = ((await inbox.json()) as { tag: string; text: string }[]).find((m) => m.tag === 'weekly-review')
+  const link = mail?.text.match(/Mark as done: (http\S+\/review\/act#[\w-]{86})/)?.[1]
+  expect(link, 'a "Mark as done" link in the weekly review email').toBeTruthy()
+
+  await test.step('Weekly review', async () => {
+    await openSignedIn(page, ws.api.token, ws.tenantId, '/review')
+    await expect(page.getByRole('heading', { level: 1, name: /^Weekly review for / })).toBeVisible()
+    await page.waitForLoadState('networkidle')
+    results.push(await audit(page, 'Weekly review', '/review'))
+  })
+
+  await test.step('Weekly review: email link page', async () => {
+    // Signed out, as from the email: the page asks, and only its button changes anything.
+    const context = await browser.newContext()
+    const linkPage = await context.newPage()
+    await linkPage.goto(link as string)
+    await expect(linkPage.getByRole('heading', { level: 1, name: 'Mark it as done?' })).toBeVisible()
+    expect(new URL(linkPage.url()).hash).toBe('')
+    results.push(await audit(linkPage, 'Weekly review link: asks', '/review/act'))
+    await linkPage.getByRole('button', { name: 'Mark as done' }).click()
+    const done = linkPage.getByRole('heading', { level: 1, name: 'Marked as done' })
+    await expect(done).toBeFocused()
+    results.push(await audit(linkPage, 'Weekly review link: done', '/review/act (used)'))
+    await context.close()
+  })
+
+  await test.step('Weekly review: marked from the app', async () => {
+    await page.reload()
+    const open = page.getByRole('listitem').filter({ has: page.getByRole('button', { name: 'Mark as done' }) })
+    const title = (await open.first().getByRole('heading', { level: 3 }).textContent()) as string
+    await open.first().getByRole('button', { name: 'Not relevant' }).click()
+    await expect(page.getByRole('heading', { level: 3, name: title, exact: true })).toBeFocused()
+    await expect(page.getByRole('status').filter({ hasText: `${title}: Marked not relevant.` })).toHaveCount(1)
+    results.push(await audit(page, 'Weekly review: marked not relevant', '/review (marked)'))
+  })
+
+  await report('review', results)
+})

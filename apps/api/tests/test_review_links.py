@@ -10,6 +10,7 @@ the person who made it. No log line carries a token or an email address.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import logging
 import re
@@ -22,7 +23,7 @@ from httpx import AsyncClient
 from test_budgets import workspace
 from test_digest import member, recommendation
 from test_invites import Outbox, outbox  # noqa: F401 (fixture)
-from test_review import MONDAY, switched_on, two_weeks  # noqa: F401 (fixture)
+from test_review import MONDAY, barrier, switched_on, two_weeks  # noqa: F401 (fixture)
 
 from cloudoptics.notifications.email import set_mailer
 from cloudoptics.reporting import review, review_links
@@ -118,6 +119,9 @@ async def test_rev_ac4_a_link_asks_first_and_its_button_works_once_as_its_person
     assert status(owner_sql, s["recs"][0]) == "new"
     assert owner_sql("SELECT count(*) FROM review_link WHERE used_at IS NOT NULL "
                      "AND tenant_id = %s", s["tid"]) == [(0,)]  # fmt: skip
+    # Each link works for 7 days (ADR-038 §5): one figure, kept in ``LINK_DAYS``.
+    assert owner_sql("SELECT DISTINCT expires_at - created_at FROM review_link "
+                     "WHERE tenant_id = %s", s["tid"]) == [(timedelta(days=7),)]  # fmt: skip
 
     r = await client.post(USE, json={"token": done[0]})
     assert r.json()["state"] == "done" and r.json()["heading"] == "Marked as done"
@@ -211,7 +215,11 @@ async def test_rev_ac4_refused_links_change_nothing(
         s["tid"],
     )
     assert (await client.post(USE, json={"token": done[0]})).json()["state"] == "expired"
-    assert (await client.post(CHECK, json={"token": done[0]})).json()["state"] == "expired"
+    expired = (await client.post(CHECK, json={"token": done[0]})).json()
+    assert expired["state"] == "expired"
+    assert expired["message"] == (
+        "Links in a weekly review work for 7 days. Mark it in Cloudoptics instead."
+    )
     owner_sql(
         "UPDATE review_link SET created_at = now(), expires_at = now() + interval '7 days' "
         "WHERE tenant_id = %s",
@@ -239,6 +247,84 @@ async def test_rev_ac4_refused_links_change_nothing(
         "AND action = 'recommendation.status_changed'",
         s["tid"],
     ) == [(0,)]
+
+
+async def test_rev_ac4_a_used_link_whose_person_left_reads_as_refused(
+    client: AsyncClient,
+    login,
+    owner_sql,
+    outbox: Outbox,  # noqa: F811
+) -> None:
+    """Only a current admin or member learns that a link was used: once its person has left,
+    a used link answers exactly as an unknown one."""
+    s = await setup(client, login, owner_sql, outbox)
+    token = s["member"]["Mark as done"][0]
+    assert (await client.post(USE, json={"token": token})).json()["state"] == "done"
+    assert (await client.post(CHECK, json={"token": token})).json()["state"] == "used"
+    owner_sql(
+        "DELETE FROM membership WHERE tenant_id = %s AND user_id = %s", s["tid"], s["member_id"]
+    )
+    refused = review_links.page("refused")
+    for path in (CHECK, USE):
+        assert (await client.post(path, json={"token": token})).json() == {
+            "state": "refused",
+            "heading": refused.heading,
+            "message": refused.message,
+            "button": None,
+        }, path
+
+
+def audits(owner_sql, tid: str, rec: str) -> list[tuple[Any, ...]]:  # type: ignore[no-untyped-def]
+    return owner_sql(
+        "SELECT after->>'status' FROM audit_log WHERE tenant_id = %s AND target_id = %s "
+        "AND action = 'recommendation.status_changed'",
+        tid,
+        rec,
+    )
+
+
+async def test_rev_ac4_done_and_not_relevant_links_at_once_act_once(
+    client: AsyncClient,
+    login,
+    owner_sql,
+    outbox: Outbox,  # noqa: F811
+    monkeypatch,
+) -> None:
+    """Both of one recommendation's links pressed at the same moment (held together in front of
+    the change): one changes it, the other finds it changed. The recommendation's lock in
+    ``review_links._find`` is what makes the second wait and see the first."""
+    s = await setup(client, login, owner_sql, outbox)
+    barrier(monkeypatch, review_links, "mark")
+    done, not_relevant = s["member"]["Mark as done"][1], s["member"]["Not relevant"][1]
+    a, b = await asyncio.gather(
+        client.post(USE, json={"token": done}), client.post(USE, json={"token": not_relevant})
+    )
+    states = sorted([a.json()["state"], b.json()["state"]])
+    assert states in (["changed", "done"], ["changed", "not_relevant"]), states
+    assert len(audits(owner_sql, s["tid"], s["recs"][1])) == 1
+
+
+async def test_rev_ac4_the_app_and_an_email_link_at_once_act_once(
+    client: AsyncClient,
+    login,
+    owner_sql,
+    outbox: Outbox,  # noqa: F811
+    monkeypatch,
+) -> None:
+    s = await setup(client, login, owner_sql, outbox)
+    barrier(monkeypatch, review_links, "mark")
+    rec = s["recs"][2]
+    app, link = await asyncio.gather(
+        client.post(
+            f"/v1/tenants/{s['tid']}/review/actions/{rec}",
+            json={"action": "done"},
+            headers=s["admin"],
+        ),
+        client.post(USE, json={"token": s["member"]["Not relevant"][2]}),
+    )
+    assert len(audits(owner_sql, s["tid"], rec)) == 1, (app.status_code, link.text)
+    # Whichever came second was told: 409 in the app, "changed" from the link.
+    assert (app.status_code, link.json()["state"]) in ((204, "changed"), (409, "not_relevant"))
 
 
 async def test_rev_ac4_no_links_where_sign_in_needs_a_second_factor(

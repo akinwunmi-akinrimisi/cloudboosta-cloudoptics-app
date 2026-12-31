@@ -9,7 +9,10 @@ What it says (AC2), each amount in the reader's own currency and rate basis (CUR
 
 - spend last week against the week before, over complete days only. The newest bill day of each
   connection is still filling, so the review counts up to the day before the earliest such
-  newest day, and compares the same weekdays of the week before (``complete_through``);
+  newest day, and compares the same weekdays of the week before (``completeness``). A
+  connection whose newest bill day is more than ``LATE_AFTER`` behind the newest of any (its
+  export stopped, say) holds nobody back: its spend is left out of both weeks, and one line
+  names it and its newest bill day;
 - the month-end forecast (``trends.forecast.outlook``) as of that same complete day;
 - the budget alert check (PRD v2 GRD, ADR-026): "not checked" while it is off or could not
   finish, never "missing" or "fine";
@@ -21,10 +24,15 @@ What it says (AC2), each amount in the reader's own currency and rate basis (CUR
 Who gets it: the members who get the weekly digest (the same preference, ``weekly_digest``).
 Once a week each: the review takes the digest's line in the email log
 (``digest:<week start>:<email>``), so a person gets the digest or the review that week, never
-both, and never two of either. The line is claimed (``sending``) and committed before Postmark
-is called, then marked ``sent`` or ``failed`` (ADR-029 §8: no connection is held during the
-call). A failed send is tried again at the next hourly run that Monday; a line left at
-``sending`` (the worker stopped mid-send) is never sent again: at most once.
+both, and never two of either. One person at a time: their line is claimed (``sending``) in a
+short transaction that commits, then Postmark is called with no connection held (ADR-029 §8),
+then the outcome is written (``notifications.email.attempt``). A worker that stops mid-run so
+loses at most the one email in flight. A definite refusal is ``failed`` and tried again at the
+next hourly run that Monday. An unknown outcome (our time limit, a lost connection after the
+request was written, a 500) stays ``sending``, as does the line of a worker that stopped: it
+may have been sent, so it is never sent again (at most once). Each run on Monday counts the
+lines still ``sending`` after ``STUCK_AFTER`` and logs a warning with the count and the
+workspace (docs/11g RB-12 says what to do).
 
 The first send of a week stores its five actions (``weekly_review``), so the app's review page
 shows the same five, each with what happened to it since. Admins and members get a "Mark as
@@ -36,6 +44,7 @@ open the app instead.
 from __future__ import annotations
 
 import html
+import logging
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -53,7 +62,7 @@ from cloudoptics.fx import view as fx_view
 from cloudoptics.guardrails import service as guardrails
 from cloudoptics.ingestion.queries import ByDay, data_range
 from cloudoptics.notifications import preferences
-from cloudoptics.notifications.email import Email, deliver
+from cloudoptics.notifications.email import Email, Outcome, attempt
 from cloudoptics.platform.db import get_sessionmaker, scope
 from cloudoptics.platform.ids import uuid7
 from cloudoptics.platform.settings import get_settings
@@ -62,6 +71,8 @@ from cloudoptics.recommendations.queries import OPEN
 from cloudoptics.reporting import digest, review_links
 from cloudoptics.reporting import review_words as words
 from cloudoptics.trends import forecast as forecasts
+
+log = logging.getLogger(__name__)
 
 #: At most this many actions (AC2).
 LIMIT = 5
@@ -72,24 +83,33 @@ NOT_RELEVANT_WEIGHT = Decimal("0.5")
 STEP_LIMIT = 8
 KIND = "weekly_review"
 TAG = "weekly-review"
-#: Links older than this are deleted when the next review goes out.
-LINKS_KEPT = timedelta(days=30)
+#: A connection whose newest bill day is more than this before the newest of any connection is
+#: left out of the spend and named (two days: one provider's bills can come a day later than
+#: another's without that).
+LATE_AFTER = timedelta(days=2)
+#: A line still ``sending`` this long after its claim has an unknown outcome: one send takes at
+#: most ``SEND_TIMEOUT_S`` (8 s), so the run that claimed it stopped, or Postmark's answer was
+#: unclear.
+STUCK_AFTER = timedelta(minutes=15)
 
 ActionState = Literal["open", "done", "not_relevant", "closed"]
 
 # Literal statements only; values are always bound parameters.
 TENANT = text("SELECT name, time_zone, mfa_required FROM tenant WHERE id = :t")
-# Each connection's newest bill day, for the connections with bills in the two weeks compared.
+# Each connection's newest bill day, for the connections still connected with bills in the two
+# weeks compared (a disconnected one sends no more bills: it holds nothing back).
 NEWEST_BY_SOURCE = text(
-    "SELECT max(d.usage_date) AS newest FROM cost_daily d "
-    "JOIN cloud_connection c ON c.id = d.connection_id "
+    "SELECT c.id, c.provider, c.provider_account_id AS account, c.account_type, "
+    "max(d.usage_date) AS newest "
+    "FROM cost_daily d JOIN cloud_connection c ON c.id = d.connection_id "
     "WHERE d.usage_date BETWEEN :first AND :today AND c.status <> 'disconnected' "
-    "GROUP BY d.connection_id"
+    "GROUP BY c.id, c.provider, c.provider_account_id, c.account_type"
 )
-# Spend by day without tax, as the digest counts it.
+# Spend by day without tax, as the digest counts it, leaving out the late connections.
 SPEND_DAYS = text(
     "SELECT usage_date, sum(effective_cost_usd) AS amount FROM cost_daily "
-    "WHERE usage_date BETWEEN :first AND :last AND charge_category <> 'Tax' GROUP BY usage_date"
+    "WHERE usage_date BETWEEN :first AND :last AND charge_category <> 'Tax' "
+    "AND connection_id <> ALL(CAST(:late AS uuid[])) GROUP BY usage_date"
 )
 # The ranking (ADR-038 §3): open recommendations with a saving, alternatives left out (they
 # would count one resource twice), by the engine's priority (monthly saving x confidence x
@@ -127,7 +147,11 @@ CLAIM = text(
 RECORD = text(
     "UPDATE notification SET status = :status, error = :error WHERE id = :id AND status = 'sending'"
 )
-OLD_LINKS = text("DELETE FROM review_link WHERE expires_at < :before")
+# This week's lines still being sent long after their claim: their outcome is unknown.
+STUCK = text(
+    "SELECT count(*) FROM notification WHERE dedupe_key LIKE :prefix AND status = 'sending' "
+    "AND created_at < now() - make_interval(mins => :minutes)"
+)
 
 
 @dataclass(frozen=True)
@@ -154,6 +178,23 @@ class Action:
 
 
 @dataclass(frozen=True)
+class Late:
+    """A connection left out of the week's spend: its newest bill day is too far behind."""
+
+    #: "AWS account 123456789012" (``naming.connection_label``).
+    label: str
+    newest: date
+
+
+@dataclass(frozen=True)
+class Completeness:
+    #: The newest day complete for every connection counted; None: no bills in the two weeks.
+    complete: date | None
+    late: tuple[Late, ...] = ()
+    late_ids: tuple[uuid.UUID, ...] = ()
+
+
+@dataclass(frozen=True)
 class Review:
     workspace: str
     week_start: date
@@ -173,6 +214,8 @@ class Review:
     actions: tuple[Action, ...]
     providers: tuple[str, ...] = ("aws",)
     mfa_required: bool = False
+    #: Connections whose bills stopped coming: left out of the spend, and named.
+    late: tuple[Late, ...] = ()
 
     @property
     def first_day(self) -> date:
@@ -248,17 +291,32 @@ async def _actions(session: AsyncSession, ids: Sequence[uuid.UUID]) -> tuple[Act
     return tuple(out)
 
 
-async def _spend(session: AsyncSession, first: date, last: date) -> ByDay:
-    rows = await session.execute(SPEND_DAYS, {"first": first, "last": last})
+async def _spend(
+    session: AsyncSession, first: date, last: date, late: Sequence[uuid.UUID]
+) -> ByDay:
+    rows = await session.execute(SPEND_DAYS, {"first": first, "last": last, "late": list(late)})
     return {r.usage_date: Decimal(r.amount) for r in rows}
 
 
-async def complete_through(session: AsyncSession, first: date, today: date) -> date | None:
-    """The newest bill day complete for every connection with bills since ``first``: the day
-    before the earliest of their newest days (each connection's newest day is still filling)."""
-    newest = list((await session.execute(NEWEST_BY_SOURCE, {"first": first, "today": today}))
-                  .scalars())  # fmt: skip
-    return None if not newest else min(newest) - timedelta(days=1)
+async def completeness(session: AsyncSession, first: date, today: date) -> Completeness:
+    """Which bill days are complete, connection by connection, for the connections with bills
+    since ``first``. Each connection's newest day is still filling. A connection whose newest
+    day is more than ``LATE_AFTER`` before the newest of any is late: it is named and left out.
+    The others are complete up to the day before the earliest of their newest days."""
+    rows = list(await session.execute(NEWEST_BY_SOURCE, {"first": first, "today": today}))
+    if not rows:
+        return Completeness(None)
+    cutoff = max(r.newest for r in rows) - LATE_AFTER
+    late = sorted((r for r in rows if r.newest < cutoff), key=lambda r: (r.newest, r.id))
+    current = [r for r in rows if r.newest >= cutoff]
+    return Completeness(
+        min(r.newest for r in current) - timedelta(days=1),
+        tuple(
+            Late(naming.connection_label(r.provider, r.account, r.account_type), r.newest)
+            for r in late
+        ),
+        tuple(r.id for r in late),
+    )
 
 
 async def build(
@@ -276,14 +334,15 @@ async def build(
     if span is None or span[1] < week_start:
         return None
     tenant = (await session.execute(TENANT, {"t": tenant_id})).one()
-    complete = await complete_through(session, week_start - timedelta(days=7), today)
+    known = await completeness(session, week_start - timedelta(days=7), today)
+    complete = known.complete
     through = None if complete is None or complete < week_start else min(complete, week_end)
     spend: ByDay = {}
     previous: ByDay = {}
     if through is not None:
-        spend = await _spend(session, week_start, through)
+        spend = await _spend(session, week_start, through, known.late_ids)
         week = timedelta(days=7)
-        previous = await _spend(session, week_start - week, through - week)
+        previous = await _spend(session, week_start - week, through - week, known.late_ids)
     outlook = None if complete is None else await forecasts.outlook(session, tenant_id, complete)
     checks = (
         tuple(await guardrails.checks(session, now)) if get_settings().guardrail_check else None
@@ -304,6 +363,7 @@ async def build(
         actions=await _actions(session, action_ids),
         providers=tuple(await naming.workspace_providers(session)),
         mfa_required=bool(tenant.mfa_required),
+        late=known.late,
     )
 
 
@@ -369,9 +429,13 @@ def _things(n: int) -> str:
     return "nothing to do" if n == 0 else f"{n} thing{'s' if n > 1 else ''} to do"
 
 
+def late_lines(r: Review) -> list[str]:
+    return [words.SPEND_LATE.format(account=x.label, day=_day(x.newest)) for x in r.late]
+
+
 def spend_lines(r: Review, shower: fx_shown.Shower) -> list[str]:
     if r.through is None:
-        return [words.SPEND_NONE_COMPLETE]
+        return [words.SPEND_NONE_COMPLETE, *late_lines(r)]
     now = shower.days(r.spend_days).words()
     before = shower.days(r.previous_days).words()
     whole = r.through == r.week_end
@@ -395,6 +459,7 @@ def spend_lines(r: Review, shower: fx_shown.Shower) -> list[str]:
             f"Bills from {_day(r.through + timedelta(days=1))} are not complete yet, so they are "
             "not counted."
         )
+    lines += late_lines(r)
     lines.append(words.SPEND_NO_TAX)
     return lines
 
@@ -665,14 +730,55 @@ def dedupe_key(week_start: date, email: str) -> str:
     return digest.dedupe_key(week_start, email)
 
 
-async def prepare(session: AsyncSession, tenant_id: uuid.UUID, now: datetime) -> list[Outgoing]:
-    """Claim this week's line for each person still waiting and make their email, with their
-    links (the first transaction of ``send_due``). Empty when not due or nobody waits."""
+@dataclass(frozen=True)
+class Plan:
+    """One run's work: the week's review, and who still waits for it (each with whether they
+    may act on it: admins and members)."""
+
+    week_start: date
+    review: Review
+    waiting: list[tuple[preferences.Recipient, bool]]
+    readers: _Readers
+
+
+async def stuck(session: AsyncSession, tenant_id: uuid.UUID, week_start: date) -> int:
+    """Say how many of the week's lines are still ``sending`` after ``STUCK_AFTER``: their
+    outcome is unknown, so they are not sent again. A warning with the count and the workspace
+    only (no address), for the worker log (docs/11g RB-12)."""
+    count = int(
+        (
+            await session.execute(
+                STUCK,
+                {
+                    "prefix": f"digest:{week_start.isoformat()}:%",
+                    "minutes": int(STUCK_AFTER.total_seconds() // 60),
+                },
+            )
+        ).scalar_one()
+    )
+    if count:
+        log.warning(
+            "weekly review for tenant %s: %d email%s of the week of %s still 'sending' after %d "
+            "minutes: the outcome is unknown, so not sent again (docs/11g RB-12)",
+            tenant_id,
+            count,
+            "" if count == 1 else "s",
+            week_start.isoformat(),
+            int(STUCK_AFTER.total_seconds() // 60),
+        )
+    return count
+
+
+async def plan(session: AsyncSession, tenant_id: uuid.UUID, now: datetime) -> Plan | None:
+    """This week's review and who still waits for it (the first transaction of ``send_due``);
+    the first run of the week stores its actions. None when not due, or nobody waits, or there
+    are no bills for the week."""
     tenant = (await session.execute(TENANT, {"t": tenant_id})).one()
     tz = digest.zone(tenant.time_zone)
     week_start = digest.due(now, tz)
     if week_start is None:
-        return []
+        return None
+    await stuck(session, tenant_id, week_start)
     acting = await preferences.recipients(session, tenant_id, "weekly_digest", ("admin", "member"))
     reading = await preferences.recipients(session, tenant_id, "weekly_digest", ("viewer",))
     done = {
@@ -682,85 +788,109 @@ async def prepare(session: AsyncSession, tenant_id: uuid.UUID, now: datetime) ->
     waiting = [(p, True) for p in acting] + [(p, False) for p in reading]
     waiting = [(p, act) for p, act in waiting if dedupe_key(week_start, p.email) not in done]
     if not waiting:
-        return []
+        return None
     today = now.astimezone(tz).date()
     span = await data_range(session, today)
     if span is None or span[1] < week_start:
-        return []  # no bills for the week: no review, and no week's actions stored
+        return None  # no bills for the week: no review, and no week's actions stored
     ids = await selection(session, tenant_id, week_start, store=True)
     review = await build(session, tenant_id, week_start, today, now, ids)
     if review is None:
-        return []
-    await session.execute(OLD_LINKS, {"before": now - LINKS_KEPT})
-    readers = _Readers(review, tenant_id, now.date())
-    app_url = get_settings().app_url
-    out = []
-    for person, can_act in waiting:
-        written = await readers.get(session, person.currency)
-        claimed = (
-            await session.execute(
-                CLAIM,
-                {
-                    "id": uuid7(),
-                    "t": tenant_id,
-                    "k": dedupe_key(week_start, person.email),
-                    "to": [person.email],
-                    "subject": written.subject,
-                },
-            )
-        ).scalar_one_or_none()
-        if claimed is None:
-            continue  # sent, being sent, or claimed by another run since the check above
-        links: dict[uuid.UUID, Links] | None = None
-        if can_act and not review.mfa_required:
-            links = {}
-            for a in review.actions:
-                if a.state != "open":
-                    continue
-                done_token = await review_links.new_link(
-                    session, tenant_id, person.user_id, a.id, "done", week_start
-                )
-                not_token = await review_links.new_link(
-                    session, tenant_id, person.user_id, a.id, "not_relevant", week_start
-                )
-                links[a.id] = Links(
-                    review_links.url(app_url, done_token), review_links.url(app_url, not_token)
-                )
-        subject, body_text, body_html = render(
-            written, review.workspace, app_url, links=links, can_act=can_act
+        return None
+    return Plan(week_start, review, waiting, _Readers(review, tenant_id, now.date()))
+
+
+async def claim(
+    session: AsyncSession,
+    tenant_id: uuid.UUID,
+    due: Plan,
+    person: preferences.Recipient,
+    can_act: bool,
+) -> Outgoing | None:
+    """Claim one person's line for the week and make their email, with their links (a short
+    transaction of its own). None when their line is sent, being sent, or claimed by another
+    run since ``plan`` read the log."""
+    review = due.review
+    written = await due.readers.get(session, person.currency)
+    claimed = (
+        await session.execute(
+            CLAIM,
+            {
+                "id": uuid7(),
+                "t": tenant_id,
+                "k": dedupe_key(due.week_start, person.email),
+                "to": [person.email],
+                "subject": written.subject,
+            },
         )
-        out.append(
-            Outgoing(
-                claimed,
-                Email([person.email], subject, body_text, body_html, tag=TAG, links_untracked=True),
+    ).scalar_one_or_none()
+    if claimed is None:
+        return None
+    links: dict[uuid.UUID, Links] | None = None
+    if can_act and not review.mfa_required:
+        app_url = get_settings().app_url
+        links = {}
+        for a in review.actions:
+            if a.state != "open":
+                continue
+            done_token = await review_links.new_link(
+                session, tenant_id, person.user_id, a.id, "done", due.week_start
             )
-        )
-    return out
+            not_token = await review_links.new_link(
+                session, tenant_id, person.user_id, a.id, "not_relevant", due.week_start
+            )
+            links[a.id] = Links(
+                review_links.url(app_url, done_token), review_links.url(app_url, not_token)
+            )
+    subject, body_text, body_html = render(
+        written, review.workspace, get_settings().app_url, links=links, can_act=can_act
+    )
+    return Outgoing(
+        claimed,
+        Email([person.email], subject, body_text, body_html, tag=TAG, links_untracked=True),
+    )
+
+
+#: The line's status after each outcome: an unknown one stays ``sending`` (never sent again).
+STATUS_AFTER: dict[Outcome, str] = {"sent": "sent", "failed": "failed", "unknown": "sending"}
 
 
 async def send_due(tenant_id: uuid.UUID, now: datetime) -> int:
     """Send this week's review to everyone still waiting for it (the job). Returns emails sent.
 
-    The lines are claimed and the emails made in one transaction, which commits; the emails go
-    out with no connection held; their outcome is written in a second transaction (ADR-029 §8).
+    One transaction reads who waits and makes the review. Then, one person at a time: a short
+    transaction claims their line and makes their email; the email goes out with no connection
+    held; a third writes the outcome (ADR-029 §8). A run that stops loses at most the email in
+    flight, whose line stays ``sending``.
     """
     maker = get_sessionmaker()
     async with maker() as session, session.begin():
         await scope(session, tenant_id=tenant_id)
-        outgoing = await prepare(session, tenant_id, now)
-    if not outgoing:
+        due = await plan(session, tenant_id, now)
+    if due is None:
         return 0
-    results = [
-        await deliver(o.email, what="weekly review", ref=f"for tenant {tenant_id}")
-        for o in outgoing
-    ]
-    async with maker() as session, session.begin():
-        await scope(session, tenant_id=tenant_id)
-        for o, (status, error) in zip(outgoing, results, strict=True):
+    sent = 0
+    for person, can_act in due.waiting:
+        async with maker() as session, session.begin():
+            await scope(session, tenant_id=tenant_id)
+            outgoing = await claim(session, tenant_id, due, person, can_act)
+        if outgoing is None:
+            continue
+        outcome, error = await attempt(
+            outgoing.email, what="weekly review", ref=f"for tenant {tenant_id}"
+        )
+        async with maker() as session, session.begin():
+            await scope(session, tenant_id=tenant_id)
             await session.execute(
-                RECORD, {"id": o.notification_id, "status": status, "error": error}
+                RECORD,
+                {
+                    "id": outgoing.notification_id,
+                    "status": STATUS_AFTER[outcome],
+                    "error": f"outcome unknown: {error}" if outcome == "unknown" else error,
+                },
             )
-    return sum(status == "sent" for status, _ in results)
+        sent += outcome == "sent"
+    return sent
 
 
 async def latest(

@@ -1,6 +1,7 @@
 # ADR-038: Founder weekly review
 
-Status: Proposed 30 Dec 2026
+Status: Proposed 30 Dec 2026; sending, completeness, link clean-up and accessibility revised
+31 Dec 2026 (review round 1).
 
 PRD v2 REV (docs/15_prd_v2.md, "REV — Founder weekly review", AC1 to AC5) and CRD AC4.
 
@@ -26,12 +27,50 @@ preference (the members who get the weekly digest), the same email log key per p
 both, and never two of either, including when the switch changes during a Monday (a deploy):
 whichever kind went first holds the key.
 
-The review claims each person's line (`notification.status = 'sending'`, migration 0094) and
-commits before Postmark is called, then writes `sent` or `failed` (ADR-029 §8: no connection
-held during the call). A failed send is tried again at the next hourly run that Monday, as the
-digest's is; a line left at `sending` (the worker stopped mid-call) is never sent again. At most
-once is the choice: Postmark's email API documents no idempotency key (Postmark, "Email API",
-read 30 Dec 2026), so a resend after an unknown outcome could duplicate.
+At most once is the choice. Postmark documents no idempotency key ("At this time, Postmark does
+not currently support an idempotency key feature": Postmark, "What is an idempotency key?",
+updated 2 Dec 2026, read 31 Dec 2026), and its Email API page documents no retry or
+de-duplication (read 31 Dec 2026). So a send again after an unclear outcome could deliver a
+second email, with a second set of live links. The review therefore works **one person at a
+time** (`review.send_due`):
+
+1. one short transaction reads who still waits and makes the review (`review.plan`); the first
+   run of a week stores its actions;
+2. for each person: a short transaction claims their line (`notification.status = 'sending'`,
+   migration 0094) and makes their email and links, and commits (`review.claim`); Postmark is
+   called with no connection held (ADR-029 §8); a third short transaction writes the outcome.
+
+A worker that stops mid-run (a deploy's SIGTERM past its grace period, an out-of-memory kill, a
+cancelled job) so loses at most the one email in flight; the next hourly run sends everyone else.
+
+The outcome (`notifications.email.attempt`) is one of three:
+
+- **sent**: Postmark answered 200.
+- **failed**, only for a definite refusal, so a send again cannot make two: an HTTP status that
+  Postmark documents as a refusal: 401 (no or wrong token), 404, 413 (over the size limit), 415
+  (missing headers), 422 (a bad request, with an `ErrorCode` such as 300 or 406), 429 (too
+  fast); a 503 with `ErrorCode` 100 ("The Postmark API is offline for maintenance"); or no
+  connection made, so no byte of the request was sent (httpx `ConnectError`, `ConnectTimeout`,
+  `PoolTimeout`: "Failed to establish a connection", "Timed out while connecting to the host",
+  "Timed out waiting to acquire a connection from the pool"). A failed line is tried again at the
+  next hourly run that Monday, as the digest's is. (Postmark, "API overview", HTTP response codes
+  and API error codes, read 31 Dec 2026; httpx, "Exceptions", read 31 Dec 2026.)
+- **unknown**, for everything else: our 8-second limit, a read timeout, a read or write error or a
+  connection lost after the request was written, a protocol error, and any 5xx or status Postmark
+  does not document as a refusal. Of a 500 Postmark says "In most cases the message is lost
+  during the process", which is not every case. The line stays `sending`, with the error noted
+  ("outcome unknown: ..."), and is **never sent again**.
+
+Every other email keeps `deliver`, where any failure is "failed" and tried again (the digest
+does the same today; see Left out).
+
+A line still `sending` `STUCK_AFTER` (15 minutes) after its claim has an unknown outcome: one
+send takes at most 8 seconds. Each run on Monday counts the week's such lines and logs a warning
+with the count, the week and the workspace id, never an address: `weekly review for tenant <id>:
+N email(s) of the week of <date> still 'sending' after 15 minutes: the outcome is unknown, so not
+sent again`. That is where staff look for stuck work today (the worker log, docs/11g RB-12, as
+for `Stalled job ... queued again`); RB-12 says how to check Postmark's activity for that person
+and what to set the line to.
 
 ### 2. The page
 
@@ -40,8 +79,17 @@ One email and one app page (`/review`), the same text from the same code (`revie
 - Spend last week against the same weekdays of the week before, over complete days only. Each
   connection's newest bill day is still filling, so the review counts up to the day before the
   earliest newest day across the workspace's connections, and says which days are not counted.
-  Tax is left out, as in the digest.
+  Tax is left out, as in the digest. Completeness is judged per connection (`review.completeness`):
+  a connection whose newest bill day is more than two days (`LATE_AFTER`) behind the newest of any
+  connection (its export stopped, say, while it is still connected) holds nobody back. Its spend is
+  left out of both weeks, so they are compared on the same accounts, and one line names it and its
+  newest bill day: "AWS account 999988887777 has no bills after Mon 19 Oct, so its spend is left
+  out of both weeks." A disconnected connection sends no more bills: it is not judged, and its
+  bills still count. Two days lets one provider's bills come a day after another's without a
+  line.
 - The month-end forecast (`trends.forecast.outlook`) as of that same complete day, with its range.
+  (The forecast itself is the workspace's, as on the Costs page: a late connection's days up to
+  its newest are in it.)
 - Budget alerts (ADR-026): "Not checked" while the check is off for the deployment or could not
   finish, with the reason; never "missing" or "fine" for something not read.
 - Credits (`credits.describe`) and, from 90 days before they run out, the cut list
@@ -125,7 +173,24 @@ confirmation step" to prevent accidental changes (RFC 8058, read 30 Dec 2026). S
 - Postmark rewrites links for click tracking only when asked; the review asks for none
   (`TrackLinks: None`; Postmark, "Tracking links" and "Email API", read 30 Dec 2026), so the
   secret never passes through a tracking redirect;
-- nothing logs a token or an email address (tests read the log).
+- nothing logs a token or an email address (tests read the log);
+- the fragment stays out of *our* servers only. Safe Links rewrites each link with the full
+  original URL inside its own (`https://<DataCenterLocation>.safelinks.protection.outlook.com`),
+  and with "Track user clicks" on it stores each click with "The full URL that was clicked on by
+  the user" (`UrlClickEvents`), which the recipient's security admins can query for up to 30
+  days (90 with an eligible licence); and Postmark keeps each message's content for 45 days by
+  default (7 to 365 with its Retention Add-on), where anyone with access to our Postmark account
+  can read it (Microsoft Learn, "Complete Safe Links overview for Microsoft Defender for Office
+  365", updated 5 Dec 2026; "UrlClickEvents table", updated 14 Dec 2026; "Advanced hunting
+  overview", updated 17 Dec 2026; Postmark, "How long are inbound and outbound messages stored in
+  Activity?", updated 2 Dec 2026; all read 31 Dec 2026). Single use, 7 days, and the membership
+  and multi-factor checks bound what such a copy can do.
+
+Links last `review_links.LINK_DAYS` (7) days; the link page's words take the number from there.
+A link row is kept 30 days past its expiry (so it still says "expired"), about 37 days in all,
+then the daily `review_link.expire` job deletes it in every workspace, whether or not the review
+is on (as `export.expire` does for exports; migration 0094 gives the job's scheduler scope sight
+of expired links only). Rows also go with their recommendation, their person and the workspace.
 
 The brief asked for "signed" tokens. These are random secrets kept as hashes instead of a
 signature: the app has no signing key today (adding one is an owner secret in every
@@ -148,7 +213,11 @@ WCAG 2.2 (W3C Recommendation, 12 Dec 2024, read 30 Dec 2026): one `h1`, a sectio
 `h2`, the actions as an ordered list with `h3` titles (1.3.1, 2.4.6); each link and button says
 what it does, and the review page's buttons are described by their action's title (2.4.4); the
 link page announces the outcome (`role="status"`, 4.1.3); the existing button and text styles
-keep the contrast and target sizes (1.4.3, 2.5.8).
+keep the contrast and target sizes (1.4.3, 2.5.8). After "Mark as done" or "Not relevant" the
+pressed button goes, so focus moves to the action's title (on the link page, to the new heading)
+rather than falling to the page (2.4.3), and the review page's polite status line says what the
+action now is, in the API's words (4.1.3). The E2E suite runs axe on `/review` and on
+`/review/act` before and after its button (the E2E server has the switch on; no deployment does).
 
 ## Consequences
 
@@ -164,3 +233,10 @@ keep the contrast and target sizes (1.4.3, 2.5.8).
   single figure.
 - A signing key for the tokens (§5).
 - The review in the public demo: no demo workspace has the switch on.
+- Follow-ups from review round 1, not built here: the percentage change is computed from USD
+  sums while the amounts shown are converted day by day, so with rates that vary by day the two
+  can disagree slightly; and the rate "as of" day is the UTC date, not the workspace's (both
+  inherited from the digest). Dismissals halve their kind's priority whatever their age; a time
+  window (for example the last 90 days) is a product decision for later.
+- The digest (and other emails that use `deliver`) still treats an unclear outcome as failed and
+  sends again; the review, which promises once, does not.

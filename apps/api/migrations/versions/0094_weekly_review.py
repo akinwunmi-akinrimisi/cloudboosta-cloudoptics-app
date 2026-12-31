@@ -1,16 +1,19 @@
 """PRD v2 REV (ADR-038): the founder weekly review.
 
 - ``notification.status`` also allows ``sending``: the review claims each recipient's line in
-  the email log (the weekly digest's key, ``digest:<week>:<email>``) and commits before it calls
-  Postmark, then writes ``sent`` or ``failed``. A line left at ``sending`` (the worker stopped
-  between the two) counts as done, so nobody gets the week's email twice. Expand only: earlier
-  releases never write it, and their "done" test (``status <> 'failed'``) already counts it.
+  the email log (the weekly digest's key, ``digest:<week>:<email>``), one person at a time, and
+  commits before it calls Postmark, then writes ``sent`` or ``failed``. A line left at
+  ``sending`` (the worker stopped between the two, or Postmark's answer was unclear) counts as
+  done, so nobody gets the week's email twice. Expand only: earlier releases never write it,
+  and their "done" test (``status <> 'failed'``) already counts it.
 - ``weekly_review``: the week's actions, at most five recommendation ids in order, written by
   the first send of the week. The app shows the same five as the email.
 - ``review_link``: one row per "Mark as done" or "Not relevant" link in a review email, for one
   recipient and one recommendation. Only a SHA-256 of the link's 32 random bytes is kept. A link
   works once (``used_at``) and until ``expires_at``. It goes with its recommendation and its
-  user (ON DELETE CASCADE).
+  user (ON DELETE CASCADE). ``scheduler_expire_*``: the daily clean-up (``review_link.expire``)
+  runs without a workspace (``app_scheduler()``, 0003) and can see and delete expired links
+  only, as for exports (0033).
 
 Both tables: RLS ENABLE + FORCE with the tenant policy, like every tenant table. The downgrade
 marks lines still at ``sending`` as ``skipped`` (never sent again) with FORCE lifted for the
@@ -70,6 +73,10 @@ ALTER TABLE review_link FORCE ROW LEVEL SECURITY;
 CREATE POLICY tenant_isolation ON review_link
   USING (tenant_id = app_current_tenant())
   WITH CHECK (tenant_id = app_current_tenant());
+CREATE POLICY scheduler_expire_read ON review_link FOR SELECT
+  USING (app_scheduler() AND expires_at < now());
+CREATE POLICY scheduler_expire_delete ON review_link FOR DELETE
+  USING (app_scheduler() AND expires_at < now());
 GRANT SELECT, INSERT, UPDATE, DELETE ON review_link TO {APP_ROLE};
 """
 
