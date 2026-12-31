@@ -2410,6 +2410,45 @@ async def test_marked_done_under_on_demand_advantage_waits_for_a_month_without_i
     assert statuses(owner_sql, tenant)[KDS] == ("verified", "kinesis_stream_not_billed")
 
 
+async def test_marked_done_in_the_month_after_on_demand_advantage_says_why(
+    client: AsyncClient, login: Any, owner_sql: Any
+) -> None:
+    """Round 5 (the month boundary): the carried case says why too. Marked done on 1 Oct
+    07:00; the stream is deleted that day. The account bills On-demand Advantage on 1 to 6
+    Oct, then no Kinesis line at all: no stream in the Region bills stream-hours, so nothing
+    shows that On-demand Standard is in effect. 3 Nov (1 and 2 Nov complete, no Advantage
+    line in November): October's Advantage is carried, so the row is not verified, and the
+    note says why, naming the Region. 3 Dec: a whole bill month (November) without an
+    Advantage line, so the carry has lapsed: verified. The trade: a row may stay not
+    verified for up to a month after the account leaves Advantage."""
+    tenant, connection = await without_r8(client, login, owner_sql)
+    busy = f"arn:aws:kinesis:us-east-1:{PROD[0]}:stream/od-busy"
+    sept = bill(kinesis("od-idle", "OnDemand-StreamHour", "StreamHr", 0.04, 24, STREAM_ARN),
+                busy_on_demand(), busy_function())  # fmt: skip
+    insert(owner_sql, tenant, connection, sept)
+    insert_daily(owner_sql, tenant, connection, rows_of(sept))
+    await engine.run_analysis(uuid.UUID(tenant), now=datetime(2026, 10, 1, 6, tzinfo=UTC))
+    assert statuses(owner_sql, tenant) == {KDS: ("new", None)}
+    owner_sql("UPDATE recommendation SET status = 'done', done_at = %s WHERE tenant_id = %s "
+              "AND rule_id = %s", datetime(2026, 10, 1, 7, tzinfo=UTC), tenant, KDS)  # fmt: skip
+
+    def add(lines: list[rules.BilledUsage]) -> None:
+        insert(owner_sql, tenant, connection, lines)
+        insert_daily(owner_sql, tenant, connection, rows_of(lines))
+
+    add(later(bill(kinesis("adv", "Advantage-BilledIncomingBytes", "GB", 0.032, 0.5, busy),
+                      busy_function()), range(1, 7)))  # fmt: skip
+    quiet = bill(busy_function())  # the account's other usage: each day is known
+    add(on(quiet, span(date(2026, 10, 7), date(2026, 11, 3))))
+    await daily_verify(tenant, datetime(2026, 11, 3, 12, tzinfo=UTC))
+    assert statuses(owner_sql, tenant)[KDS] == ("not_verified", "kinesis_on_demand_advantage")
+    assert notes(owner_sql, tenant, KDS)[-1] == (
+        "not_verified", R19_NOT_VERIFIED.format(region="us-east-1"))  # fmt: skip
+    add(on(quiet, span(date(2026, 11, 4), date(2026, 12, 3))))
+    await daily_verify(tenant, datetime(2026, 12, 3, 12, tzinfo=UTC))
+    assert statuses(owner_sql, tenant)[KDS] == ("verified", "kinesis_stream_not_billed")
+
+
 def test_every_check_code_has_words_in_the_api_and_the_web() -> None:
     """Review of #235, round 3: N-r3-1. Every check code the verification can return has its
     words (``SAID``), and the web shows the same words (``apps/web/src/lib/check-words.json``,
