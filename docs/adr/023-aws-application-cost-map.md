@@ -16,7 +16,7 @@ Every application also gets an **architecture report**. It compares the current 
 
 What exists today:
 
-- **One stack.** `cloudoptics-access` (template 2.0.4, `infra/cloudformation/cloudoptics-access.yaml`, copied to `apps/site/public/cfn/`) creates two roles. `CloudopticsBillingReader` covers CE, Data Exports and the CUR bucket. `CloudopticsResourceReader` holds the inventory, metrics and Compute Optimizer permissions the recommendation rules use. In an Organization's management account, a StackSet (`resource-role.yaml`) gives member accounts the resource role. Both roles trust our broker role with the workspace's External ID. The broker gets its credentials through IAM Roles Anywhere (ADR-007, `connectors/aws.py`).
+- **One stack.** `cloudoptics-access` (template 2.0.4, `infra/cloudformation/cloudoptics-access.yaml`, copied to `apps/site/public/cfn/`) creates two roles. `CloudopticsBillingReader` covers CE, Data Exports and the CUR bucket. `CloudopticsResourceReader` holds the inventory, metrics and Compute Optimizer permissions the recommendation rules use. In an Organization's management account, a StackSet (`resource-role.yaml`) gives member accounts the resource role. Both roles trust our broker role with the workspace's External ID (as built, the connection's: see the ADR-007 note of 31 Dec 2026). The broker gets its credentials through IAM Roles Anywhere (ADR-007, `connectors/aws.py`).
 - **Quick-create link.** A new connection is made from a CloudFormation quick-create link (`access_quick_create_url`, `param_*` values). A stack that already exists is moved on to a new template with `stack_update_url`.
 - **Inventory.** `inventory/scanner.py` scans each enabled Region, four at a time, every 12 hours (`inventory.poll`). It covers EC2 instances, EBS volumes and snapshots, Elastic IPs, NAT gateways with the route tables that point at them, load balancers with target groups and target health, and RDS instances. Results go to `resource` (RLS forced).
 - **Bills.** CUR 2.0 is ingested hourly with `INCLUDE_RESOURCES=TRUE` and normalised to FOCUS. Usage cost per resource per day goes to `cost_resource_daily` (only rows with `ChargeCategory = Usage` and a non-empty `ResourceId`; `EffectiveCost`, so commitments are amortised).
@@ -1259,7 +1259,8 @@ All accessed 15 Dec 2026.
 
 **Dates (read 31 Dec 2026; amendment above)**
 - PostgreSQL 16, Date/Time Types §8.5.1.3 (a `timestamptz` is output in the current `TimeZone`): https://www.postgresql.org/docs/16/datatype-datetime.html
-- PostgreSQL 16, Date/Time Functions §9.9.5 (`current_date` and `now()` follow the session's zone and the transaction's start): https://www.postgresql.org/docs/16/functions-datetime.html
+- PostgreSQL 16, Date/Time Functions §9.9.5 (`current_date` and `now()` are based on the start of the current transaction; with §8.5.1.3, which shows a `timestamptz` in the session's `TimeZone`, `current_date` is the session's date, as a check on 16.14 with `SET TimeZone` showed): https://www.postgresql.org/docs/16/functions-datetime.html
 - PostgreSQL 16, Client Connection Defaults (`TimeZone`; initdb sets it from the system's zone): https://www.postgresql.org/docs/16/runtime-config-client.html
 - psycopg 3, Adapting basic Python types, date/time (a `timestamptz` comes back in the connection's zone): https://www.psycopg.org/psycopg3/docs/basic/adapt.html
+- psycopg 3.3.10 source, `psycopg/_tz.py` `get_tzinfo` (a zone Python cannot map: a warning, "unknown PostgreSQL timezone", and UTC; the docs page does not say this)
 - Python, datetime (`astimezone`, `date`): https://docs.python.org/3/library/datetime.html

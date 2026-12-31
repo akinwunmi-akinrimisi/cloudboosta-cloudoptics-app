@@ -140,9 +140,13 @@ test('the ExternalId is described per connection, never per workspace', () => {
     'infra/cloudformation/cloudoptics-access.yaml',
     'infra/cloudformation/billing-role.yaml',
   ]
-  const perWorkspace = /unique to your (?:cloudoptics )?workspace|workspace's (?:unique )?externalid|tenant-specific externalid/i
+  // Any wording that ties the ExternalId to a workspace or tenant: "ExternalId ... per workspace",
+  // "unique to your workspace", "your tenant's ExternalId", "tenant-specific ExternalId".
+  const perWorkspace = /externalid[^.]{0,40}\b(?:workspace|tenant)\b|\b(?:workspace|tenant)(?:'s|-specific)?\s+(?:unique\s+)?externalid/i
+  const perConnection = /ExternalId unique to (?:this|each|that) connection|Unique to this Cloudoptics connection/
   for (const file of files) {
     const text = readFileSync(join(REPO_ROOT, file), 'utf8').replace(/\s+/g, ' ')
     assert.doesNotMatch(text, perWorkspace, file)
+    assert.match(text, perConnection, file)
   }
 })

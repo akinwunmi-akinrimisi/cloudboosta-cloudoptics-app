@@ -481,8 +481,9 @@ async def test_costed_regions_count_utc_days_whatever_the_session_zone(
         await scope(session, tenant_id=tenant)
         await session.execute(SESSION_ZONE, {"zone": zone})
         raw = (await session.execute(SESSION_NOW)).scalar_one()
-        # The session's zone reached Python (psycopg falls back to UTC for a zone it cannot
-        # map), and its date is not UTC's: otherwise this test would test nothing.
+        # The session's zone reached Python (psycopg 3.3's ``_tz.get_tzinfo`` logs "unknown
+        # PostgreSQL timezone" and uses UTC for a zone it cannot map), and its date is not UTC's:
+        # otherwise this test would test nothing.
         assert raw.utcoffset() == timedelta(hours=hours)
         assert raw.date() != raw.astimezone(UTC).date()
         scan = await discovery().regions_to_scan(session, connection, [US, EU, "ap-south-1"])
