@@ -246,6 +246,25 @@ async def assignment_site(client: AsyncClient, login, owner_sql, request) -> Arr
     return Arranged([to], job(run))
 
 
+async def billing_site(client: AsyncClient, login, owner_sql, request) -> Arranged:  # type: ignore[no-untyped-def]
+    from cloudoptics.billing import outbox as billing
+    from cloudoptics.platform.db import get_sessionmaker
+    from cloudoptics.platform.settings import get_settings
+
+    to = f"billing-staff-{uuid.uuid4().hex[:6]}@cloudoptics.test"
+    request.getfixturevalue("monkeypatch").setattr(get_settings(), "platform_admin_emails", to)
+    async with get_sessionmaker()() as session, session.begin():
+        await billing.alert(session, "deleted_workspace", "stripe", f"sub_{uuid.uuid4().hex}")
+        [task] = billing.take(session)
+    now = datetime.now(UTC)
+
+    async def go(n: int) -> None:
+        # The outbox's next attempt: after RETRY_AFTER, past the lease.
+        await billing.run_task(task, now + n * (billing.LEASE + timedelta(minutes=1)))
+
+    return Arranged([to], go)
+
+
 SITES: dict[str, Arrange] = {
     "digest": digest_site,
     "anomaly": anomaly_site,
@@ -256,10 +275,13 @@ SITES: dict[str, Arrange] = {
     "fx_stale": fx_site,
     "connection": connection_site,
     "assignment": assignment_site,
+    "billing": billing_site,
 }
 #: The emails whose certain failures a later run tries again: an unknown outcome taken as a
 #: failure sent them twice.
-RETRIED = ["digest", "anomaly", "budget", "commitment", "credits", "monthly", "fx_stale"]
+RETRIED = [
+    "digest", "anomaly", "budget", "commitment", "credits", "monthly", "fx_stale", "billing",
+]  # fmt: skip
 #: Sent inside the transaction that recorded them, or recorded after: a worker that stopped
 #: after Postmark took one sent it again.
 CLAIMED = ["digest", "anomaly", "budget", "commitment", "credits", "connection", "assignment"]

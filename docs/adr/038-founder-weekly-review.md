@@ -4,7 +4,8 @@ Status: Proposed 30 Dec 2026; sending, completeness, link clean-up and accessibi
 31 Dec 2026 (review round 1); timeouts, inactive addresses, one person at a time, late accounts
 in the forecast and the switch's route revised 31 Dec 2026 (review round 2); the longest wait
 before a refusal, one TLS context, and accounts whose bills stopped before the two weeks revised
-31 Dec 2026 (review round 3).
+31 Dec 2026 (review round 3); every email that is tried again sent at most once, §8 (EMAIL-ONCE,
+31 Dec 2026).
 
 PRD v2 REV (docs/15_prd_v2.md, "REV — Founder weekly review", AC1 to AC5) and CRD AC4.
 
@@ -86,9 +87,8 @@ The outcome (`notifications.email.attempt`) is one of four:
   the longest wait before a refusal is 2 x connect + pool = 6 seconds, 2 inside our 8
   (`test_rev_ac1_the_longest_refusal_ends_inside_our_limit`). A single number (`timeout=10`) sets
   all four, which let our limit fire first on a stalled handshake; so did connect at 3 (3 + 3 +
-  3 = 9). Every Postmark email gets these limits; the others (sent with `deliver`, or by calling
-  the mailer as the alerts and the digest do) get the same `EmailError` on a hang, only sooner,
-  and keep their own retries.
+  3 = 9). Every Postmark email gets these limits; those sent with `deliver` get the same
+  `EmailError` on a hang, only sooner.
   `test_rev_ac1_a_connection_that_hangs_is_refused_and_sent_at_the_next_run` shows it on a real
   socket that accepts and never answers.
 
@@ -125,8 +125,8 @@ The outcome (`notifications.email.attempt`) is one of four:
   waits for a person: RB-12 step 6 says to set it `failed` when Postmark's Activity has no trace
   of it.
 
-Every other email keeps `deliver`, where any failure is "failed" and tried again (the digest
-does the same today; see Left out).
+Every email that a later run or a job's retry may try again now goes the same way (§8). `deliver`,
+where any failure is "failed", stays for the emails nothing sends again.
 
 A line still `sending` `STUCK_AFTER` (15 minutes) after its claim has an unknown outcome: one
 send takes at most 8 seconds. Each run on Monday counts the week's such lines and logs a warning
@@ -297,6 +297,118 @@ rather than falling to the page (2.4.3), and the review page's polite status lin
 action now is, in the API's words (4.1.3). The E2E suite runs axe on `/review` and on
 `/review/act` before and after its button (the E2E server has the switch on; no deployment does).
 
+### 8. Every email that is tried again, at most once (EMAIL-ONCE, 31 Dec 2026)
+
+The review's rule (§1) now holds for every email that a later run, a job's retry or a stalled
+job's second run may try again: an `unknown` outcome is never sent again, a certain `failed` is
+tried again as before, and a 406 address rests. One helper does it, `notifications.once.send`:
+
+1. **claim**: a short transaction of its own claims the email's line or lines in the email log
+   (`notification.status = 'sending'`) and commits before Postmark is called. A line sent, being
+   sent or skipped is never claimed again; a failed one is, except for the emails that never
+   tried a failure again (`again=False`).
+2. `email.attempt` sends it with no database connection held (ADR-029 §8).
+3. **record**: another short transaction writes the outcome: `sent`; `failed`; `skipped` with
+   `inactive recipient: ...`; or `sending` with `outcome unknown: ...`, never sent again.
+
+A worker that stops between 1 and 3 leaves the line `sending`: that email may be lost, never sent
+twice. No migration: 0094 added `sending`.
+
+| Email | What tries it again | How it could go twice before | Now |
+| --- | --- | --- | --- |
+| Weekly digest (`reporting/digest.py`) | the hourly run on Monday (a failed line is not done), the job's retry (`retry=2`), a stalled job run again | it was sent inside the job's transaction, so a rollback after the sends sent everyone again; an unknown outcome was "failed" and sent again every hour; a 406 address was tried every hour | one person at a time, as the review (`digest.send_due`); the 406 rest is shared with the review (`once.WEEKLY`: one line per person and week) |
+| Anomaly alert | the hourly poll (lines not yet sent), the job's retry (`retry=2`), a stalled job | an unknown outcome was "failed"; one currency's email failing set the shared lines `failed`, so every reader got it again each hour; sent before the commit | detection commits first, then the anomalies' lines are claimed once for all its emails (`prepare_alert`, `send_alert`) |
+| Budget alert | the hourly evaluation, `retry=2`, a stalled job | as the anomaly alert (the code said so: "sends it again to everyone") | as the anomaly alert, per budget |
+| Commitment expiry alert | the alert run after each refresh, the refresh's `retry=1` | an unknown outcome was "failed"; sent before the commit | claimed (`prepare_expiries`, `alert_expiries`) |
+| Credits alert | its own outbox (`credit_alert`, hourly with a backoff) | the per-person check read `status = 'sent'` only, so an unknown outcome, or a worker stopped between the send and the record, was sent again | each person's line is claimed; done is every status but `failed` |
+| Connection alert | the job's retry (`retry=3`), a stalled job | sent inside the transaction that recorded it; a failure was never tried again | claimed, `again=False` |
+| Assignment email | the job's retry (`retry=3`), a stalled job | as the connection alert | claimed, `again=False` |
+| Monthly report | the hourly run on its day, `retry=2` | an unknown outcome was "failed" | claimed per person (`send_each`); an admin's `POST /reports/{month}/send` stays a deliberate send to everyone with `deliver` |
+| Stale-rate alert (`fx/stale.py`, staff) | the job raises when nobody got it, and runs again 10 minutes later | an unknown outcome counted as not received | `attempt`; it raises only when every send was a certain refusal (no email log line: staff addresses, no workspace) |
+| Billing alert (`billing/outbox.py`, staff) | its outbox, every 2 minutes, up to 8 attempts | any error, an unknown outcome included, was tried again | `attempt`: only a certain refusal is tried again; unknown and inactive close the call |
+
+**One email per currency.** An alert goes as one email per reader's currency (PRD v2 CUR AC5), and
+its emails share its lines. `once.combine` gives the lines one outcome: all sent is `sent`; any
+unknown keeps them `sending`; some sent and the rest certainly refused is `sent`, with the error
+`partly sent (<n> of <m>): ...` and a warning with counts only, and the refused readers are not
+tried again; all certainly refused is `failed` (all tried again); all inactive is `skipped`. So
+never twice, though not always once. A line per reader would let the refused ones be tried
+again; left for later, since it changes the keys every alert's history uses.
+
+**Inactive addresses.** A 406 line is `skipped` and not tried again. Only the weekly emails, sent
+to one address each, rest that address in later weeks; an alert to several addresses is sent at
+its next event as usual. docs/11g RB-12 step 6 lifts the rest for both weekly kinds.
+
+**Logs.** Five lines logged the `EmailError` with `%s` (`anomalies/service.py`,
+`budgets/service.py`, `commitments/service.py`, `notifications/alerts.py`,
+`reporting/digest.py`), as did the assignment email's; Postmark's 406 message lists the inactive
+addresses. They are gone: `attempt` logs `<what> email <ref> not sent: <type>`, with Postmark's
+`ErrorCode` when it gave one (`email.reason`: `EmailError (ErrorCode 406)`), never its words.
+
+**Other sends** (whether anything tries them again, and whether one can go twice):
+
+- `costmap/jobs.py:539`, a new build request, to staff: sent after the commit, nobody tries it
+  again, the log has the type only. Cannot go twice.
+- `costmap/deploy_jobs.py:306`, `_email`, to staff, from the weekly `catalogue.verify_prices` and
+  the daily `catalogue.freshness` jobs: no retry. A stalled job run again after the send could
+  send it twice (no line to claim: a staff email has no workspace). An `EmailError` is not
+  caught, so the job fails and the queue's log of the exception may carry Postmark's message.
+  Left: a follow-up sends it with `deliver`, which never raises and logs the type and the
+  `ErrorCode` only.
+- `connectors/handoff.py:375`, a connect invite's outcome: sent once after a conditional update
+  that only one transaction makes, which is its claim; no retry. Cannot go twice.
+- `fx/stale.py:220` and `billing/outbox.py:292`: changed (the table). A billing alert runner that
+  stops after Postmark took it, before the call is closed, sends it again once the 5-minute
+  lease ends. Left: a staff alert, at most a few copies.
+- `privacy/service.py:244` and `:258`, `privacy/routes.py:302`, the deletion notices: sent by the
+  request that made the change, or once by the deletion job (run again, it finds the deletion
+  done and sends nothing). Not tried again.
+- Invites, support access and connect invites (`identity/invites.py:153`,
+  `support/service.py:198`, `connectors/handoff.py:514`): a person's own action, sent once; asking
+  again sends a new one by choice.
+
+**Stuck sends for staff (a design, not built).** A count of the email lines left `sending` past
+`STUCK_AFTER` (15 minutes) across every workspace:
+
+- What it shows: per kind, how many lines, in how many workspaces, and the oldest one's age.
+  Counts only: no address, no workspace id, no subject.
+- How it reads across workspaces: as the staff analytics routes do (`GET /v1/admin/analytics/...`,
+  `StaffUser`: the platform-admin allowlist, a verified email and an MFA session), through a
+  SELECT-only `analytics_read` policy that only the staff dependency turns on
+  (`app_analytics_reader()`), as for `map_group` (ADR-023 S4-F2, migration 0059) and
+  `design_partner` (ADR-034). A migration adds `analytics_read` on `notification` and lists it in
+  `test_rls_lint.CROSS_TENANT_POLICIES`; the route runs one grouped count over
+  `status = 'sending' AND created_at < now() - interval '15 minutes'`. The policy shows that one
+  staff transaction every column, so the route selects counts only, and its test checks that the
+  answer holds no `@`.
+- JS cost: none. No web page reads `/v1/admin/analytics`; staff read it as they read the funnel
+  and the map gate (docs/analytics.md), and RB-12 step 6 would say to read it every Monday. A log
+  line (the hourly poll counting across workspaces through `scheduler_read`) costs no JS either,
+  but no alert fires on a log line (docs/11g §4.3, "Not covered by an alert yet"), so it is the
+  same check by hand with less in it.
+
+Sources for §8 (all read 31 Dec 2026):
+
+- Postmark, "What is an idempotency key?" (support article, updated 2 Dec 2026): "At this time,
+  Postmark does not currently support an idempotency key feature".
+- Postmark, "Email API" (no page date): one email to at most 50 recipients; no retry or
+  de-duplication is documented.
+- Postmark, "API overview" (no page date): the HTTP response codes (401, 404, 413, 415, 422,
+  429, 500, 503) and the API error codes (100, 300, 406).
+- Postmark, "Bulk API" (no page date): "Every recipient on the message is suppressed. This is the
+  same condition that returns ErrorCode 406 when you send to a single recipient."
+- Postmark, "Suppressions API" (no page date): the reasons (HardBounce, SpamComplaint,
+  ManualSuppression); "SpamComplaint suppressions cannot be deleted".
+- Postmark, "An address has been marked as inactive. How can I reactivate it?" (support article
+  903, updated 2 Dec 2026): reactivating "will only allow for sending new messages".
+- httpx, "Exceptions" (no page date): the hierarchy (`ConnectError`, `ConnectTimeout`,
+  `PoolTimeout`, `ReadTimeout`, `WriteError`, `RemoteProtocolError`). It does not say which ones
+  mean the request went out, so only the three that make no connection count as certain.
+- Procrastinate, "Retry a job" (stable docs, no page date): `retry=5` means up to 6 runs, on any
+  exception by default.
+- Procrastinate, "Retry stalled jobs" (stable docs, no page date): a stalled job is queued again;
+  nothing is said about work it already did.
+
 ## Consequences
 
 - Turning the switch on is an owner decision per deployment (staging first), by the GitHub
@@ -317,5 +429,5 @@ action now is, in the API's words (4.1.3). The E2E suite runs axe on `/review` a
   can disagree slightly; and the rate "as of" day is the UTC date, not the workspace's (both
   inherited from the digest). Dismissals halve their kind's priority whatever their age; a time
   window (for example the last 90 days) is a product decision for later.
-- The digest (and other emails that use `deliver`) still treats an unclear outcome as failed and
-  sends again; the review, which promises once, does not.
+- What §8 leaves: the staff emails of the cost map's catalogue jobs, and a billing alert whose
+  runner stops after Postmark took it (§8, "Other sends").

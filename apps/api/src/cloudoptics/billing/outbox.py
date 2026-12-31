@@ -13,6 +13,10 @@ a rolled-back change calls nothing, and a call that fails is not lost.
   date; reused or undone on a retry, ``providers.paystack``).
 - ``alert``: tell staff (``platform_admin_emails``) something needs a person: references and a
   reason only, never personal data, an amount or a provider's message (ASVS 5.0 16.2.5).
+  Sent at most once as far as Postmark's answer tells (``email.attempt``, ADR-038 §8): only a
+  certain refusal is tried again; an unclear answer or an inactive address closes the call. A
+  runner that stops after Postmark took it, before the call is closed, sends it again once
+  the lease ends (left as it is: staff alerts, ADR-038 §8).
 
 A call worth retrying stays pending and is tried again after ``RETRY_AFTER``; the claim takes a
 lease (``not_before``), and each attempt must finish within ``BUDGET``, a minute less than the
@@ -36,7 +40,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from cloudoptics.billing.providers import registry
 from cloudoptics.billing.providers.base import ProviderError
-from cloudoptics.notifications.email import Email, get_mailer
+from cloudoptics.notifications.email import Email, attempt
 from cloudoptics.platform.db import get_sessionmaker
 from cloudoptics.platform.settings import get_settings
 
@@ -137,6 +141,10 @@ FORGET = text("DELETE FROM billing_task WHERE status <> 'pending' AND processed_
 
 class RetryLaterError(Exception):
     """The call is worth trying again later (the task stays pending)."""
+
+
+#: A staff alert's outcome, closed: sent, or not tried again (``_send_alert``).
+ALERT_OUTCOME = {"sent": "sent", "unknown": "outcome_unknown", "inactive": "inactive_recipient"}
 
 
 async def enqueue(
@@ -275,20 +283,20 @@ async def _send_alert(reason: str, provider: str, ref: str, checkout_id: uuid.UU
     if checkout_id is not None:
         lines.append(f"Checkout: {checkout_id}")
     lines.append(f"What to do: {action}")
-    try:
-        await get_mailer().send(
-            Email(
-                to=to,
-                subject=f"Cloudoptics billing: {what}",
-                text="\n".join(lines),
-                html="".join(f"<p>{html.escape(line)}</p>" for line in lines),
-                tag="billing_alert",
-            )
-        )
-    except Exception as exc:  # retried: ids only in the log
-        log.warning("billing alert %s not sent (%s)", reason, type(exc).__name__)
-        raise RetryLaterError from None
-    return "sent"
+    email = Email(
+        to=to,
+        subject=f"Cloudoptics billing: {what}",
+        text="\n".join(lines),
+        html="".join(f"<p>{html.escape(line)}</p>" for line in lines),
+        tag="billing_alert",
+    )
+    # At most once (ADR-038 §8): only a certain refusal is tried again. An unknown outcome
+    # (Postmark may have taken it) and an inactive address close the call. The log line has
+    # the failure's type and Postmark's ErrorCode only.
+    outcome, _ = await attempt(email, what="billing alert", ref=reason)
+    if outcome == "failed":
+        raise RetryLaterError
+    return ALERT_OUTCOME[outcome]
 
 
 async def _failed(kind: str, provider: str, ref: str, checkout_id: uuid.UUID | None) -> None:

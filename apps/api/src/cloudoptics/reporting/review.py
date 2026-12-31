@@ -30,10 +30,11 @@ Once a week each: the review takes the digest's line in the email log
 (``digest:<week start>:<email>``), so a person gets the digest or the review that week, never
 both, and never two of either. One person at a time: their line is claimed (``sending``) in a
 short transaction that commits, then Postmark is called with no connection held (ADR-029 §8),
-then the outcome is written (``notifications.email.attempt``). A worker that stops mid-run so
-loses at most the one email in flight. A definite refusal is ``failed`` and tried again at the
-next hourly run that Monday. An address Postmark refuses as inactive (406) is ``skipped``: not
-tried again that week, nor in later weeks while the person's address is the same. An unknown
+then the outcome is written (``notifications.once``, shared with the digest and the alerts,
+ADR-038 §8). A worker that stops mid-run so loses at most the one email in flight. A definite
+refusal is ``failed`` and tried again at the next hourly run that Monday. An address Postmark
+refuses as inactive (406) for the review or the digest is ``skipped``: not tried again that
+week, nor in later weeks while the person's address is the same (``once.WEEKLY``). An unknown
 outcome (our time limit, a lost connection after the request was written, a 500) stays
 ``sending``, as does the line of a worker that stopped: it may have been sent, so it is never
 sent again (at most once). One person's error is logged and the run goes on to the next
