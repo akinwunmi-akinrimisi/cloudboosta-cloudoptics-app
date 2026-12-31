@@ -4298,7 +4298,7 @@ export class DemoApi implements Api {
     return { report: await this.demoReport(tenantId, month), stored: Boolean(this.state.reportsMade?.[tenantId]?.[month]) }
   }
 
-  async sendReport(tenantId: string, month: string): Promise<{ sentTo: number; report: MonthlyReport }> {
+  async sendReport(tenantId: string, month: string): Promise<{ sentTo: number; heldBack?: number; report: MonthlyReport }> {
     await this.getReport(tenantId, month)
     ;((this.state.reportsMade ??= {})[tenantId] ??= {})[month] = new Date().toISOString()
     this.save()

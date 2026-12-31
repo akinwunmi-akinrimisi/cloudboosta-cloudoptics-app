@@ -21,7 +21,6 @@ from cloudoptics.budgets import service as budgets
 from cloudoptics.commitments.service import expiry_email
 from cloudoptics.fx import book
 from cloudoptics.fx.view import Wording, say
-from cloudoptics.platform.db import get_sessionmaker, scope
 from cloudoptics.recommendations.notify import assignment_email
 
 DAY = date(2025, 2, 10)  # no other test has NGN or GBP rates in February 2025
@@ -90,10 +89,7 @@ async def test_cur_ac5_ac7_anomaly_alert_in_each_recipients_currency(
             impact + 10,
             impact,
         )
-    async with get_sessionmaker()() as session, session.begin():
-        await scope(session, tenant_id=uuid.UUID(tid))
-        settings = await anomalies.load_settings(session)
-        assert await anomalies.alert(session, uuid.UUID(tid), settings) == 2
+    assert await anomalies.alert(uuid.UUID(tid)) == 2
     usd = next(m for m in outbox.sent if me["email"].lower() in m.to)
     theirs = next(m for m in outbox.sent if reader in m.to)
     assert usd.to == [me["email"].lower()] and theirs.to == [reader]
@@ -132,9 +128,7 @@ async def test_cur_ac5_ac8_budget_alert_in_each_recipients_currency(
         '{"users": ["' + me["id"] + '", "' + str(reader_id) + '"], '
         '"emails": ["finance@example.com"]}',
     )
-    async with get_sessionmaker()() as session, session.begin():
-        await scope(session, tenant_id=uuid.UUID(tid))
-        assert await budgets.alert_budgets(session, uuid.UUID(tid), DAY) == 2
+    assert await budgets.alert_budgets(uuid.UUID(tid), DAY) == 2
     usd = next(m for m in outbox.sent if "finance@example.com" in m.to)
     theirs = next(m for m in outbox.sent if reader in m.to)
     assert sorted(usd.to) == sorted([me["email"].lower(), "finance@example.com"])

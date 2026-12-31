@@ -39,7 +39,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from cloudoptics.audit import log as audit
 from cloudoptics.audit.log import Actor
 from cloudoptics.fx import service
-from cloudoptics.notifications.email import Email, deliver
+from cloudoptics.notifications.email import Email, attempt
 from cloudoptics.platform.db import get_sessionmaker
 from cloudoptics.platform.settings import get_settings
 
@@ -170,7 +170,10 @@ def stale_email(stale: list[RateAge], to: list[str], app_url: str) -> Email:
 
 
 class StaleAlertNotSentError(Exception):
-    """The mailer took the alert for nobody: no audit row is written and the job tries again."""
+    """The mailer took the alert for nobody, and certainly so (a refusal, or no connection made;
+    ``email.attempt``): no audit row is written and the job tries again. An email whose outcome
+    is unknown may have gone, so it never makes the job try again, nor does an address Postmark
+    refuses as inactive (406), which a try again cannot change (ADR-038 §8)."""
 
 
 @dataclass(frozen=True)
@@ -208,14 +211,15 @@ async def run(now: datetime) -> Alerted:
         log.warning("fx stale-rate alert for %s: no rate owner or staff address to email", today)
         return Alerted("no_recipient", stale)
     # One email per recipient, so an inactive or mistyped address cannot block the others. No
-    # database connection is held while they go (ADR-029 §8); ``deliver`` logs a failure with the
+    # database connection is held while they go (ADR-029 §8); ``attempt`` logs a failure with the
     # error's type only, never the address or the provider's words.
-    sent = 0
+    sent, unsure, refused = 0, False, False
     deadline = time.monotonic() + SEND_BUDGET_S
     for tried, address in enumerate(to, start=1):
         email = stale_email(list(stale), [address], settings.app_url)
-        status, _ = await deliver(email, what="fx stale-rate", ref=today)
+        status, _ = await attempt(email, what="fx stale-rate", ref=today)
         sent += status == "sent"
+        unsure, refused = unsure or status == "unknown", refused or status == "failed"
         if tried < len(to) and time.monotonic() >= deadline:
             # Out of time: stop here and record what went (those not tried wait for the next
             # working day), rather than be cut off by the job's time limit with no audit row.
@@ -226,7 +230,7 @@ async def run(now: datetime) -> Alerted:
                 len(to),
             )
             break
-    if not sent:
+    if not sent and refused and not unsure:
         raise StaleAlertNotSentError(f"fx stale-rate alert for {today} sent to nobody")
     if sent < len(to):
         # Those that went are not sent again: the others wait for the next working day.
@@ -248,9 +252,10 @@ async def run(now: datetime) -> Alerted:
 # 08:15 in Lagos, Monday to Friday: the cron is read in its own time zone (``tzinfo``).
 # Procrastinate defers each scheduled time once, whatever the number of workers (a unique row per
 # task, periodic id and time); a time more than 10 minutes late is skipped, and the next working
-# day's run alerts again for a rate still stale. When no recipient's email went, the job is tried
-# twice more, 10 minutes apart; any other failure waits for the next working day (it may follow
-# a sent email).
+# day's run alerts again for a rate still stale. When no recipient's email certainly went
+# (``StaleAlertNotSentError``), the job is tried twice more, 10 minutes apart; any other failure,
+# and an email whose outcome is unknown, waits for the next working day (it may follow a sent
+# email).
 @blueprint.periodic(cron="15 8 * * 1-5", tzinfo="Africa/Lagos")
 @blueprint.task(
     name="fx.stale_alert",

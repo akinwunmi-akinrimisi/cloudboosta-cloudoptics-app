@@ -9,7 +9,7 @@ import procrastinate
 from sqlalchemy import text
 
 from cloudoptics.budgets.service import alert_budgets
-from cloudoptics.platform.db import get_sessionmaker, scheduler_scope, scope
+from cloudoptics.platform.db import get_sessionmaker, scheduler_scope
 from cloudoptics.platform.jobs import defer_once
 
 blueprint = procrastinate.Blueprint()
@@ -23,11 +23,9 @@ async def defer_evaluate(app: procrastinate.App, tenant_id: str) -> None:
 
 @blueprint.task(name="budgets.evaluate", queue="notifications", retry=2)
 async def evaluate(tenant_id: str) -> int:
-    """Evaluate the workspace's budgets and email thresholds newly crossed."""
-    tid = uuid.UUID(tenant_id)
-    async with get_sessionmaker()() as session, session.begin():
-        await scope(session, tenant_id=tid)
-        return await alert_budgets(session, tid, datetime.now(UTC).date())
+    """Evaluate the workspace's budgets and email thresholds newly crossed (its retries never
+    send one twice: ``notifications.once``)."""
+    return await alert_budgets(uuid.UUID(tenant_id), datetime.now(UTC).date())
 
 
 @blueprint.periodic(cron="23 * * * *")

@@ -5,12 +5,15 @@ turn it off.
 
 State: ``credit_alert`` (migration 0083), one row per threshold per episode. ``decide`` is the
 rule; ``evaluate`` applies it in one transaction, and the rows it marks ``due`` are the outbox:
-``deliver`` claims them in a second transaction (``sending``), emails each admin with no
-transaction open, records each email in ``notification`` (``credits:<row id>:<email>``, so an
-admin already sent to is never sent to again), then marks the row ``sent``, or ``failed`` with
-the next try (1, 2, 4 ... hours, at most a day; ``gave_up`` after ``MAX_ATTEMPTS``). A row left
-``sending`` by a worker that died is claimed again after ``CLAIM_TIMEOUT``: only the one email in
-flight at that moment can go twice (Postmark takes no idempotency key), never a whole alert.
+``deliver`` claims them in a second transaction (``sending``), then emails each admin with no
+transaction open, at most once (``notifications.once``, ADR-038 §8): each admin's line in
+``notification`` (``credits:<row id>:<email>``) is claimed before Postmark is called and its
+outcome written after. The row is then ``sent``, or ``failed`` with the next try (1, 2, 4 ...
+hours, at most a day; ``gave_up`` after ``MAX_ATTEMPTS``) while an admin's email certainly
+failed. An admin whose line is sent, whose outcome is unknown, or whose address Postmark
+refused as inactive (406) is never sent to again for that row. A row left ``sending`` by a
+worker that died is claimed again after ``CLAIM_TIMEOUT``: the email in flight then kept its
+line ``sending``, so nobody gets one twice.
 
 The rules (``decide``):
 
@@ -53,8 +56,8 @@ from cloudoptics.credits import cliff as cliffs
 from cloudoptics.credits import runout, service
 from cloudoptics.fx import shown as fx_shown
 from cloudoptics.fx import view as fx_view
-from cloudoptics.notifications import preferences
-from cloudoptics.notifications.email import Email, EmailError, get_mailer
+from cloudoptics.notifications import once, preferences
+from cloudoptics.notifications.email import Email
 from cloudoptics.platform.db import get_sessionmaker, scope
 from cloudoptics.platform.ids import uuid7
 from cloudoptics.platform.settings import get_settings
@@ -244,14 +247,10 @@ CLAIM = text(
     "OR (status = 'sending' AND claimed_at < :stale) "
     "RETURNING id, threshold, attempts"
 )
+# The admins' lines that are sent, being sent (outcome unknown) or skipped (inactive): never
+# sent again. A ``failed`` one is.
 SENT_KEYS = text(
-    "SELECT dedupe_key FROM notification WHERE dedupe_key = ANY(:keys) AND status = 'sent'"
-)
-RECORD = text(
-    "INSERT INTO notification (id, tenant_id, kind, dedupe_key, recipients, subject, status, "
-    "error) VALUES (:id, :t, 'credits_alert', :k, :to, :subject, :status, :error) "
-    "ON CONFLICT (tenant_id, dedupe_key) DO UPDATE SET subject = EXCLUDED.subject, "
-    "status = EXCLUDED.status, error = EXCLUDED.error, created_at = now()"
+    "SELECT dedupe_key FROM notification WHERE dedupe_key = ANY(:keys) AND status <> 'failed'"
 )
 FINISH = text(
     "UPDATE credit_alert SET status = :status, next_try_at = :next, sent_at = :sent_at, "
@@ -417,31 +416,20 @@ async def deliver(tenant_id: uuid.UUID, now: datetime) -> Delivery:
             if key in done:
                 continue
             m = messages[person.currency.strip()]
-            status, error = "sent", None
-            try:
-                await get_mailer().send(
-                    Email([person.email.lower()], m.subject, m.text, m.html, TAG)
-                )
-                result.sent += 1
-            except EmailError as exc:
-                status, error, ok = "failed", str(exc)[:500], False
-                result.failed += 1
-                # The type only: Postmark's message can hold an address (as email.send_now).
-                log.warning("credits alert for %s not sent: %s", tenant_id, type(exc).__name__)
-            async with maker() as session, session.begin():
-                await scope(session, tenant_id=tenant_id)
-                await session.execute(
-                    RECORD,
-                    {
-                        "id": uuid7(),
-                        "t": tenant_id,
-                        "k": key,
-                        "to": [person.email.lower()],
-                        "subject": m.subject,
-                        "status": status,
-                        "error": error,
-                    },
-                )
+            # Claimed, sent and recorded (``once.send``); the log names the failure's type only.
+            sent = await once.send(
+                tenant_id,
+                [once.Line(KIND, key)],
+                [Email([person.email.lower()], m.subject, m.text, m.html, TAG)],
+                what="credits alert",
+                ref=f"for tenant {tenant_id}",
+            )
+            if sent is None:  # another run has it: sent, being sent or refused
+                continue
+            result.sent += sent.outcome == "sent"
+            result.failed += sent.outcome != "sent"
+            # Only a certain failure is tried again; unknown and inactive are not.
+            ok = ok and sent.outcome != "failed"
         outcome[alert.id] = ok
     async with maker() as session, session.begin():
         await scope(session, tenant_id=tenant_id)

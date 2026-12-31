@@ -183,6 +183,7 @@ async def test_cur_ac4_ac5_the_report_is_made_once_emailed_and_kept(
     assert (await client.post(f"{base}/2026-09/send", headers=viewer)).status_code == 403
     r = await client.post(f"{base}/2026-09/send", headers=admin)
     assert r.json()["sentTo"] == 3 and r.json()["report"]["spend"]["usd"] == 1520
+    assert r.json()["heldBack"] == 0
     assert len(outbox.sent) == 6
     actions = owner_sql(
         "SELECT action FROM audit_log WHERE tenant_id = %s AND action LIKE 'report%%' ORDER BY id",

@@ -7,7 +7,6 @@ import uuid
 import procrastinate
 
 from cloudoptics.notifications.alerts import send_connection_alert
-from cloudoptics.platform.db import get_sessionmaker, scope
 from cloudoptics.platform.jobs import defer_once
 
 blueprint = procrastinate.Blueprint()
@@ -29,7 +28,6 @@ async def defer_connection_alert(
 
 @blueprint.task(name="connection.alert", queue="notifications", retry=3)
 async def connection_alert(tenant_id: str, connection_id: str) -> str:
-    tid = uuid.UUID(tenant_id)
-    async with get_sessionmaker()() as session, session.begin():
-        await scope(session, tenant_id=tid)
-        return await send_connection_alert(session, tid, uuid.UUID(connection_id))
+    """Its retries never send the alert twice: its line is claimed before the email goes
+    (``notifications.once``)."""
+    return await send_connection_alert(uuid.UUID(tenant_id), uuid.UUID(connection_id))

@@ -429,6 +429,11 @@ async def healthy_workspace(client: AsyncClient, login, owner_sql):  # type: ign
     return tenant, admin, connection
 
 
+async def expiries(tenant_id: uuid.UUID, at: datetime) -> int:
+    """The expiry alerts' run after a refresh (``jobs.after_refresh``). Returns emails sent."""
+    return await service.alert_expiries(tenant_id, at)
+
+
 async def test_refresh_lists_commitments_and_cost_explorer_view(
     client: AsyncClient, login, owner_sql, world: World
 ) -> None:
@@ -796,9 +801,7 @@ async def test_expiry_alerts_once_per_threshold(
     async def alert(at: datetime, seen: bool = True) -> int:
         if seen:  # listed by that day's refresh
             owner_sql("UPDATE commitment SET last_seen_at = %s WHERE tenant_id = %s", at, str(tid))
-        async with get_sessionmaker()() as session, session.begin():
-            await scope(session, tenant_id=tid)
-            return await service.alert_expiries(session, tid, at)
+        return await expiries(tid, at)
 
     # Day 0: the payer's plan has 50 days left (the 60-day alert); the rest are further out.
     assert await alert(NOW) == 1

@@ -2092,7 +2092,7 @@ export interface Api extends DeployApi, PartnerApi, JiraApi, RateDeskApi {
   /** `stored: false`: worked out from today's data (made on the 3rd working day). 404 without bills. */
   getReport(tenantId: string, month: string): Promise<{ report: MonthlyReport; stored: boolean }>
   /** Admins only: make it again from today's data and email every recipient. */
-  sendReport(tenantId: string, month: string): Promise<{ sentTo: number; report: MonthlyReport }>
+  sendReport(tenantId: string, month: string): Promise<{ sentTo: number; heldBack?: number; report: MonthlyReport }>
   getReportSettings(tenantId: string): Promise<{ emails: string[] }>
   /** Any role. 429 after 10 exports in an hour. */
   createExport(tenantId: string, request: ExportRequest): Promise<ExportJob>

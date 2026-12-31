@@ -40,7 +40,7 @@ from cloudoptics.connectors.service import (
 )
 from cloudoptics.connectors.validation import CouldNotCheck
 from cloudoptics.identity.deps import AdminAccess, Session, TenantAccess, ViewerAccess
-from cloudoptics.notifications.alerts import send_connection_alert
+from cloudoptics.notifications import alerts
 from cloudoptics.platform import db
 from cloudoptics.platform.api import ApiModel, ApiProblem, user_actor
 from cloudoptics.platform.ids import uuid7
@@ -505,7 +505,9 @@ async def start_validation(
                 session, tenant_id=tenant_id, connection_id=connection_id, actor=actor
             )
         if result is not None and result.health_worsened:
-            await send_connection_alert(session, tenant_id, connection_id)
+            # After the request's commit, so the worse health is there to read and no
+            # connection is held while the email goes.
+            alerts.after_commit(session, tenant_id, connection_id)
         return False
 
     from cloudoptics.connectors.jobs import QUEUED_FOR, defer_validation, stored_tag

@@ -341,7 +341,7 @@ export class HttpApi implements Api {
     return this.request('GET', `/v1/tenants/${tenantId}/reports/${month}`)
   }
 
-  sendReport(tenantId: string, month: string): Promise<{ sentTo: number; report: MonthlyReport }> {
+  sendReport(tenantId: string, month: string): Promise<{ sentTo: number; heldBack: number; report: MonthlyReport }> {
     return this.request('POST', `/v1/tenants/${tenantId}/reports/${month}/send`)
   }
 

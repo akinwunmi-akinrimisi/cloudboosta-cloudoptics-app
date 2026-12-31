@@ -1016,12 +1016,8 @@ async def after_reload_inline(
         if check is not None:
             await check.reconcile(tenant_id, connection_id, p)
     today = datetime.now(UTC).date()
-    async with get_sessionmaker()() as session, session.begin():
-        await scope(session, tenant_id=tenant_id)
-        await alert_budgets(session, tenant_id, today)
-    async with get_sessionmaker()() as session, session.begin():
-        await scope(session, tenant_id=tenant_id)
-        await detect_and_alert(session, tenant_id, today)
+    await alert_budgets(tenant_id, today)
+    await detect_and_alert(tenant_id, today)
     from cloudoptics.costmap.jobs import cost_after_reload_inline
 
     await cost_after_reload_inline(tenant_id, connection_id)

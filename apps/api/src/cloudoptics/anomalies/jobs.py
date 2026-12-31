@@ -9,7 +9,7 @@ import procrastinate
 from sqlalchemy import text
 
 from cloudoptics.anomalies.service import detect_and_alert
-from cloudoptics.platform.db import get_sessionmaker, scheduler_scope, scope
+from cloudoptics.platform.db import get_sessionmaker, scheduler_scope
 from cloudoptics.platform.jobs import defer_once
 
 blueprint = procrastinate.Blueprint()
@@ -23,11 +23,9 @@ async def defer_detect(app: procrastinate.App, tenant_id: str) -> None:
 
 @blueprint.task(name="anomalies.detect", queue="analysis", retry=2)
 async def detect(tenant_id: str) -> int:
-    """Look for anomalies in the workspace's last week of bills and email new ones."""
-    tid = uuid.UUID(tenant_id)
-    async with get_sessionmaker()() as session, session.begin():
-        await scope(session, tenant_id=tid)
-        return await detect_and_alert(session, tid, datetime.now(UTC).date())
+    """Look for anomalies in the workspace's last week of bills and email new ones (its retries
+    never send one twice: ``notifications.once``)."""
+    return await detect_and_alert(uuid.UUID(tenant_id), datetime.now(UTC).date())
 
 
 @blueprint.periodic(cron="37 * * * *")

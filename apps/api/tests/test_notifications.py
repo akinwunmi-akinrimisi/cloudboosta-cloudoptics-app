@@ -113,7 +113,10 @@ async def test_broken_connection_emails_admins_once_a_day(
 async def test_failed_send_is_recorded(client: AsyncClient, login, owner_sql, mailer, aws) -> None:
     tenant, connection, headers = await connect(client, login, "admin-bounce@example.com", aws)
     await validate(client, tenant, connection, headers)
-    mailer.error = EmailError("postmark_422: 400: sender signature not confirmed")
+    # A 422 is a documented refusal: the real mailer marks it so (email.REFUSED_STATUSES).
+    mailer.error = EmailError(
+        "postmark_422: 400: sender signature not confirmed", refused=True, code=400
+    )
     aws.assume_error = client_error("AccessDenied", "AssumeRole")
     assert await validate(client, tenant, connection, headers) == "failed"
     assert owner_sql("SELECT status, error FROM notification WHERE tenant_id = %s", tenant) == [

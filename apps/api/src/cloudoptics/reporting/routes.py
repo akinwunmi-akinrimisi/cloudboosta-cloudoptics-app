@@ -104,6 +104,10 @@ class ReportSettings(ApiModel):
 
 class SendResult(ApiModel):
     sent_to: int
+    #: Recipients who may have it already, so it is not sent to them again (ADR-038 §8): an
+    #: earlier send to them is in flight or had no clear answer (their line is ``sending``),
+    #: or this send's answer never came.
+    held_back: int
     report: monthly.MonthlyReport
 
 
@@ -209,15 +213,21 @@ async def send_report(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No bills for this month")
     await monthly.store(session, access.tenant_id, built, access.user.id)
     emails = await monthly.outgoing(session, access.tenant_id, built, again=True)
-    # The stored report commits, which releases its row (the upsert's lock) and gives the
-    # connection back before Postmark is called (ADR-029 §8); the email log and the audit
-    # row, which says how many went out, are written after the send.
+    # Each email's line is claimed with the stored report (ADR-038 §8), which commits: that
+    # releases its row (the upsert's lock) and gives the connection back before Postmark is
+    # called (ADR-029 §8). A line already ``sending`` is held back and its email not sent;
+    # an email whose answer never came stays ``sending``, so the job's next run does not
+    # send it again. The outcomes and the audit row, which says how many went out and how
+    # many were held back (counts only, as the answer), are written after the send.
+    claimed, lines = await monthly.claim_again(session, access.tenant_id, built.month, emails)
     await db.release(session)
-    results = await monthly.deliver_all(emails, access.tenant_id)
-    sent = sum(status == "sent" for status, _ in results)
+    results = await monthly.attempt_all(claimed, access.tenant_id)
+    sent = sum(outcome == "sent" for outcome, _ in results)
+    unknown = sum(outcome == "unknown" for outcome, _ in results)
+    held_back = len(emails) - len(claimed) + unknown
     try:
         await db.resume(session)
-        await monthly.record(session, access.tenant_id, built.month, emails, results)
+        await monthly.record(session, lines, results)
         await audit.record(
             session,
             tenant_id=access.tenant_id,
@@ -225,14 +235,14 @@ async def send_report(
             action="report.sent",
             target_type="report",
             target_id=month,
-            after={"sentTo": sent},
+            after={"sentTo": sent, "heldBack": held_back},
         )
     except Exception as exc:
         if not db.is_busy(exc):
             raise
         # The report is stored and the emails went out: a "busy, try again" would send them
-        # all again. The answer stands; the email log and audit lines are missing, as after a
-        # crash here.
+        # all again. The answer stands; the email log's lines stay ``sending`` (never sent
+        # again; docs/11g RB-12 step 6) and the audit line is missing, as after a crash here.
         log.warning(
             "monthly report %s for tenant %s sent, not recorded: %s",
             month,
@@ -240,4 +250,4 @@ async def send_report(
             type(exc).__name__,
         )
         await session.rollback()
-    return SendResult(sent_to=sent, report=built)
+    return SendResult(sent_to=sent, held_back=held_back, report=built)

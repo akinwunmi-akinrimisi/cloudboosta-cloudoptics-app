@@ -814,6 +814,44 @@ async def test_a_queued_connection_deletion_is_dropped_if_the_account_was_reconn
     assert await jobs.execute(uuid.UUID(tenant), deletion, datetime.now(UTC)) == "skipped"
 
 
+async def test_the_deletion_job_emails_the_admins_with_no_connection_held(
+    client: AsyncClient, login, owner_sql: Sql
+) -> None:
+    """The job commits the deletion, then emails the admins with no database connection held
+    (ADR-029 §8), then logs the email in a transaction of its own."""
+    from cloudoptics.platform.db import get_engine
+    from cloudoptics.privacy import jobs
+
+    held: list[int] = []
+
+    class Counting:
+        async def send(self, email: Email) -> None:
+            held.append(get_engine().pool.checkedout())
+
+    tenant, admin = await workspace(client, login)
+    account = account_id()
+    conn = await connection(client, tenant, admin, account)
+    await disconnect(client, tenant, admin, conn)
+    deletion = uuid.uuid4()
+    owner_sql(
+        "INSERT INTO data_deletion (id, tenant_id, kind, connection_id, target_label, "
+        "scheduled_for) VALUES (%s, %s, 'connection', %s, %s, now())",
+        deletion,
+        tenant,
+        conn,
+        account,
+    )
+    set_mailer(Counting())
+    try:
+        assert await jobs.execute(uuid.UUID(tenant), deletion, datetime.now(UTC)) == "completed"
+    finally:
+        set_mailer(None)
+    assert held == [0]
+    assert owner_sql(
+        "SELECT status FROM notification WHERE tenant_id = %s AND kind = 'data_deletion'", tenant
+    ) == [("sent",)]
+
+
 # --- Workspace ------------------------------------------------------------------------
 
 

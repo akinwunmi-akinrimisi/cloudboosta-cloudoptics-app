@@ -40,8 +40,8 @@ from cloudoptics.fx import shown as fx_shown
 from cloudoptics.fx import view as fx_view
 from cloudoptics.fx.shown import ShownMoney
 from cloudoptics.ingestion import queries as costs
-from cloudoptics.notifications import preferences
-from cloudoptics.notifications.email import Email, deliver
+from cloudoptics.notifications import once, preferences
+from cloudoptics.notifications.email import Email, Outcome, attempt
 from cloudoptics.platform.api import ApiModel
 from cloudoptics.platform.db import get_sessionmaker, scope
 from cloudoptics.platform.ids import uuid7
@@ -742,6 +742,9 @@ async def recipients(session: AsyncSession, tenant_id: uuid.UUID) -> list[str]:
     return sorted(await recipient_currencies(session, tenant_id))
 
 
+KIND = "monthly_report"
+
+
 def dedupe_key(month: str, email: str) -> str:
     return f"report:{month}:{email}"
 
@@ -778,48 +781,72 @@ async def outgoing(
     return emails
 
 
-async def deliver_all(emails: list[Email], tenant_id: uuid.UUID) -> list[tuple[str, str | None]]:
+# An admin's "send again": each email's line is claimed ``sending`` before Postmark is called
+# (ADR-038 section 8), whether it was sent, failed or skipped before. A line already
+# ``sending`` is not taken: the job (or another resend) is sending it now, or an earlier send
+# had no clear answer, so the reader may have it. Literal; values bound.
+CLAIM_AGAIN = text(
+    "INSERT INTO notification (id, tenant_id, kind, dedupe_key, recipients, subject, status) "
+    "VALUES (:id, :t, 'monthly_report', :k, :to, :subject, 'sending') "
+    "ON CONFLICT (tenant_id, dedupe_key) DO UPDATE SET recipients = EXCLUDED.recipients, "
+    "subject = EXCLUDED.subject, status = 'sending', error = NULL, created_at = now() "
+    "WHERE notification.status <> 'sending' "
+    "RETURNING id"
+)
+
+
+async def claim_again(
+    session: AsyncSession, tenant_id: uuid.UUID, month: str, emails: list[Email]
+) -> tuple[list[Email], list[uuid.UUID]]:
+    """An admin's resend (``POST /reports/{month}/send``): each email's line claimed
+    ``sending`` in the request's transaction, which commits before Postmark is called. A
+    request that stops after Postmark took an email leaves its line ``sending``, so the job
+    never sends it again. A line that is ``sending`` already is held back (``CLAIM_AGAIN``):
+    its email is not sent, and the line is left to whoever claimed it. The emails to send and
+    their lines' ids, in order, for ``attempt_all`` and ``record``."""
+    claimed: list[Email] = []
+    ids: list[uuid.UUID] = []
+    for email in emails:
+        params = {
+            "id": uuid7(),
+            "t": tenant_id,
+            "k": dedupe_key(month, email.to[0]),
+            "to": email.to,
+            "subject": email.subject,
+        }
+        line = (await session.execute(CLAIM_AGAIN, params)).scalar_one_or_none()
+        if line is not None:
+            claimed.append(email)
+            ids.append(line)
+    return claimed, ids
+
+
+async def attempt_all(
+    emails: list[Email], tenant_id: uuid.UUID
+) -> list[tuple[Outcome, str | None]]:
     """Send the report's emails with no connection or lock held (ADR-029 §8), up to
     ``SEND_PARALLEL`` at once, each within ``SEND_TIMEOUT_S``: so for up to that many
-    recipients the whole send takes one email's time. Each email's ``(status, error)``, in
-    order; never raises (``deliver``)."""
+    recipients the whole send takes one email's time. Each email's outcome and error, in
+    order; never raises (``attempt``: an answer that never came is ``unknown``, not
+    ``failed``)."""
     gate = asyncio.Semaphore(SEND_PARALLEL)
 
-    async def one(email: Email) -> tuple[str, str | None]:
+    async def one(email: Email) -> tuple[Outcome, str | None]:
         async with gate:
-            return await deliver(email, what="monthly report", ref=f"for tenant {tenant_id}")
+            return await attempt(email, what="monthly report", ref=f"for tenant {tenant_id}")
 
     return list(await asyncio.gather(*(one(e) for e in emails)))
 
 
 async def record(
-    session: AsyncSession,
-    tenant_id: uuid.UUID,
-    month: str,
-    emails: list[Email],
-    results: list[tuple[str, str | None]],
+    session: AsyncSession, ids: list[uuid.UUID], results: list[tuple[Outcome, str | None]]
 ) -> int:
-    """Each email's line in the email log, after the send. Returns emails sent."""
-    for email, (status, error) in zip(emails, results, strict=True):
-        await session.execute(
-            text(
-                "INSERT INTO notification (id, tenant_id, kind, dedupe_key, recipients, "
-                "subject, status, error) VALUES (:id, :t, 'monthly_report', :k, :to, :subject, "
-                ":status, :error) ON CONFLICT (tenant_id, dedupe_key) DO UPDATE SET "
-                "subject = EXCLUDED.subject, status = EXCLUDED.status, error = EXCLUDED.error, "
-                "created_at = now()"
-            ),
-            {
-                "id": uuid7(),
-                "t": tenant_id,
-                "k": dedupe_key(month, email.to[0]),
-                "to": email.to,
-                "subject": email.subject,
-                "status": status,
-                "error": error,
-            },
-        )
-    return sum(status == "sent" for status, _ in results)
+    """Each claimed line's outcome (``once.record``: an unknown one stays ``sending``, so the
+    job's next run does not send it again). Returns emails sent."""
+    for line, (outcome, error) in zip(ids, results, strict=True):
+        note = once.NOTE_AFTER.get(outcome)
+        await once.record(session, [line], outcome, f"{note}: {error}" if note else error)
+    return sum(outcome == "sent" for outcome, _ in results)
 
 
 async def send_due(tenant_id: uuid.UUID, now: datetime) -> int:
@@ -827,9 +854,10 @@ async def send_due(tenant_id: uuid.UUID, now: datetime) -> int:
 
     The report is made, stored and its emails prepared in one transaction, which commits:
     that releases the report row its upsert locked and gives the connection back. The emails
-    then go out with nothing held, and their lines in the email log are written in a second
-    transaction with the same tenant scope (ADR-029 §8). Failed sends retry with the job's
-    next run that day, as before (the email log's ``failed`` lines are not "done")."""
+    then go out with nothing held, each at most once (``send_each``, ADR-038 §8): its line is
+    claimed in a short transaction before Postmark is called and its outcome written in
+    another. A certain failure is tried again by the job's next run that day, as before (the
+    email log's ``failed`` lines are not "done"); an unknown outcome is not."""
     maker = get_sessionmaker()
     async with maker() as session, session.begin():
         await scope(session, tenant_id=tenant_id)
@@ -850,7 +878,33 @@ async def send_due(tenant_id: uuid.UUID, now: datetime) -> int:
         emails = await outgoing(session, tenant_id, report)
     if not emails:
         return 0
-    results = await deliver_all(emails, tenant_id)
-    async with maker() as session, session.begin():
-        await scope(session, tenant_id=tenant_id)
-        return await record(session, tenant_id, report.month, emails, results)
+    return await send_each(tenant_id, report.month, emails)
+
+
+async def send_each(tenant_id: uuid.UUID, month: str, emails: list[Email]) -> int:
+    """The job's sends: each email claimed, sent and recorded (``once.send``), up to
+    ``SEND_PARALLEL`` at once, with no connection held while they go. One email's error is
+    logged (its type and the workspace) and the others go on. Returns emails sent."""
+    gate = asyncio.Semaphore(SEND_PARALLEL)
+
+    async def one(email: Email) -> bool:
+        async with gate:
+            try:
+                result = await once.send(
+                    tenant_id,
+                    [once.Line(KIND, dedupe_key(month, email.to[0]))],
+                    [email],
+                    what="monthly report",
+                    ref=f"for tenant {tenant_id}",
+                )
+            except Exception as exc:  # one email's error never stops the others'
+                log.warning(
+                    "monthly report for tenant %s: one email could not be claimed or recorded "
+                    "(%s); the next run tries it again unless its line is already 'sending'",
+                    tenant_id,
+                    type(exc).__name__,
+                )
+                return False
+            return result is not None and result.outcome == "sent"
+
+    return sum(await asyncio.gather(*(one(e) for e in emails)))

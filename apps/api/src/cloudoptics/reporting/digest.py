@@ -14,8 +14,14 @@ whose traffic changed enough during the week that another way of running it now 
 email per event); its saving is a monthly figure, so it reads at today's rate too.
 
 Each member gets their own email, at most once a week (``notification`` key
-``digest:<week start>:<email>``; a failed send is tried again at the next hourly run that
-Monday). A workspace without bills for the week gets no digest.
+``digest:<week start>:<email>``, shared with the weekly review). One person at a time
+(``notifications.once``, ADR-038 §8): their line is claimed (``sending``) in a short
+transaction that commits, the email goes with no database connection held, and the outcome is
+written in another. A definite refusal is ``failed`` and tried again at the next hourly run that
+Monday. An address Postmark refuses as inactive (422, ErrorCode 406) is ``skipped``, and rests
+in later weeks while the address is the same, as for the review. An unknown outcome (our time
+limit, a lost connection after the request was written, a 500) stays ``sending`` and is never
+sent again. A workspace without bills for the week gets no digest.
 """
 
 from __future__ import annotations
@@ -41,9 +47,9 @@ from cloudoptics.credits import service as credits
 from cloudoptics.fx import shown as fx_shown
 from cloudoptics.fx import view as fx_view
 from cloudoptics.ingestion.queries import ByDay, add_days, data_range, service_days, service_totals
-from cloudoptics.notifications import preferences
-from cloudoptics.notifications.email import Email, EmailError, get_mailer
-from cloudoptics.platform.ids import uuid7
+from cloudoptics.notifications import once, preferences
+from cloudoptics.notifications.email import Email
+from cloudoptics.platform.db import get_sessionmaker, scope
 from cloudoptics.platform.settings import get_settings
 from cloudoptics.providers import naming
 from cloudoptics.recommendations import queries as recommendations
@@ -360,38 +366,47 @@ def dedupe_key(week_start: date, email: str) -> str:
     return f"digest:{week_start.isoformat()}:{email}"
 
 
-async def send(session: AsyncSession, tenant_id: uuid.UUID, now: datetime) -> int:
-    """Send this week's digest if it is due and not sent yet. Returns emails sent. Inside
-    a tenant-scoped transaction."""
+KIND = "weekly_digest"
+TAG = "weekly-digest"
+# The week's lines that are sent, being sent or skipped: a ``failed`` one is tried again.
+DONE = text(
+    "SELECT dedupe_key FROM notification WHERE dedupe_key LIKE :prefix AND status <> 'failed'"
+)
+
+
+@dataclass(frozen=True)
+class Planned:
+    """One run's work: the week, and each person still waiting with their email's subject,
+    text and HTML (in their own currency)."""
+
+    week_start: date
+    outgoing: list[tuple[preferences.Recipient, tuple[str, str, str]]]
+
+
+async def plan(session: AsyncSession, tenant_id: uuid.UUID, now: datetime) -> Planned | None:
+    """This week's digest and who still waits for it, inside a tenant-scoped transaction. None
+    when it is not due, nobody waits, or there are no bills for the week."""
     tz_name = (
         await session.execute(text("SELECT time_zone FROM tenant WHERE id = :t"), {"t": tenant_id})
     ).scalar_one()
     week_start = due(now, zone(tz_name))
     if week_start is None:
-        return 0
+        return None
+    week = week_start.isoformat()
+    await once.stuck(session, tenant_id, f"digest:{week}:%", "weekly digest", f"the week of {week}")
     people = await preferences.recipients(
         session, tenant_id, "weekly_digest", ("admin", "member", "viewer")
     )
     if not people:
-        return 0
-    done = {
-        r.dedupe_key
-        for r in await session.execute(
-            text(
-                "SELECT dedupe_key FROM notification WHERE dedupe_key LIKE :prefix "
-                "AND status <> 'failed'"
-            ),
-            {"prefix": f"digest:{week_start.isoformat()}:%"},
-        )
-    }
+        return None
+    done = {r.dedupe_key for r in await session.execute(DONE, {"prefix": f"digest:{week}:%"})}
     waiting = [p for p in people if dedupe_key(week_start, p.email) not in done]
     if not waiting:
-        return 0
+        return None
     digest = await build(session, tenant_id, week_start)
     if digest is None:
-        return 0
+        return None
     renders: dict[str, tuple[str, str, str]] = {}
-    sent = 0
     for person in waiting:
         # Each reader's own currency (CUR AC5); one render per currency.
         if person.currency not in renders:
@@ -404,32 +419,42 @@ async def send(session: AsyncSession, tenant_id: uuid.UUID, now: datetime) -> in
                 now.date(),
             )
             renders[person.currency] = render(digest, get_settings().app_url, words)
-        subject, body_text, body_html = renders[person.currency]
-        status, error = "sent", None
+    return Planned(week_start, [(p, renders[p.currency]) for p in waiting])
+
+
+async def send_due(tenant_id: uuid.UUID, now: datetime) -> int:
+    """Send this week's digest to everyone still waiting for it (the job). Returns emails sent.
+
+    One transaction reads who waits and makes the digest. Then, one person at a time
+    (``once.send``): a short transaction claims their line, the email goes with no connection
+    held, and another writes the outcome. A run that stops loses at most the email in flight,
+    whose line stays ``sending``. One person's error is logged (its type and the workspace) and
+    the run goes on: a claim that failed was rolled back, so the next run tries that person
+    again; a line already claimed keeps its status (``sending``: never twice)."""
+    async with get_sessionmaker()() as session, session.begin():
+        await scope(session, tenant_id=tenant_id)
+        planned = await plan(session, tenant_id, now)
+    if planned is None:
+        return 0
+    sent = 0
+    for person, (subject, body_text, body_html) in planned.outgoing:
         try:
-            await get_mailer().send(
-                Email([person.email], subject, body_text, body_html, tag="weekly-digest")
+            result = await once.send(
+                tenant_id,
+                [once.Line(KIND, dedupe_key(planned.week_start, person.email))],
+                [Email([person.email], subject, body_text, body_html, tag=TAG)],
+                what="weekly digest",
+                ref=f"for tenant {tenant_id}",
+                rest_kinds=once.WEEKLY,
             )
-            sent += 1
-        except EmailError as exc:
-            status, error = "failed", str(exc)
-            log.warning("weekly digest for %s not sent: %s", tenant_id, exc)
-        await session.execute(
-            text(
-                "INSERT INTO notification (id, tenant_id, kind, dedupe_key, recipients, "
-                "subject, status, error) VALUES (:id, :t, 'weekly_digest', :k, :to, :subject, "
-                ":status, :error) ON CONFLICT (tenant_id, dedupe_key) DO UPDATE SET "
-                "subject = EXCLUDED.subject, status = EXCLUDED.status, error = EXCLUDED.error, "
-                "created_at = now()"
-            ),
-            {
-                "id": uuid7(),
-                "t": tenant_id,
-                "k": dedupe_key(week_start, person.email),
-                "to": [person.email],
-                "subject": subject,
-                "status": status,
-                "error": error,
-            },
-        )
+        except Exception as exc:  # one person's error never stops the others'
+            log.warning(
+                "weekly digest for tenant %s: one person's email could not be claimed or "
+                "recorded (%s); the others go on, and the next run tries that person again "
+                "unless their line is already 'sending'",
+                tenant_id,
+                type(exc).__name__,
+            )
+            continue
+        sent += result is not None and result.outcome == "sent"
     return sent
