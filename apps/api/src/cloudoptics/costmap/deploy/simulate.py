@@ -281,7 +281,8 @@ def pick_unit(
 
 
 def _ceil(x: np.ndarray) -> np.ndarray:
-    return np.ceil(np.maximum(x - _CEIL_SLACK, 0.0))
+    out: np.ndarray = np.ceil(np.maximum(x - _CEIL_SLACK, 0.0))
+    return out
 
 
 def _floors(cfg: OptionConfig, hours: int, start_how: int) -> np.ndarray:
@@ -1026,7 +1027,8 @@ def cost_vec(q: Mapping[str, np.ndarray], pv: PriceVector, eps: np.ndarray) -> n
     for driver, rate in pv.terms:
         if driver in q:
             total = total + q[driver] * rate
-    return total * (1.0 + eps)
+    out: np.ndarray = total * (1.0 + eps)
+    return out
 
 
 # --- the present (§4.2: configured settings, never observed capacity) ---------------------

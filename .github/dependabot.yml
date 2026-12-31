@@ -9,10 +9,15 @@ updates:
     directory: /
     schedule: { interval: weekly }
     groups:
-      # Before npm-minor (a dependency goes to the first group it matches): a Playwright bump
-      # also moves the E2E image's tag and digest (.github/workflows/e2e.yml), so it comes alone.
-      playwright: { patterns: ["@playwright/test", "playwright"] }
-      npm-minor: { update-types: [minor, patch] }
+      # A Playwright bump also moves the E2E image's tag and digest (.github/workflows/e2e.yml),
+      # so it comes alone: apps/e2e's @playwright/test (and playwright) and apps/site's
+      # playwright-core. The group comes before npm-minor, as a dependency goes to the first
+      # group it matches when Dependabot opens pull requests; and npm-minor excludes them, as
+      # refreshing npm-minor's open pull request takes every dependency npm-minor matches.
+      playwright: { patterns: ["@playwright/test", "playwright", "playwright-core"] }
+      npm-minor:
+        update-types: [minor, patch]
+        exclude-patterns: ["@playwright/test", "playwright", "playwright-core"]
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: weekly }
