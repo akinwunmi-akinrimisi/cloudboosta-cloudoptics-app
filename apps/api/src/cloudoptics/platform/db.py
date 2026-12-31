@@ -313,12 +313,11 @@ async def transaction_dependency(
     2xx for a save that never happened, and ``session_dependency`` rolls back and drops the
     work queued for after the commit. The commit is ``release``: the connection goes back to
     the pool before the response is sent, and until ``resume`` the session refuses every query,
-    so a response body streamed later cannot read without its tenant context (no rows)."""
-    try:
-        yield session
-    except BaseException:
-        await session.rollback()
-        raise
+    so a response body streamed later cannot read without its tenant context (no rows).
+
+    An error from the endpoint passes through untouched: nothing is committed, and
+    ``session_dependency``, whose exit FastAPI runs next with the same error, rolls back."""
+    yield session
     await release(session)
     session.info[_COMMITTED_KEY] = True
 
