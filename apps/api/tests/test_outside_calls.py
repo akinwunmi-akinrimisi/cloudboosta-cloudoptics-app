@@ -1573,9 +1573,10 @@ async def test_3a_3_the_monthly_reports_emails_go_out_after_the_report_row_is_re
     client: AsyncClient, login, owner_sql: Sql, no_mailer
 ) -> None:  # type: ignore[no-untyped-def]
     """``POST …/reports/{month}/send`` and the monthly job: the report is stored (its row
-    locked by the upsert) and commits; then its emails go out at once, both recipients'
-    sends in flight together (the gate opens only when both arrived); then the email log
-    and, for the route, the audit row saying how many went out."""
+    locked by the upsert) and commits, with each email's line claimed ``sending`` (ADR-038
+    §8); then its emails go out at once, both recipients' sends in flight together (the gate
+    opens only when both arrived); then the outcomes and, for the route, the audit row saying
+    how many went out."""
     from datetime import UTC, datetime
 
     from cloudoptics.reporting import monthly
@@ -1589,7 +1590,7 @@ async def test_3a_3_the_monthly_reports_emails_go_out_after_the_report_row_is_re
     )
     seen = await while_outside(gate, owner_sql, lambda: report_state(owner_sql, tenant))
     r = await task
-    assert seen == {**NOTHING_HELD, "stored": 1, "logged": 0, "audited": 0}
+    assert seen == {**NOTHING_HELD, "stored": 1, "logged": 2, "audited": 0}  # claimed
     assert r.status_code == 200, r.text
     assert r.json()["sentTo"] == 2
     assert report_state(owner_sql, tenant) == {"stored": 1, "logged": 2, "audited": 1}
