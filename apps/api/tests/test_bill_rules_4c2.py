@@ -2249,6 +2249,11 @@ MONTH_CASES = {
     "advantage_in_the_month_of_the_newest_complete_day": (
         span(OCT_1, date(2026, 10, 30)), [date(2026, 11, 2)], span(OCT_1, date(2026, 11, 2)),
         ADVANTAGE_EXPIRED, (True, False, False)),
+    # 30 Oct missing (no line at all), Advantage only on the newest day, 1 Nov: the reason is
+    # the missing day, not Advantage (mutant M4-10 of round 4).
+    "a_missing_day_beside_advantage_on_the_newest_day_of_a_new_month": (
+        span(OCT_1, date(2026, 10, 28)), [NOV_1],
+        [*span(OCT_1, date(2026, 10, 29)), OCT_31, NOV_1], EXPIRED, (False, True, False)),
 }  # fmt: skip
 
 
@@ -2268,7 +2273,9 @@ async def test_on_demand_advantage_counts_for_its_whole_bill_month(
       stream hours are gone (and not while they are still billed).
     - The partial newest day: an Advantage line on it makes its month's complete days count
       as Advantage (3 Oct); in a new month (1 Nov), it says nothing of October's.
-    - Complete days in two months (31 Oct and 1 Nov): each counts by its own month."""
+    - Complete days in two months (31 Oct and 1 Nov): each counts by its own month.
+    - A complete day missing beside Advantage on the newest day of a new month: the check
+      says the day is missing (``unchanged``), not Advantage."""
     hours, advantage, other, want, counts = MONTH_CASES[case]
     tenant, connection = await without_r8(client, login, owner_sql)
     sept = bill(kinesis("od-idle", "OnDemand-StreamHour", "StreamHr", 0.04, 24))
