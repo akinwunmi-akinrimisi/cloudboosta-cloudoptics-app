@@ -96,6 +96,7 @@ jobs:
           MAPPING_RELOAD_ENABLED: ${{ vars.MAPPING_RELOAD_ENABLED }}
           NARRATIVE_ENABLED: ${{ vars.NARRATIVE_ENABLED }}
           WEEKLY_REVIEW: ${{ vars.WEEKLY_REVIEW }}
+          BILLING_ENABLED: ${{ vars.BILLING_ENABLED }}
         run: |
           missing=""
           for v in AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY WORKOS_API_KEY DIGITALOCEAN_TOKEN; do
@@ -108,7 +109,7 @@ jobs:
           fi
           # A switch is true or false, any case, spaces around it ignored; empty: not set.
           bad=""
-          for switch in JIRA_ISSUES COSTMAP_MOVES DATA_LOCATION FX_STALE_ALERTS MAPPING_RELOAD_ENABLED NARRATIVE_ENABLED WEEKLY_REVIEW; do
+          for switch in JIRA_ISSUES COSTMAP_MOVES DATA_LOCATION FX_STALE_ALERTS MAPPING_RELOAD_ENABLED NARRATIVE_ENABLED WEEKLY_REVIEW BILLING_ENABLED; do
             value=${!switch}
             [ -n "$value" ] || continue
             value=${value,,}
@@ -229,6 +230,18 @@ jobs:
           MAPPING_RELOAD_ENABLED: ${{ vars.MAPPING_RELOAD_ENABLED }}
           NARRATIVE_ENABLED: ${{ vars.NARRATIVE_ENABLED }}
           WEEKLY_REVIEW: ${{ vars.WEEKLY_REVIEW }}
+          BILLING_ENABLED: ${{ vars.BILLING_ENABLED }}
+          # Billing (ADR-032 §10, docs/11g RB-18): Stripe's and Paystack's test keys and webhook
+          # secrets (the Paystack signing secret is optional, RB-26), the design partners'
+          # workspace ids: secrets. The catalogue (public price ids and plan codes) and the
+          # partners' last free day (a date in UTC): variables.
+          BILLING_STRIPE_SECRET_KEY: ${{ secrets.BILLING_STRIPE_SECRET_KEY }}
+          BILLING_STRIPE_WEBHOOK_SECRET: ${{ secrets.BILLING_STRIPE_WEBHOOK_SECRET }}
+          BILLING_PAYSTACK_SECRET_KEY: ${{ secrets.BILLING_PAYSTACK_SECRET_KEY }}
+          BILLING_PAYSTACK_WEBHOOK_SECRET: ${{ secrets.BILLING_PAYSTACK_WEBHOOK_SECRET }}
+          BILLING_DESIGN_PARTNERS: ${{ secrets.BILLING_DESIGN_PARTNERS }}
+          BILLING_CATALOGUE_JSON: ${{ vars.BILLING_CATALOGUE_JSON }}
+          BILLING_DESIGN_PARTNER_UNTIL: ${{ vars.BILLING_DESIGN_PARTNER_UNTIL }}
         run: uv run python infra/digitalocean/provision.py app
       - name: Wait for the deployment
         env:

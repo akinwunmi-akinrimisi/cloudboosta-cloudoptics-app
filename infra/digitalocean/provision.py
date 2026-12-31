@@ -303,6 +303,7 @@ RUNTIME_SWITCHES = {
     "CLOUDOPTICS_MAPPING_RELOAD_ENABLED": "MAPPING_RELOAD_ENABLED",  # ADR-035 (MAP-RELOAD)
     "CLOUDOPTICS_NARRATIVE_ENABLED": "NARRATIVE_ENABLED",  # ADR-024, owner action O11
     "CLOUDOPTICS_WEEKLY_REVIEW": "WEEKLY_REVIEW",  # ADR-038 §1
+    "CLOUDOPTICS_BILLING_ENABLED": "BILLING_ENABLED",  # ADR-032 §11 (billing, test mode)
 }
 RUNTIME_PLAIN = {
     "CLOUDOPTICS_AWS_BROKER_ROLE_ARN": "CLOUDOPTICS_AWS_BROKER_ROLE_ARN",
@@ -338,6 +339,12 @@ RUNTIME_PLAIN = {
     "CLOUDOPTICS_COSTMAP_DEPLOY_WORKSPACES": "COSTMAP_DEPLOY_WORKSPACES",
     "CLOUDOPTICS_COSTMAP_MOVES_WORKSPACES": "COSTMAP_MOVES_WORKSPACES",
     "CLOUDOPTICS_COSTMAP_ROUNDTRIP_WORKSPACE": "COSTMAP_ROUNDTRIP_WORKSPACE",
+    # ADR-032 §10: billing's catalogue (the vendors' price ids and plan codes, public: a
+    # variable) and the design partners (PRD §7): their workspace ids, read from a secret only,
+    # as the lists above (they name pilot customers), and the last free day (a variable).
+    "CLOUDOPTICS_BILLING_CATALOGUE_JSON": "BILLING_CATALOGUE_JSON",
+    "CLOUDOPTICS_BILLING_DESIGN_PARTNERS": "BILLING_DESIGN_PARTNERS",
+    "CLOUDOPTICS_BILLING_DESIGN_PARTNER_UNTIL": "BILLING_DESIGN_PARTNER_UNTIL",
     **RUNTIME_SWITCHES,
 }
 RUNTIME_SECRET = {
@@ -363,6 +370,13 @@ RUNTIME_SECRET = {
     # setup asks for a repository secret of that name (CI's own key), and Staging setup would
     # read it whenever its environment held none. Production: PRODUCTION_ANTHROPIC_API_KEY.
     "CLOUDOPTICS_ANTHROPIC_API_KEY": "CLOUDOPTICS_ANTHROPIC_API_KEY",
+    # ADR-032 §10: Stripe's and Paystack's test keys and webhook secrets. The Paystack webhook
+    # signing secret is optional (ADR-032 §5): kept only after a test-mode webhook signed with
+    # it was accepted on staging (docs/11g RB-26).
+    "CLOUDOPTICS_BILLING_STRIPE_SECRET_KEY": "BILLING_STRIPE_SECRET_KEY",
+    "CLOUDOPTICS_BILLING_STRIPE_WEBHOOK_SECRET": "BILLING_STRIPE_WEBHOOK_SECRET",
+    "CLOUDOPTICS_BILLING_PAYSTACK_SECRET_KEY": "BILLING_PAYSTACK_SECRET_KEY",
+    "CLOUDOPTICS_BILLING_PAYSTACK_WEBHOOK_SECRET": "BILLING_PAYSTACK_WEBHOOK_SECRET",
 }
 #: Every setting the runs manage on the API and the worker (supplied, or kept as it is).
 MANAGED = {*RUNTIME_PLAIN, *RUNTIME_SECRET, "CLOUDOPTICS_CFN_QUICK_CREATE_ENABLED"}
@@ -375,6 +389,7 @@ LIST_SOURCES = (
     "MAP_GATE_EXCLUDED_WORKSPACES",
     "COSTMAP_DEPLOY_WORKSPACES",
     "COSTMAP_MOVES_WORKSPACES",
+    "BILLING_DESIGN_PARTNERS",
 )
 RUNTIME_COMPONENTS = ("api", "worker")
 # Taken off the app when bootstrap.py reports BROKER_USER_DELETED: the user's key is dead.

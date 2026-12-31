@@ -260,6 +260,21 @@ SWITCHES = {
     "CLOUDOPTICS_MAPPING_RELOAD_ENABLED": "MAPPING_RELOAD_ENABLED",
     "CLOUDOPTICS_NARRATIVE_ENABLED": "NARRATIVE_ENABLED",
     "CLOUDOPTICS_WEEKLY_REVIEW": "WEEKLY_REVIEW",  # ADR-038 §1
+    "CLOUDOPTICS_BILLING_ENABLED": "BILLING_ENABLED",  # ADR-032 §11 (PR #228)
+}
+#: Billing (ADR-032 §10, PR #228 review round 7): app setting -> (the GitHub name in staging, a
+#: secret). The vendors' keys and webhook secrets are secrets (the Paystack signing secret is
+#: optional, ADR-032 §5); the catalogue (price ids and plan codes, public) and the partners'
+#: end date are variables; the design partners are workspace ids, read from a secret only.
+BILLING = {
+    "CLOUDOPTICS_BILLING_STRIPE_SECRET_KEY": ("BILLING_STRIPE_SECRET_KEY", True),
+    "CLOUDOPTICS_BILLING_STRIPE_WEBHOOK_SECRET": ("BILLING_STRIPE_WEBHOOK_SECRET", True),
+    "CLOUDOPTICS_BILLING_PAYSTACK_SECRET_KEY": ("BILLING_PAYSTACK_SECRET_KEY", True),
+    "CLOUDOPTICS_BILLING_PAYSTACK_WEBHOOK_SECRET": ("BILLING_PAYSTACK_WEBHOOK_SECRET", True),
+    "CLOUDOPTICS_BILLING_CATALOGUE_JSON": ("BILLING_CATALOGUE_JSON", False),
+    "CLOUDOPTICS_BILLING_DESIGN_PARTNERS": ("BILLING_DESIGN_PARTNERS", False),
+    "CLOUDOPTICS_BILLING_DESIGN_PARTNER_UNTIL": ("BILLING_DESIGN_PARTNER_UNTIL", False),
+    "CLOUDOPTICS_BILLING_ENABLED": ("BILLING_ENABLED", False),
 }
 #: Carried since SETTINGS-CARRY: app setting -> (the GitHub name in staging, a secret).
 CARRIED = {
@@ -276,6 +291,7 @@ CARRIED = {
     "CLOUDOPTICS_COSTMAP_MOVES_WORKSPACES": ("COSTMAP_MOVES_WORKSPACES", False),
     "CLOUDOPTICS_COSTMAP_ROUNDTRIP_WORKSPACE": ("COSTMAP_ROUNDTRIP_WORKSPACE", False),
     **{key: (source, False) for key, source in SWITCHES.items()},
+    **BILLING,
 }
 #: Plain on the app, but read only from GitHub *secrets*: GitHub prints every step's `env` in
 #: this public repository's log and masks secrets only. Production's lists name pilot
@@ -285,6 +301,7 @@ GITHUB_SECRET_ONLY = {
     "CLOUDOPTICS_COSTMAP_DEPLOY_WORKSPACES",
     "CLOUDOPTICS_COSTMAP_MOVES_WORKSPACES",
     "CLOUDOPTICS_COSTMAP_ROUNDTRIP_WORKSPACE",
+    "CLOUDOPTICS_BILLING_DESIGN_PARTNERS",  # workspace ids of pilot customers
 }
 #: The placeholders provision.py fills from the environment's own database cluster.
 FROM_CLUSTER = {
@@ -574,6 +591,35 @@ def github_name(source: str, prefix: str) -> str:
     return prefix + source.removeprefix("CLOUDOPTICS_") if prefix else source
 
 
+def test_billing_settings_have_a_route_named_in_the_runbook_and_the_owner_actions() -> None:
+    """PR #228 review round 7 (after SETTINGS-CARRY): each billing setting reaches the API and
+    the worker from its environment's GitHub (a secret where it is one), the design partners'
+    list is masked item by item, and RB-18's table and ADR-032's owner actions name the exact
+    GitHub names of both environments (staging `github-pages`, production `production`)."""
+    billing = {n for n in Settings.model_fields if n.startswith("billing_")}
+    routed = {field_of(key) for key in provision.MANAGED}
+    left = {
+        "billing_webhook_check_ip",  # SPEC_SWITCHES
+        "billing_stripe_webhook_ips",  # public address lists: the code's defaults
+        "billing_paystack_webhook_ips",
+        "billing_past_due_grace_days",  # D5 tuning, the same everywhere: the code's default
+    }
+    assert billing - routed == left
+    for key, (source, secret) in BILLING.items():
+        assert {**provision.RUNTIME_PLAIN, **provision.RUNTIME_SECRET}[key] == source, key
+        assert (key in provision.RUNTIME_SECRET) is secret, key
+    assert "BILLING_DESIGN_PARTNERS" in provision.LIST_SOURCES
+    runbook = (ROOT / "docs" / "11g_runbooks_and_operational_readiness.md").read_text("utf-8")
+    rb18 = runbook.split("### RB-18:", 1)[1].split("\n### ", 1)[0]
+    adr = (ROOT / "docs" / "adr" / "032-plans-and-billing.md").read_text(encoding="utf-8")
+    owner = adr.split("## Owner actions", 1)[1].split("\n## ", 1)[0]
+    for source, _ in BILLING.values():
+        assert f"`{source}`" in rb18, source
+        for prefix in ("", "PRODUCTION_"):
+            assert f"`{github_name(source, prefix)}`" in owner, (prefix, source)
+    assert "`github-pages`" in owner and "`production`" in owner
+
+
 def test_the_script_outputs_are_what_the_scripts_write() -> None:
     for script, outputs in SCRIPT_OUTPUTS.items():
         text = (ROOT / script).read_text(encoding="utf-8")
@@ -664,6 +710,10 @@ SPEC_SWITCHES = {
     "costmap_deploy_review": "on: Cloudboosta reviews re-platform options in every environment",
     "costmap_build_request_email": "on: staff are emailed in every environment",
     "rate_limit_enabled": "a protection, on everywhere; turning it off is an incident step (RB-13)",
+    "billing_webhook_check_ip": (
+        "a protection, on everywhere: webhooks only from the providers' published addresses "
+        "(ADR-032 §5); the address lists are public settings in the specs' defaults"
+    ),
 }
 
 
@@ -976,6 +1026,9 @@ LISTS = {
     "ALERT_EMAILS": "oncall@example.com,founder@example.com",
     "MAP_GATE_EXCLUDED_WORKSPACES": (
         "0b5d3f3e-8f7c-4f1e-9a51-6d1f0c2a7b11,5e2b9c1a-3d4f-4a6b-8c7d-9e0f1a2b3c4d"
+    ),
+    "BILLING_DESIGN_PARTNERS": (
+        "7c1e2d3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f, 1f2e3d4c-5b6a-4978-8a9b-0c1d2e3f4a5b"
     ),
 }
 
