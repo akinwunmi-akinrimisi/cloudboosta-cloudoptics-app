@@ -304,12 +304,15 @@ async def test_a_response_that_fails_midway_is_cut_off(
 # --- Log lines name exceptions by type -------------------------------------------------------
 
 #: Log calls that pass an exception's own text, each because the text is ours and holds no
-#: values: ``ProviderError`` (identity/auth.py) and an unreadable anchor.
+#: values: ``ProviderError`` (identity/auth.py), an unreadable anchor, and a refused billing
+#: webhook's ``SignatureError`` (billing/signatures.py and the providers raise it with fixed
+#: reasons only; the route logs the reason, OWASP ASVS 5.0 16.3.3).
 TEXT_ALLOWED = {
     ("identity/auth.py", "sign-in provider error: %s"),
     ("identity/deps.py", "MFA lookup failed: %s"),
     ("identity/deps.py", "staff session check failed: %s"),
     ("audit/anchor.py", "audit anchor not written: %s"),
+    ("billing/routes.py", "billing: %s webhook refused: %s"),
 }
 #: Log calls that pass text from outside, escaped with ``repr()`` so it stays on one line:
 #: PyJWT's refusal can quote the token's unverified header.
