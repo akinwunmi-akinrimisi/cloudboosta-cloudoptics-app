@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from datetime import date
+from datetime import UTC, date, timedelta
 from typing import Any
 
 import pytest
@@ -418,3 +418,41 @@ async def test_a_connection_that_stopped_working_is_not_reloaded(
     ).json()
     assert status["status"] == "failed"
     assert status["error"] == "The connection is not working, or has no export. Check it first."
+
+
+async def test_the_wait_is_given_in_utc_whatever_the_session_zone(
+    client: AsyncClient, login, owner_sql, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The 429 says "Try again after HH:MM UTC", so it gives the UTC time. The latest reload's
+    ``started_at`` is read back in the database session's ``TimeZone`` (PostgreSQL hands a
+    ``timestamptz`` over in it and psycopg keeps it): formatted as read, it was that zone's."""
+    tenant, connection, headers = await connected(client, login, owner_sql)
+    owner_sql(
+        "INSERT INTO sync_run (id, tenant_id, connection_id, job_type, scope, status, "
+        "started_at) VALUES (%s, %s, %s, 'cur.reload', '{}', 'running', "
+        "now() - interval '10 minutes')",
+        str(uuid.uuid4()),
+        tenant,
+        connection,
+    )
+    read: list[reload.LastRequest] = []
+    real = reload.last_request_state
+
+    async def in_a_far_zone(session: Any, connection_id: uuid.UUID) -> Any:
+        await session.execute(
+            text("SELECT set_config('TimeZone', :zone, true)"), {"zone": "Pacific/Kiritimati"}
+        )
+        got = await real(session, connection_id)
+        read.append(got)
+        return got
+
+    monkeypatch.setattr(reload, "last_request_state", in_a_far_zone)
+    r = await client.post(f"/v1/tenants/{tenant}/connections/{connection}/reload", headers=headers)
+    assert r.status_code == 429
+    # The session's zone reached Python (psycopg falls back to UTC for a zone it cannot map):
+    # otherwise this test would test nothing.
+    [last] = read
+    assert last.at.utcoffset() == timedelta(hours=14)
+    at = (last.at + reload.RELOAD_EVERY).astimezone(UTC)
+    said = r.json()["title"]
+    assert said == f"A reload of this connection is running. Try again after {at:%H:%M} UTC."

@@ -427,3 +427,38 @@ async def test_a_failed_email_is_shown(client: AsyncClient, login) -> None:
         assert r.status_code == 201 and r.json()["emailSent"] is False
     finally:
         set_mailer(None)
+
+
+async def test_the_emails_give_the_utc_day_whatever_the_session_zone(
+    client: AsyncClient, login, outbox: Outbox, owner_sql: Sql
+) -> None:
+    """The date a link works until, and the date it expired on, are UTC days. PostgreSQL hands
+    a ``timestamptz`` over in the session's ``TimeZone`` and psycopg keeps that zone, so the
+    value as read gave the session's day: 20:00 UTC is 10:00 the next day at UTC+14."""
+    from datetime import UTC, datetime, timedelta
+
+    from sqlalchemy import text
+
+    from cloudoptics.platform.db import get_sessionmaker, scope
+
+    tenant, owner = await workspace(client, login, "Acme Ltd")
+    invite = (await send(client, tenant, owner, admin_email(), "aws")).json()
+    until = datetime.now(UTC).replace(hour=20, minute=0, second=0, microsecond=0)
+    until += timedelta(days=3)
+    owner_sql("UPDATE connect_invite SET expires_at = %s WHERE id = %s", until, invite["id"])
+    async with get_sessionmaker()() as session, session.begin():
+        await scope(session, tenant_id=uuid.UUID(tenant))
+        await session.execute(
+            text("SELECT set_config('TimeZone', :zone, true)"), {"zone": "Pacific/Kiritimati"}
+        )
+        row = await handoff._load(session, uuid.UUID(invite["id"]))
+    # The session's zone reached Python (psycopg falls back to UTC for a zone it cannot map),
+    # and there it is the next day: otherwise this test would test nothing.
+    assert row.expires_at.utcoffset() == timedelta(hours=14)
+    assert row.expires_at.date() == until.date() + timedelta(days=1)
+    day = f"{until:%d %B %Y}"
+    sent = handoff.invite_email(admin_email(), row, "token", "Ada")
+    assert f"works until {day}. If" in sent.text and f"works until {day}. If" in sent.html
+    expired = handoff.outcome_email(row, "expired")
+    assert f"expired on {day} without" in expired.text
+    assert f"expired on {day} without" in expired.html

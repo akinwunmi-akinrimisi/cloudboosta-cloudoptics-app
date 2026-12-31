@@ -452,7 +452,7 @@ async def reload_bills(
             "A reload of this connection is already running."
             if next_at is None or last is None
             # Worded by where the reload that holds the limit is (review #240 N7).
-            else LIMITED[last.state].format(at=f"{next_at:%H:%M}")
+            else LIMITED[last.state].format(at=f"{next_at.astimezone(UTC):%H:%M}")
         )
         raise HTTPException(
             status.HTTP_429_TOO_MANY_REQUESTS, message, headers={"Retry-After": str(wait)}
