@@ -13,7 +13,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import date, timedelta
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -172,7 +172,8 @@ def percent_change(percent: float, changed: bool) -> str:
     zero never reads as zero ("under 1%"), and no change reads "0%", with no sign."""
     if abs(percent) < 1:
         return "under 1%" if changed else "0%"
-    return f"{percent:+.0f}%"
+    # Halves go away from zero, as the web's toFixed rounds them (Python's format rounds to even).
+    return f"{Decimal(percent).quantize(Decimal(1), rounding=ROUND_HALF_UP):+}%"
 
 
 def sentence(c: Contributor, money: Callable[[float], str], amount: str | None = None) -> str:

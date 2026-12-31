@@ -5,6 +5,7 @@ import { Suspense, lazy, useEffect, useId, useRef, useState, useSyncExternalStor
 
 import type { Api } from '../api/types'
 import { useApi, useCurrentTenantId, useMe } from '../app/context'
+import { STALE_TIME } from '../app/queryDefaults'
 import type {
   Connection,
   CostDimension,
@@ -14,7 +15,7 @@ import type {
   LastScan,
   RecommendationSummary,
 } from '../api/types'
-import { DailySpendChart, DailySpendChartLoading, ShareList, type DailyBar } from '../components/charts'
+import { DailySpendChart, DailySpendChartPlaceholder, ShareList, type DailyBar } from '../components/charts'
 import { ConnectInvites } from '../components/handoff'
 import { useEscapeToClose } from '../components/overlay'
 import { Alert, Button, Card, StatusPill, cx } from '../components/ui'
@@ -330,15 +331,32 @@ export function Overview() {
   // trip behind the tiles. Same keys as the cards, which read the answers. The order counts
   // on HTTP/1.1, where a browser has six connections to an origin and what is asked last
   // waits for one: the chart and the change sentences go ahead of credits and top spend.
-  const asked = { enabled: tenantId !== null }
-  useQuery({ ...dailyQuery(api, tenantId as string), ...asked })
-  useQuery({ ...changesQuery(api, tenantId as string, null), ...asked })
+  // Until the summary has answered, each is asked for; after it, only for a section it shows,
+  // so a hidden one is not asked for again when the window is focused.
+  const status = summary.data?.status
+  const mayShow = (...shownWhen: CostSummary['status'][]) =>
+    tenantId !== null && (status === undefined || shownWhen.includes(status))
+  const spendMayShow = mayShow('ready', 'provisional')
+  const changesMayShow = mayShow('ready')
+  useQuery({ ...dailyQuery(api, tenantId as string), enabled: spendMayShow })
+  useQuery({ ...changesQuery(api, tenantId as string, null), enabled: changesMayShow })
   const credits = useQuery({
     queryKey: ['credits', tenantId],
     queryFn: () => api.getCredits(tenantId as string),
     enabled: tenantId !== null,
   })
-  useQuery({ ...breakdownQuery(api, tenantId as string, 'service'), ...asked })
+  useQuery({ ...breakdownQuery(api, tenantId as string, 'service'), enabled: tenantId !== null && status === undefined })
+  // What was asked for early for a section that turns out hidden answers "nothing yet". It is
+  // dropped, not kept as fresh: when the bills land, the card asks again.
+  const queryClient = useQueryClient()
+  useEffect(() => {
+    if (tenantId === null) return
+    const hidden = [
+      ...(spendMayShow ? [] : [dailyQuery(api, tenantId), breakdownQuery(api, tenantId, 'service')]),
+      ...(changesMayShow ? [] : [changesQuery(api, tenantId, null)]),
+    ]
+    for (const { queryKey } of hidden) queryClient.removeQueries({ queryKey, exact: true })
+  }, [api, queryClient, tenantId, spendMayShow, changesMayShow])
   const waiting = summary.data?.status === 'waiting'
   const words = cloudWords(workspaceProviders(connections.data ?? []))
 
@@ -429,11 +447,15 @@ export function useDailyBars(points: DayAmount[]): { bars: DailyBar[]; total: st
 }
 
 function dailyQuery(api: Api, tenantId: string) {
-  return { queryKey: ['cost-daily', tenantId], queryFn: () => api.costDaily(tenantId) }
+  return { queryKey: ['cost-daily', tenantId], queryFn: () => api.costDaily(tenantId), staleTime: STALE_TIME }
 }
 
 function breakdownQuery(api: Api, tenantId: string, dimension: CostDimension) {
-  return { queryKey: ['cost-breakdown', tenantId, dimension], queryFn: () => api.costBreakdown(tenantId, dimension) }
+  return {
+    queryKey: ['cost-breakdown', tenantId, dimension],
+    queryFn: () => api.costBreakdown(tenantId, dimension),
+    staleTime: STALE_TIME,
+  }
 }
 
 function SpendTrend({ tenantId }: { tenantId: string }) {
@@ -449,7 +471,11 @@ function SpendTrend({ tenantId }: { tenantId: string }) {
         {daily.data?.source === 'cost_explorer' ? 'This month so far, provisional' : `Last ${points.length} days`} ·
         amortised, after credits
       </p>
-      {daily.isLoading && <DailySpendChartLoading />}
+      {!daily.data && (
+        <DailySpendChartPlaceholder
+          failure={daily.isError ? 'Daily spend could not be loaded. Reload the page to try again.' : undefined}
+        />
+      )}
       {daily.data && points.length === 0 && <p className="text-sm text-secondary">No daily data yet.</p>}
       {points.length > 0 && <DailySpendChart points={shown.bars} currency={shown.currency} total={shown.total} />}
       {points.length > 0 && shown.missing && (

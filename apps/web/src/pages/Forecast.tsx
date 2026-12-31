@@ -3,9 +3,11 @@ import { useState } from 'react'
 
 import type { Api } from '../api/types'
 import { useApi } from '../app/context'
+import { STALE_TIME } from '../app/queryDefaults'
 import type { CostChanges, CostContributor, CostForecast } from '../api/types'
 import { Card, cx } from '../components/ui'
 import { formatAmount, formatRate, type Shown } from '../lib/money'
+import { percentChange } from '../lib/percent'
 import { rateTile, useCloudWords, useMoney } from './Workspace'
 
 export const MAX_MOVE = 50
@@ -168,12 +170,6 @@ function FxSplit({
   )
 }
 
-/** A change in percent with its sign. A change that is not zero never reads as zero. */
-export function percentChange(percent: number, changed: boolean): string {
-  if (changed && Math.abs(percent) < 1) return 'under 1%'
-  return `${percent > 0 ? '+' : ''}${percent.toFixed(0)}%`
-}
-
 /**
  * FR-ANA-12's sentence in the viewer's currency: `amount` is the change as the API converted it
  * (each day at its own rate), shown without its sign since the verb carries it.
@@ -192,7 +188,11 @@ function unsigned(s: Shown | null | undefined): Shown | null | undefined {
 
 /** The "What changed" query: the Overview starts it before the card is on the page. */
 export function changesQuery(api: Api, tenantId: string, month: string | null) {
-  return { queryKey: ['cost-changes', tenantId, month], queryFn: () => api.costChanges(tenantId, month) }
+  return {
+    queryKey: ['cost-changes', tenantId, month],
+    queryFn: () => api.costChanges(tenantId, month),
+    staleTime: STALE_TIME,
+  }
 }
 
 /** What changed (PRD FR-ANA-12): month to date against the same days last month, biggest rises and falls. */

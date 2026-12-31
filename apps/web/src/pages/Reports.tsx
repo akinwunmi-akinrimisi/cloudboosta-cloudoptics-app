@@ -9,9 +9,15 @@ import { ExportButton, ExportList } from '../components/exports'
 import { Alert, Button, Card, cx } from '../components/ui'
 import { monthEnd } from './Costs'
 import { formatAmount, formatRate, showMoney, type Shown } from '../lib/money'
+import { percentChange } from '../lib/percent'
 import { cloudWords } from '../lib/providers'
 import { signedAmount } from './Forecast'
 import { useWorkspace } from './Workspace'
+
+/** The report's month on month figure keeps its one decimal; under 1% it is worded. */
+function changeFigure(percent: number, changed: boolean): string {
+  return Math.abs(percent) < 1 ? percentChange(percent, changed) : `${percent > 0 ? '+' : ''}${percent}%`
+}
 
 const BUDGET_STATUS: Record<string, string> = {
   on_track: 'On track',
@@ -223,7 +229,7 @@ export function ReportDocument({ report: r, currency = 'USD' }: { report: Monthl
         <Kpi label="Total spend" value={m.say(v?.total, s.usd)} />
         <Kpi
           label="Against the month before"
-          value={s.changePercent === null ? m.sign(v?.change, s.changeUsd) : `${s.changePercent >= 0 ? '+' : ''}${s.changePercent}%`}
+          value={s.changePercent === null ? m.sign(v?.change, s.changeUsd) : changeFigure(s.changePercent, s.changeUsd !== 0)}
           sub={m.say(v?.previousTotal, s.previousUsd)}
         />
         <Kpi

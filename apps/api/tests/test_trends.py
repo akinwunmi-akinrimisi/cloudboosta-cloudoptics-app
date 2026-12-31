@@ -142,6 +142,9 @@ def test_contributors_and_their_sentences() -> None:
         (100, 100, "fell USD 0.00 (0%)"),
         (100, 98.6, "fell USD 1.40 (-1%)"),
         (0, 3.01, "rose USD 3.01 (new this month)"),
+        # The same words as the web's percentChange: a half rounds away from zero.
+        (100, 102.5, "rose USD 2.50 (+3%)"),
+        (100, 97.5, "fell USD 2.50 (-3%)"),
     ],
 )
 def test_a_change_under_one_percent_never_reads_as_zero(

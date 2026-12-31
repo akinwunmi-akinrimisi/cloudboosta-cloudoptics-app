@@ -26,6 +26,11 @@ describe('changeSentence', () => {
     [0, 0, 'fell $3.01 (0%)'],
     [-1.4, -3.01, 'fell $3.01 (-1%)'],
     [null, 3.01, 'rose $3.01 (new this month)'],
+    // The same words as the API's percent_change: a half rounds away from zero, and no change
+    // reads "0%" whatever the percent says.
+    [2.5, 3.01, 'rose $3.01 (+3%)'],
+    [-2.5, -3.01, 'fell $3.01 (-3%)'],
+    [0.4, 0, 'fell $3.01 (0%)'],
   ])('words a change of %s percent', (percent, change, words) => {
     expect(changeSentence(contributor(percent, change), () => '$3.01')).toBe(`AmazonEC2 in af-south-1 ${words}.`)
   })

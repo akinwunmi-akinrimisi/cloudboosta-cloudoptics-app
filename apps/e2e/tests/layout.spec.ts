@@ -3,8 +3,9 @@ import { expect, test } from '@playwright/test'
 import { openSignedIn, seedWorkspace } from './support'
 
 // E2E-LCP: the Daily spend card keeps the chart's room while the chart is on its way, so what
-// is under it stays where it is. It moved 210 px before (a layout shift), and a change sentence
-// drawn above the fold for that moment became the page's Largest Contentful Paint.
+// is under it stays where it is. It moved 188 px (1280 wide) to 196 px (768 and 390) before (a
+// layout shift), and a change sentence drawn above the fold for that moment became the page's
+// Largest Contentful Paint. The room stays when the chart cannot be loaded, and says why.
 
 // One width per layout of the row: side by side (lg), and stacked at tablet and phone widths.
 const VIEWPORTS = [
@@ -13,8 +14,14 @@ const VIEWPORTS = [
   { width: 390, height: 844 },
 ]
 
-for (const viewport of VIEWPORTS) {
-  test(`"What changed" does not move when the daily chart arrives, ${viewport.width} px wide`, async ({ page, request }) => {
+// The failed case runs at phone width, where the cards are stacked and nothing else holds the room.
+const CASES = [
+  ...VIEWPORTS.map((viewport) => ({ viewport, fails: false, what: 'the daily chart arrives' })),
+  { viewport: VIEWPORTS[2]!, fails: true, what: 'the daily figures cannot be loaded' },
+]
+
+for (const { viewport, fails, what } of CASES) {
+  test(`"What changed" does not move when ${what}, ${viewport.width} px wide`, async ({ page, request }) => {
     const ws = await seedWorkspace(request, { scan: false })
     await page.setViewportSize(viewport)
 
@@ -26,7 +33,8 @@ for (const viewport of VIEWPORTS) {
     const breakdown = new Promise<void>((resolve) => (releaseBreakdown = resolve))
     await page.route('**/costs/daily*', async (route) => {
       await daily
-      await route.continue()
+      if (fails) await route.fulfill({ status: 500, headers: { 'access-control-allow-origin': '*' }, body: '' })
+      else await route.continue()
     })
     await page.route('**/costs/breakdown*', async (route) => {
       await breakdown
@@ -49,7 +57,9 @@ for (const viewport of VIEWPORTS) {
     const before = await top()
 
     releaseDaily()
-    await expect(chart).toBeVisible()
+    // A failed answer is asked for once more before the card gives up.
+    if (fails) await expect(page.getByText(/^Daily spend could not be loaded/)).toBeVisible()
+    else await expect(chart).toBeVisible()
     expect(Math.abs((await top()) - before)).toBeLessThanOrEqual(1)
     releaseBreakdown()
   })

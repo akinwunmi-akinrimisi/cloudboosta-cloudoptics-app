@@ -146,13 +146,13 @@ export function DailySpendChart({
 }
 
 /**
- * `DailySpendChart` while its figures are on the way, as tall as the chart: plot, the line of
- * days and the table's toggle. What is under the card stays put when the chart arrives.
+ * The room of `DailySpendChart` (plot, the line of days and the table's toggle) while its figures
+ * are on the way, or saying why they are not (`failure`). What is under the card stays put.
  */
-export function DailySpendChartLoading() {
+export function DailySpendChartPlaceholder({ failure }: { failure?: string }) {
   return (
-    <div className={FIGURE}>
-      <p className={`${PLOT} text-sm text-secondary`}>Loading…</p>
+    <div role="status" aria-label="Daily spend chart" aria-busy={!failure} className={FIGURE}>
+      <p className={`${PLOT} text-sm text-secondary`}>{failure ?? 'Loading…'}</p>
       <p aria-hidden="true" className={CAPTION}>
         &nbsp;
       </p>

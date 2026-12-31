@@ -8,10 +8,11 @@ import { vi } from 'vitest'
 
 import { DemoApi } from '../../api/demo'
 import { ApiProvider } from '../../app/context'
+import { STALE_TIME } from '../../app/queryDefaults'
 import { createAppRouter } from '../../app/router'
 
 /** The app's own `staleTime` (main.tsx's QueryClient), for tests whose answer depends on it. */
-export const APP_STALE_TIME = 30_000
+export const APP_STALE_TIME = STALE_TIME
 
 /**
  * `before` runs ahead of the first render, for spies on calls the page makes as it loads.
