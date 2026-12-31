@@ -107,6 +107,9 @@ FN = node("lambda", "lambda:shop-fn", {"MemorySize": 512}, FN_ARN)
 
 
 def price_rows(owner_sql: Any) -> None:  # type: ignore[no-untyped-def]
+    # This test's own version is the one the card reads: the newest published (review #239 S1:
+    # the card reads the latest publicationDate, not the latest write), so its rows carry the
+    # insert time as their publication time, after every fixture's.
     def add(
         service: str,
         sku: str,
@@ -119,7 +122,7 @@ def price_rows(owner_sql: Any) -> None:  # type: ignore[no-untyped-def]
         owner_sql(
             "INSERT INTO aws_price_rate (service, region, sku, term, unit, usd, attrs, version, "
             "publication_date, effective_date, fetched_at) VALUES (%s, %s, %s, %s, %s, %s, %s, "
-            "%s, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z', now())",
+            "%s, now(), '2026-12-01T00:00:00Z', now())",
             service,
             REGION,
             sku,

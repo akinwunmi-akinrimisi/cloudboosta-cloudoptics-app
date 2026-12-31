@@ -142,6 +142,32 @@ def test_versions_never_mixed_in_one_card() -> None:
     assert RateCard(newer + older, [], TODAY).versions() == card.versions()
 
 
+def test_the_card_reads_the_newest_published_version_not_the_latest_write() -> None:
+    """Review #239 S1: the newest version AWS published (``publicationDate``, then ``version``),
+    as ``price_source.CURRENT_RATES`` reads it. A run that started later and wrote an older
+    version never makes it current; the version breaks a tie of ``publicationDate``."""
+    from dataclasses import replace
+
+    newer = ec2_rows()  # 20261211000000, published 2026-12-11
+    published = newer[0].publication_date
+    older = [
+        replace(
+            r,
+            version="20261101000000",
+            publication_date=published - timedelta(days=40),
+            fetched_at=FETCHED + timedelta(hours=1),
+        )
+        for r in ec2_rows()
+    ]
+    assert RateCard(older + newer, [], TODAY).versions() == {
+        "AmazonEC2": {"us-east-1": "20261211000000"}
+    }
+    same_day = _with_version(ec2_rows(), "20261211000001", "0.0900000000", FETCHED - timedelta(1))
+    assert RateCard(newer + same_day, [], TODAY).versions() == {
+        "AmazonEC2": {"us-east-1": "20261211000001"}
+    }
+
+
 # The real shape: Arm duration has its own group; no Lambda row has a cpuArchitecture attribute.
 LAMBDA_REF = PriceRef(
     service="AWSLambda",
