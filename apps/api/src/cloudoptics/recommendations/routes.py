@@ -415,34 +415,37 @@ async def change_recommendation(
 async def _email_assignee(
     session: Any, access: Any, assignee_id: uuid.UUID | None, ids: list[uuid.UUID]
 ) -> None:
-    """Tell the assignee (PRD US-5.1), unless they assigned it to themselves."""
+    """Tell the assignee (PRD US-5.1), unless they assigned it to themselves. The email, or
+    its job, goes after the request's commit (``db.after_commit``): the assignment is there
+    for it to read (a job queued before the commit could run first and find nothing), and no
+    connection is held while the email goes."""
     if assignee_id is None or not ids or assignee_id == access.user.id:
         return
+    from cloudoptics.platform import db
+
     key = str(uuid7())
-    if get_settings().jobs_mode == "inline":
-        from cloudoptics.platform import db
-        from cloudoptics.recommendations.notify import send_assignment_email
+    tenant_id, actor_id = access.tenant_id, access.user.id
+    inline = get_settings().jobs_mode == "inline"
 
-        tenant_id, actor_id = access.tenant_id, access.user.id
+    async def send(_: Any) -> None:
+        if inline:
+            from cloudoptics.recommendations.notify import send_assignment_email
 
-        async def send(_: Any) -> None:
-            # After the request's commit: the assignment is there to read, and no connection
-            # is held while the email goes.
             await send_assignment_email(tenant_id, assignee_id, actor_id, ids, key)
-
-        db.after_commit(session, send, ids=f"assignment {key}, tenant {tenant_id}")
-    else:
+            return
         from cloudoptics.platform.jobs import get_job_app
         from cloudoptics.recommendations.jobs import defer_assignment_email
 
         await defer_assignment_email(
             get_job_app(),
-            str(access.tenant_id),
+            str(tenant_id),
             str(assignee_id),
-            str(access.user.id),
+            str(actor_id),
             [str(i) for i in ids],
             key,
         )
+
+    db.after_commit(session, send, ids=f"assignment {key}, tenant {tenant_id}")
 
 
 class BulkChange(RecommendationChange):

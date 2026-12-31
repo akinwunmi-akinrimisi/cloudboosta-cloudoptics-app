@@ -57,12 +57,14 @@ OK = {"ErrorCode": 0, "Message": "OK", "MessageID": "m", "SubmittedAt": "2026-12
 class Postmark:
     """Postmark's /email behind the real mailer. ``then``: what follows an accepted request:
     ``"answer"`` (200), ``"time_out"`` (the answer never comes in time) or ``"stop"`` (the
-    worker stops before it is recorded). ``refuse``: addresses answered 422 with an
+    worker stops before it is recorded). ``lost``: addresses whose emails it accepts and whose
+    answer times out, whatever ``then`` says. ``refuse``: addresses answered 422 with an
     ``ErrorCode``; Postmark's message names the address, as its 406 answer does."""
 
     def __init__(self) -> None:
         self.accepted: list[list[str]] = []
         self.then = "answer"
+        self.lost: set[str] = set()
         self.refuse: dict[str, int] = {}
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
@@ -78,7 +80,7 @@ class Postmark:
             )
             return httpx.Response(422, json={"ErrorCode": code, "Message": message})
         self.accepted.append(to)
-        if self.then == "time_out":
+        if self.then == "time_out" or self.lost.intersection(to):
             raise httpx.ReadTimeout("timed out", request=request)
         if self.then == "stop":
             raise asyncio.CancelledError
@@ -492,3 +494,275 @@ async def test_once_a_claim_takes_every_line_or_none_and_never_one_sent_or_in_do
     got = await claim("failed", "new")
     assert got is not None and len(got.ids) == 2 and not got.rested
     assert status("failed") == status("new") == [("sending",)]
+
+
+# Two runs at the same moment (two connections) ---------------------------------------------
+
+
+async def claim_and_hold(
+    tid: uuid.UUID, key: str, hold: asyncio.Event | None, out: list[Any]
+) -> None:
+    """One run's claim of an anomaly line, its transaction kept open until ``hold`` is set."""
+    from cloudoptics.notifications import once
+    from cloudoptics.platform.db import get_sessionmaker, scope
+
+    async with get_sessionmaker()() as session, session.begin():
+        await scope(session, tenant_id=tid)
+        lines = [once.Line("anomaly_alert", key)]
+        out.append(await once.claim(session, tid, lines, ["a@example.com"], "s"))
+        if hold is not None:
+            await hold.wait()
+
+
+@pytest.mark.parametrize("before", [None, "failed"])
+async def test_once_two_runs_claiming_one_line_at_the_same_moment_get_it_once(
+    client: AsyncClient, login, owner_sql, before: str | None
+) -> None:
+    """The first run's claim is made and not yet committed when the second claims the same
+    line (new, or failed before): the second waits on the first (the email log's unique key,
+    or the row's lock) and, once the first commits, gets nothing. A check first and a write
+    after would let both through."""
+    tenant, _, _ = await workspace(client, login, owner_sql)
+    tid = uuid.UUID(tenant["id"])
+    key = f"anomaly:race-{uuid.uuid4().hex[:6]}"
+    if before:
+        owner_sql(
+            "INSERT INTO notification (id, tenant_id, kind, dedupe_key, recipients, subject, "
+            "status) VALUES (gen_random_uuid(), %s, 'anomaly_alert', %s, '{}', 's', %s)",
+            tenant["id"],
+            key,
+            before,
+        )
+    hold = asyncio.Event()
+    first: list[Any] = []
+    second: list[Any] = []
+    a = asyncio.create_task(claim_and_hold(tid, key, hold, first))
+    while not first:
+        await asyncio.sleep(0.01)
+    b = asyncio.create_task(claim_and_hold(tid, key, None, second))
+    await asyncio.sleep(0.5)
+    assert not b.done() and second == []  # waiting behind the first run's claim
+    hold.set()
+    await asyncio.gather(a, b)
+    assert first[0] is not None and len(first[0].ids) == 1
+    assert second == [None]
+    assert owner_sql(
+        "SELECT status FROM notification WHERE tenant_id = %s AND dedupe_key = %s",
+        tenant["id"],
+        key,
+    ) == [("sending",)]
+
+
+async def test_once_two_runs_sending_one_email_at_the_same_moment_send_it_once(
+    client: AsyncClient, login, owner_sql, postmark: Postmark, monkeypatch
+) -> None:
+    """Two runs (two connections) reach the claim of the same email together (a barrier):
+    Postmark is called once, and the other run gets nothing."""
+    from cloudoptics.notifications import once
+    from cloudoptics.notifications.email import Email
+
+    tenant, _, _ = await workspace(client, login, owner_sql)
+    tid = uuid.UUID(tenant["id"])
+    barrier = asyncio.Barrier(2)
+    claim = once.claim
+
+    async def together(*args: Any, **kwargs: Any) -> once.Claimed | None:
+        await barrier.wait()  # both runs' claim transactions are open
+        return await claim(*args, **kwargs)
+
+    monkeypatch.setattr(once, "claim", together)
+    to = f"race-{uuid.uuid4().hex[:6]}@example.com"
+    lines = [once.Line("anomaly_alert", f"anomaly:{uuid.uuid4()}")]
+    emails = [Email([to], "s", "t", "h", tag="anomaly-alert")]
+    results = await asyncio.gather(
+        *(once.send(tid, lines, emails, what="anomaly alert", ref="race") for _ in range(2))
+    )
+    assert postmark.got(to) == 1, postmark.accepted
+    assert sorted(r is None for r in results) == [False, True]
+
+
+# Mixed outcomes: one alert, one email per reader's currency ---------------------------------
+
+
+@pytest.mark.parametrize(
+    ("outcomes", "status", "error"),
+    [
+        (["sent", "sent"], "sent", None),
+        (["sent", "unknown"], "sending", "outcome unknown (1 of 2 sent): unknown"),
+        (["unknown", "sent", "failed"], "sending", "outcome unknown (1 of 3 sent): unknown"),
+        (["unknown", "failed"], "sending", "outcome unknown: unknown"),
+        (["sent", "failed"], "sent", "partly sent (1 of 2): failed"),
+        (["inactive", "sent"], "sent", "partly sent (1 of 2): inactive"),
+        (["failed", "inactive"], "failed", "failed"),
+        (["inactive", "failed"], "failed", "failed"),
+        (["inactive", "inactive"], "skipped", "inactive recipient: inactive"),
+    ],
+)
+def test_once_the_emails_of_one_alert_give_its_line_one_status(
+    outcomes: list[str], status: str, error: str | None
+) -> None:
+    """Any email that may have gone keeps the line ``sending`` (never sent again, counted as
+    unknown by docs/11g RB-12 step 6), and its error says how many certainly went; some sent
+    and the others certainly refused is ``sent``; a certain failure with an inactive address
+    is ``failed`` (tried again: the inactive address is refused again, nothing more)."""
+    from cloudoptics.notifications import once
+
+    results: list[tuple[Any, str | None]] = [(o, None if o == "sent" else o) for o in outcomes]
+    outcome, note = once.combine(results)
+    assert (once.STATUS_AFTER[outcome], note) == (status, error)
+
+
+async def test_once_an_alert_sent_to_one_currency_and_unknown_for_the_other_stays_unknown(
+    client: AsyncClient, login, owner_sql, postmark: Postmark, caplog
+) -> None:
+    """Postmark took the USD email and the GBP one's answer never came: the line stays
+    ``sending`` (unknown, never sent again; docs/11g RB-12 step 6 finds it), not ``sent``,
+    and the worker log says how many of the emails went."""
+    tenant, connection, me, reader = await two_readers(client, login, owner_sql)
+    day = SPIKE
+    rates(owner_sql, me["id"], [("GBP", day, 0.8)])
+    steady(owner_sql, tenant, connection, day)
+    anomaly_cost(owner_sql, tenant, connection, day, 400)
+    postmark.lost = {reader}
+    with caplog.at_level(logging.WARNING):
+        assert await detect_and_alert(tenant["id"], day) == 1
+    postmark.lost = set()
+    assert await detect_and_alert(tenant["id"], day) == 0
+    assert (postmark.got(me["email"]), postmark.got(reader)) == (1, 1)
+    [(status, error)] = owner_sql(
+        "SELECT status, error FROM notification WHERE tenant_id = %s AND kind = 'anomaly_alert'",
+        tenant["id"],
+    )
+    assert status == "sending" and error == (
+        "outcome unknown (1 of 2 sent): postmark_unreachable: ReadTimeout"
+    )
+    said = [r.getMessage() for r in caplog.records if r.name.startswith("cloudoptics")]
+    assert [s for s in said if s.endswith(": 1 of 2 sent; the others are not tried again, "
+                                          "so nobody gets it twice")], said  # fmt: skip
+
+
+async def test_once_an_alert_refused_for_one_currency_and_inactive_for_the_other_is_tried_again(
+    client: AsyncClient, login, owner_sql, postmark: Postmark
+) -> None:
+    """Postmark certainly refused the USD email (``ErrorCode`` 300) and refused the GBP
+    reader's address as inactive (406): nobody got it, so the line is ``failed`` and the next
+    run tries it again. The USD reader gets it once; the inactive address is refused again."""
+    tenant, connection, me, reader = await two_readers(client, login, owner_sql)
+    day = SPIKE
+    rates(owner_sql, me["id"], [("GBP", day, 0.8)])
+    steady(owner_sql, tenant, connection, day)
+    anomaly_cost(owner_sql, tenant, connection, day, 400)
+    postmark.refuse = {me["email"]: 300, reader: 406}
+    assert await detect_and_alert(tenant["id"], day) == 0
+
+    def line() -> list[tuple[Any, ...]]:
+        return owner_sql(
+            "SELECT status, left(error, 16) FROM notification WHERE tenant_id = %s "
+            "AND kind = 'anomaly_alert'",
+            tenant["id"],
+        )
+
+    assert line() == [("failed", "postmark_422: 30")]
+    postmark.refuse = {reader: 406}
+    assert await detect_and_alert(tenant["id"], day) == 1
+    assert await detect_and_alert(tenant["id"], day) == 0
+    assert (postmark.got(me["email"]), postmark.got(reader)) == (1, 0)
+    assert line() == [("sent", "partly sent (1 o")]
+
+
+# The cost map's staff emails ------------------------------------------------------------------
+
+
+async def test_once_a_refused_catalogue_email_neither_fails_its_job_nor_logs_postmark_words(
+    postmark: Postmark, monkeypatch, caplog
+) -> None:
+    """``catalogue.freshness`` and ``catalogue.verify_prices`` email staff and have no retry.
+    Postmark refuses the staff address as inactive (406), and its message names it. The job
+    ends as usual, and its log has the type and the ``ErrorCode`` only. Had the error escaped,
+    Procrastinate would log the failed job with its traceback (``exc_info``, procrastinate
+    3.12.0 worker.py), and that record is checked too."""
+    from cloudoptics.costmap import deploy_jobs
+    from cloudoptics.platform.settings import get_settings
+
+    staff = f"staff-{uuid.uuid4().hex[:6]}@cloudoptics.test"
+    monkeypatch.setattr(get_settings(), "costmap_deploy", True)
+    monkeypatch.setattr(get_settings(), "platform_admin_emails", staff)
+    postmark.refuse = {staff: 406}
+    stale_ids: list[str] = []
+    with caplog.at_level(logging.DEBUG):
+        try:
+            stale_ids = await deploy_jobs.freshness_run(date(2031, 1, 1))
+        except Exception as exc:  # what the worker logs for a job that failed, no retry left
+            logging.getLogger("procrastinate.worker").error(
+                "Job catalogue.freshness ended with status: Error", exc_info=exc
+            )
+    said = [logging.Formatter().format(r) for r in caplog.records]
+    assert any("EmailError (ErrorCode 406)" in line for line in said), said
+    assert not [line for line in said if "@" in line or "inactive" in line.lower()], said
+    assert stale_ids  # the job ended as usual
+
+
+# The monthly report sent again by an admin ----------------------------------------------------
+
+
+@pytest.mark.parametrize("then", ["time_out", "stop"])
+async def test_once_an_admins_resend_with_no_clear_answer_is_not_sent_again_by_the_job(
+    client: AsyncClient, login, owner_sql, postmark: Postmark, then: str
+) -> None:
+    """An admin sends the month's report again on its day, and the answer never comes (or the
+    request stops after Postmark took it): each line was claimed before Postmark was called,
+    so it stays ``sending``, and the job's hourly runs that day do not send it again."""
+    tenant, admin, connection = await workspace(client, login, owner_sql)
+    owner_sql("UPDATE tenant SET time_zone = 'Africa/Lagos' WHERE id = %s", tenant["id"])
+    for i in range(30):
+        anomaly_cost(owner_sql, tenant, connection, REPORT_SEP + timedelta(days=i), 10)
+    me = await admin_email(client, admin)
+    url = f"/v1/tenants/{tenant['id']}/reports/{REPORT_SEP:%Y-%m}/send"
+    postmark.then = then
+    if then == "stop":
+        with pytest.raises(asyncio.CancelledError):
+            await client.post(url, headers=admin)
+    else:
+        r = await client.post(url, headers=admin)
+        assert r.status_code == 200 and r.json()["sentTo"] == 0, r.text
+    postmark.then = "answer"
+    for hour in range(2):
+        await monthly_run(tenant["id"], REPORT_DUE + timedelta(hours=hour))
+    assert postmark.got(me) == 1, postmark.accepted
+    assert owner_sql(
+        "SELECT status FROM notification WHERE tenant_id = %s AND kind = 'monthly_report'",
+        tenant["id"],
+    ) == [("sending",)]
+
+
+# The assignment email, queued -------------------------------------------------------------------
+
+
+async def test_once_an_assignment_email_is_queued_after_the_assignment_commits(
+    client: AsyncClient, login, owner_sql, monkeypatch
+) -> None:
+    """With a job queue, the assignment's email job is queued once the request's change has
+    committed: a job that ran first would find no assignment and send nothing."""
+    from cloudoptics.platform import jobs as platform_jobs
+    from cloudoptics.platform.settings import get_settings
+
+    tenant, admin, _ = await workspace(client, login, owner_sql)
+    to, _ = await member(client, login, owner_sql, tenant, "member")
+    [(assignee,)] = owner_sql("SELECT id::text FROM app_user WHERE email = %s", to)
+    rec = recommendation(owner_sql, tenant, "Delete volume one", 40, datetime.now(UTC))
+    seen: list[list[tuple[Any, ...]]] = []
+
+    async def queued(app: Any, tenant_id: str, assignee_id: str, *rest: Any) -> None:
+        # What the job would read when it runs: another connection sees committed rows only.
+        seen.append(owner_sql("SELECT assignee_id::text FROM recommendation WHERE id = %s", rec))
+
+    monkeypatch.setattr(recommendation_jobs, "defer_assignment_email", queued)
+    monkeypatch.setattr(platform_jobs, "get_job_app", lambda: None)
+    monkeypatch.setattr(get_settings(), "jobs_mode", "queue")
+    r = await client.patch(
+        f"/v1/tenants/{tenant['id']}/recommendations/{rec}",
+        json={"assigneeId": assignee},
+        headers=admin,
+    )
+    assert r.status_code == 200, r.text
+    assert seen == [[(assignee,)]]

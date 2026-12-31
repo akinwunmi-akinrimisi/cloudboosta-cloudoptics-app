@@ -188,19 +188,23 @@ async def claim(
 def combine(results: Sequence[tuple[Outcome, str | None]]) -> tuple[Outcome, str | None]:
     """One outcome, and the error for the email log, for the lines that several emails share
     (one per reader's currency). Any email that may have gone, or went, means the lines are
-    never claimed again, so nobody gets one twice: an unknown one keeps them ``sending``; some
-    sent and the others refused is ``sent`` with a note (those others are not tried again).
-    Only when every email was certainly not accepted is it ``failed`` (all tried again), and
-    ``inactive`` when every one was refused for its addresses."""
+    never claimed again, so nobody gets one twice: an unknown one keeps them ``sending``
+    (counted as unknown, docs/11g RB-12 step 6), its error saying how many certainly went
+    (``outcome unknown (1 of 2 sent): ...``); some sent and the others refused is ``sent`` with
+    a note (those others are not tried again). Only when every email was certainly not
+    accepted is it ``failed`` (all tried again: an inactive address among them is refused
+    again, nothing more), and ``inactive`` when every one was refused for its addresses."""
     outcomes = [o for o, _ in results]
     errors = {o: e for o, e in reversed(results) if o != "sent"}
-    if all(o == "sent" for o in outcomes):
+    sent = outcomes.count("sent")
+    if sent == len(outcomes):
         return "sent", None
     if "unknown" in outcomes:
-        return "unknown", f"{UNKNOWN_NOTE}: {errors['unknown']}"
-    if "sent" in outcomes:
+        went = f" ({sent} of {len(outcomes)} sent)" if sent else ""
+        return "unknown", f"{UNKNOWN_NOTE}{went}: {errors['unknown']}"
+    if sent:
         refused = errors.get("failed") or errors.get("inactive")
-        return "sent", f"partly sent ({outcomes.count('sent')} of {len(outcomes)}): {refused}"
+        return "sent", f"partly sent ({sent} of {len(outcomes)}): {refused}"
     if "failed" in outcomes:
         return "failed", errors["failed"]
     return "inactive", f"{INACTIVE_NOTE}: {errors['inactive']}"
@@ -255,7 +259,7 @@ async def send(
         note = NOTE_AFTER.get(outcome)
         error = f"{note}: {results[0][1]}" if note else results[0][1]
     count = sum(o == "sent" for o, _ in results)
-    if outcome == "sent" and count < len(results):
+    if 0 < count < len(results):  # partly sent, or some sent and the others unknown
         log.warning(
             "%s email %s: %d of %d sent; the others are not tried again, so nobody gets it twice",
             what,

@@ -35,19 +35,19 @@ async def defer_deletion(app: procrastinate.App, tenant_id: str, deletion_id: st
 
 
 async def execute(tenant_id: uuid.UUID, deletion_id: uuid.UUID, now: datetime) -> str:
-    """Run one request in its own transaction, then email the admins once it is committed."""
+    """Run one request in its own transaction, then email the admins once it is committed,
+    with no connection held (ADR-029 §8), and log the email in a transaction of its own."""
     async with get_sessionmaker()() as session, session.begin():
         await scope(session, tenant_id=tenant_id)
         outcome = await service.run_due(session, tenant_id, deletion_id, now)
     # The workspace's plan is ended at its provider now the deletion is committed.
     await billing_outbox.kick(list(outcome.billing_tasks))
     if outcome.email is not None:
+        status, error = await service.deliver(outcome.email)
         if outcome.log_email:
             async with get_sessionmaker()() as session, session.begin():
                 await scope(session, tenant_id=tenant_id)
-                await service.send(outcome.email, session, tenant_id)
-        else:
-            await service.send(outcome.email)
+                await service.record_sent(session, tenant_id, outcome.email, status, error)
     return outcome.status
 
 

@@ -151,7 +151,7 @@ from cloudoptics.costmap.report.pack import Pack
 from cloudoptics.costmap.scaling import AAS_SOURCES, ASG_SOURCES, MIN_TEMPLATE
 from cloudoptics.fx import service as fx
 from cloudoptics.inventory.scanner import USABLE
-from cloudoptics.notifications.email import Email, get_mailer
+from cloudoptics.notifications.email import Email, deliver
 from cloudoptics.platform.db import get_sessionmaker, scheduler_scope, scope
 from cloudoptics.platform.settings import get_settings
 
@@ -297,13 +297,18 @@ def _check_option(
 
 
 async def _email(subject: str, lines: list[str]) -> None:
+    """Email staff (``deliver``): never raises, so the job ends as usual when Postmark refuses
+    it, and the log line has the error's type and Postmark's ``ErrorCode`` only. Postmark's
+    message can name a staff address (its 406 answer does), and a job that failed would be
+    logged with its traceback (ADR-038 section 8)."""
     to = _admins()
     if not to:
         log.warning("costmap.catalogue.no_admins", subject=subject)
         return
     body = "\n".join(lines)
     html = "<ul>" + "".join(f"<li>{_escape(line)}</li>" for line in lines) + "</ul>"
-    await get_mailer().send(Email(to=to, subject=subject, text=body, html=html, tag=EMAIL_TAG))
+    email = Email(to=to, subject=subject, text=body, html=html, tag=EMAIL_TAG)
+    await deliver(email, what="cost map catalogue", ref=EMAIL_TAG)
 
 
 def _escape(value: str) -> str:
