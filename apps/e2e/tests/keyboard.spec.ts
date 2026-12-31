@@ -194,38 +194,38 @@ test('reduced motion turns transitions and animations off', async ({ page }) => 
 
 test('every chart has a table with its figures', async ({ page, request }) => {
   const recs = await new Api(request, ws.api.token).get<{ id: string; ruleId: string }[]>(`/v1/tenants/${ws.tenantId}/recommendations`)
-  const idle = recs.find((r) => r.ruleId.startsWith('R1')) ?? recs[0]
-  const pages: [string, string | RegExp][] = [
-    ['/overview', 'Overview'],
-    ['/costs', 'Cost Explorer'],
-    ['/commitments', 'Commitments'],
-    [`/recommendations/${idle.id}`, /./],
-    ['/anomalies', 'Anomalies'],
+  // The idle EC2 instance: its page draws the CPU chart. (A prefix such as 'R1' also matches R10,
+  // whose page has no chart.)
+  const idle = recs.find((r) => r.ruleId === 'R4_idle_ec2')
+  if (!idle) throw new Error('the seeded workspace has no idle EC2 recommendation')
+  // The charts each page draws for the seeded workspace. Web-first assertions wait for them: a
+  // count or list taken at once can be empty while a chart is still loading, and then checks nothing.
+  // The seeded bills have no anomaly, so the anomaly chart's table is checked in charts.test.tsx.
+  const pages: [string, string | RegExp, number][] = [
+    ['/overview', 'Overview', 1],
+    ['/costs', 'Cost Explorer', 2],
+    ['/commitments', 'Commitments', 1],
+    [`/recommendations/${idle.id}`, /./, 1],
+    ['/anomalies', 'Anomalies', 0],
   ]
-  let charts = 0
   await openSignedIn(page, ws.api.token, ws.tenantId, '/overview')
-  for (const [url, heading] of pages) {
+  for (const [url, heading, count] of pages) {
     await page.goto(appPath(url))
     await expect(page.getByRole('heading', { level: 1, name: heading }).first()).toBeVisible()
-    await page.waitForLoadState('networkidle')
-    // An anomaly's chart is in its detail panel.
-    const expand = page.locator('main button[aria-expanded="false"]')
-    if (url === '/anomalies' && (await expand.count()) > 0) {
-      await expand.first().click()
-      await page.waitForLoadState('networkidle')
-    }
-    for (const figure of await page.locator('figure:has(svg[role="img"])').all()) {
-      const name = await figure.locator('svg[role="img"]').getAttribute('aria-label')
-      expect(name, `${url}: the chart has a text summary`).toBeTruthy()
+    if (url === '/anomalies') await expect(page.getByText('No anomalies in the last 90 days')).toBeVisible()
+    const figures = page.locator('figure:has(svg[role="img"])')
+    await expect(figures, `${url}: its charts`).toHaveCount(count)
+    for (let i = 0; i < count; i++) {
+      const figure = figures.nth(i)
+      const chart = figure.locator('svg[role="img"]')
+      await expect(chart, `${url}: the chart has a text summary`).toHaveAttribute('aria-label', /\S/)
+      const name = await chart.getAttribute('aria-label')
       await figure.locator('summary').click()
       const table = figure.getByRole('table')
       await expect(table, `${url}: "${name}" has a table`).toBeVisible()
-      expect(await table.locator('tbody tr').count(), `${url}: "${name}" table has rows`).toBeGreaterThan(0)
-      charts++
+      await expect(table.locator('tbody tr'), `${url}: "${name}" table has rows`).not.toHaveCount(0)
     }
   }
-  // Overview, Cost Explorer and Commitments each draw daily spend at least.
-  expect(charts).toBeGreaterThanOrEqual(3)
 })
 
 test('a route change puts the page name in the title and moves focus to its heading', async ({ page }) => {
