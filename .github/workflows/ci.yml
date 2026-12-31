@@ -98,6 +98,20 @@ jobs:
           mkdir -p coverage-data
           uv run pytest --cov=cloudoptics --cov=cur_fixture --cov-report= \
             --ignore=apps/api/tests/test_judge_d.py "${select[@]}"
+      # The web tests read the committed fixtures; an API test that writes one writes to a copy.
+      # Every shard checks, since the recorded durations decide where a writing test lands.
+      - name: Committed web fixtures unchanged by the tests
+        run: |
+          fixtures=apps/web/src/api/__fixtures__
+          if ! git diff --exit-code --stat -- "$fixtures"; then
+            echo "::error::A test changed a committed fixture in $fixtures (listed above). Tests write to a temporary copy."
+            exit 1
+          fi
+          added=$(git ls-files --others --exclude-standard -- "$fixtures")
+          if [ -n "$added" ]; then
+            echo "::error::A test wrote a new file into $fixtures: $added"
+            exit 1
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: backend-coverage-${{ matrix.shard }}
