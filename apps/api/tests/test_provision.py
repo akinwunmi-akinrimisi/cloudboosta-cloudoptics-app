@@ -833,6 +833,95 @@ def test_a_bad_switch_value_stops_the_setup_run_before_anything_changes(
         assert provision_takes is taken, repr(value)
 
 
+#: What the app refuses to start without when billing is on (``Settings.billing_problems``),
+#: by the GitHub name each setup run reads it from (``PRODUCTION_`` in Production setup).
+BILLING_REQUIRED = (
+    "BILLING_STRIPE_SECRET_KEY",
+    "BILLING_STRIPE_WEBHOOK_SECRET",
+    "BILLING_PAYSTACK_SECRET_KEY",
+    "BILLING_CATALOGUE_JSON",
+    "PLATFORM_ADMIN_EMAILS",
+)
+
+
+def test_billing_required_is_what_the_app_cannot_start_billing_without() -> None:
+    """PR #228 review round 8: the names the first step requires when billing is on are the
+    GitHub names (``provision.py``'s routes) of exactly the settings without which a deployed
+    app with billing on refuses to start; the optional Paystack signing secret, the design
+    partners and their end date are not among them."""
+    from test_billing_settings import billing_on, deployed
+
+    deployed("production", **billing_on())  # everything set: it starts
+    needed = set()
+    for field in billing_on():
+        if field == "billing_enabled":
+            continue
+        try:
+            deployed("production", **billing_on(**{field: ""}))
+        except ValidationError:
+            needed.add(f"CLOUDOPTICS_{field.upper()}")
+    routes = {**provision.RUNTIME_PLAIN, **provision.RUNTIME_SECRET}
+    assert {routes[name] for name in needed} == set(BILLING_REQUIRED)
+
+
+@pytest.mark.parametrize("environment", ["staging", "production"])
+def test_billing_on_without_what_it_needs_stops_the_setup_run_before_anything_changes(
+    environment: str,
+) -> None:
+    """PR #228 review round 8 (the reviewer's opinion a): with ``BILLING_ENABLED`` true in
+    GitHub, the first step, before bootstrap.py rotates the broker key, stops when a setting the
+    app refuses to start billing without is missing from GitHub, and names it (the GitHub name,
+    never a value). Each is read from the GitHub name the provision step reads it from. Off, or
+    not set, nothing more is required. The two limits are written beside it: it is stricter
+    than the app (a run keeps a value already on the app, RB-18), and it cannot see a
+    ``BILLING_ENABLED`` set on the app but not in GitHub."""
+    workflow = yaml.safe_load((WORKFLOWS / f"{environment}-setup.yml").read_text(encoding="utf-8"))
+    job = workflow["jobs"]["setup"]
+    check = job["steps"][0]
+    assert check["name"] == "Check the credentials are present"
+    (provision_step,) = [s for s in job["steps"] if "provision.py app" in s.get("run", "")]
+    for name in BILLING_REQUIRED:
+        assert check["env"][name] == provision_step["env"][name], name
+    assert check["env"]["BILLING_ENABLED"] == provision_step["env"]["BILLING_ENABLED"]
+    (listed,) = re.findall(r"for name in ([A-Z0-9_ ]+); do", check["run"])
+    assert listed.split() == list(BILLING_REQUIRED)
+    text = (WORKFLOWS / f"{environment}-setup.yml").read_text(encoding="utf-8")
+    comments = " ".join(
+        line.strip()[1:].strip() for line in text.splitlines() if line.strip().startswith("#")
+    )
+    assert "Stricter than the app: a run keeps a value already on the app" in comments
+    assert "Not seen: a BILLING_ENABLED set on the app but not in GitHub" in comments
+    prefix = "PRODUCTION_" if environment == "production" else ""
+    present = {name: "set" for name in {**job.get("env", {}), **check["env"]}}
+    present.update(dict.fromkeys(SWITCHES.values(), ""))  # the other switches: not set
+    secret = "sk_test_" + "e" * 40
+    for switch in ("", "false", " FALSE ", "False"):
+        ran = run_step(
+            check["run"],
+            {**present, **dict.fromkeys(BILLING_REQUIRED, ""), "BILLING_ENABLED": switch},
+        )
+        assert ran.returncode == 0, (switch, ran.stdout)
+    for switch in ("true", " True ", "TRUE"):
+        ran = run_step(check["run"], {**present, "BILLING_ENABLED": switch})
+        assert ran.returncode == 0, (switch, ran.stdout)
+    for name in BILLING_REQUIRED:
+        values = {**present, **dict.fromkeys(BILLING_REQUIRED, secret)}
+        ran = run_step(check["run"], {**values, "BILLING_ENABLED": " true", name: ""})
+        assert ran.returncode != 0, name
+        assert f"::error::{prefix}BILLING_ENABLED is true but missing" in ran.stdout
+        named = ran.stdout.rsplit(":", 1)[1].split("(")[0].split()
+        assert f"{prefix}{name}" in named and not any(
+            f"{prefix}{other}" in named for other in BILLING_REQUIRED if other != name
+        ), ran.stdout
+        assert secret not in ran.stdout + ran.stderr
+    every = run_step(
+        check["run"],
+        {**present, **dict.fromkeys(BILLING_REQUIRED, ""), "BILLING_ENABLED": "true"},
+    )
+    assert every.returncode != 0
+    assert all(f"{prefix}{name}" in every.stdout for name in BILLING_REQUIRED)
+
+
 #: Values a switch may hold on the app (typed in the console), read by the app's Settings.
 APP_TEXTS = [
     *("true", "false", "TRUE", "False", "yes", "No", "on", "OFF", "1", "0", "t", "F", "y", "N"),
