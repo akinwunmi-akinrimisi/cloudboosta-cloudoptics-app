@@ -8,7 +8,11 @@ last two marked estimated (review round 3, blocker 1). Without any rate it is no
 
 Each threshold (a percent of actual or of forecast spend) alerts at most once a month: the
 ``notification`` row ``budget:<id>:<kind>:<percent>:<YYYY-MM>`` records it. Thresholds
-crossed in the same evaluation go out as one email.
+crossed in the same evaluation go out as one email per reader's currency. The evaluation
+commits first; then the thresholds' lines are claimed before Postmark is called
+(``notifications.once``, ADR-038 §8), so an evaluation, a job's retry or a stalled job's second
+run never sends one again. A send that certainly failed for every reader is tried at the next
+evaluation; one whose outcome is unknown, or that went to some readers, is not.
 """
 
 from __future__ import annotations
@@ -28,7 +32,9 @@ from cloudoptics.fx import book
 from cloudoptics.fx import shown as fx_shown
 from cloudoptics.fx import view as fx_view
 from cloudoptics.ingestion.queries import month_spend
-from cloudoptics.notifications.email import Email, EmailError, get_mailer
+from cloudoptics.notifications import once
+from cloudoptics.notifications.email import Email
+from cloudoptics.platform.db import get_sessionmaker, scope
 from cloudoptics.platform.ids import uuid7
 from cloudoptics.platform.settings import get_settings
 
@@ -351,9 +357,23 @@ async def recipients(session: AsyncSession, tenant_id: uuid.UUID, budget: Any) -
     return sorted(e for emails in groups.values() for e in emails)
 
 
-async def alert_budgets(session: AsyncSession, tenant_id: uuid.UUID, today: date) -> int:
-    """Evaluate every active budget and email thresholds newly crossed. Returns emails sent."""
-    sent = 0
+KIND = "budget_alert"
+# Thresholds crossed with nobody to email: their lines say so, and they are not sent later.
+NO_RECIPIENT = text(
+    "INSERT INTO notification (id, tenant_id, kind, dedupe_key, recipients, subject, status) "
+    "VALUES (:id, :t, 'budget_alert', :k, '{}', :subject, 'skipped') "
+    "ON CONFLICT (tenant_id, dedupe_key) DO UPDATE SET recipients = EXCLUDED.recipients, "
+    "subject = EXCLUDED.subject, status = EXCLUDED.status, error = NULL, created_at = now() "
+    "WHERE notification.status = 'failed'"
+)
+
+
+async def prepare_alerts(
+    session: AsyncSession, tenant_id: uuid.UUID, today: date
+) -> list[tuple[uuid.UUID, once.Outgoing]]:
+    """Evaluate every active budget: for each with thresholds newly crossed, its email, one per
+    reader's currency (CUR AC5), inside a tenant-scoped transaction. Sends nothing."""
+    out: list[tuple[uuid.UUID, once.Outgoing]] = []
     budgets = await session.execute(
         text(
             "SELECT id, name, scope, amount, currency, thresholds, recipients FROM budget "
@@ -365,45 +385,48 @@ async def alert_budgets(session: AsyncSession, tenant_id: uuid.UUID, today: date
         due = [t for t in ev.thresholds if t.crossed and not t.alerted]
         if not due:
             continue
+        keys = [dedupe_key(budget.id, t.kind, t.percent, ev.period) for t in due]
         groups = await recipient_groups(session, tenant_id, budget)
-        to = sorted(e for emails in groups.values() for e in emails)
         subject = budget_email(budget, ev, due)[0]
-        status, error = "skipped", None
-        # One email per currency, each recipient's own (CUR AC5). If one fails, the alert is
-        # recorded as failed and the next evaluation sends it again to everyone.
-        for currency, emails in groups.items():
+        if not groups:
+            for k in keys:
+                await session.execute(
+                    NO_RECIPIENT, {"id": uuid7(), "t": tenant_id, "k": k, "subject": subject}
+                )
+            continue
+        emails = []
+        for currency, addresses in groups.items():
             words = await fx_view.wording(
                 session, tenant_id, fx_view.as_view_currency(currency), today, today, today
             )
             _, body_text, body_html = budget_email(budget, ev, due, words)
-            try:
-                await get_mailer().send(
-                    Email(emails, subject, body_text, body_html, tag="budget-alert")
-                )
-                status, sent = ("failed" if status == "failed" else "sent"), sent + 1
-            except EmailError as exc:
-                # Recorded as failed, so the next evaluation tries again.
-                status, error = "failed", str(exc)
-                log.warning("budget alert %s not sent: %s", budget.id, exc)
-        for t in due:
-            await session.execute(
-                text(
-                    "INSERT INTO notification (id, tenant_id, kind, dedupe_key, recipients, "
-                    "subject, status, error) VALUES (:id, :t, 'budget_alert', :k, :to, "
-                    ":subject, :status, :error) ON CONFLICT (tenant_id, dedupe_key) DO UPDATE "
-                    "SET recipients = EXCLUDED.recipients, subject = EXCLUDED.subject, "
-                    "status = EXCLUDED.status, error = EXCLUDED.error, created_at = now()"
-                ),
-                {
-                    "id": uuid7(),
-                    "t": tenant_id,
-                    "k": dedupe_key(budget.id, t.kind, t.percent, ev.period),
-                    "to": to,
-                    "subject": subject,
-                    "status": status,
-                    "error": error,
-                },
+            emails.append(Email(addresses, subject, body_text, body_html, tag="budget-alert"))
+        out.append((budget.id, once.Outgoing([once.Line(KIND, k) for k in keys], emails)))
+    return out
+
+
+async def alert_budgets(tenant_id: uuid.UUID, today: date) -> int:
+    """Evaluate every active budget, commit, then email the thresholds newly crossed, each
+    budget's at most once (its own transactions; none held while an email goes). Returns
+    emails sent."""
+    async with get_sessionmaker()() as session, session.begin():
+        await scope(session, tenant_id=tenant_id)
+        due = await prepare_alerts(session, tenant_id, today)
+    sent = 0
+    for budget_id, out in due:
+        try:
+            result = await once.send_outgoing(
+                tenant_id, out, what="budget alert", ref=f"{budget_id} for tenant {tenant_id}"
             )
+        except Exception as exc:  # one budget's error never stops the others'
+            log.warning(
+                "budget alert %s for tenant %s could not be claimed or recorded (%s)",
+                budget_id,
+                tenant_id,
+                type(exc).__name__,
+            )
+            continue
+        sent += 0 if result is None else result.count
     return sent
 
 

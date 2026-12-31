@@ -1,0 +1,425 @@
+"""Every email that is tried again is sent at most once (ADR-038 §8, ``notifications.once``).
+
+Postmark takes no idempotency key ("What is an idempotency key?", updated 2 Dec 2026), so an
+email whose answer never came may have been accepted. Each email here goes through the real
+``PostmarkMailer`` against ``httpx.MockTransport``: Postmark takes the request (it is counted),
+then the answer times out (``httpx.ReadTimeout``: "Timed out while receiving data from the
+host", httpx Exceptions, read 31 Dec 2026), or the worker stops before it is recorded (a
+cancelled job: the job's deadline, a deploy). What tries it again is each site's own: the
+next hourly or daily run, the job's retry, or the outbox's next attempt. The 422 answers copy
+Postmark's documented body (``ErrorCode`` and ``Message``; API overview, read 31 Dec 2026).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import logging
+import uuid
+from collections.abc import AsyncIterator, Awaitable, Callable
+from datetime import UTC, date, datetime, timedelta
+from typing import Any
+
+import httpx
+import pytest
+from httpx import AsyncClient
+from test_anomalies import SPIKE, steady
+from test_anomalies import cost as anomaly_cost
+from test_anomalies import run as detect_and_alert
+from test_budgets import ACCOUNT, spend, workspace
+from test_budgets import run as evaluate_budgets
+from test_commitments import NOW as COMMITMENTS_NOW
+from test_commitments import expiries, healthy_workspace, world  # noqa: F401 (fixture)
+from test_crd_alerts import SEP30
+from test_crd_alerts import setup as credits_setup
+from test_cur_emails import rates
+from test_digest import MONDAY, WEEK, member, recommendation
+from test_digest import run as digest_run
+from test_fx_stale import MON as FX_MON
+from test_fx_stale import alerts_on  # noqa: F401 (fixture)
+from test_fx_stale import manual as fx_manual
+from test_monthly_report import DUE as REPORT_DUE
+from test_monthly_report import SEP as REPORT_SEP
+from test_monthly_report import run as monthly_run
+from test_notifications import aws, connect  # noqa: F401 (fixture)
+from test_review import runbook_lift
+
+from cloudoptics.credits import alerts as credits
+from cloudoptics.fx import stale
+from cloudoptics.notifications import jobs as notification_jobs
+from cloudoptics.notifications.email import PostmarkMailer, set_mailer
+from cloudoptics.recommendations import jobs as recommendation_jobs
+
+OK = {"ErrorCode": 0, "Message": "OK", "MessageID": "m", "SubmittedAt": "2026-12-31T00:00:00Z"}
+
+
+class Postmark:
+    """Postmark's /email behind the real mailer. ``then``: what follows an accepted request:
+    ``"answer"`` (200), ``"time_out"`` (the answer never comes in time) or ``"stop"`` (the
+    worker stops before it is recorded). ``refuse``: addresses answered 422 with an
+    ``ErrorCode``; Postmark's message names the address, as its 406 answer does."""
+
+    def __init__(self) -> None:
+        self.accepted: list[list[str]] = []
+        self.then = "answer"
+        self.refuse: dict[str, int] = {}
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        to = [a.strip() for a in json.loads(request.content)["To"].split(",")]
+        refused = [a for a in to if a in self.refuse]
+        if refused:
+            code = self.refuse[refused[0]]
+            message = (
+                "You tried to send to recipient(s) that have been marked as inactive. Found "
+                f"inactive addresses: {', '.join(refused)}."
+                if code == 406
+                else f"Invalid 'To' address: '{refused[0]}'."
+            )
+            return httpx.Response(422, json={"ErrorCode": code, "Message": message})
+        self.accepted.append(to)
+        if self.then == "time_out":
+            raise httpx.ReadTimeout("timed out", request=request)
+        if self.then == "stop":
+            raise asyncio.CancelledError
+        return httpx.Response(200, json={**OK, "To": ", ".join(to)})
+
+    def got(self, address: str) -> int:
+        """How many accepted emails went to the address."""
+        return sum(address.lower() in to for to in self.accepted)
+
+
+@pytest.fixture
+async def postmark() -> AsyncIterator[Postmark]:
+    server = Postmark()
+    transport = httpx.AsyncClient(transport=httpx.MockTransport(server))
+    set_mailer(PostmarkMailer("token", "from@example.com", transport))
+    yield server
+    set_mailer(None)
+    await transport.aclose()
+
+
+#: A site's runs: ``go(0)`` the first; ``go(1)`` what tries it again (its next run, or the
+#: job's retry after the first raised). Returns the addresses its email goes to.
+Go = Callable[[int], Awaitable[None]]
+
+
+class Arranged:
+    def __init__(self, to: list[str], go: Go) -> None:
+        self.to = to
+        self.go = go
+
+
+Arrange = Callable[..., Awaitable[Arranged]]
+
+
+async def admin_email(client: AsyncClient, headers: dict[str, str]) -> str:
+    return str((await client.get("/v1/me", headers=headers)).json()["email"]).lower()
+
+
+def job(run: Callable[[], Awaitable[Any]], retried: type[BaseException] = BaseException) -> Go:
+    """A job's runs: the retry (``go(1)``) only after the first raised (procrastinate retries
+    a job that raised; a worker that stopped is the same job run again)."""
+    raised = False
+
+    async def go(n: int) -> None:
+        nonlocal raised
+        if n == 0:
+            try:
+                await run()
+            except retried:
+                raised = True
+                raise
+        elif raised:
+            await run()
+
+    return go
+
+
+async def digest_site(client: AsyncClient, login, owner_sql, request) -> Arranged:  # type: ignore[no-untyped-def]
+    tenant, admin, connection = await workspace(client, login, owner_sql)
+    anomaly_cost(owner_sql, tenant, connection, WEEK + timedelta(days=3), 12)
+
+    async def go(n: int) -> None:
+        await digest_run(tenant["id"], MONDAY + timedelta(hours=n))  # the next hourly run
+
+    return Arranged([await admin_email(client, admin)], go)
+
+
+async def anomaly_site(client: AsyncClient, login, owner_sql, request) -> Arranged:  # type: ignore[no-untyped-def]
+    tenant, admin, connection = await workspace(client, login, owner_sql)
+    steady(owner_sql, tenant, connection, SPIKE)
+    anomaly_cost(owner_sql, tenant, connection, SPIKE, 400)
+
+    async def go(n: int) -> None:
+        await detect_and_alert(tenant["id"], SPIKE)  # the hourly poll
+
+    return Arranged([await admin_email(client, admin)], go)
+
+
+async def budget_site(client: AsyncClient, login, owner_sql, request) -> Arranged:  # type: ignore[no-untyped-def]
+    tenant, admin, connection = await workspace(client, login, owner_sql)
+    day = date(2026, 9, 5)
+    spend(owner_sql, tenant, connection, day, ACCOUNT, 100)
+    to = f"budget-{uuid.uuid4().hex[:6]}@example.com"
+    r = await client.post(
+        f"/v1/tenants/{tenant['id']}/budgets",
+        json={"name": "USD", "amount": 50, "recipients": {"emails": [to]}},
+        headers=admin,
+    )
+    assert r.status_code == 201, r.text
+
+    async def go(n: int) -> None:
+        await evaluate_budgets(tenant["id"], day)  # the hourly evaluation
+
+    return Arranged([to], go)
+
+
+async def commitment_site(client: AsyncClient, login, owner_sql, request) -> Arranged:  # type: ignore[no-untyped-def]
+    from cloudoptics.commitments import service
+
+    request.getfixturevalue("world")
+    tenant, admin, connection = await healthy_workspace(client, login, owner_sql)
+    tid = uuid.UUID(tenant["id"])
+    await service.refresh(tid, uuid.UUID(connection))
+
+    async def go(n: int) -> None:
+        at = COMMITMENTS_NOW + timedelta(days=n)  # the next day's refresh
+        owner_sql("UPDATE commitment SET last_seen_at = %s WHERE tenant_id = %s", at, str(tid))
+        await expiries(tid, at)
+
+    return Arranged([await admin_email(client, admin)], go)
+
+
+async def credits_site(client: AsyncClient, login, owner_sql, request) -> Arranged:  # type: ignore[no-untyped-def]
+    tenant, admin, _ = await credits_setup(client, login, owner_sql)
+    tid = uuid.UUID(tenant["id"])
+
+    async def go(n: int) -> None:
+        # The next hourly run, past the first backoff and a stopped run's 30-minute claim.
+        await credits.run(tid, SEP30 + timedelta(hours=n))
+
+    return Arranged([await admin_email(client, admin)], go)
+
+
+async def monthly_site(client: AsyncClient, login, owner_sql, request) -> Arranged:  # type: ignore[no-untyped-def]
+    tenant, admin, connection = await workspace(client, login, owner_sql)
+    owner_sql("UPDATE tenant SET time_zone = 'Africa/Lagos' WHERE id = %s", tenant["id"])
+    for i in range(30):
+        anomaly_cost(owner_sql, tenant, connection, REPORT_SEP + timedelta(days=i), 10)
+
+    async def go(n: int) -> None:
+        await monthly_run(tenant["id"], REPORT_DUE + timedelta(hours=n))  # the next hourly run
+
+    return Arranged([await admin_email(client, admin)], go)
+
+
+async def fx_site(client: AsyncClient, login, owner_sql, request) -> Arranged:  # type: ignore[no-untyped-def]
+    settings = request.getfixturevalue("alerts_on")
+    fx_manual(owner_sql, ("XEO", date(2026, 12, 1)))
+    # The job raises when nobody got it, and is tried again 10 minutes later.
+    return Arranged(
+        sorted(settings.fx_rate_owners),
+        job(lambda: stale.run(FX_MON), stale.StaleAlertNotSentError),
+    )
+
+
+async def connection_site(client: AsyncClient, login, owner_sql, request) -> Arranged:  # type: ignore[no-untyped-def]
+    factory = request.getfixturevalue("aws")
+    to = f"admin-once-{uuid.uuid4().hex[:6]}@example.com"
+    tenant, connection, _ = await connect(client, login, to, factory)
+    owner_sql("UPDATE cloud_connection SET health = 'failed' WHERE id = %s", connection)
+    return Arranged([to], job(lambda: notification_jobs.connection_alert(tenant, connection)))
+
+
+async def assignment_site(client: AsyncClient, login, owner_sql, request) -> Arranged:  # type: ignore[no-untyped-def]
+    tenant, admin, _ = await workspace(client, login, owner_sql)
+    to, _ = await member(client, login, owner_sql, tenant, "member")
+    actor = (await client.get("/v1/me", headers=admin)).json()["id"]
+    [(assignee,)] = owner_sql("SELECT id FROM app_user WHERE email = %s", to)
+    rec = recommendation(owner_sql, tenant, "Delete volume one", 40, datetime.now(UTC))
+    owner_sql("UPDATE recommendation SET assignee_id = %s WHERE id = %s", assignee, rec)
+
+    async def run() -> None:
+        await recommendation_jobs.assignment_email(tenant["id"], str(assignee), actor, rec, rec)
+
+    return Arranged([to], job(run))
+
+
+SITES: dict[str, Arrange] = {
+    "digest": digest_site,
+    "anomaly": anomaly_site,
+    "budget": budget_site,
+    "commitment": commitment_site,
+    "credits": credits_site,
+    "monthly": monthly_site,
+    "fx_stale": fx_site,
+    "connection": connection_site,
+    "assignment": assignment_site,
+}
+#: The emails whose certain failures a later run tries again: an unknown outcome taken as a
+#: failure sent them twice.
+RETRIED = ["digest", "anomaly", "budget", "commitment", "credits", "monthly", "fx_stale"]
+#: Sent inside the transaction that recorded them, or recorded after: a worker that stopped
+#: after Postmark took one sent it again.
+CLAIMED = ["digest", "anomaly", "budget", "commitment", "credits", "connection", "assignment"]
+
+
+async def arrange(name: str, client: AsyncClient, login, owner_sql, request) -> Arranged:  # type: ignore[no-untyped-def]
+    return await SITES[name](client, login, owner_sql, request)
+
+
+@pytest.mark.parametrize("site", RETRIED)
+async def test_once_an_email_whose_answer_timed_out_is_not_sent_again(
+    client: AsyncClient, login, owner_sql, request, postmark: Postmark, site: str
+) -> None:
+    """Postmark accepts it and the answer times out: its outcome is unknown, so the run that
+    tries failures again does not send it again."""
+    arranged = await arrange(site, client, login, owner_sql, request)
+    postmark.then = "time_out"
+    with contextlib.suppress(stale.StaleAlertNotSentError):  # before: so it was tried again
+        await arranged.go(0)
+    postmark.then = "answer"
+    await arranged.go(1)
+    assert [postmark.got(a) for a in arranged.to] == [1] * len(arranged.to), postmark.accepted
+
+
+@pytest.mark.parametrize("site", CLAIMED)
+async def test_once_a_worker_stopped_after_postmark_took_it_does_not_send_it_again(
+    client: AsyncClient, login, owner_sql, request, postmark: Postmark, site: str
+) -> None:
+    """The email's line is claimed, and committed, before Postmark is called: a job stopped
+    after Postmark accepted it (its deadline, a deploy) leaves the line ``sending``, and
+    neither its retry nor the next run sends it again."""
+    arranged = await arrange(site, client, login, owner_sql, request)
+    postmark.then = "stop"
+    with pytest.raises(asyncio.CancelledError):
+        await arranged.go(0)
+    postmark.then = "answer"
+    await arranged.go(1)
+    assert [postmark.got(a) for a in arranged.to] == [1] * len(arranged.to), postmark.accepted
+
+
+@pytest.mark.parametrize("site", ["digest", "anomaly", "budget", "commitment", "connection",
+                                  "assignment", "credits", "monthly"])  # fmt: skip
+async def test_once_a_refused_send_logs_its_type_and_errorcode_never_the_address(
+    client: AsyncClient, login, owner_sql, request, postmark: Postmark, site: str, caplog
+) -> None:
+    """Postmark's 406 message lists the inactive addresses: the log line says
+    ``EmailError (ErrorCode 406)``, never Postmark's words."""
+    arranged = await arrange(site, client, login, owner_sql, request)
+    postmark.refuse = dict.fromkeys(arranged.to, 406)
+    with caplog.at_level(logging.INFO):
+        await arranged.go(0)
+    said = [r.getMessage() for r in caplog.records if r.name.startswith("cloudoptics")]
+    assert any("EmailError (ErrorCode 406)" in line for line in said), said
+    assert not [line for line in said if "@" in line or "inactive addresses" in line], said
+
+
+# The digest: one email per person and week, claimed first (ADR-038 §8) ---------------------
+
+
+async def test_once_the_digest_rests_an_inactive_address_until_the_runbook_lifts_it(
+    client: AsyncClient, login, owner_sql, postmark: Postmark, database: dict[str, str]
+) -> None:
+    """Postmark answers 422 with ``ErrorCode`` 406 for an address it suppressed (a hard bounce,
+    a spam complaint, by hand) until someone reactivates it there ("Reactivating" only allows
+    new messages: support article 903, updated 2 Dec 2026). The digest is not tried again that
+    week, nor sent to that address in later weeks, until docs/11g RB-12 step 6 lifts it."""
+    import psycopg
+
+    tenant, admin, connection = await workspace(client, login, owner_sql)
+    tid = tenant["id"]
+    owner = await admin_email(client, admin)
+    gone, _ = await member(client, login, owner_sql, tenant, "member")
+    day = WEEK
+    while day < WEEK + timedelta(days=21):  # bills for three weeks
+        anomaly_cost(owner_sql, tenant, connection, day, 10)
+        day += timedelta(days=1)
+    postmark.refuse = {gone: 406}
+    assert await digest_run(tid, MONDAY) == 1
+    assert await digest_run(tid, MONDAY + timedelta(hours=1)) == 0  # not tried again
+    assert owner_sql(
+        "SELECT status, left(error, 38) FROM notification WHERE tenant_id = %s "
+        "AND recipients = ARRAY[%s]::text[]",
+        tid,
+        gone,
+    ) == [("skipped", "inactive recipient: postmark_422: 406:")]
+    postmark.refuse = {}  # reactivated in Postmark alone: nothing tells us
+    assert await digest_run(tid, MONDAY + timedelta(days=7)) == 1
+    assert (postmark.got(owner), postmark.got(gone)) == (2, 0)
+    week2 = owner_sql(
+        "SELECT status, error FROM notification WHERE tenant_id = %s AND dedupe_key LIKE %s "
+        "AND recipients = ARRAY[%s]::text[]",
+        tid,
+        "digest:2026-10-26:%",
+        gone,
+    )
+    assert week2 == [("skipped", "inactive recipient: Postmark refused this address before")]
+    # RB-12 step 6, run as written by the app's role (row security on), lifts it.
+    app_url = database["app"].replace("postgresql+psycopg://", "postgresql://")
+    with psycopg.connect(app_url, autocommit=True) as conn:
+        for statement in runbook_lift(tid, gone.upper()):
+            conn.execute(statement)
+    assert await digest_run(tid, MONDAY + timedelta(days=14)) == 2
+    assert postmark.got(gone) == 1
+
+
+async def two_readers(client: AsyncClient, login, owner_sql) -> tuple[Any, ...]:  # type: ignore[no-untyped-def]
+    """A workspace whose admin reads USD and a member who reads GBP: one email each."""
+    tenant, admin, connection = await workspace(client, login, owner_sql)
+    me = (await client.get("/v1/me", headers=admin)).json()
+    reader, reader_headers = await member(client, login, owner_sql, tenant, "member")
+    r = await client.patch("/v1/me", json={"currency": "GBP"}, headers=reader_headers)
+    assert r.is_success
+    return tenant, connection, me, reader
+
+
+async def test_once_an_anomaly_alert_sent_to_one_currency_is_not_sent_again_for_the_other(
+    client: AsyncClient, login, owner_sql, postmark: Postmark
+) -> None:
+    """The alert goes as one email per reader's currency, and its lines are shared: Postmark
+    took the USD email and refused the GBP one. The next hourly run sends neither again (it
+    used to send both again, every hour): never twice, and the line says it went in part."""
+    tenant, connection, me, reader = await two_readers(client, login, owner_sql)
+    day = SPIKE
+    rates(owner_sql, me["id"], [("GBP", day, 0.8)])
+    steady(owner_sql, tenant, connection, day)
+    anomaly_cost(owner_sql, tenant, connection, day, 400)
+    postmark.refuse = {reader: 300}
+    assert await detect_and_alert(tenant["id"], day) == 1
+    postmark.refuse = {}
+    assert await detect_and_alert(tenant["id"], day) == 0
+    assert (postmark.got(me["email"]), postmark.got(reader)) == (1, 0)
+    [(status, error)] = owner_sql(
+        "SELECT status, error FROM notification WHERE tenant_id = %s AND kind = 'anomaly_alert'",
+        tenant["id"],
+    )
+    assert status == "sent" and error.startswith("partly sent (1 of 2): postmark_422: 300")
+
+
+async def test_once_a_budget_alert_sent_to_one_currency_is_not_sent_again_for_the_other(
+    client: AsyncClient, login, owner_sql, postmark: Postmark
+) -> None:
+    tenant, connection, me, reader = await two_readers(client, login, owner_sql)
+    day = date(2025, 3, 10)
+    rates(owner_sql, me["id"], [("GBP", day, 0.8)])
+    spend(owner_sql, tenant, connection, day, ACCOUNT, 100)
+    [(reader_id,)] = owner_sql("SELECT id FROM app_user WHERE email = %s", reader)
+    owner_sql(
+        "INSERT INTO budget (id, tenant_id, name, scope, amount, currency, thresholds, "
+        "recipients) VALUES (gen_random_uuid(), %s, 'Both', '{\"type\": \"tenant\"}', 50, "
+        '\'USD\', \'[{"kind": "actual", "percent": 100}]\', %s)',
+        tenant["id"],
+        '{"users": ["' + me["id"] + '", "' + str(reader_id) + '"]}',
+    )
+    postmark.refuse = {reader: 300}
+    assert await evaluate_budgets(tenant["id"], day) == 1
+    postmark.refuse = {}
+    assert await evaluate_budgets(tenant["id"], day) == 0
+    assert (postmark.got(me["email"]), postmark.got(reader)) == (1, 0)
+    [(status, error)] = owner_sql(
+        "SELECT status, error FROM notification WHERE tenant_id = %s AND kind = 'budget_alert'",
+        tenant["id"],
+    )
+    assert status == "sent" and error.startswith("partly sent (1 of 2): postmark_422: 300")

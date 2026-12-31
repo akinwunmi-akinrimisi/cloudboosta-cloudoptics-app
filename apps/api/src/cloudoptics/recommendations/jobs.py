@@ -89,14 +89,11 @@ async def defer_assignment_email(
 async def assignment_email(
     tenant_id: str, assignee_id: str, actor_id: str, recommendation_ids: str, key: str
 ) -> str:
-    tid = uuid.UUID(tenant_id)
-    async with get_sessionmaker()() as session, session.begin():
-        await scope(session, tenant_id=tid)
-        return await send_assignment_email(
-            session,
-            tid,
-            uuid.UUID(assignee_id),
-            uuid.UUID(actor_id),
-            [uuid.UUID(i) for i in recommendation_ids.split(",") if i],
-            key,
-        )
+    """Its retries never send the email twice (``notifications.once``)."""
+    return await send_assignment_email(
+        uuid.UUID(tenant_id),
+        uuid.UUID(assignee_id),
+        uuid.UUID(actor_id),
+        [uuid.UUID(i) for i in recommendation_ids.split(",") if i],
+        key,
+    )

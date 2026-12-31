@@ -2,13 +2,14 @@
 
 One email per assignment (a bulk assignment sends one email listing them all), never to
 someone who assigned it to themselves. Assignment emails are part of the workflow, so
-they are not among the optional emails a member can turn off.
+they are not among the optional emails a member can turn off. At most once
+(``notifications.once``, ADR-038 §8): its line is claimed before Postmark is called, so the
+job's retry never sends it again; a failed send is not tried again (as before).
 """
 
 from __future__ import annotations
 
 import html
-import logging
 import uuid
 from collections.abc import Sequence
 from datetime import UTC, datetime
@@ -20,12 +21,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from cloudoptics.fx import shown as fx_shown
 from cloudoptics.fx import view as fx_view
 from cloudoptics.fx.view import Wording, as_view_currency, wording
-from cloudoptics.notifications.email import Email, EmailError, get_mailer
-from cloudoptics.platform.ids import uuid7
+from cloudoptics.notifications import once
+from cloudoptics.notifications.email import Email
+from cloudoptics.platform.db import get_sessionmaker, scope
 from cloudoptics.platform.settings import get_settings
 from cloudoptics.providers.naming import where
-
-log = logging.getLogger(__name__)
 
 MAX_LISTED = 20
 
@@ -76,25 +76,25 @@ def assignment_email(
     return subject, "\n".join(lines), body
 
 
-async def send_assignment_email(
+KIND = "recommendation_assigned"
+EXISTS = text("SELECT 1 FROM notification WHERE dedupe_key = :k")
+
+
+async def prepare_assignment(
     session: AsyncSession,
     tenant_id: uuid.UUID,
     assignee_id: uuid.UUID,
     actor_id: uuid.UUID,
     recommendation_ids: list[uuid.UUID],
     key: str,
-) -> str:
-    """Inside a tenant-scoped transaction. Returns sent, failed or skipped."""
+) -> once.Outgoing | None:
+    """The assignee's email, inside a tenant-scoped transaction; None when there is none to
+    send (self-assigned, already sent or tried, nothing assigned any more). Sends nothing."""
     if assignee_id == actor_id or not recommendation_ids:
-        return "skipped"
+        return None
     dedupe = f"assigned:{key}"
-    exists = (
-        await session.execute(
-            text("SELECT 1 FROM notification WHERE dedupe_key = :k"), {"k": dedupe}
-        )
-    ).first()
-    if exists:
-        return "skipped"
+    if (await session.execute(EXISTS, {"k": dedupe})).first():
+        return None
     people = {
         r.id: r
         for r in await session.execute(
@@ -119,35 +119,34 @@ async def send_assignment_email(
     ).all()
     assignee = people.get(assignee_id)
     if assignee is None or not recs:
-        return "skipped"
+        return None
     by = people[actor_id].name if actor_id in people else "A teammate"
     today = datetime.now(UTC).date()
     words = await wording(
         session, tenant_id, as_view_currency(assignee.currency), today, today, today
     )
     subject, body_text, body_html = assignment_email(by, recs, get_settings().app_url, words)
-    status, error = "sent", None
-    try:
-        await get_mailer().send(
-            Email([assignee.email.lower()], subject, body_text, body_html, tag="assignment")
-        )
-    except EmailError as exc:
-        status, error = "failed", str(exc)
-        log.warning("assignment email not sent: %s", exc)
-    await session.execute(
-        text(
-            "INSERT INTO notification (id, tenant_id, kind, dedupe_key, recipients, subject, "
-            "status, error) VALUES (:id, :t, 'recommendation_assigned', :k, :to, :subject, "
-            ":status, :error) ON CONFLICT (tenant_id, dedupe_key) DO NOTHING"
-        ),
-        {
-            "id": uuid7(),
-            "t": tenant_id,
-            "k": dedupe,
-            "to": [assignee.email.lower()],
-            "subject": subject,
-            "status": status,
-            "error": error,
-        },
+    return once.Outgoing(
+        [once.Line(KIND, dedupe)],
+        [Email([assignee.email.lower()], subject, body_text, body_html, tag="assignment")],
     )
-    return status
+
+
+async def send_assignment_email(
+    tenant_id: uuid.UUID,
+    assignee_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    recommendation_ids: list[uuid.UUID],
+    key: str,
+) -> str:
+    """Its own short transactions, none held while the email goes. Returns sent, failed,
+    unknown, inactive or skipped."""
+    async with get_sessionmaker()() as session, session.begin():
+        await scope(session, tenant_id=tenant_id)
+        out = await prepare_assignment(
+            session, tenant_id, assignee_id, actor_id, recommendation_ids, key
+        )
+    result = await once.send_outgoing(
+        tenant_id, out, what="assignment", ref=f"for tenant {tenant_id}", again=False
+    )
+    return "skipped" if result is None else result.outcome

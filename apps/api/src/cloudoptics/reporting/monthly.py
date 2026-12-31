@@ -40,7 +40,7 @@ from cloudoptics.fx import shown as fx_shown
 from cloudoptics.fx import view as fx_view
 from cloudoptics.fx.shown import ShownMoney
 from cloudoptics.ingestion import queries as costs
-from cloudoptics.notifications import preferences
+from cloudoptics.notifications import once, preferences
 from cloudoptics.notifications.email import Email, deliver
 from cloudoptics.platform.api import ApiModel
 from cloudoptics.platform.db import get_sessionmaker, scope
@@ -742,6 +742,9 @@ async def recipients(session: AsyncSession, tenant_id: uuid.UUID) -> list[str]:
     return sorted(await recipient_currencies(session, tenant_id))
 
 
+KIND = "monthly_report"
+
+
 def dedupe_key(month: str, email: str) -> str:
     return f"report:{month}:{email}"
 
@@ -827,9 +830,10 @@ async def send_due(tenant_id: uuid.UUID, now: datetime) -> int:
 
     The report is made, stored and its emails prepared in one transaction, which commits:
     that releases the report row its upsert locked and gives the connection back. The emails
-    then go out with nothing held, and their lines in the email log are written in a second
-    transaction with the same tenant scope (ADR-029 §8). Failed sends retry with the job's
-    next run that day, as before (the email log's ``failed`` lines are not "done")."""
+    then go out with nothing held, each at most once (``send_each``, ADR-038 §8): its line is
+    claimed in a short transaction before Postmark is called and its outcome written in
+    another. A certain failure is tried again by the job's next run that day, as before (the
+    email log's ``failed`` lines are not "done"); an unknown outcome is not."""
     maker = get_sessionmaker()
     async with maker() as session, session.begin():
         await scope(session, tenant_id=tenant_id)
@@ -850,7 +854,33 @@ async def send_due(tenant_id: uuid.UUID, now: datetime) -> int:
         emails = await outgoing(session, tenant_id, report)
     if not emails:
         return 0
-    results = await deliver_all(emails, tenant_id)
-    async with maker() as session, session.begin():
-        await scope(session, tenant_id=tenant_id)
-        return await record(session, tenant_id, report.month, emails, results)
+    return await send_each(tenant_id, report.month, emails)
+
+
+async def send_each(tenant_id: uuid.UUID, month: str, emails: list[Email]) -> int:
+    """The job's sends: each email claimed, sent and recorded (``once.send``), up to
+    ``SEND_PARALLEL`` at once, with no connection held while they go. One email's error is
+    logged (its type and the workspace) and the others go on. Returns emails sent."""
+    gate = asyncio.Semaphore(SEND_PARALLEL)
+
+    async def one(email: Email) -> bool:
+        async with gate:
+            try:
+                result = await once.send(
+                    tenant_id,
+                    [once.Line(KIND, dedupe_key(month, email.to[0]))],
+                    [email],
+                    what="monthly report",
+                    ref=f"for tenant {tenant_id}",
+                )
+            except Exception as exc:  # one email's error never stops the others'
+                log.warning(
+                    "monthly report for tenant %s: one email could not be claimed or recorded "
+                    "(%s); the next run tries it again unless its line is already 'sending'",
+                    tenant_id,
+                    type(exc).__name__,
+                )
+                return False
+            return result is not None and result.outcome == "sent"
+
+    return sum(await asyncio.gather(*(one(e) for e in emails)))

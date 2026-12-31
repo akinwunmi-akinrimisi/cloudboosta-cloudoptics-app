@@ -13,8 +13,12 @@ full weeks of bills before it, so a new workspace sees anomalies from its 29th d
 
 An anomaly the same scope had marked "expected" in the seven days before suppresses a new
 one: it is stored as expected (``suppressed_by``) and sends no alert. Open anomalies found
-in one run go out as one email, at most once per anomaly (``notification`` key
-``anomaly:<id>``; a failed send is tried again on the next run).
+in one run go out as one email per reader's currency, at most once per anomaly
+(``notification`` key ``anomaly:<id>``). Detection commits first; then the anomalies' lines are
+claimed before Postmark is called (``notifications.once``, ADR-038 §8), so a run, a job's retry
+or a stalled job's second run never sends one again. A send that certainly failed for every
+reader is tried again on the next run; one whose outcome is unknown, or that went to some
+readers, is not.
 """
 
 from __future__ import annotations
@@ -38,8 +42,9 @@ from cloudoptics.fx import service as fx
 from cloudoptics.fx import shown as fx_shown
 from cloudoptics.fx import view as fx_view
 from cloudoptics.ingestion.queries import data_range, scope_daily, scope_usage_types
-from cloudoptics.notifications import preferences
-from cloudoptics.notifications.email import Email, EmailError, get_mailer
+from cloudoptics.notifications import once, preferences
+from cloudoptics.notifications.email import Email
+from cloudoptics.platform.db import get_sessionmaker, scope
 from cloudoptics.platform.ids import uuid7
 from cloudoptics.platform.settings import get_settings
 
@@ -377,66 +382,79 @@ SELECT_UNSENT = text(
 )
 
 
-async def alert(session: AsyncSession, tenant_id: uuid.UUID, settings: AlertSettings) -> int:
-    """Email open anomalies of the last week not yet sent, as one email. Returns emails sent."""
+KIND = "anomaly_alert"
+# Open anomalies with no reader to email: their lines say so, and they are not sent later.
+NO_RECIPIENT = text(
+    "INSERT INTO notification (id, tenant_id, kind, dedupe_key, recipients, subject, status) "
+    "VALUES (:id, :t, 'anomaly_alert', :k, '{}', :subject, 'skipped') "
+    "ON CONFLICT (tenant_id, dedupe_key) DO UPDATE SET recipients = EXCLUDED.recipients, "
+    "subject = EXCLUDED.subject, status = EXCLUDED.status, error = NULL, created_at = now() "
+    "WHERE notification.status = 'failed'"
+)
+
+
+async def prepare_alert(
+    session: AsyncSession, tenant_id: uuid.UUID, settings: AlertSettings
+) -> once.Outgoing | None:
+    """The email of the open anomalies of the last week not yet sent, one per reader's currency
+    (PRD v2 CUR AC5), inside a tenant-scoped transaction. Sends nothing (``send_alert``)."""
     span = await data_range(session, date.max)
     if span is None:
-        return 0
+        return None
     rows = (
         await session.execute(SELECT_UNSENT, {"since": span[1] - timedelta(days=RECHECK_DAYS)})
     ).all()
     if not rows:
-        return 0
+        return None
     people = await preferences.recipients(session, tenant_id, "anomaly_alert", ("admin", "member"))
     groups = preferences.by_currency(people, settings.emails)
-    to = sorted({e for emails in groups.values() for e in emails})
     app_url = get_settings().app_url
     subject = anomaly_email(rows, app_url)[0]
-    status, error, sent = "skipped", None, 0
+    if not groups:
+        for r in rows:
+            await session.execute(
+                NO_RECIPIENT,
+                {"id": uuid7(), "t": tenant_id, "k": f"anomaly:{r.id}", "subject": subject},
+            )
+        return None
     first, last = min(r.usage_date for r in rows), max(r.usage_date for r in rows)
     today = datetime.now(UTC).date()
-    # One email per currency, each recipient's own (PRD v2 CUR AC5).
-    for currency, emails in groups.items():
+    emails = []
+    for currency, addresses in groups.items():
         words = await fx_view.wording(
             session, tenant_id, fx_view.as_view_currency(currency), first, last, today
         )
         subject_, body_text, body_html = anomaly_email(rows, app_url, words)
-        try:
-            await get_mailer().send(
-                Email(emails, subject_, body_text, body_html, tag="anomaly-alert")
-            )
-            sent += 1
-            status = "sent" if status != "failed" else status
-        except EmailError as exc:
-            status, error = "failed", str(exc)
-            log.warning("anomaly alert for %s not sent: %s", tenant_id, exc)
-    for r in rows:
-        await session.execute(
-            text(
-                "INSERT INTO notification (id, tenant_id, kind, dedupe_key, recipients, "
-                "subject, status, error) VALUES (:id, :t, 'anomaly_alert', :k, :to, :subject, "
-                ":status, :error) ON CONFLICT (tenant_id, dedupe_key) DO UPDATE SET "
-                "recipients = EXCLUDED.recipients, subject = EXCLUDED.subject, "
-                "status = EXCLUDED.status, error = EXCLUDED.error, created_at = now()"
-            ),
-            {
-                "id": uuid7(),
-                "t": tenant_id,
-                "k": f"anomaly:{r.id}",
-                "to": to,
-                "subject": subject,
-                "status": status,
-                "error": error,
-            },
-        )
-    return sent
+        emails.append(Email(addresses, subject_, body_text, body_html, tag="anomaly-alert"))
+    return once.Outgoing([once.Line(KIND, f"anomaly:{r.id}") for r in rows], emails, subject)
 
 
-async def detect_and_alert(session: AsyncSession, tenant_id: uuid.UUID, today: date) -> int:
-    """Inside a tenant-scoped transaction. Returns emails sent."""
-    settings = await load_settings(session)
-    await detect(session, tenant_id, today, settings)
-    return await alert(session, tenant_id, settings)
+async def send_alert(tenant_id: uuid.UUID, out: once.Outgoing | None) -> int:
+    """Send a prepared alert once (its own transactions; none held while it goes). Returns
+    emails sent."""
+    result = await once.send_outgoing(
+        tenant_id, out, what="anomaly alert", ref=f"for tenant {tenant_id}"
+    )
+    return 0 if result is None else result.count
+
+
+async def alert(tenant_id: uuid.UUID) -> int:
+    """Email open anomalies of the last week not yet sent. Returns emails sent."""
+    async with get_sessionmaker()() as session, session.begin():
+        await scope(session, tenant_id=tenant_id)
+        out = await prepare_alert(session, tenant_id, await load_settings(session))
+    return await send_alert(tenant_id, out)
+
+
+async def detect_and_alert(tenant_id: uuid.UUID, today: date) -> int:
+    """Detect, commit, then email what is due (its own transactions, none held while the email
+    goes: a run that stops after the detection sends at the next one). Returns emails sent."""
+    async with get_sessionmaker()() as session, session.begin():
+        await scope(session, tenant_id=tenant_id)
+        settings = await load_settings(session)
+        await detect(session, tenant_id, today, settings)
+        out = await prepare_alert(session, tenant_id, settings)
+    return await send_alert(tenant_id, out)
 
 
 @dataclass(frozen=True)

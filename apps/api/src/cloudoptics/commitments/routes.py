@@ -265,11 +265,7 @@ async def refresh(
         from cloudoptics.analysis.engine import run_analysis
 
         results = [await service.refresh(access.tenant_id, c, force=True) for c in ids]
-        from cloudoptics.platform.db import get_sessionmaker, scope
-
-        async with get_sessionmaker()() as s, s.begin():
-            await scope(s, tenant_id=access.tenant_id)
-            await service.alert_expiries(s, access.tenant_id, datetime.now(UTC))
+        await service.alert_expiries(access.tenant_id, datetime.now(UTC))
         await run_analysis(access.tenant_id)
         worst: Literal["succeeded", "partial", "failed", "skipped"] = (
             "failed"

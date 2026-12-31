@@ -11,7 +11,6 @@ from test_budgets import ACCOUNT, OTHER, workspace
 from test_invites import Outbox, outbox  # noqa: F401 (fixture)
 
 from cloudoptics.anomalies import jobs, service
-from cloudoptics.platform.db import get_sessionmaker, scope
 
 # Relative to today, so the list's 90-day window keeps the test data in view.
 _back = date.today() - timedelta(days=50)
@@ -56,10 +55,7 @@ def steady(owner_sql, tenant, connection, until: date) -> None:  # type: ignore[
 
 
 async def run(tenant_id: str, today: date) -> int:
-    tid = uuid.UUID(tenant_id)
-    async with get_sessionmaker()() as session, session.begin():
-        await scope(session, tenant_id=tid)
-        return await service.detect_and_alert(session, tid, today)
+    return await service.detect_and_alert(uuid.UUID(tenant_id), today)
 
 
 def test_threshold_needs_both_the_percent_and_the_minimum() -> None:

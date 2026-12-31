@@ -155,10 +155,7 @@ async def test_budgets_check_currency_accounts_and_recipients(
 
 
 async def run(tenant_id: str, today: date) -> int:
-    tid = uuid.UUID(tenant_id)
-    async with get_sessionmaker()() as session, session.begin():
-        await scope(session, tenant_id=tid)
-        return await service.alert_budgets(session, tid, today)
+    return await service.alert_budgets(uuid.UUID(tenant_id), today)
 
 
 async def test_thresholds_alert_once_a_month_in_the_budget_currency(

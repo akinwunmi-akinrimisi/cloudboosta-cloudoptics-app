@@ -67,10 +67,9 @@ from cloudoptics.fx import shown as fx_shown
 from cloudoptics.fx import view as fx_view
 from cloudoptics.guardrails import service as guardrails
 from cloudoptics.ingestion.queries import ByDay, data_range
-from cloudoptics.notifications import preferences
+from cloudoptics.notifications import once, preferences
 from cloudoptics.notifications.email import Email, Outcome, attempt
 from cloudoptics.platform.db import get_sessionmaker, scope
-from cloudoptics.platform.ids import uuid7
 from cloudoptics.platform.settings import get_settings
 from cloudoptics.providers import naming
 from cloudoptics.recommendations.queries import OPEN
@@ -94,10 +93,8 @@ TAG = "weekly-review"
 #: late), is left out of the spend and the forecast and named (two days: one provider's bills
 #: can come a day later than another's without that).
 LATE_AFTER = timedelta(days=2)
-#: A line still ``sending`` this long after its claim has an unknown outcome: one send takes at
-#: most ``SEND_TIMEOUT_S`` (8 s), so the run that claimed it stopped, or Postmark's answer was
-#: unclear.
-STUCK_AFTER = timedelta(minutes=15)
+#: A line still ``sending`` this long after its claim has an unknown outcome (``once``).
+STUCK_AFTER = once.STUCK_AFTER
 
 ActionState = Literal["open", "done", "not_relevant", "closed"]
 
@@ -155,35 +152,11 @@ ACTIONS = text(
     "coalesce(u.display_name, u.email::text) AS owner FROM recommendation r "
     "LEFT JOIN app_user u ON u.id = r.assignee_id WHERE r.id = ANY(CAST(:ids AS uuid[]))"
 )
+# The week's lines that are sent, being sent or skipped: a ``failed`` one is tried again. One
+# line per person and week in the email log, shared with the digest (its key), claimed and
+# recorded by ``notifications.once``.
 DONE = text(
     "SELECT dedupe_key FROM notification WHERE dedupe_key LIKE :prefix AND status <> 'failed'"
-)
-# One line per person and week in the email log, shared with the digest (its key): claimed
-# here, and claimed again only after a failed send.
-CLAIM = text(
-    "INSERT INTO notification "
-    "(id, tenant_id, kind, dedupe_key, recipients, subject, status, error) "
-    "VALUES (:id, :t, 'weekly_review', :k, :to, :subject, :status, :error) "
-    "ON CONFLICT (tenant_id, dedupe_key) DO UPDATE SET kind = EXCLUDED.kind, "
-    "subject = EXCLUDED.subject, status = EXCLUDED.status, error = EXCLUDED.error, "
-    "created_at = now() WHERE notification.status = 'failed' RETURNING id"
-)
-RECORD = text(
-    "UPDATE notification SET status = :status, error = :error WHERE id = :id AND status = 'sending'"
-)
-# This week's lines still being sent long after their claim: their outcome is unknown.
-STUCK = text(
-    "SELECT count(*) FROM notification WHERE dedupe_key LIKE :prefix AND status = 'sending' "
-    "AND created_at < now() - make_interval(mins => :minutes)"
-)
-#: The start of a line's error when Postmark refused the address itself (406): such lines are
-#: ``skipped``, and the review is not sent to that address again (``INACTIVE``).
-INACTIVE_NOTE = "inactive recipient"
-# An earlier review to this same address was refused as inactive: Postmark keeps an address
-# suppressed until someone reactivates it there (docs/11g RB-12 step 6 lifts this).
-INACTIVE = text(
-    "SELECT 1 FROM notification WHERE kind = 'weekly_review' AND status = 'skipped' "
-    "AND recipients = CAST(:to AS text[]) AND error LIKE :note LIMIT 1"
 )
 
 
@@ -810,28 +783,10 @@ async def stuck(session: AsyncSession, tenant_id: uuid.UUID, week_start: date) -
     """Say how many of the week's lines are still ``sending`` after ``STUCK_AFTER``: their
     outcome is unknown, so they are not sent again. A warning with the count and the workspace
     only (no address), for the worker log (docs/11g RB-12)."""
-    count = int(
-        (
-            await session.execute(
-                STUCK,
-                {
-                    "prefix": f"digest:{week_start.isoformat()}:%",
-                    "minutes": int(STUCK_AFTER.total_seconds() // 60),
-                },
-            )
-        ).scalar_one()
+    week = week_start.isoformat()
+    return await once.stuck(
+        session, tenant_id, f"digest:{week}:%", "weekly review", f"the week of {week}"
     )
-    if count:
-        log.warning(
-            "weekly review for tenant %s: %d email%s of the week of %s still 'sending' after %d "
-            "minutes: the outcome is unknown, so not sent again (docs/11g RB-12)",
-            tenant_id,
-            count,
-            "" if count == 1 else "s",
-            week_start.isoformat(),
-            int(STUCK_AFTER.total_seconds() // 60),
-        )
-    return count
 
 
 async def plan(session: AsyncSession, tenant_id: uuid.UUID, now: datetime) -> Plan | None:
@@ -877,27 +832,17 @@ async def claim(
     run since ``plan`` read the log."""
     review = due.review
     written = await due.readers.get(session, person.currency)
-    inactive = (
-        await session.execute(INACTIVE, {"to": [person.email], "note": f"{INACTIVE_NOTE}:%"})
-    ).first() is not None
-    claimed = (
-        await session.execute(
-            CLAIM,
-            {
-                "id": uuid7(),
-                "t": tenant_id,
-                "k": dedupe_key(due.week_start, person.email),
-                "to": [person.email],
-                "subject": written.subject,
-                # Postmark refused this address before: the week's line says so, and no email.
-                "status": "skipped" if inactive else "sending",
-                "error": f"{INACTIVE_NOTE}: Postmark refused this address before"
-                if inactive
-                else None,
-            },
-        )
-    ).scalar_one_or_none()
-    if claimed is None or inactive:
+    # Postmark refused this address before (for the review or the digest): the week's line
+    # says so, and no email (``once.RESTED``).
+    claimed = await once.claim(
+        session,
+        tenant_id,
+        [once.Line(KIND, dedupe_key(due.week_start, person.email))],
+        [person.email],
+        written.subject,
+        rest_kinds=once.WEEKLY,
+    )
+    if claimed is None or claimed.rested:
         return None
     links: dict[uuid.UUID, Links] | None = None
     if can_act and not review.mfa_required:
@@ -919,20 +864,9 @@ async def claim(
         written, review.workspace, get_settings().app_url, links=links, can_act=can_act
     )
     return Outgoing(
-        claimed,
+        claimed.ids[0],
         Email([person.email], subject, body_text, body_html, tag=TAG, links_untracked=True),
     )
-
-
-#: The line's status after each outcome: an unknown one stays ``sending`` (never sent again);
-#: an inactive address is ``skipped`` (never tried again, ``INACTIVE``).
-STATUS_AFTER: dict[Outcome, str] = {
-    "sent": "sent",
-    "failed": "failed",
-    "inactive": "skipped",
-    "unknown": "sending",
-}
-NOTE_AFTER: dict[Outcome, str] = {"unknown": "outcome unknown", "inactive": INACTIVE_NOTE}
 
 
 async def send_due(tenant_id: uuid.UUID, now: datetime) -> int:
@@ -982,16 +916,11 @@ async def _send_one(
     outcome, error = await attempt(
         outgoing.email, what="weekly review", ref=f"for tenant {tenant_id}"
     )
-    note = NOTE_AFTER.get(outcome)
+    note = once.NOTE_AFTER.get(outcome)
     async with maker() as session, session.begin():
         await scope(session, tenant_id=tenant_id)
-        await session.execute(
-            RECORD,
-            {
-                "id": outgoing.notification_id,
-                "status": STATUS_AFTER[outcome],
-                "error": f"{note}: {error}" if note else error,
-            },
+        await once.record(
+            session, [outgoing.notification_id], outcome, f"{note}: {error}" if note else error
         )
     return outcome
 

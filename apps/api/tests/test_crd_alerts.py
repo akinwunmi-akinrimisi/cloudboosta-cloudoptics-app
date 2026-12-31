@@ -38,7 +38,8 @@ class Mailbox(Outbox):
 
     async def send(self, email: Email) -> None:
         if set(email.to) & self.down:  # Postmark's words can name the address
-            raise EmailError(f"postmark_422: {email.to[0]} is inactive")
+            # A 422, which the real mailer marks as a refusal (email.REFUSED_STATUSES).
+            raise EmailError(f"postmark_422: 300: {email.to[0]} is invalid", refused=True, code=300)
         self.sent.append(email)
 
     def to(self, address: str) -> list[Email]:
@@ -176,12 +177,14 @@ async def test_crd_ac5_a_failed_email_is_tried_again_and_never_sent_twice(
     other, _ = await member(client, login, owner_sql, tenant, "admin")
 
     mailbox.down = {me["email"].lower(), other}
-    with caplog.at_level(logging.WARNING, logger="cloudoptics.credits.alerts"):
+    with caplog.at_level(logging.WARNING, logger="cloudoptics.notifications.email"):
         done = await alerts.run(t, SEP30)
     assert (done.sent, done.failed, done.finished) == (0, 2, {"failed": 1})
-    # The log names the failure's type only, never an address (as email.send_now).
-    logged = [r.getMessage() for r in caplog.records if r.name == "cloudoptics.credits.alerts"]
-    assert logged == [f"credits alert for {tid} not sent: EmailError"] * 2
+    # The log names the failure's type and Postmark's ErrorCode only, never an address.
+    logged = [r.getMessage() for r in caplog.records if r.name == "cloudoptics.notifications.email"]
+    assert (
+        logged == [f"credits alert email for tenant {tid} not sent: EmailError (ErrorCode 300)"] * 2
+    )
     assert rows(owner_sql, tid)[0][2:] == ("failed", 90, 1)
     # Not before the backoff: an hour after the first try.
     assert (await alerts.run(t, SEP30 + timedelta(minutes=59))).failed == 0

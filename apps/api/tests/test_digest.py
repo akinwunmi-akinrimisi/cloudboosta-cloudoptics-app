@@ -69,10 +69,7 @@ def recommendation(
 
 
 async def run(tenant_id: str, now: datetime) -> int:
-    tid = uuid.UUID(tenant_id)
-    async with get_sessionmaker()() as session, session.begin():
-        await scope(session, tenant_id=tid)
-        return await digest.send(session, tid, now)
+    return await digest.send_due(uuid.UUID(tenant_id), now)
 
 
 def gbp_rates(owner_sql, staff: str, rates: dict[date, float]) -> list[str]:

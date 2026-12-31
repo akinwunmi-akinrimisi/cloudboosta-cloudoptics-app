@@ -49,8 +49,14 @@ class Outbox:
 
     async def send(self, email: Email) -> None:
         self.tried.extend(email.to)
-        if self.fail or set(email.to) & self.down:
-            raise EmailError(f"postmark_422: 406: {email.to[0]} is inactive")
+        # As the real mailer marks them (email.REFUSED_STATUSES): a 422 is a refusal, with
+        # Postmark's ErrorCode.
+        if self.fail:
+            raise EmailError(f"postmark_422: 300: {email.to[0]} is invalid", refused=True, code=300)
+        if set(email.to) & self.down:
+            raise EmailError(
+                f"postmark_422: 406: {email.to[0]} is inactive", refused=True, code=406
+            )
         self.sent.append(email)
 
 

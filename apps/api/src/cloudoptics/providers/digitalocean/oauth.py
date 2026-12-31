@@ -441,9 +441,7 @@ async def _alert(tenant_id: uuid.UUID, connection_id: uuid.UUID) -> None:
     if get_settings().jobs_mode == "inline":
         from cloudoptics.notifications.alerts import send_connection_alert
 
-        async with get_sessionmaker()() as s, s.begin():
-            await scope(s, tenant_id=tenant_id)
-            await send_connection_alert(s, tenant_id, connection_id)
+        await send_connection_alert(tenant_id, connection_id)
         return
     from cloudoptics.notifications.jobs import defer_connection_alert
     from cloudoptics.platform.jobs import get_job_app

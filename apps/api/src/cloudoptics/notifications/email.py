@@ -176,22 +176,33 @@ def _error(exc: Exception) -> str:
     return str(exc) if isinstance(exc, EmailError) else type(exc).__name__
 
 
+def reason(exc: BaseException) -> str:
+    """What a failed send is logged as: the exception's type, and Postmark's ``ErrorCode`` when
+    it gave one (``EmailError (ErrorCode 406)``). Never the exception's words: Postmark's
+    message can name the address (its 406 answer lists the inactive addresses it found)."""
+    code = exc.code if isinstance(exc, EmailError) else None
+    return type(exc).__name__ if code is None else f"{type(exc).__name__} (ErrorCode {code})"
+
+
 async def deliver(email: Email, *, what: str, ref: object) -> tuple[str, str | None]:
     """Send one email with no database connection held (ADR-029 §8), within
     ``SEND_TIMEOUT_S``: ``("sent", None)``, or ``("failed", error)`` for the email log (the
     mailer's own words for an ``EmailError``, else the exception's type). Any failure is
-    "failed", which its callers try again; an email sent at most once uses ``attempt``. Never
-    raises; the log line, ``<what> email <ref> not sent: <type>``, has the exception's type
-    only (its message can hold an address, and Postmark's words) and no traceback."""
+    "failed"; an email that anything may send again uses ``attempt`` (``notifications.once``).
+    Never raises; the log line, ``<what> email <ref> not sent: <type>``, has the exception's
+    type and Postmark's ``ErrorCode`` only (``reason``: its message can hold an address, and
+    Postmark's words) and no traceback."""
     exc = await _send(email)
     if exc is None:
         return "sent", None
-    log.warning("%s email %s not sent: %s", what, ref, type(exc).__name__)
+    log.warning("%s email %s not sent: %s", what, ref, reason(exc))
     return "failed", _error(exc)
 
 
 async def attempt(email: Email, *, what: str, ref: object) -> tuple[Outcome, str | None]:
-    """``deliver`` for an email that must never go twice (the weekly review, ADR-038 §1):
+    """``deliver`` for an email that must never go twice (``notifications.once``: the weekly
+    review and digest, and every email a later run or a job's retry may try again; ADR-038 §1
+    and §8):
     "failed" only when Postmark certainly did not accept it (``EmailError.refused``: a
     documented refusal, or no connection made), so it can be sent again; "inactive" when the
     refusal is the address itself (``INACTIVE_RECIPIENT``), which a send again cannot change;
@@ -202,13 +213,13 @@ async def attempt(email: Email, *, what: str, ref: object) -> tuple[Outcome, str
     if exc is None:
         return "sent", None
     if isinstance(exc, EmailError) and exc.refused:
-        log.warning("%s email %s not sent: %s", what, ref, type(exc).__name__)
+        log.warning("%s email %s not sent: %s", what, ref, reason(exc))
         return ("inactive" if exc.code == INACTIVE_RECIPIENT else "failed"), _error(exc)
     log.warning(
         "%s email %s: no clear answer (%s), so it may have been sent; it is not sent again",
         what,
         ref,
-        type(exc).__name__,
+        reason(exc),
     )
     return "unknown", _error(exc)
 

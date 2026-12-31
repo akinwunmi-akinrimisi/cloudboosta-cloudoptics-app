@@ -7,7 +7,10 @@
 - ``advice``: per connection, our simulation next to AWS's options (``advisor``).
 - ``r8_candidates``: the advisory as an R8 recommendation, for the engine.
 - ``alert_expiries``: an email when a commitment has 60, 30 or 15 days left (one per
-  commitment and threshold), to admins and members who have not turned it off.
+  commitment and threshold), to admins and members who have not turned it off, at most once:
+  the lines are claimed before Postmark is called (``notifications.once``, ADR-038 §8). A
+  send that certainly failed for every reader is tried at the next refresh; one whose outcome
+  is unknown, or that went to some readers, is not.
 """
 
 from __future__ import annotations
@@ -35,8 +38,8 @@ from cloudoptics.fx import service as fx
 from cloudoptics.fx import shown as fx_shown
 from cloudoptics.fx import view as fx_view
 from cloudoptics.fx.view import Wording, as_view_currency, wording
-from cloudoptics.notifications import preferences
-from cloudoptics.notifications.email import Email, EmailError, get_mailer
+from cloudoptics.notifications import once, preferences
+from cloudoptics.notifications.email import Email
 from cloudoptics.platform.db import get_sessionmaker, scope
 from cloudoptics.platform.ids import uuid7
 from cloudoptics.platform.settings import get_settings
@@ -779,10 +782,23 @@ def due_threshold(days_left: int) -> int | None:
     return min(reached) if reached else None
 
 
-async def alert_expiries(session: AsyncSession, tenant_id: uuid.UUID, now: datetime) -> int:
-    """Email commitments that reached a threshold and were not alerted for it yet. Inside a
-    tenant-scoped transaction. One email per currency among the recipients (CUR AC5).
-    Returns emails sent."""
+EXPIRY_KIND = "commitment_expiry"
+EXPIRY_DONE = text("SELECT 1 FROM notification WHERE dedupe_key = :k AND status <> 'failed'")
+# Thresholds reached with nobody to email: their lines say so, and they are not sent later.
+EXPIRY_NO_RECIPIENT = text(
+    "INSERT INTO notification (id, tenant_id, kind, dedupe_key, recipients, subject, status) "
+    "VALUES (:id, :t, 'commitment_expiry', :k, '{}', :subject, 'skipped') "
+    "ON CONFLICT (tenant_id, dedupe_key) DO UPDATE SET recipients = EXCLUDED.recipients, "
+    "subject = EXCLUDED.subject, status = EXCLUDED.status, error = NULL, created_at = now() "
+    "WHERE notification.status = 'failed'"
+)
+
+
+async def prepare_expiries(
+    session: AsyncSession, tenant_id: uuid.UUID, now: datetime
+) -> once.Outgoing | None:
+    """The email of the commitments that reached a threshold and were not alerted for it yet,
+    one per reader's currency (CUR AC5), inside a tenant-scoped transaction. Sends nothing."""
     due: list[tuple[Held, int]] = []
     for h in await held(session, now):
         if not h.current or h.days_left is None:
@@ -790,51 +806,39 @@ async def alert_expiries(session: AsyncSession, tenant_id: uuid.UUID, now: datet
         threshold = due_threshold(h.days_left)
         if threshold is None:
             continue
-        done = (
-            await session.execute(
-                text("SELECT 1 FROM notification WHERE dedupe_key = :k AND status <> 'failed'"),
-                {"k": f"commitment:{h.id}:{threshold}"},
-            )
-        ).first()
+        done = (await session.execute(EXPIRY_DONE, {"k": f"commitment:{h.id}:{threshold}"})).first()
         if not done:
             due.append((h, threshold))
     if not due:
-        return 0
+        return None
     people = await preferences.recipients(
         session, tenant_id, "commitment_expiry", ("admin", "member")
     )
-    to = [p.email for p in people]
+    keys = [f"commitment:{h.id}:{threshold}" for h, threshold in due]
     subject = expiry_email(due, get_settings().app_url)[0]
-    status, error, sent = "skipped", None, 0
+    groups = preferences.by_currency(people)
+    if not groups:
+        for k in keys:
+            await session.execute(
+                EXPIRY_NO_RECIPIENT, {"id": uuid7(), "t": tenant_id, "k": k, "subject": subject}
+            )
+        return None
     today = now.date()
-    for currency, emails in preferences.by_currency(people).items():
+    emails = []
+    for currency, addresses in groups.items():
         words = await wording(session, tenant_id, as_view_currency(currency), today, today, today)
         _, body_text, body_html = expiry_email(due, get_settings().app_url, words)
-        try:
-            await get_mailer().send(
-                Email(emails, subject, body_text, body_html, tag="commitment-expiry")
-            )
-            status, sent = ("failed" if status == "failed" else "sent"), sent + 1
-        except EmailError as exc:
-            status, error = "failed", str(exc)
-            log.warning("commitment expiry alert for %s not sent: %s", tenant_id, exc)
-    for h, threshold in due:
-        await session.execute(
-            text(
-                "INSERT INTO notification (id, tenant_id, kind, dedupe_key, recipients, subject, "
-                "status, error) VALUES (:id, :t, 'commitment_expiry', :k, :to, :subject, "
-                ":status, :error) ON CONFLICT (tenant_id, dedupe_key) DO UPDATE SET "
-                "recipients = EXCLUDED.recipients, subject = EXCLUDED.subject, "
-                "status = EXCLUDED.status, error = EXCLUDED.error, created_at = now()"
-            ),
-            {
-                "id": uuid7(),
-                "t": tenant_id,
-                "k": f"commitment:{h.id}:{threshold}",
-                "to": to,
-                "subject": subject,
-                "status": status,
-                "error": error,
-            },
-        )
-    return sent
+        emails.append(Email(addresses, subject, body_text, body_html, tag="commitment-expiry"))
+    return once.Outgoing([once.Line(EXPIRY_KIND, k) for k in keys], emails)
+
+
+async def alert_expiries(tenant_id: uuid.UUID, now: datetime) -> int:
+    """Email commitments that reached a threshold and were not alerted for it yet, at most once
+    (its own transactions; none held while the email goes). Returns emails sent."""
+    async with get_sessionmaker()() as session, session.begin():
+        await scope(session, tenant_id=tenant_id)
+        out = await prepare_expiries(session, tenant_id, now)
+    result = await once.send_outgoing(
+        tenant_id, out, what="commitment expiry alert", ref=f"for tenant {tenant_id}"
+    )
+    return 0 if result is None else result.count

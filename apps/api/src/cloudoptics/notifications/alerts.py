@@ -4,7 +4,10 @@ a connection that was working gets worse.
 An alert goes out when a validation moves a connection's health from healthy to degraded
 or failed, or from degraded to failed; never for a connection that has not yet worked
 (the admin is setting it up and sees the result on screen). At most one email per
-connection, health and day (FR-NOT-04).
+connection, health and day (FR-NOT-04), sent at most once (``notifications.once``, ADR-038
+§8): its line is claimed before Postmark is called, so a job's retry or a stalled job's second
+run never sends it again. A failed send is not tried again (as before), nor is one whose
+outcome is unknown.
 """
 
 from __future__ import annotations
@@ -12,13 +15,16 @@ from __future__ import annotations
 import html
 import logging
 import uuid
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from cloudoptics.notifications.email import Email, EmailError, get_mailer
+from cloudoptics.notifications import once
+from cloudoptics.notifications.email import Email
+from cloudoptics.platform.db import get_sessionmaker, scope
 from cloudoptics.platform.ids import uuid7
 from cloudoptics.platform.settings import get_settings
 from cloudoptics.providers.naming import connection_label, provider_label
@@ -72,66 +78,89 @@ def connection_email(conn: Any, checks: list[dict[str, Any]], app_url: str) -> t
     return subject, "\n".join(lines), body
 
 
-async def send_connection_alert(
+KIND = "connection_alert"
+EXISTS = text("SELECT 1 FROM notification WHERE dedupe_key = :k")
+CONNECTION = text(
+    "SELECT provider_account_id AS aws_account_id, provider, account_type, health, "
+    "permission_checks FROM cloud_connection WHERE id = :c"
+)
+ADMINS = text(
+    "SELECT u.email FROM membership m JOIN app_user u ON u.id = m.user_id "
+    "WHERE m.tenant_id = :t AND m.role = 'admin' ORDER BY u.email"
+)
+NO_RECIPIENT = text(
+    "INSERT INTO notification (id, tenant_id, kind, dedupe_key, recipients, subject, status) "
+    "VALUES (:id, :t, 'connection_alert', :k, '{}', :subject, 'skipped') "
+    "ON CONFLICT (tenant_id, dedupe_key) DO NOTHING"
+)
+
+
+@dataclass(frozen=True)
+class Alert:
+    line: once.Line
+    email: Email
+    connection_id: uuid.UUID
+
+
+async def prepare(
     session: AsyncSession, tenant_id: uuid.UUID, connection_id: uuid.UUID
-) -> str:
-    """Inside a tenant-scoped transaction. Returns sent, failed or skipped."""
-    conn = (
-        await session.execute(
-            text(
-                "SELECT provider_account_id AS aws_account_id, provider, account_type, health, "
-                "permission_checks FROM cloud_connection "
-                "WHERE id = :c"
-            ),
-            {"c": connection_id},
-        )
-    ).one_or_none()
+) -> Alert | None:
+    """The alert due for the connection, inside a tenant-scoped transaction: None when its
+    health is fine, it was alerted (or tried) today for that health, or there is no admin to
+    email (then its line is written ``skipped``). Sends nothing."""
+    conn = (await session.execute(CONNECTION, {"c": connection_id})).one_or_none()
     if conn is None or conn.health not in ("degraded", "failed"):
-        return "skipped"
+        return None
     today = datetime.now(UTC).date().isoformat()
     key = f"connection:{connection_id}:{conn.health}:{today}"
-    exists = (
-        await session.execute(text("SELECT 1 FROM notification WHERE dedupe_key = :k"), {"k": key})
-    ).first()
-    if exists:
-        return "skipped"
-    recipients = [
-        r.email
-        for r in await session.execute(
-            text(
-                "SELECT u.email FROM membership m JOIN app_user u ON u.id = m.user_id "
-                "WHERE m.tenant_id = :t AND m.role = 'admin' ORDER BY u.email"
-            ),
-            {"t": tenant_id},
-        )
-    ]
+    if (await session.execute(EXISTS, {"k": key})).first():
+        return None
+    recipients = [r.email for r in await session.execute(ADMINS, {"t": tenant_id})]
     subject, body_text, body_html = connection_email(
         conn, conn.permission_checks or [], get_settings().app_url
     )
-    status, error = "skipped", None
-    if recipients:
-        try:
-            await get_mailer().send(
-                Email(recipients, subject, body_text, body_html, tag="connection-alert")
-            )
-            status = "sent"
-        except EmailError as exc:
-            status, error = "failed", str(exc)
-            log.warning("connection alert for %s not sent: %s", connection_id, exc)
-    await session.execute(
-        text(
-            "INSERT INTO notification (id, tenant_id, kind, dedupe_key, recipients, subject, "
-            "status, error) VALUES (:id, :t, 'connection_alert', :k, :to, :subject, :status, "
-            ":error) ON CONFLICT (tenant_id, dedupe_key) DO NOTHING"
-        ),
-        {
-            "id": uuid7(),
-            "t": tenant_id,
-            "k": key,
-            "to": recipients,
-            "subject": subject,
-            "status": status,
-            "error": error,
-        },
+    if not recipients:
+        await session.execute(
+            NO_RECIPIENT, {"id": uuid7(), "t": tenant_id, "k": key, "subject": subject}
+        )
+        return None
+    return Alert(
+        once.Line(KIND, key),
+        Email(recipients, subject, body_text, body_html, tag="connection-alert"),
+        connection_id,
     )
-    return status
+
+
+async def send(tenant_id: uuid.UUID, alert: Alert) -> str:
+    """Send a prepared alert once (``once.send``, its own transactions; none held while it
+    goes): its outcome, or ``skipped`` when another run had claimed it. A failed one is not
+    claimed again (``again=False``), as before."""
+    result = await once.send(
+        tenant_id,
+        [alert.line],
+        [alert.email],
+        what="connection alert",
+        ref=alert.connection_id,
+        again=False,
+    )
+    return "skipped" if result is None else result.outcome
+
+
+async def send_connection_alert(tenant_id: uuid.UUID, connection_id: uuid.UUID) -> str:
+    """Alert the admins if the connection's health is worse than fine and nobody was told
+    today. Its own short transactions. Returns sent, failed, unknown, inactive or skipped."""
+    async with get_sessionmaker()() as session, session.begin():
+        await scope(session, tenant_id=tenant_id)
+        alert = await prepare(session, tenant_id, connection_id)
+    return "skipped" if alert is None else await send(tenant_id, alert)
+
+
+def after_commit(session: AsyncSession, tenant_id: uuid.UUID, connection_id: uuid.UUID) -> None:
+    """``send_connection_alert`` once the caller's transaction has committed (inline jobs, in a
+    request: the worse health it saw is committed by then; ``db.after_commit``)."""
+    from cloudoptics.platform import db
+
+    async def work(_: AsyncSession) -> None:
+        await send_connection_alert(tenant_id, connection_id)
+
+    db.after_commit(session, work, ids=f"connection {connection_id}, tenant {tenant_id}")

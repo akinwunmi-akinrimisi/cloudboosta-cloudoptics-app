@@ -9,7 +9,7 @@ import procrastinate
 from sqlalchemy import text
 
 from cloudoptics.commitments import service
-from cloudoptics.platform.db import get_sessionmaker, scheduler_scope, scope
+from cloudoptics.platform.db import get_sessionmaker, scheduler_scope
 from cloudoptics.platform.jobs import defer_once
 from cloudoptics.providers import capability_for
 
@@ -29,10 +29,9 @@ async def defer_refresh(app: procrastinate.App, tenant_id: str, connection_id: s
 
 
 async def after_refresh(tenant_id: uuid.UUID) -> int:
-    """Expiry alerts, then the engine again so R8 follows the new figures."""
-    async with get_sessionmaker()() as session, session.begin():
-        await scope(session, tenant_id=tenant_id)
-        sent = await service.alert_expiries(session, tenant_id, datetime.now(UTC))
+    """Expiry alerts (at most once each: ``notifications.once``), then the engine again so R8
+    follows the new figures."""
+    sent = await service.alert_expiries(tenant_id, datetime.now(UTC))
     from cloudoptics.analysis.jobs import defer_analysis
     from cloudoptics.platform.jobs import get_job_app
 

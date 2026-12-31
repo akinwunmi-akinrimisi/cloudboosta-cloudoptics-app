@@ -420,11 +420,17 @@ async def _email_assignee(
         return
     key = str(uuid7())
     if get_settings().jobs_mode == "inline":
+        from cloudoptics.platform import db
         from cloudoptics.recommendations.notify import send_assignment_email
 
-        await send_assignment_email(
-            session, access.tenant_id, assignee_id, access.user.id, ids, key
-        )
+        tenant_id, actor_id = access.tenant_id, access.user.id
+
+        async def send(_: Any) -> None:
+            # After the request's commit: the assignment is there to read, and no connection
+            # is held while the email goes.
+            await send_assignment_email(tenant_id, assignee_id, actor_id, ids, key)
+
+        db.after_commit(session, send, ids=f"assignment {key}, tenant {tenant_id}")
     else:
         from cloudoptics.platform.jobs import get_job_app
         from cloudoptics.recommendations.jobs import defer_assignment_email
