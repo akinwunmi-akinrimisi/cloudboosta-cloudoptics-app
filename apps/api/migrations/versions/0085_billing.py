@@ -57,13 +57,13 @@ Expand only: six new tables and three lookup functions; nothing existing changes
   SECURITY DEFINER like the others; it returns each checkout's id and reference only.
 
 Revision ID: 0085
-Revises: 0093
+Revises: 0090
 """
 
 from cloudoptics.platform.migration_sql import run_sql
 
 revision = "0085"
-down_revision = "0093"
+down_revision = "0090"
 branch_labels = None
 depends_on = None
 
