@@ -264,21 +264,60 @@ def test_no_suite_can_be_switched_off_or_have_its_failure_ignored() -> None:
         assert steps[SUITES[1]]["if"] == "always()", job_id
 
 
+def in_group(rules: dict[str, Any], name: str) -> bool:
+    """Whether a Dependabot group with these rules takes ``name`` (dependabot-core's
+    DependencyGroup#contains?): one of its ``patterns`` matches (every name does, when it has
+    none) and none of its ``exclude-patterns`` does. ``*`` is the only wildcard and case is
+    ignored (WildcardMatcher). ``update-types`` is not part of it: it only limits which of the
+    group's updates go in its pull request."""
+
+    def matches(pattern: str) -> bool:
+        parts = (re.escape(part) for part in pattern.lower().split("*"))
+        return re.fullmatch(".*".join(parts), name.lower()) is not None
+
+    patterns = rules.get("patterns")
+    if patterns is not None and not any(matches(p) for p in patterns):
+        return False
+    return not any(matches(p) for p in rules.get("exclude-patterns", []))
+
+
 def test_a_playwright_bump_comes_in_its_own_dependabot_pull_request() -> None:
-    """A Playwright bump needs the E2E image's tag and digest moved with it. Dependabot puts a
+    """A Playwright bump needs the E2E image's tag and digest moved with it, so all three of its
+    packages (apps/e2e's @playwright/test and the playwright it installs, apps/site's
+    playwright-core) come in Playwright's group and in no other npm group. Dependabot puts a
     dependency in "the first group that it matches" (docs.github.com, Dependabot options
-    reference), so Playwright's group comes before npm-minor: a red Playwright bump does not
-    hold back every other npm update."""
+    reference) when it opens pull requests, so the group comes before npm-minor; but when it
+    refreshes npm-minor's open pull request it takes every dependency npm-minor matches
+    (dependabot-core, RefreshGroupUpdatePullRequest), so npm-minor excludes them too. Then a red
+    Playwright bump does not hold back every other npm update."""
     config = yaml.safe_load((ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8"))
     [npm] = [u for u in config["updates"] if u["package-ecosystem"] == "npm"]
-    names = list(npm["groups"])
-    matching = [
-        n
-        for n in names
-        if {"@playwright/test", "playwright"} <= set(npm["groups"][n].get("patterns", []))
-    ]
-    assert matching == ["playwright"], names
+    groups = npm["groups"]
+    # in_group reads these rules only (no dependency-type, applies-to...).
+    assert all(
+        set(rules) <= {"patterns", "exclude-patterns", "update-types"} for rules in groups.values()
+    ), groups
+    holders = {p: [g for g, rules in groups.items() if in_group(rules, p)] for p in PACKAGES}
+    assert holders == {p: ["playwright"] for p in PACKAGES}, holders
+    assert set(PACKAGES) <= set(groups["playwright"]["patterns"]), groups["playwright"]
+    names = list(groups)
     assert names.index("playwright") < names.index("npm-minor"), names
+
+
+def test_a_playwright_package_outside_its_group_is_caught() -> None:
+    """The check itself, on dependabot.yml as #244 left it: playwright-core matched npm-minor
+    only, and npm-minor, which has no patterns, matched all three. Refreshing npm-minor on #244's
+    commit, Dependabot put @playwright/test and playwright-core in it with the rest (#247)."""
+    old = {
+        "playwright": {"patterns": ["@playwright/test", "playwright"]},
+        "npm-minor": {"update-types": ["minor", "patch"]},
+    }
+    assert not in_group(old["playwright"], "playwright-core")
+    assert all(in_group(old["npm-minor"], p) for p in PACKAGES)
+    assert not in_group({"patterns": ["playwright"]}, "playwright-core")
+    assert in_group({"patterns": ["@PLAYWRIGHT/*"]}, "@playwright/test")
+    assert not in_group({"patterns": ["*"], "exclude-patterns": ["playwright*"]}, "playwright")
+    assert in_group({"update-types": ["minor"], "exclude-patterns": ["playwright*"]}, "vite")
 
 
 def test_the_test_apis_output_stays_out_of_the_public_log() -> None:
