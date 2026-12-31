@@ -14,7 +14,7 @@ import type {
   LastScan,
   RecommendationSummary,
 } from '../api/types'
-import { DailySpendChart, ShareList, type DailyBar } from '../components/charts'
+import { DailySpendChart, DailySpendChartLoading, ShareList, type DailyBar } from '../components/charts'
 import { ConnectInvites } from '../components/handoff'
 import { useEscapeToClose } from '../components/overlay'
 import { Alert, Button, Card, StatusPill, cx } from '../components/ui'
@@ -449,7 +449,7 @@ function SpendTrend({ tenantId }: { tenantId: string }) {
         {daily.data?.source === 'cost_explorer' ? 'This month so far, provisional' : `Last ${points.length} days`} ·
         amortised, after credits
       </p>
-      {daily.isLoading && <p className="text-sm text-secondary">Loading…</p>}
+      {daily.isLoading && <DailySpendChartLoading />}
       {daily.data && points.length === 0 && <p className="text-sm text-secondary">No daily data yet.</p>}
       {points.length > 0 && <DailySpendChart points={shown.bars} currency={shown.currency} total={shown.total} />}
       {points.length > 0 && shown.missing && (

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import uuid
 from collections import Counter
+from dataclasses import replace
 from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
@@ -129,6 +130,25 @@ def test_contributors_and_their_sentences() -> None:
     )  # fmt: skip
     assert changes.headline(w, usd) == changes.sentence(found[0], usd)
     assert changes.headline(None, usd) is None
+
+
+@pytest.mark.parametrize(
+    ("previous", "usd", "words"),
+    [
+        (1000, 996.99, "fell USD 3.01 (under 1%)"),
+        (1000, 1004, "rose USD 4.00 (under 1%)"),
+        # The percent is kept to one place: this one arrives as -0.0.
+        (100000, 99996.99, "fell USD 3.01 (under 1%)"),
+        (100, 100, "fell USD 0.00 (0%)"),
+        (100, 98.6, "fell USD 1.40 (-1%)"),
+        (0, 3.01, "rose USD 3.01 (new this month)"),
+    ],
+)
+def test_a_change_under_one_percent_never_reads_as_zero(
+    previous: float, usd: float, words: str
+) -> None:
+    c = changes.Contributor("AmazonEC2", "Amazon EC2", None, usd, previous, None, 0)
+    assert changes.sentence(c, lambda v: f"USD {v:,.2f}") == f"Amazon EC2 {words}."
 
 
 # --- through the API ----------------------------------------------------------------------
@@ -537,3 +557,18 @@ async def test_what_changed_on_the_api_in_the_digest_and_the_report(
     )
     _, text_, _ = monthly.render(report, "https://app.example")
     assert f"- {report.what_changed}" in text_
+    # The week's and the month's own totals, worded by the same rule.
+    for spend, words in ((1003.0, "under 1%"), (996.99, "under 1%"), (1000.0, "0%")):
+        week = replace(built, spend=spend, previous=1000.0)
+        subject, _, _ = digest.render(week, "https://app.example")
+        assert subject.endswith(f" spent ({words} on the week before)")
+        figures = report.spend.model_copy(
+            update={
+                "change_usd": round(spend - 1000, 2),
+                "change_percent": round((spend - 1000) / 10, 1),
+            }
+        )
+        subject, _, _ = monthly.render(
+            report.model_copy(update={"spend": figures}), "https://app.example"
+        )
+        assert subject.endswith(f" ({words} on the month before)")

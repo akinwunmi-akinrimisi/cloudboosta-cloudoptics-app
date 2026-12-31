@@ -609,7 +609,12 @@ def render(r: MonthlyReport, app_url: str, currency: str = "USD") -> tuple[str, 
     m = _Reader(r, currency)
     v = m.view
     total = m.say(v.total if v else None, s.usd)
-    trend = "" if s.change_percent is None else f" ({s.change_percent:+.0f}% on the month before)"
+    trend = (
+        ""
+        if s.change_percent is None
+        else f" ({what_changed.percent_change(s.change_percent, s.change_usd != 0)} "
+        "on the month before)"
+    )
     subject = f"{r.workspace}: {naming.clouds(r.providers)} spend for {label} was {total}{trend}"
     link = f"{app_url.rstrip('/')}/reports?month={r.month}"
     sections: list[tuple[str, list[str]]] = []

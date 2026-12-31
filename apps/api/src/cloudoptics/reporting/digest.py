@@ -237,7 +237,10 @@ def render(d: Digest, app_url: str, words: fx_view.Wording | None = None) -> tup
     app = app_url.rstrip("/")
     m = amounts(d, words)
     pct = d.change_percent
-    trend = "" if pct is None else f" ({pct:+.0f}% on the week before)"
+    changed = round(d.spend - d.previous, 2) != 0
+    trend = (
+        "" if pct is None else f" ({what_changed.percent_change(pct, changed)} on the week before)"
+    )
     subject = f"Your {naming.clouds(d.providers)} week: {m.days(d.spend_days)} spent{trend}"
     sections: list[tuple[str, list[str], str]] = []
 

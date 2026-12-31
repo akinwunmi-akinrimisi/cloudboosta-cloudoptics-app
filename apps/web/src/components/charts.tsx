@@ -18,6 +18,12 @@ function dayLabel(isoDate: string): string {
   })
 }
 
+// The boxes that give a chart its height, shared with its placeholder so the two cannot drift.
+const FIGURE = 'flex flex-col gap-2'
+const PLOT = 'h-40 w-full'
+const CAPTION = 'flex justify-between text-xs text-muted'
+const TABLE_TOGGLE = 'py-1'
+
 /**
  * The chart's figures as a table (PRD FR-UI-06: every chart has a table alternative), behind
  * a disclosure so it does not lengthen the page; screen readers and keyboards reach it like
@@ -26,7 +32,7 @@ function dayLabel(isoDate: string): string {
 export function ChartTable({ label, head, rows }: { label: string; head: string[]; rows: ReactNode[][] }) {
   return (
     <details className="text-xs">
-      <summary className="w-fit cursor-pointer py-1 text-secondary hover:text-primary">
+      <summary className={`w-fit cursor-pointer ${TABLE_TOGGLE} text-secondary hover:text-primary`}>
         Show {label.charAt(0).toLowerCase() + label.slice(1)} as a table
       </summary>
       {/* Focusable so keyboard users can scroll a long table (WCAG 2.1.1). */}
@@ -95,11 +101,11 @@ export function DailySpendChart({
   const last = points[points.length - 1]
 
   return (
-    <figure className="flex flex-col gap-2">
+    <figure className={FIGURE}>
       <svg
         viewBox={`0 0 ${width} ${height}`}
         preserveAspectRatio="none"
-        className="h-40 w-full"
+        className={PLOT}
         role="img"
         aria-label={`${label}, ${points.length} days, ${total} in total`}
       >
@@ -122,7 +128,7 @@ export function DailySpendChart({
         })}
       </svg>
       {first && last && (
-        <figcaption className="flex justify-between text-xs text-muted">
+        <figcaption className={CAPTION}>
           <span>{dayLabel(first.date)}</span>
           <span>Highest day {highest?.text ?? '—'}</span>
           <span>{dayLabel(last.date)}</span>
@@ -136,6 +142,24 @@ export function DailySpendChart({
         />
       )}
     </figure>
+  )
+}
+
+/**
+ * `DailySpendChart` while its figures are on the way, as tall as the chart: plot, the line of
+ * days and the table's toggle. What is under the card stays put when the chart arrives.
+ */
+export function DailySpendChartLoading() {
+  return (
+    <div className={FIGURE}>
+      <p className={`${PLOT} text-sm text-secondary`}>Loading…</p>
+      <p aria-hidden="true" className={CAPTION}>
+        &nbsp;
+      </p>
+      <p aria-hidden="true" className={`${TABLE_TOGGLE} text-xs`}>
+        &nbsp;
+      </p>
+    </div>
   )
 }
 
