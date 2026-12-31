@@ -24,7 +24,7 @@ Parameters:
     MinLength: 32
     MaxLength: 128
     AllowedPattern: "[\\w+=,.@:/-]+"
-    Description: Unique to your Cloudoptics workspace. Do not reuse.
+    Description: Unique to this Cloudoptics connection. Do not reuse.
   CloudopticsPrincipalArn:
     Type: String
     AllowedPattern: "arn:aws:iam::[0-9]{12}:role/[\\w+=,.@-]+"

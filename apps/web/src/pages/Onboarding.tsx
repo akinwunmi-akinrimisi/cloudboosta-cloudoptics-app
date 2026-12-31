@@ -275,7 +275,7 @@ function ConnectOptions({
 /**
  * The secondary hand-off, under "Not you? Send this to your admin": copies the one-click link
  * with a short note, for teams that would rather pass it on in their own chat. The link carries
- * only what AWS shows on its page anyway (the workspace's ExternalId and ids), works for this
+ * only what AWS shows on its page anyway (the connection's ExternalId and ids), works for this
  * workspace only and expires with the intent.
  */
 function ForColleague({ message, onCopied }: { message: string; onCopied: () => void }) {

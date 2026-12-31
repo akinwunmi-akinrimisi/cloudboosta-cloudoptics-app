@@ -118,7 +118,7 @@ Each runbook follows: **Trigger → Impact → Diagnose → Mitigate → Resolve
 | Slack app signing secret / client secret | On compromise or staff change | Slack app config → Secrets Manager |
 | KMS keys | Automatic yearly rotation (AWS KMS) | Old versions retained for decryption |
 | Cloudflare / DO / GitHub tokens (CI) | Prefer OIDC (no static); otherwise 90 days | Scoped tokens |
-| Tenant ExternalIds | Not rotated routinely (customer-side change); rotate on suspected exposure | Generate new ExternalId → customer updates stack parameter → validate |
+| Connection ExternalIds (one per connection) | Not rotated routinely (customer-side change); rotate on suspected exposure | Generate new ExternalId → customer updates stack parameter → validate |
 
 **Procedure (generic):**
 1. Create the new secret version in Secrets Manager (do not delete the old one).

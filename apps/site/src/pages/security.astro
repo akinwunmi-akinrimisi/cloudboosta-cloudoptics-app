@@ -51,7 +51,7 @@ const sections = [
         <h2 id="how-access-works-title">How access works</h2>
         <ol
           class="flow"
-          aria-label={`Cloudoptics asks AWS STS with your workspace's ExternalId and gets a session of at most ${hours} in one of two read-only roles in your account (or an optional third, read-only, for the application map), and reads.`}
+          aria-label={`Cloudoptics asks AWS STS with your connection's ExternalId and gets a session of at most ${hours} in one of two read-only roles in your account (or an optional third, read-only, for the application map), and reads.`}
         >
           <li class="node dark"><Icon name="eye" /><b>Cloudoptics</b><span class="mono">no access keys held</span></li>
           <li class="arrow" aria-hidden="true">
@@ -79,7 +79,7 @@ const sections = [
           </li>
           <li>
             <Icon name="check" /><span
-              >Each role trusts only the Cloudoptics principal, and only with the ExternalId unique to your workspace.</span
+              >Each role trusts only the Cloudoptics principal, and only with the ExternalId unique to this connection.</span
             >
           </li>
           <li><Icon name="check" /><span>Sessions last at most {hours}. You never give us access keys, and we hold none.</span></li>

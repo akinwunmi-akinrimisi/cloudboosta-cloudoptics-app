@@ -122,3 +122,27 @@ test("the app's copy (apps/web/src/data/permissions.json) is up to date with the
   const inApp = new Set(committed.roles.flatMap((r) => r.groups.flatMap((g) => g.actions)))
   assert.deepEqual([...inApp].sort(), [...inTemplate].sort())
 })
+
+// The ExternalId is made per connection (apps/api connectors/routes.py, aws.new_external_id(),
+// stored on cloud_connection.external_id_enc), so a workspace with two connections has two. The
+// pages, the FAQ, the legal pages and the templates' parameter text say so, never "per workspace".
+// The published template copy keeps its words until the owner publishes the next version (O1).
+test('the ExternalId is described per connection, never per workspace', () => {
+  const assumed = data.roles.filter((r) => r.usedBy.includes('ExternalId'))
+  assert.deepEqual(assumed.map((r) => r.logicalId), ['BillingRole', 'ResourceRole', 'MapRole'])
+  for (const role of assumed) assert.match(role.usedBy, /ExternalId unique to this connection/, role.logicalId)
+  const files = [
+    'apps/site/src/data/faq.ts',
+    'apps/site/src/data/permissions.yaml',
+    'apps/site/src/pages/security.astro',
+    'apps/site/src/legal/dpa.astro',
+    'apps/site/src/legal/terms.astro',
+    'infra/cloudformation/cloudoptics-access.yaml',
+    'infra/cloudformation/billing-role.yaml',
+  ]
+  const perWorkspace = /unique to your (?:cloudoptics )?workspace|workspace's (?:unique )?externalid|tenant-specific externalid/i
+  for (const file of files) {
+    const text = readFileSync(join(REPO_ROOT, file), 'utf8').replace(/\s+/g, ' ')
+    assert.doesNotMatch(text, perWorkspace, file)
+  }
+})

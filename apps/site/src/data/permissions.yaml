@@ -17,7 +17,7 @@ roles:
   - logicalId: BillingRole
     title: Billing role
     readOnly: true
-    usedBy: Cloudoptics, only with the ExternalId unique to your workspace
+    usedBy: Cloudoptics, only with the ExternalId unique to this connection
     summary: Reads your costs, the bill export, Savings Plans, budgets, AWS's public prices and the list of accounts.
     groups:
       - actions: [ce:Get*, ce:Describe*, ce:List*]
@@ -64,7 +64,7 @@ roles:
   - logicalId: ResourceRole
     title: Resource role
     readOnly: true
-    usedBy: Cloudoptics, only with the ExternalId unique to your workspace
+    usedBy: Cloudoptics, only with the ExternalId unique to this connection
     summary: Reads resource settings, tags and usage metrics. In an AWS Organization every member account gets the same role.
     # The member-account copy rolled out by the StackSet must grant exactly the same actions.
     sameAs: infra/cloudformation/resource-role.yaml
@@ -131,7 +131,7 @@ roles:
     readOnly: true
     # Off unless the customer sets EnableApplicationMap to true (the template creates the role only then).
     optional: true
-    usedBy: Cloudoptics, only with the ExternalId unique to your workspace, and only if you turn on the application map
+    usedBy: Cloudoptics, only with the ExternalId unique to this connection, and only if you turn on the application map
     summary: Optional, and off unless you turn on the application map. Reads the layout of your resources (network, compute, data stores and account structure) so Cloudoptics can draw them and show what each costs. Changes nothing.
     groups:
       - actions:
