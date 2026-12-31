@@ -20,6 +20,7 @@ import { ExportButton } from '../components/exports'
 import { NatRoutes } from '../components/natRoutes'
 import { useEscapeToClose } from '../components/overlay'
 import { Alert, Button, Card, cx } from '../components/ui'
+import { checkSaid, notVerifiedSaid } from '../lib/checkWords'
 import { accountLabel, accountNoun } from '../lib/providers'
 import { RULES } from '../lib/rules'
 import { formatAmount } from '../lib/money'
@@ -504,23 +505,6 @@ function VerifiedBadge() {
   )
 }
 
-const CHECKS: Record<string, string> = {
-  volume_deleted: 'The volume is deleted.',
-  snapshot_deleted: 'The snapshot is deleted.',
-  snapshot_archived: 'The snapshot is in the archive tier.',
-  address_released: 'The address is released.',
-  load_balancer_deleted: 'The load balancer is deleted.',
-  volume_type_gp3: 'The volume is gp3 now.',
-  instance_stopped: 'The server is stopped.',
-  instance_terminated: 'The server is terminated.',
-  database_stopped: 'The database is stopped.',
-  database_deleted: 'The database is deleted.',
-  instance_type_changed: 'The server has the recommended type now.',
-  resource_gone: 'The resource no longer exists.',
-  rule_no_longer_applies: 'The rule no longer finds anything to change.',
-  unchanged: 'The latest scan shows no change yet.',
-}
-
 function shortDate(iso: string): string {
   return new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })
 }
@@ -556,9 +540,9 @@ function realisedNote(rec: Recommendation, money: (usd: number) => string): { la
 }
 
 /** After the fix (PRD US-5.1/5.2): what the scans saw and the saving it made. */
-function Outcome({ rec, money }: { rec: Recommendation; money: (usd: number) => string }) {
+export function Outcome({ rec, money }: { rec: Recommendation; money: (usd: number) => string }) {
   const v = rec.verification
-  const seen = v ? (CHECKS[v.check] ?? v.check) : null
+  const seen = v ? (checkSaid(v.check, rec.regionId) ?? v.check) : null
   if (rec.status === 'done') {
     return (
       <Alert tone="info">
@@ -569,10 +553,15 @@ function Outcome({ rec, money }: { rec: Recommendation; money: (usd: number) => 
     )
   }
   if (rec.status === 'not_verified') {
+    const why = v ? notVerifiedSaid(v.check, rec.regionId) : null
     return (
       <Alert tone="warning">
-        Marked done, but 72 hours later the scans still do not show the change. Check it was made in{' '}
-        {accountLabel(rec.provider, rec.accountId)}; it is verified as soon as a scan sees it.
+        {why ?? (
+          <>
+            Marked done, but 72 hours later the scans still do not show the change. Check it was made in{' '}
+            {accountLabel(rec.provider, rec.accountId)}; it is verified as soon as a scan sees it.
+          </>
+        )}
       </Alert>
     )
   }

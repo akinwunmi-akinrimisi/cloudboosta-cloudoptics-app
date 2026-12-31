@@ -629,7 +629,7 @@ says nothing for them until the next scan.
 | N2: R16 may never fire | Open item: check on a recorded export; not counted among the ten until then ("R16" above) | (none) |
 | N3: R16's saving was 30 days | Cost ÷ hours billed × 730, as the other rules | `test_lambda_provisioned_concurrency_never_used`, `test_lambda_threshold_and_bill_shapes_it_cannot_read` |
 | N4: 4c-1 marked done | `prd-trace.yaml` marks 4c-1 partial; `prd-status` regenerated | `scripts/prd_trace.py` |
-| Verification | `CHECKS` for R3c (`ebs_gp3_billed`: no io1 IOPS charge and the gp3 volume billed), R17 (`dynamodb_ia_billed`: no Standard storage and Standard-IA storage billed), R19, R20, R22 and R16 (their own charge not billed). Each is "implemented" only when that charge stopped on the newest complete bill day; otherwise the row expires. R19: a day on which the account bills any On-demand Advantage usage type in the Region does not count (round 3 below) | `test_the_bill_shows_whether_each_fix_was_made`, `test_from_the_stored_bill_to_the_api` |
+| Verification | `CHECKS` for R3c (`ebs_gp3_billed`: no io1 IOPS charge and the gp3 volume billed), R17 (`dynamodb_ia_billed`: no Standard storage and Standard-IA storage billed), R19, R20, R22 and R16 (their own charge not billed). Each is "implemented" only when that charge stopped on the two complete bill days (both known); otherwise the row expires. R19: a day of a bill month in which the account bills any On-demand Advantage usage type in the Region does not count, and the check says so (`kinesis_on_demand_advantage`; rounds 3 and 4 below) | `test_the_bill_shows_whether_each_fix_was_made`, `test_from_the_stored_bill_to_the_api` |
 
 **Open: R22 is built but not counted, until R22-ENABLE (review of #235, round 2).** R22 stays
 in the code, and says nothing for any tenant today, for three reasons that all ship in the
@@ -705,8 +705,8 @@ Sources (read 30 Dec 2026):
 
 ## Review of PR #235, round 3 (31 Dec 2026)
 
-Rebased onto main 24885772 (#244, CI only); migration 0090 still revises 0093;
-`MAPPING_VERSION` unchanged (`cur2-focus-2`).
+Rebased onto main c2bb598f (#248, FIXTURE-TAGS; first onto 24885772, #244, CI only);
+migration 0090 still revises 0093; `MAPPING_VERSION` unchanged (`cur2-focus-2`).
 
 | Item | Change | Tests |
 |---|---|---|
@@ -737,6 +737,33 @@ Sources (read 31 Dec 2026):
 - AWS Price List bulk API, AmazonKinesis offer 20261210175517:
   https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonKinesis/current/us-east-1/index.json
   (and `/eu-west-1/`, `/eu-central-1/`)
+
+## Review of PR #235, round 4 (31 Dec 2026)
+
+The round-3 re-review (READY WITH NITS on fb8248bd) re-read the Price List in all 37
+Regions: the six usage types are complete today and every Region prefix is stripped. It
+suggested one change and raised two nits; the coordinator decided how to treat each. Base
+main c2bb598f; migration 0090 still revises 0093; `MAPPING_VERSION` unchanged.
+
+| Item | Change | Tests |
+|---|---|---|
+| S-r3-1: a seventh Advantage usage type would slip past the exact list | The list stays (the documented six). `services.on_demand_advantage` also takes any Kinesis usage type with "advantage" in its name, any case, after the Region prefix; the loader pattern (`KINESIS_USAGE_TYPES`, read with `~*`) loads any such type. AWS added three in 2026 (3 types in the Nov 2025 and Jul 2026 offers, 5 in Sep, 6 in Dec). On today's Price List the fallback gives the same six; a misfire only keeps R19 quiet | `test_a_new_on_demand_advantage_usage_type_counts_too`, `test_the_bill_lines_the_new_rules_load` (two new types), `test_an_advantage_day_with_no_listed_line_is_not_a_fix[new_type_only]` (the reviewer's RISK probe) |
+| The metering gap: neither AWS page says how often the shortfall is metered | Once the account bills any Advantage line in the row's Region in a bill month (any day up to its newest, the partial newest day included), every day of that month counts as Advantage for R19's check (`ACCOUNT_USAGE_IN`, `ACCOUNT_MODE`). A day of another month does not: Advantage in September says nothing of two clean days in October. At worst a real deletion is verified the month after | `test_on_demand_advantage_counts_for_its_whole_bill_month` (Advantage on 1 Oct only then two clean days; Advantage the month before, with the stream's hours gone and still billed; the partial newest day in the same month and in a new one; complete days in two months), `test_an_advantage_day_with_no_listed_line_is_not_a_fix[no_line_on_the_days]`, `test_marked_done_under_on_demand_advantage_waits_for_a_month_without_it`, `test_on_demand_advantage_on_a_complete_day_says_nothing_of_the_stream` (expectations moved to the month) |
+| N-r3-1: the expired and not-verified notes gave the wrong reason | The reviewer's words. Expired, any bill-checked rule: "The rule no longer finds this, and the bill does not show the charge stopped on two full bill days, ...". R19 under Advantage has its own check code, `kinesis_on_demand_advantage` (returned when a complete day is under Advantage and the stream bills no hours on the newest day), with its own expired and not-verified notes naming the Region (`EXPIRED_SAID`, `NOT_VERIFIED_SAID`). The web's copy of the check words (`apps/web/src/lib/check-words.json`, which the recommendation page reads) had fallen behind: it lacked every bill check's words, so a verified bill-checked row showed its code. It now equals the API's `SAID` and `NOT_VERIFIED_SAID`, and a test fails when a code has no words or the two differ | `test_the_timeline_says_why_a_bill_checked_row_is_not_done`, `test_every_check_code_has_words_in_the_api_and_the_web`, `test_an_idle_stream_under_on_demand_advantage_is_not_a_fix` (the expired note), `apps/web/src/pages/Recommendations.outcome.test.tsx` |
+| N-r3-2: this ADR named the earlier base and "the newest complete bill day" | Round 3's base is c2bb598f; the verification row says "two complete bill days" | (text) |
+
+The reviewer's second RISK probe dated the account's Advantage lines 25 to 30 Sep, with two
+clean days on 1 and 2 Oct. Under the coordinator's rule that is the case "Advantage last
+month, two clean days this month", which is verified when the stream's hours are gone; the
+repo test moves those lines into October (Advantage 1 to 3 Oct, clean 4 and 5 Oct). An
+account still on Advantage whose shortfall is billed only at the end of a month could
+therefore verify a stream early in the next month; the pilot's recorded export (4c-gate)
+should show how the shortfall is metered.
+
+Sources: as for round 3 (read 31 Dec 2026); the earlier offers 20251118005655,
+20260717054856 and 20260911124443 from the same Price List version index
+(https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonKinesis/index.json), as the
+reviewer read them.
 
 ## Candidates for the next rules (research, 25 Dec 2026)
 
@@ -1009,7 +1036,8 @@ before building.
   account, Region, resource, usage type).
 - R10 changes behaviour (whole window), so its rule version goes from 2 to 3.
 - Verification expires a bill-only row of R3b, R10, R14 or R15 that its rule no longer finds
-  while the bill still shows the charge (`expired`, reopened if found again).
+  while the bill does not show the charge stopped on two full bill days (`expired`, reopened
+  if found again).
 - Each account's bill is read up to its own newest day (`billing.newest_bill_days`), in the
   rules, the bill loader and the verification. `billing._window` now returns each account's
   newest day, not one day for the workspace; R6b reads it too.

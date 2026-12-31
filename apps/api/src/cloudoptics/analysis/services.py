@@ -443,8 +443,14 @@ ADVANTAGE_USAGE_TYPES = frozenset({
 
 def on_demand_advantage(usage_type: str) -> bool:
     """A Kinesis line billed under On-demand Advantage (``EU-``, ``USE1-``... prefix or none):
-    R19 and its bill check say nothing of a stream in that account and Region."""
-    return bare_usage_type(usage_type) in ADVANTAGE_USAGE_TYPES
+    R19 and its bill check say nothing of a stream in that account and Region. The six
+    listed types, or any type with "advantage" in its name (any case): AWS added three in
+    2026 (3 in the Nov 2025 and Jul 2026 offers, 5 in Sep, 6 in Dec), and one not listed
+    yet must not let the check verify a stream it cannot see. On today's Price List the
+    fallback gives the same six; a misfire only keeps R19 quiet (review of #235, round 3:
+    S-r3-1)."""
+    bare = bare_usage_type(usage_type)
+    return bare in ADVANTAGE_USAGE_TYPES or "advantage" in bare.lower()
 
 
 def _stream(resource_id: str) -> str:
