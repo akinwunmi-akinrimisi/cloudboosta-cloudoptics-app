@@ -303,11 +303,9 @@ async def test_poll_queues_every_connection_with_an_export(
 
 
 async def test_queue_mode_defers_the_ingest(client: AsyncClient, login, owner_sql) -> None:
-    from cloudoptics.platform.jobs import get_job_app
     from cloudoptics.platform.settings import get_settings
 
     settings = get_settings()
-    get_job_app.cache_clear()
     tenant, connection, headers = await connected(client, login, owner_sql)
     settings.jobs_mode = "queue"
     try:

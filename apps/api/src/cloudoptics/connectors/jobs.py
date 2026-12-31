@@ -182,7 +182,15 @@ async def validate_connection(tenant_id: str, connection_id: str, tag: str | Non
             await session.execute(GIVE_STATUS_BACK, {"c": uuid.UUID(connection_id)})
         raise
     if result is None:
-        return "disconnected"
+        # Nothing stored: the connection was disconnected meanwhile, or no longer holds the
+        # ciphertext the check used (``service._store_result``). One still validating gets its
+        # status back, as above, so "Check again" says it could not check.
+        cid = uuid.UUID(connection_id)
+        async with get_sessionmaker()() as session, session.begin():
+            await scope(session, tenant_id=uuid.UUID(tenant_id))
+            await session.execute(GIVE_STATUS_BACK, {"c": cid})
+            row = (await session.execute(QUEUED_FOR, {"c": cid})).one_or_none()
+        return "disconnected" if row is None or row.status == "disconnected" else "superseded"
     if isinstance(result, str):
         return result
     if result.status != "failed":

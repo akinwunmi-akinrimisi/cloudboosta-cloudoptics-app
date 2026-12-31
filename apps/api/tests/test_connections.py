@@ -245,11 +245,9 @@ async def test_queue_mode_defers_a_job_that_the_worker_completes(
     client: AsyncClient, login, fake_aws, owner_sql
 ) -> None:
     from cloudoptics.connectors.jobs import validate_connection
-    from cloudoptics.platform.jobs import get_job_app
     from cloudoptics.platform.settings import get_settings
 
     settings = get_settings()
-    get_job_app.cache_clear()
     tenant, headers = await workspace(client, login)
     cid = (
         await client.post(

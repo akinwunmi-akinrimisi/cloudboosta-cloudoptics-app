@@ -454,8 +454,6 @@ async def test_profile_tick_queues_drift_after_the_slot(  # type: ignore[no-unty
     profile's run lock in ``mutex`` mode, once (a second tick in the window queues nothing)."""
     from test_profile_job import accept, profiled_workspace
 
-    from cloudoptics.platform.jobs import get_job_app
-
     w = await profiled_workspace(client, login, owner_sql, monkeypatch)
     accept(owner_sql, w)
     monkeypatch.setattr(costmap_jobs, "PROFILE_TASK", registered(costmap_jobs.PROFILE_TASK).name)
@@ -480,7 +478,6 @@ async def test_profile_tick_queues_drift_after_the_slot(  # type: ignore[no-unty
         assert rows[1][0].endswith("costmap.drift")
     finally:
         owner_sql("DELETE FROM procrastinate_jobs WHERE args->>'connection_id' = %s", w.connection)
-        get_job_app.cache_clear()
 
 
 # --- the job ---------------------------------------------------------------------------------

@@ -995,13 +995,23 @@ async def test_3a_3_a_check_left_validating_with_no_job_is_taken_up(
     nothing back; stall recovery failing it; a worker still on the previous release failing
     it before its body), the 6-hourly run queues it again, with its tag, under
     ``validate:<id>`` (``OWED``). Never beside one that waits or runs: a running check is
-    inside its deadline and gives the status back itself."""
+    inside its deadline and gives the status back itself. Every cloud: a DigitalOcean
+    connection left validating is queued too, with no tag."""
     from test_callback_lifecycle import QueueMode
 
     from cloudoptics.connectors import jobs
 
     tenant, connection, headers = await healthy_connection(client, login, "owed@example.com")
     [(enc,)] = owner_sql("SELECT external_id_enc FROM cloud_connection WHERE id = %s", connection)
+    other_cloud = str(uuid.uuid4())
+    owner_sql(
+        "INSERT INTO cloud_connection (id, tenant_id, provider, provider_account_id, "
+        "account_type, role_arn, external_id_enc, stack_name, status) VALUES "
+        "(%s, %s, 'digitalocean', %s, 'standalone', '-', '\\x02', '-', 'validating')",
+        other_cloud,
+        tenant,
+        str(uuid.uuid4()),
+    )
     queued: dict[str, tuple[str, str, dict[str, Any]]] = {}
 
     async def capture(app: Any, name: str, lock: str, *_: Any, **kw: Any) -> None:
@@ -1030,8 +1040,12 @@ async def test_3a_3_a_check_left_validating_with_no_job_is_taken_up(
         name, lock, kw = queued[connection]
         assert (name, lock) == (jobs.VALIDATE_TASK, f"validate:{connection}")
         assert kw["tag"] == jobs.stored_tag("aws", enc)
+        name, lock, kw = queued[other_cloud]
+        assert (name, lock) == (jobs.VALIDATE_TASK, f"validate:{other_cloud}")
+        assert "tag" not in kw
     finally:
         owner_sql("DELETE FROM procrastinate_jobs WHERE args->>'connection_id' = %s", connection)
+        owner_sql("DELETE FROM cloud_connection WHERE id = %s", other_cloud)
 
 
 async def test_3a_3_a_check_stopped_at_its_deadline_is_finished_by_the_6_hourly_run(
@@ -1133,3 +1147,171 @@ async def test_3a_3_a_check_that_ran_across_a_reconnect_stores_nothing(
         connection,
     ) == [("pending", None, before)]
     assert queued_alerts == [] and mailer.sent == []
+
+
+@pytest.mark.parametrize("proven", [True, False], ids=["stack-proven", "stack-refused"])
+async def test_3a_3_a_check_of_a_reported_stack_that_ran_across_a_reconnect_changes_nothing(
+    client: AsyncClient, login, owner_sql, mailer, queued_alerts, proven: bool
+) -> None:  # type: ignore[no-untyped-def]
+    """A check of the values a stack reported (``pending_stack``) that ran while an admin
+    disconnected and reconnected the account leaves the reconnected connection as the
+    reconnect made it, whether the stack's role worked or not: no stack values, no audit
+    row, no result, no alert. The stack's values, like the result, are written only while
+    the row still holds the ciphertext the check used."""
+    from test_callback_lifecycle import PickyFactory
+
+    from cloudoptics.connectors import aws, jobs
+    from cloudoptics.connectors.crypto import get_encryptor
+
+    tenant, connection, _ = await healthy_connection(client, login, f"stack-{proven}@example.com")
+    [(acct, kind, role, before)] = owner_sql(
+        "SELECT provider_account_id, account_type, role_arn, last_validated_at "
+        "FROM cloud_connection WHERE id = %s",
+        connection,
+    )
+    acct = acct.strip()
+    # A stack with another role than the connection's (the single stack replacing two).
+    stack = {
+        "accountType": kind,
+        "roleArn": aws.billing_role_arn(acct, aws.ACCESS_STACK_NAME),
+        "stackName": aws.ACCESS_STACK_NAME,
+        "stackVersion": "2.4.0",
+        "curBucket": None,
+        "curPrefix": None,
+    }
+    assert stack["roleArn"] != role
+    owner_sql(
+        "UPDATE cloud_connection SET pending_stack = CAST(%s AS jsonb) WHERE id = %s",
+        json.dumps(stack),
+        connection,
+    )
+    new_id = secrets.token_hex(16)
+    new = get_encryptor().encrypt(new_id, uuid.UUID(tenant))
+
+    class Reconnected(PickyFactory):
+        """While the check waits for AWS, the account is disconnected and connected again
+        (the row as the reconnect leaves it). The old role refuses the new External ID."""
+
+        reconnected = False
+
+        def assume(self, role_arn: str, external_id: str, name: str) -> FakeSession:
+            if not self.reconnected:
+                self.reconnected = True
+                owner_sql(
+                    "UPDATE cloud_connection SET status = 'pending', health = NULL, "
+                    "external_id_enc = %s, stack_name = %s, stack_version = NULL, "
+                    "pending_stack = NULL WHERE id = %s",
+                    new,
+                    aws.STACK_NAME,
+                    connection,
+                )
+            return super().assume(role_arn, external_id, name)
+
+    factory = Reconnected(healthy_clients(acct))
+    factory.denied.add(new_id)
+    if not proven:
+        factory.denied.add(stack["roleArn"])
+    service.set_session_factory(factory)
+    outcome = await jobs.validate_connection(tenant, connection)
+    assert owner_sql(
+        "SELECT status, health, stack_name, stack_version, role_arn, pending_stack, "
+        "last_validated_at FROM cloud_connection WHERE id = %s",
+        connection,
+    ) == [("pending", None, aws.STACK_NAME, None, role, None, before)]
+    assert owner_sql(
+        "SELECT count(*) FROM audit_log WHERE tenant_id = %s AND action IN "
+        "('connection.stack_changed', 'connection.stack_change_rejected')",
+        tenant,
+    ) == [(0,)]
+    assert queued_alerts == [] and mailer.sent == []
+    assert outcome == "superseded"
+
+
+async def test_3a_3_a_check_whose_secret_is_rewritten_meanwhile_gives_the_status_back(
+    client: AsyncClient, login, owner_sql, mailer, queued_alerts
+) -> None:  # type: ignore[no-untyped-def]
+    """A queued check during which the same External ID is written again under a new
+    ciphertext (the one rewrite under KMS of a secret from before it, ``secrets.reencrypt``)
+    stores nothing: it answers for the ciphertext it read. It gives the connection its
+    status back, as a check that decided nothing does, so "Check again" says it could not
+    check instead of showing "Checking…" until the 6-hourly run."""
+    from cloudoptics.connectors import jobs
+    from cloudoptics.connectors.crypto import get_encryptor
+
+    tenant, connection, headers = await healthy_connection(client, login, "rewrite@example.com")
+    [(acct, before)] = owner_sql(
+        "SELECT provider_account_id, last_validated_at FROM cloud_connection WHERE id = %s",
+        connection,
+    )
+    try:
+        args = await queued_check(
+            client, owner_sql, f"/v1/tenants/{tenant}/connections/{connection}", headers
+        )
+
+        class Rewritten(FakeSessionFactory):
+            """While the check waits for AWS, its External ID is encrypted again."""
+
+            rewritten = False
+
+            def assume(self, *a: Any, **kw: Any) -> Any:
+                if not self.rewritten:
+                    self.rewritten = True
+                    [(old,)] = owner_sql(
+                        "SELECT external_id_enc FROM cloud_connection WHERE id = %s", connection
+                    )
+                    enc, tid = get_encryptor(), uuid.UUID(tenant)
+                    owner_sql(
+                        "UPDATE cloud_connection SET external_id_enc = %s WHERE id = %s",
+                        enc.encrypt(enc.decrypt(bytes(old), tid), tid),
+                        connection,
+                    )
+                return super().assume(*a, **kw)
+
+        service.set_session_factory(Rewritten(healthy_clients(acct.strip())))
+        outcome = await jobs.validate_connection(**args)
+        assert owner_sql(
+            "SELECT status, health, last_validated_at FROM cloud_connection WHERE id = %s",
+            connection,
+        ) == [("healthy", "healthy", before)]
+        assert queued_alerts == [] and mailer.sent == []
+        assert outcome == "superseded"
+    finally:
+        owner_sql("DELETE FROM procrastinate_jobs WHERE args->>'connection_id' = %s", connection)
+
+
+async def test_3a_3_a_check_that_upgrades_its_own_secret_stores_its_result(
+    client: AsyncClient, login, owner_sql, mailer, queued_alerts, monkeypatch
+) -> None:  # type: ignore[no-untyped-def]
+    """A check that reads a secret from before KMS writes it again under KMS in its own
+    transaction (``open_external_id``), and its result is stored against that new
+    ciphertext."""
+    from test_crypto_kms import KEY_ARN, FakeKms
+
+    from cloudoptics.connectors import crypto, jobs
+    from cloudoptics.platform.settings import get_settings
+
+    tenant, connection, headers = await healthy_connection(client, login, "upgrade@example.com")
+    [(enc, before)] = owner_sql(
+        "SELECT external_id_enc, last_validated_at FROM cloud_connection WHERE id = %s",
+        connection,
+    )
+    assert bytes(enc)[:1] == b"\x01"  # from before KMS
+    kms = FakeKms()
+    try:
+        args = await queued_check(
+            client, owner_sql, f"/v1/tenants/{tenant}/connections/{connection}", headers
+        )
+        monkeypatch.setattr(crypto, "_broker_kms_client", lambda: kms)
+        monkeypatch.setattr(crypto, "_waited_kms_client", lambda: kms)
+        monkeypatch.setattr(get_settings(), "kms_key_id", KEY_ARN)
+        crypto.get_encryptor.cache_clear()
+        assert await jobs.validate_connection(**args) == "healthy"
+        [(status, after, now)] = owner_sql(
+            "SELECT status, last_validated_at, external_id_enc FROM cloud_connection WHERE id = %s",
+            connection,
+        )
+        assert status == "healthy" and after > before and bytes(now)[:1] == b"\x02"
+    finally:
+        monkeypatch.undo()
+        crypto.get_encryptor.cache_clear()
+        owner_sql("DELETE FROM procrastinate_jobs WHERE args->>'connection_id' = %s", connection)
