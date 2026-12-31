@@ -904,9 +904,10 @@ def test_billing_on_without_what_it_needs_stops_the_setup_run_before_anything_ch
     for switch in ("true", " True ", "TRUE"):
         ran = run_step(check["run"], {**present, "BILLING_ENABLED": switch})
         assert ran.returncode == 0, (switch, ran.stdout)
-    for name in BILLING_REQUIRED:
+    for n, name in enumerate(BILLING_REQUIRED):
         values = {**present, **dict.fromkeys(BILLING_REQUIRED, secret)}
-        ran = run_step(check["run"], {**values, "BILLING_ENABLED": " true", name: ""})
+        on = (" true", "TRUE\n", "\tTrue")[n % 3]  # as the switch loop reads it
+        ran = run_step(check["run"], {**values, "BILLING_ENABLED": on, name: ""})
         assert ran.returncode != 0, name
         assert f"::error::{prefix}BILLING_ENABLED is true but missing" in ran.stdout
         named = ran.stdout.rsplit(":", 1)[1].split("(")[0].split()
