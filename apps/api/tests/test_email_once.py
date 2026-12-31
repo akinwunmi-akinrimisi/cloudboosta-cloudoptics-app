@@ -445,3 +445,50 @@ async def test_once_a_budget_alert_sent_to_one_currency_is_not_sent_again_for_th
         tenant["id"],
     )
     assert status == "sent" and error.startswith("partly sent (1 of 2): postmark_422: 300")
+
+
+# The claim itself ----------------------------------------------------------------------------
+
+
+async def test_once_a_claim_takes_every_line_or_none_and_never_one_sent_or_in_doubt(
+    client: AsyncClient, login, owner_sql
+) -> None:
+    """A run that read the log before another run claimed (or sent) a line gets nothing: a
+    line sent, being sent or skipped is never claimed; a failed one is, unless that email never
+    tries a failure again; and one email's lines are claimed all together or not at all."""
+    from cloudoptics.notifications import once
+    from cloudoptics.platform.db import get_sessionmaker, scope
+
+    tenant, _, _ = await workspace(client, login, owner_sql)
+    tid = uuid.UUID(tenant["id"])
+    for status in ("sent", "sending", "skipped", "failed"):
+        owner_sql(
+            "INSERT INTO notification (id, tenant_id, kind, dedupe_key, recipients, subject, "
+            "status) VALUES (gen_random_uuid(), %s, 'anomaly_alert', %s, '{}', 's', %s)",
+            tenant["id"],
+            f"anomaly:{status}",
+            status,
+        )
+
+    async def claim(*keys: str, again: bool = True) -> once.Claimed | None:
+        async with get_sessionmaker()() as session, session.begin():
+            await scope(session, tenant_id=tid)
+            lines = [once.Line("anomaly_alert", f"anomaly:{k}") for k in keys]
+            return await once.claim(session, tid, lines, ["a@example.com"], "s", again=again)
+
+    def status(key: str) -> list[tuple[Any, ...]]:
+        return owner_sql(
+            "SELECT status FROM notification WHERE tenant_id = %s AND dedupe_key = %s",
+            tenant["id"],
+            f"anomaly:{key}",
+        )
+
+    for taken in ("sent", "sending", "skipped"):
+        assert await claim(taken) is None
+        assert status(taken) == [(taken,)]
+    assert await claim("new", "sent") is None  # all or none
+    assert status("new") == []
+    assert await claim("failed", again=False) is None
+    got = await claim("failed", "new")
+    assert got is not None and len(got.ids) == 2 and not got.rested
+    assert status("failed") == status("new") == [("sending",)]
