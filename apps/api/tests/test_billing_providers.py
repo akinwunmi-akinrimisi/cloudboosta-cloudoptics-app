@@ -348,11 +348,11 @@ async def test_paystack_checkout_needs_an_email(paystack: fake_paystack.FakePays
 
 
 async def _paid_paystack(
-    paystack: fake_paystack.FakePaystack, **pay: int
+    paystack: fake_paystack.FakePaystack, *, amount: int | None = None
 ) -> tuple[CheckoutRequest, list[dict]]:
     req = request_for(STARTER_NGN, email="payer@example.com")
     started = await registry.get("paystack").checkout.start(req)
-    return req, paystack.pay(started.session_ref, **pay)
+    return req, paystack.pay(started.session_ref, amount=amount)
 
 
 async def test_paystack_charge_success_is_verified_with_paystack(
