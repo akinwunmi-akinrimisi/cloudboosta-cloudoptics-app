@@ -1746,6 +1746,73 @@ async def test_a_look_that_never_answers_is_bounded_and_ends_in_change_unknown(
     assert account(owner_sql, b)[:3] == ("growth", "active", y)
 
 
+async def test_after_one_passed_over_an_unanswered_look_is_tried_again_not_passed_over(
+    client: AsyncClient,
+    login: Any,
+    owner_sql: Any,
+    billing: Any,  # noqa: F811
+    staff: Outbox,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review round 6 (the reviewer's R6-3, which no test reached): A's retried change first
+    reuses Y, which B's change holds, and passes it over; it then reuses Z, workspace C's new
+    purchase waiting for its payment, and the look that says whether Z is A's to take gets no
+    answer. That is unknown, as for the first one (review round 5, R5-a): the attempt makes
+    nothing and is tried again, never "passed over" (which would make another subscription
+    while Z might be this change's own). The next attempt, answered, passes both over and
+    makes A's own."""
+    _, paystack = billing
+    a, headers = await workspace(client, login, "Twice A Ltd")
+    await paid_paystack(client, paystack, a, headers)
+    b = await second_workspace(client, headers, "Twice B Ltd")
+    await paid_paystack(client, paystack, b, headers)
+    c = await second_workspace(client, headers, "Twice C Ltd")
+    paystack.fail_once["/subscription/disable"] = 1
+    r = await client.post(f"{base(a)}/change", json={"plan": "growth"}, headers=headers)
+    assert r.status_code == 200, r.text
+    (task_id,) = owner_sql("SELECT id FROM billing_task WHERE kind = 'change_plan'")[0]
+    clock = datetime.now(UTC).replace(microsecond=0) + timedelta(seconds=2)
+    paystack.clock = clock  # Y, then Z a second later: the reuse order is fixed
+    r = await client.post(f"{base(b)}/change", json={"plan": "growth"}, headers=headers)
+    assert r.status_code == 200, r.text
+    ((_, y),) = _record(owner_sql, b)
+    paystack.clock = clock + timedelta(seconds=1)
+    started = await checkout(client, c, headers, plan="growth", currency="NGN")
+    paystack.subscribe_on_pay = False
+    paystack.pay(f"co-{started['checkoutId']}")
+    z = paystack.create_subscription_for(f"co-{started['checkoutId']}")["data"]["subscription_code"]
+    paystack.clock = None
+    before = set(paystack.subscriptions)
+
+    looks = 0
+    real_look = changes._look
+
+    async def look(*args: Any, **kwargs: Any) -> Any:
+        nonlocal looks
+        looks += 1
+        if looks == 2:  # the look after Y was passed over and Z reused
+            return None
+        return await real_look(*args, **kwargs)
+
+    monkeypatch.setattr(changes, "_look", look)
+    now = datetime.now(UTC)
+    assert await billing_outbox.run_task(uuid.UUID(str(task_id)), now + timedelta(minutes=3)) == (
+        "retry"
+    )
+    assert looks == 2
+    assert set(paystack.subscriptions) == before  # nothing made
+    assert _record(owner_sql, a) == [("starting", None)]
+    outcome = await billing_outbox.run_task(uuid.UUID(str(task_id)), now + timedelta(minutes=9))
+    assert outcome == "scheduled"
+    ((status, a_new),) = _record(owner_sql, a)
+    assert status == "scheduled" and a_new not in (None, y, z)
+    assert set(paystack.subscriptions) == before | {a_new}
+    assert _record(owner_sql, b) == [("scheduled", y)]
+    assert paystack.subscriptions[z]["status"] == "active"
+    assert [t for t in tasks(owner_sql) if t[0] == "end_subscription"] == []
+    assert alerts(staff) == []
+
+
 async def test_a_payer_listed_past_the_pages_read_is_unknown_and_never_charged_twice(
     client: AsyncClient,
     login: Any,

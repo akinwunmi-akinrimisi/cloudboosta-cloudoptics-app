@@ -935,6 +935,29 @@ async def test_paystack_a_payment_whose_subscription_is_past_the_pages_read_is_u
     assert caught.value.retry and not isinstance(caught.value, RefusedReadingError)
 
 
+@pytest.mark.parametrize("data", [None, {}, "none"])
+async def test_paystack_a_list_answer_that_is_no_list_is_unknown(
+    paystack: fake_paystack.FakePaystack, data: object
+) -> None:
+    """Review round 6, R6-b: List Subscriptions answering ``status: true`` with ``data`` that is
+    not a list (the Subscription API documents an array) is no answer, never "none": the
+    payment's read fails and its event is tried again."""
+    _, events = await _paid_paystack(paystack)
+
+    def route(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and request.url.path == "/subscription":
+            body = {"status": True, "message": "Subscriptions retrieved", "data": data}
+            return httpx.Response(200, json=body)
+        return paystack.handle(request)
+
+    http.set_transport(httpx.MockTransport(route))
+    hooks = registry.get("paystack").webhooks
+    body, headers = fake_paystack.signed(events[0])
+    with pytest.raises(ProviderError) as caught:
+        await hooks.read(hooks.verify(lower(headers), body, int(time.time())))
+    assert caught.value.retry and not isinstance(caught.value, RefusedReadingError)
+
+
 @pytest.mark.parametrize(("status", "named"), [("non-renewing", True), ("complete", False)])
 async def test_paystack_names_a_payments_subscription_with_whether_it_charges_again(
     paystack: fake_paystack.FakePaystack, status: str, named: bool
