@@ -1105,6 +1105,24 @@ def test_the_try_predicate_is_the_same_in_both_queries() -> None:
     assert "r.scope->>'queued' IS DISTINCT FROM 'true'" in tries
 
 
+def test_held_reads_the_months_stale_reads() -> None:
+    """``HELD_SQL`` is ``STALE_SQL``'s months (the latest good batch per month under another
+    mapping, from :since, an AWS connection's) less those found gone from the bucket. Each
+    writes that base out (``text()`` takes no SQL built by concatenation): the two copies stay
+    the same, so a month never waits in one list and is missing from the other."""
+    end = " AND NOT EXISTS (SELECT 1 FROM sync_run r WHERE "
+    stale_only = "CROSS JOIN LATERAL (SELECT to_char(b.billing_period, 'YYYY-MM') AS m) mo "
+    stale = reload.STALE_SQL.split(end, 1)
+    held = reload.HELD_SQL.split(end, 1)
+    assert len(stale) == len(held) == 2  # each has its base, then what it leaves out
+    assert held[0] == stale[0].replace(stale_only, "", 1)
+    for part in ("status = 'succeeded'", "b.mapping_version <> :mapping", ">= :since", "'aws'"):
+        assert part in held[0]
+    # What HELD leaves out is what STALE leaves out for good: found gone by a run for this mapping.
+    gone = "'outcome', 'not_in_bucket'"
+    assert gone in held[1] and gone in stale[1]
+
+
 async def test_a_run_cut_off_tries_only_the_month_it_was_reading(
     client: AsyncClient, login, owner_sql, s3, monkeypatch, deferred
 ) -> None:  # type: ignore[no-untyped-def]
