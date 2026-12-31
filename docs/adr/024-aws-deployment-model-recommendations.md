@@ -640,6 +640,29 @@ One function, `simulate(option_config, demand_series, calibration, sample) -> dr
 
 `k*` and the margin at k = 1 are stored as `F-breakeven-…`.
 
+#### 4.5.1 The 12-week traffic range (PRD 3d-4; 31 Dec 2026)
+
+The chart's "your traffic over the last 12 weeks" band, written under it as "Over the last 12 weeks your traffic ran from {lo} to {hi}." It is the quietest and the busiest whole day of the last 84 days, each as a multiple of today's traffic, on the same k axis as the curves. It replaces the note in §9 (Review routes) that the range had no stored source and was null.
+
+**Where it comes from.** The hourly demand series the profile job already stores (`map_metric_series`, hourly points, kept 400 days and read up to 365 days back on the first build: §2.3), read by the report job the same way the curves read it (`features.demand`). So the range and k are in the same units, and nothing new is called in AWS or kept longer. CloudWatch keeps hourly points for 455 days, so the stored series can always cover 12 weeks once it has existed that long. Three other sources were looked at and not used: the bill's daily usage (billing units such as LCU-hours, not k, and its newest day is still filling), the drift table (`map_drift_state`, which holds the last 28 cost margins, not traffic), and the profile's features (summaries, not days).
+
+**How it is worked out** (`deploy/traffic.py`, at report time, from the same series as the traffic month):
+
+- **The window.** The 84 local days (the application's time zone) ending with the newest whole local day before the end of the newest complete bill day, which is where today's traffic month (§4.7) ends. The bill's newest day, still being filled, and anything after it are never in the window.
+- **A day counts only when all 24 of its local hours were read.** A day with a missing hour, or with no reading at all, is left out of the range, never read as zero. Clock-change days (23 or 25 hours) are left out, as the traffic month's draws leave them out. Inside the stored series a count metric's quiet hour is a true zero, because the load balancer reports no point when no request flows (§2.2); hours before the series starts are unknown.
+- **Each day against the same kind of day today.** A day's k is its demand total divided by today's mean day of the same kind (weekday or weekend), today's mean day being the mean of the traffic month's source days (the last 56 complete local days, §4.7, which draws weekday from weekday and weekend from weekend). This is a multiplicative seasonal index (FPP3 §3.2, §3.4): a Sunday is compared with today's Sundays, so a quiet weekend is not read as a fall in traffic.
+- **The range is the lowest and the highest daily k**, not a P10–P90 band. The page says "ran from … to …", which is true only of the extremes; it is what happened, not a forecast, so no band is needed. One day is also the unit the traffic month draws (one-day blocks).
+- **Too little history.** With fewer than 28 days read in the window, the range is null with the reason `history` (the same 28-day floor as "How it runs"). When today's traffic month has no traffic at all, it is null with the reason `no_traffic_today`.
+- **Stored and served.** Each workload's plan stores `traffic_range` (`lo`, `hi`, `days`, `first_day`, `last_day`, `reason`), and the facts hash includes it. The break-even route sends `lo` and `hi` rounded to three places as `range12w`, or null.
+
+**Not shown yet.** The break-even answer has no field for the reason, and the web checks the answer's exact shape, so a null range draws no band and no line without saying why. "How it runs" already shows "Not enough history yet: we need 28 days to judge how this runs." from the profile's own count of days. Showing the reason on the break-even page needs one field and one line of web code, left to a web change while the page bundle is at its size limit.
+
+Sources (accessed 31 Dec 2026):
+
+- Application Load Balancer CloudWatch metrics ("If there are no requests flowing through the load balancer or no data for a metric, the metric is not reported"): https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-cloudwatch-metrics.html
+- CloudWatch GetMetricData ("Data points with a period of 3600 seconds (1 hour) are available for 455 days (15 months)"): https://docs.aws.amazon.com/AmazonCloudWatch/latest/APIReference/API_GetMetricData.html
+- R. J. Hyndman and G. Athanasopoulos, *Forecasting: Principles and Practice*, 3rd ed., OTexts: §3.2 Time series components ("for multiplicative data, the seasonally adjusted values are obtained using y_t/S_t"), https://otexts.com/fpp3/components.html ; §3.4 Classical decomposition (the seasonal index of each season is the average of that season's detrended values), https://otexts.com/fpp3/classical-decomposition.html
+
 ### 4.6 Held commitments: utilisation check, never blind discounts
 
 Inputs: the `commitment` table (Savings Plans, EC2 and RDS RIs with `ends_at` and utilisation) and the bill.

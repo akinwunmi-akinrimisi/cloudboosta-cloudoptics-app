@@ -8,9 +8,9 @@ Caveat: the number after each item is how many tests the manifest cites, not a m
 
 ## All items
 
-done 56, gated 28, partial 31, todo 24, owner 11, phase7 12
+done 56, gated 29, partial 30, todo 24, owner 11, phase7 12
 
-Stages 3a to 6c: done 7, gated 14, partial 17, todo 17, owner 8, phase7 0
+Stages 3a to 6c: done 7, gated 15, partial 16, todo 17, owner 8, phase7 0
 
 Items proven only by samples: 9
 
@@ -109,12 +109,12 @@ done 0, gated 0, partial 1, todo 0, owner 3, phase7 0
 
 ## Stage 3d · Deployment-model and architecture-change recommendations
 
-done 0, gated 3, partial 8, todo 0, owner 0, phase7 0
+done 0, gated 4, partial 7, todo 0, owner 0, phase7 0
 
 - `3d-1` gated (3 tests): How each application runs today, from hourly and per-minute CloudWatch metrics and the bill ("How it runs")
 - `3d-2` gated (5 tests): Tune what you have first: scaling settings, schedules, warm pools, Spot, Graviton, EKS extended support, Aurora storage type (M13 to M23)
 - `3d-3` partial (7 tests): Other ways to run it: servers to containers (ECS on Fargate or Express Mode), servers to serverless (Lambda), Lambda to containers or Lambda Managed Instances, Fargate to ECS Managed Instances, ECS on EC2 to Fargate, App Runner to ECS Express Mode, static content to S3 and CloudFront, DynamoDB capacity mode (M24 to M36)
-- `3d-4` partial (9 tests): Each with a plan and analysis: saving range (P10 to P90), effort, payback, break-even traffic, Well-Architected effects, checks before moving, rollback and migration steps with dated sources
+- `3d-4` gated (18 tests): Each with a plan and analysis: saving range (P10 to P90), effort, payback, break-even traffic, Well-Architected effects, checks before moving, rollback and migration steps with dated sources
 - `3d-5` partial (12 tests): Two paths for every recommendation: advisory (the client's team builds it from our plan) or implementation ("Ask Cloudboosta to build this", a separate paid project)
 - `3d-6` partial (10 tests): Cloudboosta review gate: every re-platform recommendation waits for approval by Cloudboosta's technical lead before the client sees its numbers ("Being checked by Cloudboosta", then "Reviewed by Cloudboosta")
 - `3d-7` partial (11 tests): A report page with a print layout; Claude writes its summary and "why" paragraphs from our calculated results only, names hidden by default, with template text as the fallback (ADR-023 Q7 = A)

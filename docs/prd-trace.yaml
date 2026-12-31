@@ -649,7 +649,7 @@ items:
     note: "M24 to M29, M31, M32, M35 and M36 are calculated and served by the options route (Task 27). M30, M33 and M34 are left out on purpose (see test_all_moves_load). The Other ways to run it page and the option detail page show them (PR 10b, Task 33); deployment advice is off until the pilot."
   - id: 3d-4
     text: "Each with a plan and analysis: saving range (P10 to P90), effort, payback, break-even traffic, Well-Architected effects, checks before moving, rollback and migration steps with dated sources"
-    status: partial
+    status: gated
     tests:
       - "apps/api/tests/test_deploy_plan.py::test_total_range_from_per_draw_sums_not_summed_percentiles"
       - "apps/api/tests/test_deploy_payback.py::test_payback_boundaries"
@@ -660,7 +660,16 @@ items:
       - "apps/api/tests/test_deploy_routes_read.py::test_break_even_404_for_pending"
       - "apps/web/src/pages/applications/OptionDetail.test.tsx::detail shows pillars, WA ids, steps, rollback and move id"
       - "apps/web/src/pages/applications/BreakEvenChart.test.tsx::chart has a table alternative"
-    note: "The analysis is calculated and served by the option detail and break-even routes (Task 27), and the option detail page shows it with the break-even chart and its table (PR 10b, Task 33). The break-even view's 12-week traffic range has no data source yet (always null)."
+      - "apps/web/src/pages/applications/BreakEvenChart.test.tsx::today, the 12-week range, the trend and the crossing are in words"
+      - "apps/api/tests/test_deploy_traffic_route.py::test_3d_4_break_even_serves_the_12_week_range_from_stored_series"
+      - "apps/api/tests/test_deploy_traffic_range.py::test_3d_4_range_is_the_quietest_and_the_busiest_day"
+      - "apps/api/tests/test_deploy_traffic_range.py::test_3d_4_a_day_without_a_reading_is_left_out_never_zero"
+      - "apps/api/tests/test_deploy_traffic_range.py::test_3d_4_the_bill_day_still_filling_is_never_today"
+      - "apps/api/tests/test_deploy_traffic_range.py::test_3d_4_the_window_is_84_days_ending_on_the_newest_complete_day"
+      - "apps/api/tests/test_deploy_traffic_range.py::test_3d_4_fewer_than_28_days_of_readings_is_null_with_why"
+      - "apps/api/tests/test_deploy_traffic_range.py::test_3d_4_each_day_against_the_same_kind_of_day_today"
+      - "apps/api/tests/test_deploy_traffic_range.py::test_3d_4_the_plan_stores_each_workloads_range"
+    note: "The analysis is calculated and served by the option detail and break-even routes (Task 27), and the option detail page shows it with the break-even chart and its table (PR 10b, Task 33). The chart's 12-week traffic range is the quietest and the busiest whole day of the last 84, each against the same kind of day in today's traffic, from the stored hourly demand series (ADR-024 §4.5.1); a day without a full reading is left out, never zero, and under 28 days of readings the range is null (the break-even page then draws none; How it runs says why). Built but off: deployment advice needs the setting on and the workspace on the allow-list until the pilot starts."
   - id: 3d-5
     text: "Two paths for every recommendation: advisory (the client's team builds it from our plan) or implementation (\"Ask Cloudboosta to build this\", a separate paid project)"
     status: partial

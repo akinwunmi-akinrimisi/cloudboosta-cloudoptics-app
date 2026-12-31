@@ -81,6 +81,7 @@ from cloudoptics.costmap.deploy.types import (
     History,
     OptionConfig,
     Range,
+    TrafficRange,
 )
 
 __all__ = [
@@ -134,6 +135,9 @@ class WorkloadPlan:
     tuned_present_month_usd: Decimal | None
     #: Why the workload has no ranges (its draws couldn't be made), else ``None``.
     reason_key: str | None = None
+    #: The last 12 weeks' traffic against today's (PRD 3d-4, ``traffic.traffic_range``), as the
+    #: report job worked it out; ``None`` for a workload with no context (over the limit).
+    traffic_range: TrafficRange | None = None
 
 
 class PlanTimeoutError(TimeoutError):
@@ -245,6 +249,7 @@ def facts_hash(
             "weekday": list(c.weekday_h),
             "start_how": c.start_how,
             "history": c.history,
+            "traffic": c.traffic_range,
             "bill": dict(sorted(c.bill.items())),
             "facts": dict(sorted(c.extra_facts.items())),
             "caps": sorted([list(k), v] for k, v in c.roundtrip_caps.items()),
@@ -520,7 +525,9 @@ def make_plan(
     for ctx, tune, _, tuned_month, reason in staged:
         wid = ctx.workload.workload_id
         moves, options = order(tune, by_workload.get(wid, []))
-        workloads.append(WorkloadPlan(wid, tuple(moves), tuple(options), tuned_month, reason))
+        workloads.append(
+            WorkloadPlan(wid, tuple(moves), tuple(options), tuned_month, reason, ctx.traffic_range)
+        )
     seen = {w.workload_id for w in workloads}
     workloads.extend(
         WorkloadPlan(wid, (), (), None, PROFILE_OUTDATED_OVER_LIMIT)

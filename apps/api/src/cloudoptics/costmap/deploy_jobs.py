@@ -99,6 +99,7 @@ from cloudoptics.costmap.deploy.simulate import (
     quantise,
     simulate,
 )
+from cloudoptics.costmap.deploy.traffic import traffic_range
 from cloudoptics.costmap.deploy.tune import MoveEval, scaling_facts
 from cloudoptics.costmap.deploy.types import (
     DEFAULT_ROUNDTRIP_CAPS,
@@ -1522,8 +1523,9 @@ def work_out(
         scaled = scaling_facts([r for r in read.scaling if r.node_id == w.primary_node], w.kind)
         bill = _bill(w, present, static, joined, wf, lines, card, cat, days)
         series = read.series.get(w.workload_id)
+        end = begin + timedelta(hours=hours)  # the end of the newest complete bill day
         history = (
-            history_of(series.values, series.start, begin + timedelta(hours=hours), tz)
+            history_of(series.values, series.start, end, tz)
             if series is not None and series.period_s == HOUR_S
             else None
         )
@@ -1554,6 +1556,8 @@ def work_out(
                 },
                 start_how=start_how,
                 history=history,
+                # PRD 3d-4: from the same series, ending where the draws' month ends.
+                traffic_range=traffic_range(series, end, tz, history),
             )
         )
     out.gate = gate(read.app_list, out.workload_gates)

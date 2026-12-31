@@ -26,6 +26,7 @@ from test_cur_rates import add_rates
 from test_deploy_plan import plan_of, two_workloads
 from test_deploy_report_job import profiled, report
 from test_deploy_routes_done import _write
+from test_deploy_traffic_range import LAST, hourly, measure
 from test_identity import create_tenant
 from test_profile_job import DAY1, clear, cw
 
@@ -453,6 +454,20 @@ async def test_break_even_404_for_pending(  # type: ignore[no-untyped-def]
         be = path(w.tenant, group, f"/options/{wl}/ecs_fargate/break-even")
         assert (await client.get(be, headers=w.headers)).status_code == 404
         approve_all(owner_sql, group)
+        # PRD 3d-4: the web workload's last 12 weeks, worked out by the report's own function
+        # (1.3 times today's traffic until eight weeks ago, one quiet day at 0.6).
+        quiet = LAST - timedelta(days=70)
+        ranged = measure(
+            hourly(120, lambda d: 0.6 if d == quiet else 1.3 if d < quiet + timedelta(14) else 1.0)
+        )
+        assert (ranged.lo, ranged.hi, ranged.reason) == (0.6, 1.3, None)
+        plan = replace(
+            plan,
+            workloads=tuple(
+                replace(wp, traffic_range=ranged) if wp.workload_id == wl else wp
+                for wp in plan.workloads
+            ),
+        )
         await write_report(w.tenant, group, plan, contexts, at=DAY1 + timedelta(hours=2))
         r = await client.get(be, headers=w.headers)
         assert r.status_code == 200, r.text
@@ -461,7 +476,7 @@ async def test_break_even_404_for_pending(  # type: ignore[no-untyped-def]
         assert curve is not None
         assert len(body["points"]) == len(curve.curve) and body["today"] == 1
         assert [c["k"] for c in body["crossings"]] == [float(f"{c.k:.9g}") for c in curve.crossings]
-        assert body["range12w"] is None
+        assert body["range12w"] == [0.6, 1.3]
         _write("deploy.breakeven.json", body, {})
     finally:
         clear(owner_sql, w)
