@@ -864,57 +864,47 @@ MESSAGES = [
         "prices are out of date; we'll try again",
     ),
     ('"couldn\'t price: price not cached yet"', "costmap/report/copy.py", "price not cached yet"),
+    # RB-29 after EMAIL-ONCE (#258): one line for every email sent with deliver or attempt.
     (
-        "`budget alert <id> not sent: <error>`",
-        "budgets/service.py",
-        "budget alert %s not sent: %s",
+        "`<what> email <ref> not sent: <type>`",
+        "notifications/email.py",
+        "%s email %s not sent: %s",
     ),
-    (
-        "`anomaly alert for <tenant> not sent: <error>`",
-        "anomalies/service.py",
-        "anomaly alert for %s not sent: %s",
-    ),
-    (
-        "`weekly digest for <tenant> not sent: <error>`",
-        "reporting/digest.py",
-        "weekly digest for %s not sent: %s",
-    ),
-    (
-        "`connection alert for <connection> not sent: <error>`",
-        "notifications/alerts.py",
-        "connection alert for %s not sent: %s",
-    ),
-    (
-        "`commitment expiry alert for <tenant> not sent: <error>`",
-        "commitments/service.py",
-        "commitment expiry alert for %s not sent: %s",
-    ),
-    (
-        "`credits alert for <tenant> not sent: <type>`",
-        "credits/alerts.py",
-        "credits alert for %s not sent: %s",
-    ),
-    (
-        "`assignment email not sent: <error>`",
-        "recommendations/notify.py",
-        "assignment email not sent: %s",
-    ),
+    ("as in `EmailError (ErrorCode 406)`", "notifications/email.py", "{} (ErrorCode {})"),
     ("`deletion email not sent: <type>`", "privacy/service.py", "deletion email not sent: %s"),
-    (
-        "`billing alert <reason> not sent (<type>)`",
-        "billing/outbox.py",
-        "billing alert %s not sent (%s)",
-    ),
     (
         "`costmap build request <id> email not sent (<type>)`",
         "costmap/jobs.py",
         "costmap build request %s email not sent (%s)",
     ),
     (
-        "`weekly review email for tenant <id>: no clear answer (<type>), so it may have been sent; "
-        "it is not sent again`",
+        "`<what> email <ref>: no clear answer (<type>), so it may have been sent; it is not sent "
+        "again`",
         "notifications/email.py",
         "%s email %s: no clear answer (%s), so it may have been sent; it is not sent again",
+    ),
+    (
+        "`fx stale-rate email <Lagos date>: no clear answer (<error type>), so it may have been "
+        "sent; it is not sent again`",
+        "notifications/email.py",
+        "%s email %s: no clear answer (%s), so it may have been sent; it is not sent again",
+    ),
+    (
+        "`cost map catalogue email costmap-catalogue not sent: <error type>`",
+        "notifications/email.py",
+        "%s email %s not sent: %s",
+    ),
+    (
+        "`cost map catalogue email costmap-catalogue not sent",
+        "costmap/deploy_jobs.py",
+        "cost map catalogue",
+    ),
+    (
+        "\"We can't confirm delivery to N recipient(s); they may have it, so it won't be sent to "
+        'them again."',
+        "apps/web/src/pages/Reports.tsx",
+        "We can't confirm delivery to ${send.data.heldBack} recipient${send.data.heldBack === 1 "
+        "? '' : 's'}; they may have it, so it won't be sent to them again.",
     ),
     ("(`postmark_<status>: <ErrorCode>: …`)", "notifications/email.py", "postmark_{}: {}"),
     ("`postmark_unreachable: <type>`", "notifications/email.py", "postmark_unreachable: {}"),
@@ -1032,6 +1022,26 @@ def test_each_message_quoted_is_the_codes(quoted: str, module: str, code: str) -
         assert code in (ROOT / module).read_text(encoding="utf-8")
     else:
         assert code in _strings(SRC / module)
+
+
+def test_every_email_what_named_is_the_codes() -> None:
+    """RB-29 names every ``what`` an email's log line can start with: exactly the ``what=``
+    values the code passes to ``deliver``, ``attempt`` and ``notifications.once``."""
+    named = re.search(r"and `<what>` is (?P<list>.*?)\. The two emails", runbook("RB-29"))
+    assert named is not None
+    written = set(re.findall(r"`([a-z -]+)`", named["list"]))
+    used: set[str] = set()
+    for path in SRC.rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Call):
+                used |= {
+                    k.value.value
+                    for k in node.keywords
+                    if k.arg == "what"
+                    and isinstance(k.value, ast.Constant)
+                    and isinstance(k.value.value, str)
+                }
+    assert written == used
 
 
 #: A structured log line as the runbooks quote it: the event, then each ``key=``.

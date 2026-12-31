@@ -472,6 +472,7 @@ items:
       - "apps/api/tests/test_runbooks_sql.py::test_p1_reads_the_version_the_reports_read"
       - "apps/api/tests/test_runbooks_sql.py::test_every_threshold_written_is_the_codes"
       - "apps/api/tests/test_runbooks_sql.py::test_each_log_key_quoted_is_the_codes"
+      - "apps/api/tests/test_runbooks_sql.py::test_every_email_what_named_is_the_codes"
     evidence:
       - "docs/11g_runbooks.md"
       - ".github/workflows/restore-test.yml"
