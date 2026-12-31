@@ -87,6 +87,14 @@ jobs:
           WORKOS_API_KEY: ${{ secrets.WORKOS_API_KEY }}
           DIGITALOCEAN_TOKEN: ${{ secrets.DIGITALOCEAN_TOKEN }}
           ENVIRONMENT: ${{ inputs.environment }}
+          # The switches (docs/11g RB-18), checked here, before anything is created, rotated
+          # or written; provision.py checks them again with the same rule.
+          JIRA_ISSUES: ${{ vars.JIRA_ISSUES }}
+          COSTMAP_MOVES: ${{ vars.COSTMAP_MOVES }}
+          DATA_LOCATION: ${{ vars.DATA_LOCATION }}
+          FX_STALE_ALERTS: ${{ vars.FX_STALE_ALERTS }}
+          MAPPING_RELOAD_ENABLED: ${{ vars.MAPPING_RELOAD_ENABLED }}
+          NARRATIVE_ENABLED: ${{ vars.NARRATIVE_ENABLED }}
         run: |
           missing=""
           for v in AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY WORKOS_API_KEY DIGITALOCEAN_TOKEN; do
@@ -95,6 +103,23 @@ jobs:
           [ -n "$WORKOS_CLIENT_ID" ] || missing="$missing WORKOS_CLIENT_ID (secret or variable)"
           if [ -n "$missing" ]; then
             echo "::error::Missing in environment '$ENVIRONMENT':$missing (add as secrets)"
+            exit 1
+          fi
+          # A switch is true or false, any case, spaces around it ignored; empty: not set.
+          bad=""
+          for switch in JIRA_ISSUES COSTMAP_MOVES DATA_LOCATION FX_STALE_ALERTS MAPPING_RELOAD_ENABLED NARRATIVE_ENABLED; do
+            value=${!switch}
+            [ -n "$value" ] || continue
+            value=${value,,}
+            value=${value#"${value%%[![:space:]]*}"}
+            value=${value%"${value##*[![:space:]]}"}
+            case "$value" in
+              true | false) ;;
+              *) bad="$bad $switch" ;;
+            esac
+          done
+          if [ -n "$bad" ]; then
+            echo "::error::Must be true or false in environment '$ENVIRONMENT':$bad (variables, docs/11g RB-18)"
             exit 1
           fi
       - name: Check the Postmark token works

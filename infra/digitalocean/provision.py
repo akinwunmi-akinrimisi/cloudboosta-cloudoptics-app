@@ -388,6 +388,56 @@ def mask_list(value: str) -> None:
         mask(item.strip())
 
 
+#: How the app reads a boolean setting (pydantic: "a string, which when converted to lowercase
+#: is one of" these; nothing else, not even with spaces around it). test_provision.py checks
+#: this against the app's Settings.
+APP_FALSE = ("0", "off", "f", "false", "n", "no")
+APP_TRUE = ("1", "on", "t", "true", "y", "yes")
+
+
+def app_bool(value: str) -> bool | None:
+    """``value`` as the app's Settings reads a boolean, or None when the app refuses it."""
+    folded = value.lower() if value.isascii() else value
+    return True if folded in APP_TRUE else False if folded in APP_FALSE else None
+
+
+def read_switches(
+    level: str,
+    entries: dict[str, dict[str, Any]],
+    supplied: dict[str, dict[str, str]],
+    written: list[str],
+    refused: list[str],
+) -> dict[str, dict[str, Any]]:
+    """``entries`` (kept from the app) with each switch read as the app reads it: written back
+    as true or false (named in ``written``), or left out when the app would refuse it (named
+    in ``refused``: it could not start with it, so no running deployment has it, and the
+    switch is off). An encrypted value cannot be read and is kept as it is; a supplied one
+    replaces it anyway. Names only."""
+    read: dict[str, dict[str, Any]] = {}
+    for key, env in entries.items():
+        value = "" if env.get("value") is None else str(env["value"])
+        if (
+            key in RUNTIME_SWITCHES
+            and key not in supplied
+            and env.get("type") != "SECRET"
+            and value not in ("true", "false")
+        ):
+            parsed = app_bool(value)
+            if parsed is None:
+                refused.append(f"{level}:{key}")
+                continue
+            env = {**env, "value": "true" if parsed else "false"}
+            written.append(f"{level}:{key}")
+        read[key] = env
+    return read
+
+
+def warn(text: str) -> None:
+    """A warning in the Actions log (names only, never values)."""
+    prefix = "::warning::" if os.environ.get("GITHUB_ACTIONS") == "true" else "warning: "
+    print(f"{prefix}{text}")
+
+
 def supplied_settings() -> dict[str, dict[str, str]]:
     """The settings this run's environment supplies, as App Platform env entries."""
     for source in LIST_SOURCES:
@@ -420,25 +470,36 @@ def supplied_settings() -> dict[str, dict[str, str]]:
 
 def apply_runtime_config(spec: dict[str, Any], current: dict[str, Any] | None) -> list[str]:
     """Put the supplied settings, and the managed ones already on the app, on the API and the
-    worker. Returns the managed settings found at the app's level, which move to the two."""
+    worker. Returns the live settings this names itself (``level:KEY``: moved from the app's
+    level, or a switch taken off), which the removal report leaves out."""
     supplied = supplied_settings()
     managed = MANAGED
     live = current or {}
+    written: list[str] = []
+    refused: list[str] = []
     # A managed setting typed under App-Level Environment Variables reaches every component,
     # the static sites' builds too ("accessible to all components at both build and runtime",
     # DigitalOcean). It moves onto the API and the worker with its type (a secret stays one)
     # and scope RUN_TIME; the spec, built from app.yaml, has no app-level copy. A component's
     # own value wins over it, as on App Platform. DigitalOcean does not say whether an
     # encrypted value may change level; if App Platform refused one, /apps/propose fails
-    # before anything is changed.
-    app_level = {
+    # before anything is changed. Only a value the running app could see moves: scope
+    # RUN_TIME or RUN_AND_BUILD_TIME (App Platform's default). A BUILD_TIME one never reached
+    # the app; moving it would turn on what was never on, so it is left out and named as
+    # removed.
+    at_app_level = {
         e["key"]: {**{k: v for k, v in e.items() if k != "scope"}, "scope": "RUN_TIME"}
         for e in live.get("envs") or []
         if e["key"] in managed
+        and e.get("scope", "RUN_AND_BUILD_TIME") in ("RUN_TIME", "RUN_AND_BUILD_TIME")
     }
+    app_level = read_switches("(app)", at_app_level, supplied, written, refused)
     previous: dict[str, dict[str, dict[str, Any]]] = {}
     for comp in live.get("services", []) + live.get("workers", []):
-        previous[comp["name"]] = {e["key"]: e for e in comp.get("envs", []) if e["key"] in managed}
+        kept = {e["key"]: e for e in comp.get("envs", []) if e["key"] in managed}
+        if comp["name"] in RUNTIME_COMPONENTS:
+            kept = read_switches(comp["name"], kept, supplied, written, refused)
+        previous[comp["name"]] = kept
     dropped = BROKER_USER_KEYS if os.environ.get("BROKER_USER_DELETED") == "true" else ()
     for comp in spec.get("services", []) + spec.get("workers", []):
         if comp["name"] not in RUNTIME_COMPONENTS:
@@ -453,9 +514,20 @@ def apply_runtime_config(spec: dict[str, Any], current: dict[str, Any] | None) -
         print("runtime config supplied:", ", ".join(sorted(supplied)))
     if moved:
         print("moved from the app's level to api and worker (scope RUN_TIME):", ", ".join(moved))
+    if written:
+        print(
+            "switch values written back as true or false, read as the app reads them:",
+            ", ".join(sorted(written)),
+        )
+    if refused:
+        # A switch must be true or false: set its GitHub variable (docs/11g RB-18).
+        warn(
+            "switch values the app would refuse, taken off the app (off until the GitHub "
+            f"variable says true): {', '.join(sorted(refused))}"
+        )
     if dropped:
         print("removed the deleted broker user's key:", ", ".join(dropped))
-    return sorted(app_level)
+    return sorted({f"(app):{key}" for key in at_app_level} | set(refused))
 
 
 def _envs_by_level(s: dict[str, Any]) -> dict[str, dict[str, dict[str, Any]]]:
@@ -772,20 +844,19 @@ def deploy_app(branch: str = "main") -> None:
     if left:
         sys.exit(f"the app spec still has placeholders: {', '.join(left)}")
     live = existing["spec"] if existing else None
-    moved = apply_runtime_config(spec, live)
+    reported = apply_runtime_config(spec, live)  # named there: moved, or a switch taken off
     # Made after the kept values are back, so a kept setting is never named. Names only.
-    taken_down = {f"(app):{key}" for key in moved}  # named above as moved, not lost
-    removed = [s for s in settings_dropped(spec, live) if s not in taken_down]
+    removed = [s for s in settings_dropped(spec, live) if s not in reported]
     reverted = settings_reverted(spec, live)
-    prefix = "::warning::" if os.environ.get("GITHUB_ACTIONS") == "true" else "warning: "
     if removed:
-        # Not carried by the spec or RUNTIME_PLAIN / RUNTIME_SECRET: give it a route (a GitHub
-        # secret or variable, or the spec) instead of typing it in the console again.
-        print(f"{prefix}settings removed from the app (not carried): {', '.join(removed)}")
+        # Not carried by the spec or RUNTIME_PLAIN / RUNTIME_SECRET (or an app-level value only
+        # builds saw): give it a route (a GitHub secret or variable, or the spec) instead of
+        # typing it in the console again.
+        warn(f"settings removed from the app (not carried): {', '.join(removed)}")
     if reverted:
         # The spec sets these: change them in app.yaml by PR, never in the console.
-        print(
-            f"{prefix}settings put back to the app spec's value (changed in the console): "
+        warn(
+            "settings put back to the app spec's value (changed in the console): "
             f"{', '.join(reverted)}"
         )
     for site in spec.get("static_sites", []):

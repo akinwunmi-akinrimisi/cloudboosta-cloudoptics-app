@@ -6,13 +6,15 @@ import importlib.util
 import json
 import os
 import re
+import shutil
+import subprocess
 import typing
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
-from pydantic import SecretStr
+from pydantic import SecretStr, ValidationError
 
 from cloudoptics.platform.settings import Settings
 
@@ -424,8 +426,8 @@ def test_a_carried_setting_typed_at_the_app_level_moves_to_api_and_worker(
     own = {"key": "CLOUDOPTICS_JIRA_CLIENT_ID", "value": "client-on-api", "scope": "RUN_TIME"}
     live["services"][0]["envs"].append(own)
     spec = staging_spec()
-    moved = provision.apply_runtime_config(spec, live)
-    assert moved == ["CLOUDOPTICS_JIRA_CLIENT_ID", "CLOUDOPTICS_JIRA_CLIENT_SECRET"]
+    reported = provision.apply_runtime_config(spec, live)
+    assert reported == ["(app):CLOUDOPTICS_JIRA_CLIENT_ID", "(app):CLOUDOPTICS_JIRA_CLIENT_SECRET"]
     for name in ("api", "worker"):
         assert envs(spec, name)["CLOUDOPTICS_JIRA_CLIENT_SECRET"] == {
             "key": "CLOUDOPTICS_JIRA_CLIENT_SECRET",
@@ -692,10 +694,226 @@ def test_each_switch_is_off_until_its_variable_says_true(
         for name in ("api", "worker"):
             for key in SWITCHES:
                 assert envs(spec, name)[key] == {"key": key, "value": value, "scope": "RUN_TIME"}
-    monkeypatch.setenv("DATA_LOCATION", "yes")
+    monkeypatch.setenv("DATA_LOCATION", "maybe-later")
     with pytest.raises(SystemExit) as refused:
         provision.apply_runtime_config(staging_spec(), None)
     assert "DATA_LOCATION must be true or false" in str(refused.value)
+    assert "maybe-later" not in str(refused.value)  # the name, never the value
+
+
+#: The step of each setup job that changes the first thing outside GitHub: bootstrap.py makes a
+#: new broker key or certificate and deletes the old ones (infra/aws/bootstrap.py).
+AWS_STEP = {
+    "staging": "Set up Cloudoptics' AWS account",
+    "production": "Set up production's AWS account",
+}
+#: A switch value, and whether a setup run takes it: trimmed, any case, true or false; empty is
+#: "not set". ASCII spaces only: the workflow's check refuses other spaces, which is stricter.
+SWITCH_VALUES = {
+    "": True,
+    "true": True,
+    "false": True,
+    "TRUE": True,
+    " False ": True,
+    "\ttrue\n": True,
+    "\ntrue": True,
+    " ": False,
+    "yes": False,
+    "on": False,
+    "1": False,
+    "tru": False,
+    "true false": False,
+    "maybe-later": False,
+}
+
+
+def run_step(script: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    """A workflow step's script as Actions runs it (``bash -e``), with only ``env``."""
+    bash = shutil.which("bash")
+    assert bash, "bash runs the workflow's steps"
+    return subprocess.run(  # noqa: S603 - the workflow's own step
+        [bash, "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
+        env={"PATH": os.environ["PATH"], **env},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+
+@pytest.mark.parametrize("environment", ["staging", "production"])
+def test_a_bad_switch_value_stops_the_setup_run_before_anything_changes(
+    environment: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The switches are checked in each setup job's first step, "Check the credentials are
+    present": before bootstrap.py makes a new broker key and deletes the old ones, and before
+    any step writes (the database, the release branch, the app). A refused value used to stop
+    the run in provision.py, after the key was rotated, leaving the app on a deleted key.
+    provision.py still checks (a second guard): the two agree on every value here, and the
+    message names the variable, never the value."""
+    workflow = yaml.safe_load((WORKFLOWS / f"{environment}-setup.yml").read_text(encoding="utf-8"))
+    job = workflow["jobs"]["setup"]
+    names = [step.get("name") for step in job["steps"]]
+    assert names[0] == "Check the credentials are present"  # nothing runs before it
+    assert names.index(AWS_STEP[environment]) > 0
+    check = job["steps"][0]
+    prefix = "PRODUCTION_" if environment == "production" else ""
+    for source in SWITCHES.values():
+        assert check["env"][source] == f"${{{{ vars.{prefix}{source} }}}}", source
+    (listed,) = re.findall(r"for switch in ([A-Z0-9_ ]+); do", check["run"])
+    assert set(listed.split()) == set(SWITCHES.values())
+    present = {name: "set" for name in {**job.get("env", {}), **check["env"]}}
+    blank = {source: "" for source in SWITCHES.values()}
+    assert run_step(check["run"], {**present, **blank}).returncode == 0
+    every = run_step(check["run"], {**present, **dict.fromkeys(blank, "maybe-later")})
+    assert every.returncode != 0
+    for source in SWITCHES.values():
+        assert f"{prefix}{source}" in every.stdout
+    assert "maybe-later" not in every.stdout + every.stderr
+    clear_sources(monkeypatch)
+    for value, taken in SWITCH_VALUES.items():
+        ran = run_step(check["run"], {**present, **blank, "DATA_LOCATION": value})
+        assert (ran.returncode == 0) is taken, repr(value)
+        monkeypatch.setenv("DATA_LOCATION", value)
+        try:
+            provision.supplied_settings()
+            provision_takes = True
+        except SystemExit:
+            provision_takes = False
+        assert provision_takes is taken, repr(value)
+
+
+#: Values a switch may hold on the app (typed in the console), read by the app's Settings.
+APP_TEXTS = [
+    *("true", "false", "TRUE", "False", "yes", "No", "on", "OFF", "1", "0", "t", "F", "y", "N"),
+    *(" true", "true ", "true\n", "", " ", "tru", "2", "1.0", "maybe-later"),
+    *("\u00a0true", "\uff54rue", "\u0130", "yes\u200b"),
+]
+
+
+@pytest.mark.parametrize("text", APP_TEXTS, ids=ascii)
+def test_provision_reads_a_switch_as_the_app_does(
+    text: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A value kept from the console is read with the app's own rule, so writing it back as
+    true or false changes nothing the app does, and a value the app refuses is known."""
+    monkeypatch.setenv("CLOUDOPTICS_DATA_LOCATION", text)
+    try:
+        expected: bool | None = Settings().data_location
+    except ValidationError as exc:
+        assert {error["loc"] for error in exc.errors()} == {("data_location",)}
+        expected = None
+    assert provision.app_bool(text) is expected
+
+
+def test_a_switch_kept_from_the_console_is_read_as_the_app_reads_it(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The keep rule passes a console value through. For a switch it is read as the app reads
+    it: written back as true or false, and named. A value the app would refuse (it could not
+    start with it, so no running deployment has it) is taken off, so the switch is off, and
+    named in a warning; the run goes on, because stopping in the apply step comes after the
+    broker key was rotated. An encrypted value cannot be read and is kept as it is. A GitHub
+    value replaces a kept one and is not named. Names only, never values."""
+    clear_sources(monkeypatch)
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("NARRATIVE_ENABLED", "false")
+    live = json.loads(json.dumps(staging_spec()))  # as App Platform returns it
+    comps = {c["name"]: c for kind in ("services", "workers") for c in live[kind]}
+    live["envs"] = [
+        {"key": "CLOUDOPTICS_FX_STALE_ALERTS", "value": "On", "scope": "RUN_AND_BUILD_TIME"},
+        {"key": "CLOUDOPTICS_MAPPING_RELOAD_ENABLED", "value": "maybe-app", "scope": "RUN_TIME"},
+    ]
+    secret = {"key": "CLOUDOPTICS_COSTMAP_MOVES", "type": "SECRET", "value": "EV[1:on]"}
+    comps["api"]["envs"] += [
+        {"key": "CLOUDOPTICS_DATA_LOCATION", "value": "yes", "scope": "RUN_TIME"},
+        {"key": "CLOUDOPTICS_JIRA_ISSUES", "value": "maybe-api", "scope": "RUN_TIME"},
+        secret,
+    ]
+    comps["worker"]["envs"] += [
+        {"key": "CLOUDOPTICS_DATA_LOCATION", "value": "N", "scope": "RUN_TIME"},
+        {"key": "CLOUDOPTICS_JIRA_ISSUES", "value": "true", "scope": "RUN_TIME"},
+        {"key": "CLOUDOPTICS_COSTMAP_MOVES", "value": " true", "scope": "RUN_TIME"},
+        {"key": "CLOUDOPTICS_NARRATIVE_ENABLED", "value": "maybe-kept", "scope": "RUN_TIME"},
+    ]
+    spec = staging_spec()
+    reported = provision.apply_runtime_config(spec, live)
+    api, worker = envs(spec, "api"), envs(spec, "worker")
+    switch = {"scope": "RUN_TIME"}
+    assert api["CLOUDOPTICS_DATA_LOCATION"] == {
+        "key": "CLOUDOPTICS_DATA_LOCATION",
+        "value": "true",
+        **switch,
+    }
+    assert worker["CLOUDOPTICS_DATA_LOCATION"]["value"] == "false"
+    for comp in (api, worker):
+        assert comp["CLOUDOPTICS_FX_STALE_ALERTS"] == {
+            "key": "CLOUDOPTICS_FX_STALE_ALERTS",
+            "value": "true",
+            **switch,
+        }
+        assert "CLOUDOPTICS_MAPPING_RELOAD_ENABLED" not in comp
+        assert comp["CLOUDOPTICS_NARRATIVE_ENABLED"]["value"] == "false"  # from GitHub
+    assert "CLOUDOPTICS_JIRA_ISSUES" not in api
+    assert worker["CLOUDOPTICS_JIRA_ISSUES"]["value"] == "true"
+    assert api["CLOUDOPTICS_COSTMAP_MOVES"] == secret
+    assert "CLOUDOPTICS_COSTMAP_MOVES" not in worker
+    assert reported == [
+        "(app):CLOUDOPTICS_FX_STALE_ALERTS",
+        "(app):CLOUDOPTICS_MAPPING_RELOAD_ENABLED",
+        "api:CLOUDOPTICS_JIRA_ISSUES",
+        "worker:CLOUDOPTICS_COSTMAP_MOVES",
+    ]
+    out = capsys.readouterr().out
+    lines = out.splitlines()
+    assert (
+        "switch values written back as true or false, read as the app reads them: "
+        "(app):CLOUDOPTICS_FX_STALE_ALERTS, api:CLOUDOPTICS_DATA_LOCATION, "
+        "worker:CLOUDOPTICS_DATA_LOCATION"
+    ) in lines
+    assert (
+        "::warning::switch values the app would refuse, taken off the app (off until the "
+        "GitHub variable says true): (app):CLOUDOPTICS_MAPPING_RELOAD_ENABLED, "
+        "api:CLOUDOPTICS_JIRA_ISSUES, worker:CLOUDOPTICS_COSTMAP_MOVES"
+    ) in lines
+    assert (
+        "moved from the app's level to api and worker (scope RUN_TIME): CLOUDOPTICS_FX_STALE_ALERTS"
+    ) in lines
+    for value in ("maybe-app", "maybe-api", "maybe-kept", "EV[1:on]"):
+        assert value not in out, value
+    # The next run finds nothing to read again.
+    again = json.loads(json.dumps(spec))
+    provision.apply_runtime_config(staging_spec(), again)
+    assert "switch values" not in capsys.readouterr().out
+
+
+def test_an_app_level_value_only_the_build_saw_is_not_moved(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An app-level value scoped BUILD_TIME never reached the running app ("Made available only
+    at build-time", DigitalOcean): moving it to RUN_TIME would turn on what was never on. It is
+    left out, so the removal report names it. RUN_TIME and RUN_AND_BUILD_TIME (the default
+    when no scope is given) move."""
+    clear_sources(monkeypatch)
+    live = staging_spec()
+    live["envs"] = [
+        {"key": "CLOUDOPTICS_JIRA_ISSUES", "value": "true", "scope": "BUILD_TIME"},
+        {"key": "CLOUDOPTICS_DATA_LOCATION", "value": "true", "scope": "RUN_AND_BUILD_TIME"},
+        {"key": "CLOUDOPTICS_COSTMAP_MOVES", "value": "true", "scope": "RUN_TIME"},
+        {"key": "CLOUDOPTICS_FX_STALE_ALERTS", "value": "true"},
+    ]
+    spec = staging_spec()
+    reported = provision.apply_runtime_config(spec, live)
+    for name in ("api", "worker"):
+        found = envs(spec, name)
+        assert "CLOUDOPTICS_JIRA_ISSUES" not in found, name
+        for key in (
+            "CLOUDOPTICS_DATA_LOCATION",
+            "CLOUDOPTICS_COSTMAP_MOVES",
+            "CLOUDOPTICS_FX_STALE_ALERTS",
+        ):
+            assert found[key] == {"key": key, "value": "true", "scope": "RUN_TIME"}, (name, key)
+    assert "(app):CLOUDOPTICS_JIRA_ISSUES" not in reported
+    assert "(app):CLOUDOPTICS_JIRA_ISSUES" in provision.settings_dropped(spec, live)
 
 
 def test_every_switch_has_a_route_or_a_reason() -> None:
@@ -849,8 +1067,11 @@ def test_the_run_names_what_it_moves_removes_and_puts_back_and_never_a_value(
     live["envs"] = [
         {"key": "CLOUDOPTICS_JIRA_CLIENT_SECRET", "type": "SECRET", "value": "EV[1:at-app-level]"},
         {"key": "TYPED_AT_APP_LEVEL", "value": "app-level-value"},
+        {"key": "CLOUDOPTICS_JIRA_ISSUES", "value": "build-only", "scope": "BUILD_TIME"},
     ]
     comps["api"]["envs"].append({"key": "CLOUDOPTICS_TYPED_IN_CONSOLE", "value": "api-typed"})
+    comps["api"]["envs"].append({"key": "CLOUDOPTICS_DATA_LOCATION", "value": "Yes"})
+    comps["worker"]["envs"].append({"key": "CLOUDOPTICS_COSTMAP_MOVES", "value": "on-ish"})
     for name in ("api", "worker"):
         kept = {"key": "CLOUDOPTICS_FX_RATE_OWNER_EMAILS", "type": "SECRET", "value": "EV[1:kept]"}
         comps[name]["envs"].append(kept)
@@ -872,8 +1093,17 @@ def test_the_run_names_what_it_moves_removes_and_puts_back_and_never_a_value(
         "CLOUDOPTICS_JIRA_CLIENT_SECRET"
     ) in lines
     assert (
-        "::warning::settings removed from the app (not carried): (app):TYPED_AT_APP_LEVEL, "
+        "::warning::settings removed from the app (not carried): "
+        "(app):CLOUDOPTICS_JIRA_ISSUES, (app):TYPED_AT_APP_LEVEL, "
         "api:CLOUDOPTICS_TYPED_IN_CONSOLE, migrate:TYPED_ON_MIGRATE, site:TYPED_ON_SITE"
+    ) in lines
+    assert (
+        "switch values written back as true or false, read as the app reads them: "
+        "api:CLOUDOPTICS_DATA_LOCATION"
+    ) in lines
+    assert (
+        "::warning::switch values the app would refuse, taken off the app (off until the "
+        "GitHub variable says true): worker:CLOUDOPTICS_COSTMAP_MOVES"
     ) in lines
     assert (
         "::warning::settings put back to the app spec's value (changed in the console): "
@@ -888,6 +1118,8 @@ def test_the_run_names_what_it_moves_removes_and_puts_back_and_never_a_value(
         "site-typed",
         "9.9.9",
         "legal-typed",
+        "build-only",
+        "on-ish",
     ):
         assert value not in out, value
     sent = team.sent_spec()
@@ -948,15 +1180,48 @@ def required_by_production_setup() -> set[str]:
     }
 
 
+def start_up_checks() -> list[str]:
+    """Every public ``require_*`` method of ``Settings``: the start-up checks the API and the
+    worker make beyond the validators (``require_aws_connection_settings``; #200 adds
+    ``require_identity_settings``)."""
+    return sorted(
+        name
+        for name in dir(Settings)
+        if name.startswith("require_") and callable(getattr(Settings, name))
+    )
+
+
+def test_the_start_up_guard_sees_the_checks_the_api_and_the_worker_make() -> None:
+    """The guard below calls every check ``start_up_checks`` finds. This keeps that honest:
+    it finds some, and every method main.py and worker.py call on their ``settings`` at
+    start-up (``settings.<name>(``) is one of them, so a check by another name fails here.
+    Not seen: a check made on the settings some other way, or outside ``Settings``."""
+    checks = start_up_checks()
+    assert checks, "no require_* method on Settings: the guard would check the validators only"
+    src = ROOT / "apps" / "api" / "src" / "cloudoptics"
+    called = {
+        name
+        for entry in ("main.py", "worker.py")
+        for name in re.findall(r"\bsettings\.(\w+)\(", (src / entry).read_text(encoding="utf-8"))
+    }
+    assert called, "main.py and worker.py call no start-up check on their settings"
+    assert called <= set(checks), (
+        f"{sorted(called - set(checks))}: name a start-up check require_* on Settings, "
+        "so the guard below runs it"
+    )
+
+
 def test_production_starts_on_what_its_first_setup_run_carries(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A setting production refuses to start without must have a route in Production setup
-    (provision.py and production-setup.yml) and be in its "Check the credentials are present"
-    step: the keep rule has nothing to keep on the first run, and Deploy production's promote
-    step passes no carried value (RB-25, "A release that adds a required setting"). The app's
-    settings are built from exactly that run's values, as the API and the worker read them at
-    start-up."""
+    """Production's API and worker settings, built from exactly what a first Production setup
+    run supplies (bootstrap.py's outputs and the values its "Check the credentials are
+    present" step requires), pass ``Settings()`` (its validators) and every public
+    ``require_*`` method of ``Settings``. So a setting that either refuses to start without
+    needs a route (provision.py, production-setup.yml) and a place in that step: the keep
+    rule has nothing to keep on the first run, and Deploy production's promote step passes no
+    carried value (RB-25, "A release that adds a required setting"). Not seen: a start-up
+    check made elsewhere (see the test above)."""
     assert set(BOOTSTRAP_PRODUCTION) <= SCRIPT_OUTPUTS["infra/aws/bootstrap.py"]
     required = required_by_production_setup()
     assert {"WORKOS_API_KEY", "WORKOS_CLIENT_ID", "POSTMARK_API"} <= required
@@ -978,7 +1243,8 @@ def test_production_starts_on_what_its_first_setup_run_carries(
             monkeypatch.setenv(key, str(env["value"]))
         try:
             settings = Settings()
-            settings.require_aws_connection_settings()
+            for check in start_up_checks():
+                getattr(settings, check)()
         except (ValueError, RuntimeError) as exc:
             pytest.fail(
                 f"production's {name} would not start on what Production setup carries: {exc}. "

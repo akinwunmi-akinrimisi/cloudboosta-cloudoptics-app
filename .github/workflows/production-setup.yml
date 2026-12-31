@@ -157,6 +157,14 @@ jobs:
           WORKOS_API_KEY: ${{ secrets.PRODUCTION_WORKOS_API_KEY }}
           POSTMARK_API: ${{ secrets.PRODUCTION_POSTMARK_API }}
           ALERT_EMAILS: ${{ secrets.PRODUCTION_ALERT_EMAILS }}
+          # The switches (docs/11g RB-18), checked here, before anything is created, rotated
+          # or written; provision.py checks them again with the same rule.
+          JIRA_ISSUES: ${{ vars.PRODUCTION_JIRA_ISSUES }}
+          COSTMAP_MOVES: ${{ vars.PRODUCTION_COSTMAP_MOVES }}
+          DATA_LOCATION: ${{ vars.PRODUCTION_DATA_LOCATION }}
+          FX_STALE_ALERTS: ${{ vars.PRODUCTION_FX_STALE_ALERTS }}
+          MAPPING_RELOAD_ENABLED: ${{ vars.PRODUCTION_MAPPING_RELOAD_ENABLED }}
+          NARRATIVE_ENABLED: ${{ vars.PRODUCTION_NARRATIVE_ENABLED }}
         run: |
           missing=""
           for v in DIGITALOCEAN_TOKEN AWS_DEPLOYER_ROLE_ARN WORKOS_API_KEY POSTMARK_API ALERT_EMAILS; do
@@ -167,6 +175,23 @@ jobs:
           done
           if [ -n "$missing" ]; then
             echo "::error::Missing in the production environment:$missing (docs/11g RB-25)"
+            exit 1
+          fi
+          # A switch is true or false, any case, spaces around it ignored; empty: not set.
+          bad=""
+          for switch in JIRA_ISSUES COSTMAP_MOVES DATA_LOCATION FX_STALE_ALERTS MAPPING_RELOAD_ENABLED NARRATIVE_ENABLED; do
+            value=${!switch}
+            [ -n "$value" ] || continue
+            value=${value,,}
+            value=${value#"${value%%[![:space:]]*}"}
+            value=${value%"${value##*[![:space:]]}"}
+            case "$value" in
+              true | false) ;;
+              *) bad="$bad PRODUCTION_$switch" ;;
+            esac
+          done
+          if [ -n "$bad" ]; then
+            echo "::error::Must be true or false in the production environment:$bad (variables, docs/11g RB-18)"
             exit 1
           fi
       - name: Check the Postmark server is production's

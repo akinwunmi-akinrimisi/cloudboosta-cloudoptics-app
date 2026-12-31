@@ -603,7 +603,8 @@ Rotate on schedule (RB-04 periods), when someone leaves, and at once on suspecte
 
 - a setting that neither the spec nor `provision.py`'s `RUNTIME_PLAIN` / `RUNTIME_SECRET` carry is removed, and the run's log names it (`settings removed from the app (not carried): api:KEY, …`);
 - a console change to a value the spec sets is put back to the spec's value, and the log names it too (`settings put back to the app spec's value (changed in the console): api:KEY, …`);
-- a carried setting typed as an **app-level** variable (App-Level Environment Variables, which reach every component and the static sites' builds) is moved onto `api` and `worker`, with its type (a secret stays encrypted) and scope `RUN_TIME`, and the app-level copy goes (`moved from the app's level to api and worker`).
+- a carried setting typed as an **app-level** variable (App-Level Environment Variables, which reach every component and the static sites' builds) is moved onto `api` and `worker`, with its type (a secret stays encrypted) and scope `RUN_TIME`, and the app-level copy goes (`moved from the app's level to api and worker`). Only a value the running app could see moves (scope `RUN_TIME` or `RUN_AND_BUILD_TIME`, App Platform's default); a `BUILD_TIME` one never reached the app, so it is removed and named, not turned on;
+- a switch value typed in the console (below) is read as the app reads it (`yes`/`no`, `on`/`off`, `1`/`0`, `t`/`f`, `y`/`n`, any case, nothing around it), written back as `true` or `false` and named (`switch values written back as true or false`). A value the app would refuse (it could not start with it, so no running deployment has it) is taken off, so the switch is off, and named in a warning (`switch values the app would refuse, taken off the app`); the run goes on. An encrypted value cannot be read and is kept as it is.
 
 The log prints names, never values. Where a setting belongs:
 
@@ -642,7 +643,7 @@ The log prints names, never values. Where a setting belongs:
 - **Switch on (staging):** Settings → Environments → `github-pages` (Staging setup's default) → Variables → add the variable with the value `true`; then run Staging setup. The run puts it on the API and the worker as a plain value.
 - **Switch off:** set the same variable to `false`, then run Staging setup. Deleting the variable does **not** switch it off: a run without it keeps the value already on the app.
 - **Production:** the same with `PRODUCTION_` + the name (for example `PRODUCTION_DATA_LOCATION`) in the `production` environment, then Production setup with `release: current` (RB-25). Staging can be on while production stays off.
-- Any value other than `true` or `false` stops the run before App Platform is touched. A new switch needs a line in `provision.py` (`RUNTIME_SWITCHES`) and both setup workflows; CI fails until a new `bool` setting has a route or a recorded reason to live in the specs (`test_provision.py`, `SPEC_SWITCHES`).
+- A switch variable is `true` or `false` (any case, spaces around it ignored). Any other value stops the run in its first step, "Check the credentials are present", before anything is created, rotated or written: no new broker key, no database change, nothing on App Platform. `provision.py` checks again with the same rule. The message names the variable, never its value. A new switch needs a line in `provision.py` (`RUNTIME_SWITCHES`) and both setup workflows; CI fails until a new `bool` setting has a route or a recorded reason to live in the specs (`test_provision.py`, `SPEC_SWITCHES`).
 
 | Secret | How to rotate | Downtime |
 |---|---|---|
@@ -927,7 +928,7 @@ Every production name starts `PRODUCTION_` on purpose: a GitHub environment secr
 
 A release that adds a setting production refuses to start without (for example #200's `RATE_LIMIT_KEY`) reaches production through **Production setup with `release: staging`**, never through Deploy production:
 
-1. The pull request adds the setting's route (`provision.py` and both setup workflows) and its name to Production setup's "Check the credentials are present" step; CI fails until production can start on what Production setup carries (`test_provision.py`).
+1. The pull request adds the setting's route (`provision.py` and both setup workflows) and its name to Production setup's "Check the credentials are present" step. CI checks it (`test_provision.py`): production's API and worker settings, built from exactly what a first Production setup run supplies (bootstrap's outputs and the values that step requires), must pass `Settings()` (its validators) and every public `require_*` method of `Settings`. A second test fails if `main.py` or `worker.py` calls any other method on their settings at start-up (name a new check `require_*` on `Settings`). A check made some other way is not seen.
 2. After it merges and staging runs it: add the GitHub secret `PRODUCTION_<NAME>` to the `production` environment.
 3. Actions → Production setup → `release: staging`. The workflow comes from `main`, so it passes `PRODUCTION_<NAME>` and refuses to go on without it; the release commit's `provision.py` (the new release) puts it on the app.
 
