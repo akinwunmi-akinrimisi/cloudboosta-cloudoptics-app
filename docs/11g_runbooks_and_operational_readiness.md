@@ -296,6 +296,8 @@ doctl databases get $DB                               # status, size, connection
 doctl databases backups $DB                           # daily backups (7 days kept)
 ```
 
+**What the logs hold** (LOG-HYGIENE, `apps/api/src/cloudoptics/platform/logs.py`). Ids, error types, SQLSTATEs and constraint names; never an email address, a secret, a bound parameter or a database row. A database error reads like `IntegrityError (UniqueViolation, SQLSTATE 23505, constraint app_user_email_key)`. A traceback shows the code lines and each exception's type, without its message. Two errors whose message is only our own words keep it: `RolesAnywhereError` and `StaleAlertNotSentError` (RB-27, RB-34). Procrastinate's job lines show id and number arguments (`connection_id='<uuid>'`, `timestamp=<n>`) and `[hidden]` for any other. Request lines show the client address, the method, the path and the status; the query string reads `?[query hidden]`. To see a failing value, reproduce it with the ids the log gives (owner access below, scoped to the workspace).
+
 **Shell in a running component** (for the SQL in these runbooks): `doctl apps console $APP worker`. The container has Python and psycopg, and `CLOUDOPTICS_APP_DATABASE_URL` in its environment, which connects as `cloudoptics_app` (row-level security applies; the queue tables have no RLS). Put the whole block in place of `SELECT 1;`, every statement of it: each statement's column names and rows print in turn, so a block that first scopes the session (`set_config`) prints that value, then the rows (`apps/api/tests/test_runbooks_sql.py` runs RB-27 to RB-34's blocks through this code):
 
 ```bash
@@ -587,7 +589,7 @@ FROM rate_limit_counter WHERE window_start > now() - interval '5 minutes'
 GROUP BY bucket ORDER BY hits DESC LIMIT 20;
 ```
 
-Addresses are stored hashed, so the counter shows which route is hit, not who; `doctl apps logs $APP api --type run` shows request lines.
+Addresses are stored hashed, so the counter shows which route is hit, not who; `doctl apps logs $APP api --type run` shows request lines (method, path and status; the query string is not logged, §4.1).
 
 **Mitigate:**
 - A legitimate customer hitting limits (a script, a big team): raise `CLOUDOPTICS_RATE_LIMIT_TENANT_PER_MINUTE` or `..._USER_PER_MINUTE` for the api component (console → api → Environment variables, which redeploys; record it, and put it in `app.yaml` by PR if it should stay: the next Staging setup run removes a console value, RB-18).
@@ -623,7 +625,7 @@ FROM data_deletion WHERE tenant_id = '<tenant-id>' ORDER BY requested_at DESC;
 
 - Up to 50,000 rows an export is made in the request (`201`); larger exports go to the `exports` queue (`202`, task `export.generate`) and show progress. Limits: 1M rows, 50 MB compressed, 10 exports an hour per user; files expire after 7 days (`410`) and `export.expire` deletes them daily. Only the user who made an export can download it, and membership is re-checked on download.
 - **Stuck export** (`queued` or `running` for more than 30 minutes): check the `exports` queue (§4.5) and the worker log for `export.generate`. A worker restart re-queues it (RB-12); otherwise the user can start a new one.
-- **Failed export:** usually the row or size cap; the user narrows the date range or grouping.
+- **Failed export:** usually the row or size cap; the user narrows the date range or grouping. Any other failure logs `export <id> failed: <error type>` in the worker (a database error adds its SQLSTATE and constraint, §4.1).
 - **Status by hand:** in a worker console or as owner, scoped to the workspace (`SELECT set_config('app.tenant_id', '<tenant-id>', false);`), then `SELECT status, count(*) FROM export_job GROUP BY 1;`.
 - Files are workspace data: they are removed with the workspace (RB-14).
 

@@ -26,6 +26,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from cloudoptics.platform.api import ApiProblem, client_ip
 from cloudoptics.platform.db import get_side_engine
+from cloudoptics.platform.logs import error_summary
 from cloudoptics.platform.settings import get_settings
 
 log = logging.getLogger(__name__)
@@ -72,7 +73,7 @@ async def hit(bucket: str, limit: int, scope: str) -> None:
                 await conn.execute(CLEANUP, {"keep": _KEEP})
             await conn.commit()
     except (SQLAlchemyError, OSError) as exc:
-        log.warning("rate limit not checked for %s: %s", scope, exc)
+        log.warning("rate limit not checked for %s: %s", scope, error_summary(exc))
         return
     if row.hits > limit:
         retry_after = max(1, math.ceil(float(row.remaining)))

@@ -31,6 +31,7 @@ from cloudoptics.notifications.email import Email, deliver
 from cloudoptics.platform import db
 from cloudoptics.platform.db import get_side_engine
 from cloudoptics.platform.ids import uuid7
+from cloudoptics.platform.logs import error_summary
 from cloudoptics.platform.settings import get_settings
 
 log = logging.getLogger(__name__)
@@ -136,7 +137,9 @@ async def record_request(
             )
             await conn.commit()
     except (SQLAlchemyError, OSError) as exc:
-        log.error("support access request not recorded for grant %s: %s", grant_id, exc)
+        log.error(
+            "support access request not recorded for grant %s: %s", grant_id, error_summary(exc)
+        )
         raise HTTPException(
             status.HTTP_503_SERVICE_UNAVAILABLE, "Could not record support access; try again"
         ) from exc

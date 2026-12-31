@@ -2,12 +2,13 @@
 
 import asyncio
 
-from cloudoptics.platform import jobs
+from cloudoptics.platform import jobs, logs
 from cloudoptics.platform.jobs import deadline_middleware, get_job_app
 from cloudoptics.platform.settings import get_settings
 
 
 async def main() -> None:
+    logs.install()  # before anything can log: ids and error types only (platform/logs.py)
     settings = get_settings()
     settings.require_aws_connection_settings()
     app = get_job_app()

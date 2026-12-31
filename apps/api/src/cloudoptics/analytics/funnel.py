@@ -24,6 +24,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from cloudoptics.platform.api import ApiModel
+from cloudoptics.platform.logs import error_summary
 
 log = logging.getLogger(__name__)
 
@@ -133,4 +134,4 @@ async def emit(
         async with session.begin_nested():
             await session.execute(INSERT_EVENT, params)
     except SQLAlchemyError as exc:
-        log.warning("funnel event %s not recorded: %s", event, exc)
+        log.warning("funnel event %s not recorded: %s", event, error_summary(exc))

@@ -50,6 +50,7 @@ from cloudoptics.integrations.jira import routes as jira_routes
 from cloudoptics.inventory import routes as inventory_routes
 from cloudoptics.location import routes as location_routes
 from cloudoptics.notifications import routes as notification_routes
+from cloudoptics.platform import logs
 from cloudoptics.platform.api import ApiProblem
 from cloudoptics.platform.conditional import NotModified
 from cloudoptics.platform.db import dispose_engines, get_probe_engine, too_many_connections
@@ -152,6 +153,7 @@ def _problem(request: Request, status: int, title: str, **extra: object) -> JSON
 
 
 def create_app() -> FastAPI:
+    logs.install()  # before anything can log: ids and error types only (platform/logs.py)
     settings = get_settings()
     settings.require_aws_connection_settings()
     app = FastAPI(
