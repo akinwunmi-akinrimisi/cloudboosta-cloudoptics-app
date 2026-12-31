@@ -25,11 +25,47 @@ read 20 Dec 2026). ``TokenBucket`` keeps us under it.
 **All or nothing.** ``refresh_prices`` fetches every ref of one (service, Region) before writing
 any of it, then writes the group in one transaction. A fetch in a new Price List version is
 written only if it covers every SKU of the current version that this fetch's own refs match (else
-"partial_version"). Limit: a narrow refresh under a newer version that covers its own refs does
-switch the group's current version, so the group's other usage types read as not priced until
-they are fetched again (S5b's daily missing-refs run requeues them). A failed call, or
-a fetch that mixes Price List versions, writes nothing: the last good version stays and keeps its
-own dates, so the rate card never mixes versions (§3.2). A row seen again only moves ``fetched_at``.
+"partial_version"). A failed call, or a fetch that mixes Price List versions, writes nothing: the
+last good version stays and keeps its own dates, so the rate card never mixes versions (§3.2). A
+row seen again only moves ``fetched_at``.
+
+**One version for every caller of a group** (PRICE-GROUP, 26 Dec 2026; reviews #227 and #233).
+The card reads one version per (service, Region), and S5b, the architecture moves and the region
+planner each fetch their own refs into it. So a fetch that would switch the group to a new
+version first covers every ref fetched in full under the current one (``aws_price_listed``):
+the write's transaction finds those this call has not fetched, ends, fetches them under no
+transaction or lock (ADR-029 §8), and starts again; it never fetches under ``LOCK_GROUP``. At most
+``MAX_WIDEN_ROUNDS`` such rounds; when they run out (our own writers kept recording refs), the
+switch is refused as "group_busy" (no miss: the refs are asked for again at the next run, review
+#239 N2). If a widened fetch fails in a way that passes (a throttle, AWS unreachable:
+``ClientError``, ``BotoCoreError``) or returns another version, the switch is refused too: the
+error code or "mixed_versions". A refused switch writes nothing, and the old version stays
+current for every caller. A widened ref is fetched with its own filters, so what it returns is
+all AWS lists for it under the new version: one AWS no longer lists comes back empty
+(``RefreshResult.empty``) and does not hold the group, which would keep every caller's prices
+on the old version until they go stale. Nor does a widened ref whose fetch fails the same way
+every time (a malformed document, a price that is not a number, the page cap: review #239 S2):
+it is logged and reported (``RefreshResult.unfetched``), it keeps its record under the old
+version, so later switches do not fetch it again, and its callers read it as couldn't price
+until their own fetch of it succeeds. Each listed ref is rebuilt from its ``filters_key``
+(``listed_ref``); no migration. Rows cached before 0088 recorded no ref and are not covered
+(S5b's daily missing-refs run fetches them again).
+
+**Which version is current** (review #239 S1). The card reads, per (service, Region), the newest
+version AWS published: the latest ``publicationDate`` ("The date and time in UTC format when a
+service price list file was published"), then the greatest ``version`` ("Each time a new file
+is published, it contains a new version number"; reading-service-price-list-file-for-services,
+read 31 Dec 2026). AWS writes the version as the publication time in digits (the docs'
+examples, ``20150409022205`` for ``2015-04-09T02:22:05Z``, and every file read), so the two
+agree and versions compare as strings; the version breaks a tie if AWS ever publishes the same
+``publicationDate`` under a new version string. Never the run that started last: ``fetched_at``
+is a run's start, and a long run reaches a group late. A fetch older than the current version by
+either key writes nothing ("stale_version", no miss: the next fetch gets the newer one), and a
+listed record never moves back (``RECORD_LISTED``), so the card and the listed records always
+name the same version. Trade-off: if AWS ever moved ``current`` ("the latest version of the
+price list files", bulk API docs) back to an older version, the group keeps the newer one and
+reports "stale_version" until AWS publishes again; the rows then go stale (couldn't price),
+never mixed.
 
 **Two writers of one group** (review #227 round 2 S2: two writers of one (service, Region) with
 overlapping SKUs deadlocked in 7 of 8 rounds). Each group's transaction first takes a
@@ -77,6 +113,7 @@ from typing import Any
 
 import structlog
 from botocore.exceptions import BotoCoreError, ClientError
+from pydantic import ValidationError
 from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -108,6 +145,10 @@ SPOT_LOAD_DAYS = 90
 #: products, and 500 pages of 1,000 Spot points, are far beyond any catalogue ref or Region.
 MAX_PAGES = 200
 SPOT_MAX_PAGES = 500
+#: How often one group's write may end its transaction to fetch refs it found it must cover
+#: before it refuses the version switch (PRICE-GROUP). Each round fetches only the refs that the
+#: last one found missing: normally one round; more only while another writer records refs.
+MAX_WIDEN_ROUNDS = 3
 
 Fetch = Callable[[PriceRef, str], Awaitable[list[str]]]
 
@@ -227,11 +268,34 @@ def default_fetch() -> Fetch:
     return fetch
 
 
-def ref_key(ref: PriceRef, region: str) -> tuple[str, str, str]:
+Key = tuple[str, str, str]
+
+
+def ref_key(ref: PriceRef, region: str) -> Key:
     if ref.by_variant:  # never a fetched ref (those are concrete); kept apart all the same
         both = {"filters": ref.filters, "by_variant": ref.by_variant}
         return (ref.service, region, json.dumps(both, sort_keys=True))
     return (ref.service, region, json.dumps(ref.filters, sort_keys=True))
+
+
+def listed_ref(service: str, region: str, filters_key: str) -> PriceRef | None:
+    """The ref an ``aws_price_listed`` row records, or ``None`` when the row holds none.
+
+    Every row ``refresh_prices`` records has ``ref_key``'s third part as ``filters_key``:
+    ``json.dumps(ref.filters, sort_keys=True)``, since only concrete refs are fetched
+    (``api_filters`` refuses ``by_variant``). The filters and the Region are all a fetch sends
+    (``unit_convert`` only prices), so the ref is rebuilt exactly, and checked by working its key
+    out again. A row that does not come back to its own key is no ref any caller reads: every
+    caller looks rows up by ``ref_key`` of its own refs."""
+    try:
+        ref = PriceRef(service=service, filters=json.loads(filters_key))
+    except (ValueError, ValidationError):  # not JSON, not str -> str, or a bad filter
+        return None
+    # Built from ``filters`` alone, so it has no ``by_variant`` (review #239 N6: a check for one
+    # could never fire); a by_variant key is no ``filters`` JSON and fails the line above.
+    if ref_key(ref, region) != (service, region, filters_key):
+        return None
+    return ref
 
 
 @dataclass
@@ -239,8 +303,13 @@ class RefreshResult:
     ok: list[tuple[str, str]] = field(default_factory=list)
     #: (service, Region, error code): nothing written for the group.
     failed: list[tuple[str, str, str]] = field(default_factory=list)
-    #: Refs whose fetch succeeded but found no product (``ref_key``).
+    #: Refs whose fetch succeeded but found no product (``ref_key``): those asked for, and those
+    #: a version switch fetched again (PRICE-GROUP) that AWS no longer lists.
     empty: set[tuple[str, str, str]] = field(default_factory=set)
+    #: Refs a written switch fetched again and could not read, with the error code: a failure
+    #: that would come back every time (``REPEATING_ERRORS``; review #239 S2). Their rows stay
+    #: under the old version, so their callers read them as couldn't price, never zero.
+    unfetched: dict[tuple[str, str, str], str] = field(default_factory=dict)
 
 
 INSERT_RATE = text(
@@ -261,23 +330,33 @@ def group_lock_key(service: str, region: str) -> str:
     return f"aws_price:{service}:{region}"
 
 
+#: A record moves forward only (review #239 S1): versions are the publication time in digits.
 RECORD_LISTED = text(
     "INSERT INTO aws_price_listed (service, region, filters_key, version, fetched_at)"
     " VALUES (:service, :region, :filters_key, :version, :fetched_at)"
     " ON CONFLICT (service, region, filters_key)"
     " DO UPDATE SET version = EXCLUDED.version, fetched_at = EXCLUDED.fetched_at"
+    " WHERE aws_price_listed.version <= EXCLUDED.version"
 )
 LISTED = text(
     "SELECT service, region, filters_key, version FROM aws_price_listed"
     " WHERE region = ANY(:regions)"
 )
+GROUP_LISTED = text(
+    "SELECT filters_key, version FROM aws_price_listed"
+    " WHERE service = :service AND region = :region ORDER BY filters_key"
+)
 
 
+#: The current version's SKUs, with its publication time: the newest AWS published (module doc,
+#: "Which version is current"; the same order as ``CURRENT_RATES``).
 CURRENT_SKUS = text(
     "WITH cur AS ("
-    " SELECT version FROM aws_price_rate WHERE service = :service AND region = :region"
-    " ORDER BY fetched_at DESC, publication_date DESC, version DESC LIMIT 1)"
-    " SELECT DISTINCT r.sku, r.version, r.attrs FROM aws_price_rate r JOIN cur USING (version)"
+    " SELECT version, publication_date FROM aws_price_rate"
+    " WHERE service = :service AND region = :region"
+    " ORDER BY publication_date DESC, version DESC, fetched_at DESC LIMIT 1)"
+    " SELECT DISTINCT r.sku, r.version, r.attrs, cur.publication_date AS published"
+    " FROM aws_price_rate r JOIN cur USING (version)"
     " WHERE r.service = :service AND r.region = :region"
 )
 
@@ -288,6 +367,200 @@ def _error_code(exc: Exception) -> str:
     return type(exc).__name__
 
 
+#: The errors of a fetch that would come back on every fetch of the same ref: a malformed
+#: document (a missing key, not JSON), a price that is not a number, the page cap.
+REPEATING_ERRORS = (ValueError, KeyError, InvalidOperation, PageCapError)
+#: A fetch's errors that fail its (service, Region) only: those, and the ones that pass (a
+#: throttle, AWS unreachable). The run goes on to the next group.
+FETCH_ERRORS = (ClientError, BotoCoreError, *REPEATING_ERRORS)
+
+
+@dataclass
+class _Fetched:
+    """What one group's fetches returned so far: rows by (SKU, term, version), and the refs that
+    returned products (``listed``), none (``empty``), or, widened, could not be read
+    (``unfetched``, with the error code)."""
+
+    rows: dict[tuple[str, str, str], RateRow] = field(default_factory=dict)
+    listed: set[Key] = field(default_factory=set)
+    empty: set[Key] = field(default_factory=set)
+    unfetched: dict[Key, str] = field(default_factory=dict)
+
+
+async def _fetch_refs(
+    fetch: Fetch, region: str, refs: Mapping[Key, PriceRef], fetched_at: datetime, into: _Fetched
+) -> None:
+    """Fetch ``refs`` in key order into ``into``. Never called with a transaction open."""
+    for key, ref in sorted(refs.items()):
+        docs = await fetch(ref, region)
+        (into.listed if docs else into.empty).add(key)
+        for row in rows_from_price_list(ref.service, region, docs, fetched_at):
+            into.rows[(row.sku, row.term, row.version)] = row
+
+
+async def _widen(
+    fetch: Fetch, region: str, refs: Mapping[Key, PriceRef], fetched_at: datetime, into: _Fetched
+) -> None:
+    """Fetch the refs a switch must cover, one at a time, into ``into``. One whose fetch fails in
+    a way that would come back every time (``REPEATING_ERRORS``) is logged and kept apart in
+    ``into.unfetched`` (review #239 S2): it adds no row and no record, so it does not hold the
+    group. A failure that passes (``ClientError``, ``BotoCoreError``) is raised, and the switch
+    is refused. Never called with a transaction open."""
+    for key, ref in sorted(refs.items()):
+        one = _Fetched()
+        try:
+            await _fetch_refs(fetch, region, {key: ref}, fetched_at, one)
+        except (ClientError, BotoCoreError):
+            raise  # a throttle, AWS unreachable: refuse, and the next run tries again
+        except REPEATING_ERRORS as exc:
+            code = _error_code(exc)
+            log.warning("costmap.prices.widen_unfetched", service=key[0], region=region, error=code)
+            into.unfetched[key] = code
+            continue
+        into.rows.update(one.rows)
+        into.listed |= one.listed
+        into.empty |= one.empty
+
+
+def _older(got: _Fetched, current: Sequence[Any]) -> bool:
+    """Whether a fetch in another version than the current one is older by either key (module
+    doc, "Which version is current"): the card would not read it, or the listed records could
+    not move to it. Only for a fetch of one version (``_write_group``)."""
+    version = next(iter({r.version for r in got.rows.values()}))
+    published = max(r.publication_date for r in got.rows.values())
+    return version < str(current[0].version) or published < current[0].published
+
+
+async def _not_covered(
+    db: AsyncSession, service: str, region: str, version: str, have: Mapping[Key, PriceRef]
+) -> dict[Key, PriceRef]:
+    """The refs fetched in full under ``version`` (the group's current one) that this write has
+    not fetched: a new version must cover them too. In the write's transaction."""
+    out: dict[Key, PriceRef] = {}
+    params = {"service": service, "region": region}
+    for row in (await db.execute(GROUP_LISTED, params)).all():
+        key = (service, region, str(row.filters_key))
+        if str(row.version) != version or key in have:
+            continue
+        ref = listed_ref(service, region, key[2])
+        if ref is None:
+            log.warning("costmap.prices.listed_unreadable", service=service, region=region)
+            continue
+        out[key] = ref
+    return out
+
+
+async def _write_group(
+    db: AsyncSession,
+    fetch: Fetch,
+    service: str,
+    region: str,
+    members: Mapping[Key, PriceRef],
+    got: _Fetched,
+    fetched_at: datetime,
+) -> str | None:
+    """Write one group's fetch, all or nothing; ``None`` when written, else why not. A switch to
+    a new version first covers the refs fetched in full under the current one (module doc,
+    PRICE-GROUP): the transaction ends, they are fetched with none open, and it starts again.
+    A fetch older than the current version is never written ("stale_version")."""
+    widened: dict[Key, PriceRef] = {}
+    for rounds in range(MAX_WIDEN_ROUNDS + 1):
+        versions = {r.version for r in got.rows.values()}
+        if len(versions) > 1:
+            return "mixed_versions"
+        new_version = next(iter(versions), None)
+        async with db.begin():
+            # First: another writer of this group finishes (or starts) before this one reads.
+            await db.execute(LOCK_GROUP, {"k": group_lock_key(service, region)})
+            current = (await db.execute(CURRENT_SKUS, {"service": service, "region": region})).all()
+            switching = new_version is not None and bool(current)
+            switching = switching and current[0].version != new_version
+            if switching and _older(got, current):
+                # Another writer switched to a newer version meanwhile, or this run asked
+                # before AWS published: writing would split the card from the listed records.
+                log.info("costmap.prices.stale_version", service=service, region=region)
+                return "stale_version"
+            need: dict[Key, PriceRef] = {}
+            if switching:
+                have = {**members, **widened}
+                need = await _not_covered(db, service, region, str(current[0].version), have)
+            if not need:
+                return await _write_rows(
+                    db, service, region, members, got, current, switching, fetched_at
+                )
+        # The transaction has ended (lock released, connection given back): fetch now.
+        if rounds == MAX_WIDEN_ROUNDS:
+            break
+        log.info("costmap.prices.widen", service=service, region=region, refs=len(need))
+        try:
+            await _widen(fetch, region, need, fetched_at, got)
+        except FETCH_ERRORS as exc:
+            return _error_code(exc)
+        widened.update(need)
+    # Our own writers kept recording refs under the current version (review #239 N2): not AWS
+    # publishing, so no miss; the next run asks again.
+    log.warning("costmap.prices.switch_refused", service=service, region=region)
+    return "group_busy"
+
+
+async def _write_rows(
+    db: AsyncSession,
+    service: str,
+    region: str,
+    members: Mapping[Key, PriceRef],
+    got: _Fetched,
+    current: Sequence[Any],
+    switching: bool,
+    fetched_at: datetime,
+) -> str | None:
+    """Insert the group's rows and record its refs fetched in full, in the caller's
+    transaction (``_write_group``); ``"partial_version"`` instead when a switch would drop a SKU
+    of the current version that the asked refs match."""
+    rows = got.rows
+    new_version = next(iter({r.version for r in rows.values()}), None)
+    # The card reads one version per (service, Region): a new version becomes current only if
+    # this fetch covered every SKU of the current one that the asked refs match (review #168
+    # M5, #181 review I1: a SKU cached under an older or narrower ref, or fetched for one
+    # report, never blocks the new version for good).
+    if switching:
+        fetched_skus = {r.sku for r in rows.values()}
+        wanted = [fetched_filters(ref) for ref in members.values()]
+        asked = {c.sku for c in current if any(matches(dict(c.attrs), f) for f in wanted)}
+        if asked - fetched_skus:
+            return "partial_version"
+    # In key order (sku, term, version), whatever order the fetch returned them in.
+    for _, row in sorted(rows.items()):
+        await db.execute(
+            INSERT_RATE,
+            {
+                "service": row.service,
+                "region": row.region,
+                "sku": row.sku,
+                "term": row.term,
+                "unit": row.unit,
+                "usd": row.usd,
+                "attrs": dict(row.attrs),
+                "version": row.version,
+                "publication_date": row.publication_date,
+                "effective_date": row.effective_date,
+                "fetched_at": row.fetched_at,
+            },
+        )
+    # Same transaction: a ref counts as fetched in full only if its rows are stored.
+    for _, _, filters_key in sorted(got.listed if new_version is not None else ()):
+        await db.execute(
+            RECORD_LISTED,
+            {
+                "service": service,
+                "region": region,
+                "filters_key": filters_key,
+                "version": new_version,
+                "fetched_at": fetched_at,
+            },
+        )
+    return None
+
+
 async def refresh_prices(
     db: AsyncSession,
     refs: Iterable[tuple[PriceRef, str]],
@@ -296,91 +569,31 @@ async def refresh_prices(
     now: datetime | None = None,
 ) -> RefreshResult:
     """Fetch and cache the refs, all or nothing per (service, Region). ``db`` must not be in a
-    transaction: each group commits on its own."""
+    transaction: each group commits on its own, and no Price List call is made while one is
+    open (ADR-029 §8)."""
     fetch = fetch or default_fetch()
     fetched_at = now or datetime.now(UTC)
-    groups: dict[tuple[str, str], dict[tuple[str, str, str], PriceRef]] = defaultdict(dict)
+    groups: dict[tuple[str, str], dict[Key, PriceRef]] = defaultdict(dict)
     for ref, region in refs:
         if ref.service == SPOT_SERVICE:
             continue  # not in the Price List (refresh_spot)
         groups[(ref.service, region)][ref_key(ref, region)] = ref
     result = RefreshResult()
     for (service, region), members in sorted(groups.items()):
-        rows: dict[tuple[str, str, str], RateRow] = {}
-        empty: set[tuple[str, str, str]] = set()
-        listed: set[tuple[str, str, str]] = set()
+        got = _Fetched()
         try:
-            for key, ref in sorted(members.items()):
-                docs = await fetch(ref, region)
-                if not docs:
-                    empty.add(key)
-                else:
-                    listed.add(key)
-                for row in rows_from_price_list(service, region, docs, fetched_at):
-                    rows[(row.sku, row.term, row.version)] = row
-        except (
-            ClientError,
-            BotoCoreError,
-            ValueError,
-            KeyError,
-            InvalidOperation,
-            PageCapError,
-        ) as exc:
-            # One bad answer (a throttle, a malformed document, a price that is not a number)
-            # fails this (service, Region) only; the run goes on.
+            await _fetch_refs(fetch, region, members, fetched_at, got)
+        except FETCH_ERRORS as exc:
+            # One bad answer fails this (service, Region) only; the run goes on.
             result.failed.append((service, region, _error_code(exc)))
             continue
-        if len({r.version for r in rows.values()}) > 1:
-            result.failed.append((service, region, "mixed_versions"))
+        failure = await _write_group(db, fetch, service, region, members, got, fetched_at)
+        if failure is not None:
+            result.failed.append((service, region, failure))
             continue
-        new_version = next(iter({r.version for r in rows.values()}), None)
-        async with db.begin():
-            # First: another writer of this group finishes (or starts) before this one reads.
-            await db.execute(LOCK_GROUP, {"k": group_lock_key(service, region)})
-            current = (await db.execute(CURRENT_SKUS, {"service": service, "region": region})).all()
-            # The card reads one version per (service, Region): a new version becomes current
-            # only if this fetch covered every SKU of the current one that these refs match
-            # (review #168 M5, #181 review I1: a SKU cached under an older or narrower ref, or
-            # fetched for one report, never blocks the new version for good).
-            if new_version is not None and current and current[0].version != new_version:
-                fetched_skus = {r.sku for r in rows.values()}
-                wanted = [fetched_filters(ref) for ref in members.values()]
-                asked = {c.sku for c in current if any(matches(dict(c.attrs), f) for f in wanted)}
-                if asked - fetched_skus:
-                    result.failed.append((service, region, "partial_version"))
-                    continue
-            # In key order (sku, term, version), whatever order the fetch returned them in.
-            for _, row in sorted(rows.items()):
-                await db.execute(
-                    INSERT_RATE,
-                    {
-                        "service": row.service,
-                        "region": row.region,
-                        "sku": row.sku,
-                        "term": row.term,
-                        "unit": row.unit,
-                        "usd": row.usd,
-                        "attrs": dict(row.attrs),
-                        "version": row.version,
-                        "publication_date": row.publication_date,
-                        "effective_date": row.effective_date,
-                        "fetched_at": row.fetched_at,
-                    },
-                )
-            # Same transaction: a ref counts as fetched in full only if its rows are stored.
-            for _, _, filters_key in sorted(listed if new_version is not None else ()):
-                await db.execute(
-                    RECORD_LISTED,
-                    {
-                        "service": service,
-                        "region": region,
-                        "filters_key": filters_key,
-                        "version": new_version,
-                        "fetched_at": fetched_at,
-                    },
-                )
         result.ok.append((service, region))
-        result.empty |= empty
+        result.empty |= got.empty
+        result.unfetched.update(got.unfetched)
     return result
 
 
@@ -593,8 +806,8 @@ def outcomes_of(
     result: RefreshResult, asked: Iterable[tuple[str, str, str]]
 ) -> dict[tuple[str, str, str], str]:
     """How each asked ref's fetch went: its (service, Region)'s failure (an AWS error code such
-    as ``ThrottlingException``, ``partial_version``, ``mixed_versions``, ``PageCapError``),
-    ``no_product``, or ``ok``."""
+    as ``ThrottlingException``, ``partial_version``, ``mixed_versions``, ``stale_version``,
+    ``group_busy``, ``PageCapError``), ``no_product``, or ``ok``."""
     failed = {(s, r): code for s, r, code in result.failed}
     out = {}
     for key in asked:
@@ -621,11 +834,13 @@ async def record_attempts(
         )
 
 
+#: Each (service, Region)'s newest version AWS published (module doc, "Which version is
+#: current"; review #239 S1: never the run that started last).
 CURRENT_RATES = text(
     "WITH cur AS ("
     " SELECT DISTINCT ON (service, region) service, region, version FROM aws_price_rate"
     " WHERE region = ANY(:regions)"
-    " ORDER BY service, region, fetched_at DESC, publication_date DESC, version DESC)"
+    " ORDER BY service, region, publication_date DESC, version DESC, fetched_at DESC)"
     " SELECT r.service, r.region, r.sku, r.term, r.unit, r.usd, r.attrs, r.version,"
     " r.publication_date, r.effective_date, r.fetched_at"
     " FROM aws_price_rate r JOIN cur USING (service, region, version)"

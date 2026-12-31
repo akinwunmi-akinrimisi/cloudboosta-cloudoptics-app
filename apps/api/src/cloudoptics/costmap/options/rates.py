@@ -28,8 +28,10 @@ Zero matching SKUs or more than one is "couldn't price" (§3.2); no default numb
 anywhere.
 
 **Versions are never mixed.** For each (service, Region) the card keeps only the rows of the
-newest complete fetch (greatest ``fetched_at``, then ``publication_date``); every lookup reads
-that version. ``versions()`` reports it for the report's ``facts_hash``.
+newest version AWS published (greatest ``publication_date``, then ``version``, then
+``fetched_at``: the order ``price_source.CURRENT_RATES`` reads, review #239 S1; never the run
+that started last); every lookup reads that version. ``versions()`` reports it for the report's
+``facts_hash``.
 
 **Stale.** If that version was last fetched more than ``STALE_AFTER_DAYS`` before ``today``, every
 lookup is ``CouldntPrice("stale", STALE_MESSAGE)``: a report never prices with old rates.
@@ -328,9 +330,9 @@ class RateCard:
             newest = max(
                 versions,
                 key=lambda v: (
-                    max(r.fetched_at for r in versions[v]),
                     max(r.publication_date for r in versions[v]),
                     v,
+                    max(r.fetched_at for r in versions[v]),
                 ),
             )
             self._current[key] = sorted(versions[newest], key=lambda r: (r.sku, r.term))

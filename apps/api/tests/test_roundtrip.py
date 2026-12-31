@@ -1038,11 +1038,14 @@ async def _seeded_run(  # type: ignore[no-untyped-def]
             [R_H] * n_hours,
         )
 
+    # This test's own version is the one the card reads: the newest published (review #239
+    # S1: the card reads the latest publicationDate, not the latest write), so its rows carry
+    # the insert time as their publication time, after every fixture's.
     def rate(service: str, sku: str, unit: str, usd: Decimal, attrs: dict[str, str]) -> None:
         owner_sql(
             "INSERT INTO aws_price_rate (service, region, sku, term, unit, usd, attrs, version, "
             "publication_date, effective_date, fetched_at) VALUES (%s, %s, %s, 'OnDemand/T/R/0', "
-            "%s, %s, %s, %s, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z', now())",
+            "%s, %s, %s, %s, now(), '2026-12-01T00:00:00Z', now())",
             service,
             REGION,
             sku,
@@ -1074,7 +1077,7 @@ async def _seeded_run(  # type: ignore[no-untyped-def]
         owner_sql(
             "INSERT INTO aws_price_rate (service, region, sku, term, unit, usd, attrs, version, "
             "publication_date, effective_date, fetched_at) VALUES (%s, %s, %s, %s, %s, %s, %s, "
-            "%s, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z', now())",
+            "%s, now(), '2026-12-01T00:00:00Z', now())",
             r.service,
             REGION,
             r.sku,

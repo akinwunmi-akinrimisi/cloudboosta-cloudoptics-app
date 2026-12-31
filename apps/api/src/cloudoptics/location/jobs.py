@@ -10,8 +10,9 @@ for S5b reports. Prices are public: no workspace data is read or written. While
 ``data_location`` is off it does nothing.
 
 **Cooldown** (review #227 round 2 S1). Each ask is remembered per ref with its time and outcome
-(``aws_price_attempt``): a throttle, an access refusal, a partial or mixed version, the page cap,
-or a failure outside the fetch (a deadlock, a lost connection: its exception type only). A ref
+(``aws_price_attempt``): a throttle, an access refusal, a partial, mixed or older version, our own
+writers contending (``group_busy``), the page cap, a failure outside the fetch (a deadlock, a lost
+connection: its exception type only), or the job's deadline stopping it (``cancelled``). A ref
 whose last ask failed is not asked for again, by the page or by the job, for
 ``price_source.ATTEMPT_COOLDOWN`` (one hour), so no reader can keep our account's Price List
 budget busy.
@@ -19,6 +20,7 @@ budget busy.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from collections.abc import Sequence
@@ -130,6 +132,14 @@ async def prices_run(
         try:
             asks = list(wanted.values())
             result = await price_source.refresh_prices(db, asks, fetch=fetch, now=at)
+        except asyncio.CancelledError:
+            # The job's deadline (platform.jobs.deadline_middleware) cancels a long fetch, and
+            # ``except Exception`` never sees it (review #239 N1): the ask still counts, so the
+            # next one waits out the cooldown instead of repeating it. Recorded on a session of
+            # its own (this one may be mid-statement), shielded, then the cancel goes on.
+            log.error("location.prices.cancelled", refs=len(wanted))
+            await asyncio.shield(_record_cancelled(list(wanted), at))
+            raise
         except Exception as exc:  # ours_session, the fetch itself, a deadlock: asked again later
             # The type only: a message can carry app output (public CI logs).
             error = type(exc).__name__
@@ -145,6 +155,15 @@ async def prices_run(
             await price_source.record_attempts(db, price_source.outcomes_of(result, wanted), at)
     log.info("location.prices", refs=len(wanted), ok=len(result.ok), failed=len(result.failed))
     return len(result.ok)
+
+
+async def _record_cancelled(keys: Sequence[tuple[str, str, str]], at: datetime) -> None:
+    """Remember a cancelled ask ("cancelled"), so its refs wait out the cooldown."""
+    try:
+        async with get_sessionmaker()() as db, db.begin():
+            await price_source.record_attempts(db, dict.fromkeys(keys, "cancelled"), at)
+    except Exception as exc:  # the database itself gone: the next ask retries
+        log.error("location.prices.attempt_not_recorded", error=type(exc).__name__)
 
 
 @blueprint.task(name="location.prices", queue="costmap", retry=0)
