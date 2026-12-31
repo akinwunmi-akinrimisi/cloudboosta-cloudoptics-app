@@ -320,7 +320,13 @@ function Matrix({ options, best }: { options: CommitmentOption[]; best: Commitme
     <tr key={`${o.source}-${o.instrument}-${o.termYears}-${o.payment}-${o.lookbackDays}`} className={cx(o === best && 'bg-accent-soft')}>
       <td className="py-2 pr-3">
         {name}
-        {o === best && <span className="ml-2 text-xs font-medium text-primary">Suggested</span>}
+        {/* A space, not only a margin: screen readers otherwise read "No UpfrontSuggested". */}
+        {o === best && (
+          <>
+            {' '}
+            <span className="ml-1 text-xs font-medium text-primary">Suggested</span>
+          </>
+        )}
       </td>
       <td className="py-2 pr-3 text-right tabular-nums">{hourly(o.hourlyCommitmentUsd)}</td>
       <td className="py-2 pr-3 text-right tabular-nums">
@@ -502,10 +508,14 @@ function Held({ commitments, alertDays, loading }: { commitments: Commitment[]; 
                   </td>
                   <td className="py-2 text-right">
                     {c.endsAt ? day(c.endsAt) : '—'}
+                    {/* A space, not only a margin: screen readers otherwise read "202728 days left". */}
                     {c.daysLeft !== null && c.daysLeft <= soonest && (
-                      <span className="ml-2 inline-flex rounded-full bg-warning-soft px-2 py-0.5 text-xs font-medium text-warning-ink">
-                        {c.daysLeft} days left
-                      </span>
+                      <>
+                        {' '}
+                        <span className="ml-1 inline-flex rounded-full bg-warning-soft px-2 py-0.5 text-xs font-medium text-warning-ink">
+                          {c.daysLeft} days left
+                        </span>
+                      </>
                     )}
                   </td>
                 </tr>

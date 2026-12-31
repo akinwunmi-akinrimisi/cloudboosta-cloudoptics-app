@@ -18,13 +18,19 @@ The copies customers can get today. Everything customer-facing uses these, never
 | `resource-stackset.yaml` | 1.2.0 |
 
 **Merged, not yet published: access 2.4.0** (PRD v2 GRD, ADR-026). It adds one read to the billing
-role, `budgets:DescribeBudgetActionsForAccount`, so the guardrail check can count budget actions;
-nothing else changes (the resource role and StackSet stay 1.2.0). Publishing it is an owner
+role, `budgets:DescribeBudgetActionsForAccount`, so the guardrail check can count budget actions,
+and its `ExternalId` parameter now says it is unique to the connection (#257); nothing else
+changes (the resource role and StackSet stay 1.2.0). Publishing it is an owner
 action: the same three steps below, with 2.4.0 in place of 2.3.0. Until then the guardrail check
 reads budgets and alerts only, and the app offers no 2.4.0 update. `permissions.yaml` lists the new
 read with `since: "2.4.0"`, so the pages leave it out until step 1. The check itself stays off
 until a reviewed PR sets `CLOUDOPTICS_GUARDRAIL_CHECK` to `"true"` in `infra/digitalocean/app.yaml`
 after step 3, applied by Staging setup like the published version.
+
+`billing-role.yaml` (1.0.0, the billing-only stack) has no copy here: the site's `/cfn` and the
+bucket serve the file in `infra/cloudformation` itself (`copy-templates.mjs`, `bootstrap.py`). A
+change to it, such as #257's `ExternalId` description, goes live at the next site deploy and
+Staging setup run, with no publication step.
 
 ## Publishing a new version (the owner action; last done for access 2.3.0, resource role 1.2.0, O1)
 

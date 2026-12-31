@@ -350,7 +350,8 @@ class RateCard:
                 return CouldntPrice("refresh_failed", f"{ref.service} prices for {region}")
             return CouldntPrice("region_missing", f"no {ref.service} prices for {region}")
         fetched = max(r.fetched_at for r in rows)
-        if fetched.date() < self.today - timedelta(days=STALE_AFTER_DAYS):
+        # A UTC day, as ``today`` is: the database hands ``fetched_at`` over in its session's zone.
+        if fetched.astimezone(UTC).date() < self.today - timedelta(days=STALE_AFTER_DAYS):
             return CouldntPrice("stale", STALE_MESSAGE)
         return rows
 
@@ -447,7 +448,7 @@ class RateCard:
         fetched = self.spot_fetched.get(region)
         if fetched is None:
             return CouldntPrice("region_missing", f"no Spot history fetched for {region}")
-        if fetched.date() < self.today - timedelta(days=STALE_AFTER_DAYS):
+        if fetched.astimezone(UTC).date() < self.today - timedelta(days=STALE_AFTER_DAYS):
             return CouldntPrice("stale", STALE_MESSAGE)
         end = datetime.combine(self.today, datetime.min.time(), UTC)
         start = end - timedelta(days=SPOT_WINDOW_DAYS)

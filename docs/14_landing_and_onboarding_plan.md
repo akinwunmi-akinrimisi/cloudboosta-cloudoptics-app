@@ -169,7 +169,7 @@ This page describes the onboarding for the person who will do it, and is the pag
 |---|---|
 | Can Cloudoptics change anything in my account? | No. Both roles have only read actions; the setup step that creates the bucket and export runs in your account during stack creation, and Cloudoptics never uses its role |
 | Can it read my files or databases? | No. It reads bills from the one bucket the stack creates, plus resource settings and usage metrics. No object contents elsewhere, no database contents, secrets, parameters, log contents, Lambda environment variables or instance user data |
-| Do you store AWS keys? | No. Cloudoptics assumes the role for up to an hour at a time with an ID unique to your workspace (ExternalId) |
+| Do you store AWS keys? | No. Cloudoptics assumes the role for up to an hour at a time with an ID unique to that connection (ExternalId) |
 | Where is my data stored? | London (DigitalOcean) for staging today; the production statement waits for §11 Q6. Encrypted in transit and at rest |
 | How long does setup take? | About 15 minutes; about 3 of them in AWS |
 | When do I see results? | First recommendations in minutes; costs within a day |

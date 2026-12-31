@@ -70,7 +70,13 @@ export function CouldntSeePanel({
             // Keys can repeat (one NAT estimate line per gateway), so the position makes it unique.
             <li key={`${l.key ?? l.item}:${i}`}>
               <span className="font-medium">{l.item}</span>
-              {l.costShown != null && <span className="ml-2 tabular-nums">{show(l.costShown)}</span>}
+              {/* A space, not only a margin: screen readers otherwise read the item and amount as one word. */}
+              {l.costShown != null && (
+                <>
+                  {' '}
+                  <span className="ml-1 tabular-nums">{show(l.costShown)}</span>
+                </>
+              )}
               <span className="block text-secondary">
                 {l.detail}
                 <LineLink line={l} />

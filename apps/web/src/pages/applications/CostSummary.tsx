@@ -224,8 +224,12 @@ export function CostSummary({
                     {' '}
                     ({[t.service, t.region].filter(Boolean).join(', ')})
                   </span>
+                  {/* A space, not only a margin: screen readers otherwise read "us-east-1)Large". */}
                   {t.large && (
-                    <span className="ml-2 rounded-sm bg-warning-soft px-1.5 text-xs text-warning-ink">Large</span>
+                    <>
+                      {' '}
+                      <span className="ml-1 rounded-sm bg-warning-soft px-1.5 text-xs text-warning-ink">Large</span>
+                    </>
                   )}
                 </span>
                 <span className="tabular-nums">{show(t.costShown)}</span>

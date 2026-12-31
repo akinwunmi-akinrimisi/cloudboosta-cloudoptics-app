@@ -76,6 +76,17 @@ describe('Applications: costs', () => {
     expect(names).toEqual(['admin-alb', 'shop-dev', 'Database cluster reports-cluster', 'EKS cluster analytics'])
   })
 
+  it('a large resource not found on the map reads "Large" as its own word', async () => {
+    const [base] = costsFor('x')
+    const nf = base!.costedNotDiscovered!
+    const w = await setUp({ costedNotDiscovered: { ...nf, top: [{ ...nf.top[0]!, large: true }] } })
+    open(w.api, '/applications')
+    await summary()
+    // A space, not only a margin: screen readers read "us-east-1)Large" otherwise.
+    const label = screen.getByText('Large').parentElement!
+    expect(label.textContent).toBe('i-0gone000000000001 (AmazonEC2, us-east-1) Large')
+  })
+
   it('summary lines add to the total', async () => {
     const w = await setUp()
     open(w.api, '/applications')

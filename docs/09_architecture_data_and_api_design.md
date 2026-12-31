@@ -104,7 +104,7 @@ External SaaS: email provider · Slack API · FX rate providers · Google OIDC �
 - **Credential broker (AWS):**
   1. Workers get short-lived AWS credentials for our broker role via **IAM Roles Anywhere** (X.509 client certificates issued by our CA; trust anchor in our AWS broker account). **No long-lived AWS keys on DO.**
   2. The broker role can only call `sts:AssumeRole` on `arn:aws:iam::*:role/CloudopticsReadOnlyRole*`.
-  3. Each job then assumes the customer role with the tenant's **ExternalId** (session ≤ 1h, session name `co-<tenant>-<job>`).
+  3. Each job then assumes the customer role with the connection's **ExternalId** (session ≤ 1h, session name `co-<tenant>-<job>`).
   - Credentials are cached in memory per job only, never persisted.
   - **CA protection:** the CA private key is kept in an HSM-backed or managed key store (e.g., AWS Private CA in short-lived mode, or Vault PKI with the root offline). Certificates are short-lived (≤ 24h) and issued per pod. Trust-anchor changes are monitored with CloudTrail alerts. (External-CA trust anchors are a known persistence risk if the CA is compromised.)
 - **Fallback (decision in 11a):** an IAM user with keys in the secrets manager, rotated every ≤ 90 days. Use only if Roles Anywhere is blocked.

@@ -249,7 +249,7 @@ const s = numbered(sections)
     <ul>
       <li>
         <strong>Read-only access.</strong> Cloudoptics reaches your AWS accounts only through roles you create, which allow read actions only,
-        trust only Cloudoptics with your workspace's ExternalId, and give sessions of at most {hours}. We hold no access keys.
+        trust only Cloudoptics with the ExternalId unique to each connection, and give sessions of at most {hours}. We hold no access keys.
       </li>
       <li><strong>Encryption.</strong> Connection secrets are encrypted with keys in AWS KMS in London ({f.kmsRegion}). All traffic uses HTTPS.</li>
       <li><strong>Separation.</strong> PostgreSQL row-level security keeps each workspace's data apart on every query.</li>

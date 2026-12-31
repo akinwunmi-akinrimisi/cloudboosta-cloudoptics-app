@@ -32,7 +32,7 @@ export const FAQ: Record<string, FaqItem> = {
     id: 'do-you-store-aws-keys',
     q: 'Do you store AWS keys?',
     a: [
-      `No, and you never give us any. Cloudoptics assumes the read-only roles for up to ${hours} at a time, and only with the ExternalId that is unique to your workspace.`,
+      `No, and you never give us any. Cloudoptics assumes the read-only roles for up to ${hours} at a time, and only with the ExternalId unique to each connection.`,
     ],
   },
   data: {

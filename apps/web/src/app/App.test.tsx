@@ -752,6 +752,12 @@ describe('Cloudoptics web app', () => {
     expect(screen.getByText('GBP weakens 40%')).toBeTruthy()
     expect(screen.getByText('2 x m5.large Linux/UNIX')).toBeTruthy()
     expect(screen.getByText('28 days left')).toBeTruthy()
+    // Words a margin alone kept apart read as one to screen readers ("202728 days left",
+    // "No UpfrontSuggested"): each has a real space before it.
+    expect(screen.getByText('28 days left').closest('td')!.textContent).toMatch(/^\d{1,2} [A-Za-z]{3,4} \d{4} 28 days left$/)
+    const suggested = screen.getAllByText('Suggested')
+    expect(suggested.length).toBeGreaterThan(0)
+    for (const s of suggested) expect(s.closest('td')!.textContent).toMatch(/\S Suggested$/)
     expect(screen.queryByRole('button', { name: /Refresh now/ })).toBeTruthy()
     await user.click(screen.getByRole('button', { name: /Refresh now/ }))
     expect(await screen.findByText(/Read again from AWS just now/)).toBeTruthy()

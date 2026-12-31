@@ -413,7 +413,8 @@ async def estimate(
         rate_per_1000_usd=None if rate is None or why else rate.usd * 1000,
         first_build_usd=first_usd,
         month_usd=month_usd,
-        price_date=None if rate is None or why else rate.publication_date.date(),
+        # A UTC day: the database hands ``publication_date`` over in its session's zone.
+        price_date=None if rate is None or why else rate.publication_date.astimezone(UTC).date(),
         couldnt_price=why,
     )
 

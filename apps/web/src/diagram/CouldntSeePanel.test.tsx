@@ -46,6 +46,9 @@ describe('CouldntSeePanel', () => {
     const dt = items.find((i) => i.textContent?.startsWith('Data transfer not tied to a resource'))!
     // CUR-AC3: the reader's own currency only; ≈ marks an estimated rate.
     expect(dt.textContent).toContain('≈₦18,560.00')
+    // A space, not only a margin, between the item and its amount: screen readers read the two as
+    // one word otherwise ("resource≈₦18,560.00").
+    expect(dt.textContent).toContain('Data transfer not tied to a resource ≈₦18,560.00')
     expect(dt.textContent).not.toContain('$')
     expect(dt.textContent).toContain('Across this account, shown as a total, not shared out.')
     const split = within(items.find((i) => i.textContent?.startsWith('Container costs'))!).getByRole('link')
