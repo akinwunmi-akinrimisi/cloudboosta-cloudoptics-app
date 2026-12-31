@@ -329,6 +329,12 @@ def _f(value: Any) -> float | None:
     return None if value is None else float(value)
 
 
+def days_left(ends_at: datetime, now: datetime) -> int:
+    """Whole UTC days from ``now`` to ``ends_at``, never below 0. UTC days whatever zone either
+    is read in (the database session's, for ``ends_at``): the page shows the end date in UTC."""
+    return max(0, (ends_at.astimezone(UTC).date() - now.astimezone(UTC).date()).days)
+
+
 async def held(session: AsyncSession, now: datetime) -> list[Held]:
     """Every commitment, soonest expiry first. ``current``: listed by a recent refresh and
     not yet ended."""
@@ -343,8 +349,10 @@ async def held(session: AsyncSession, now: datetime) -> list[Held]:
     )
     out = []
     for r in rows:
-        ended = r.ends_at is not None and r.ends_at <= now
-        left = None if r.ends_at is None else max(0, (r.ends_at.date() - now.date()).days)
+        # In UTC: the driver returns timestamps in the session's time zone.
+        ends_at = None if r.ends_at is None else r.ends_at.astimezone(UTC)
+        ended = ends_at is not None and ends_at <= now
+        left = None if ends_at is None else days_left(ends_at, now)
         out.append(
             Held(
                 id=r.id,
@@ -361,8 +369,8 @@ async def held(session: AsyncSession, now: datetime) -> list[Held]:
                 quantity=r.quantity,
                 hourly_commitment_usd=_f(r.hourly_commitment_usd),
                 upfront_usd=_f(r.upfront_usd),
-                starts_at=r.starts_at,
-                ends_at=r.ends_at,
+                starts_at=None if r.starts_at is None else r.starts_at.astimezone(UTC),
+                ends_at=ends_at,
                 utilisation_pct=_f(r.utilisation_pct),
                 days_left=left,
                 current=not ended and now - r.last_seen_at <= STALE_AFTER,

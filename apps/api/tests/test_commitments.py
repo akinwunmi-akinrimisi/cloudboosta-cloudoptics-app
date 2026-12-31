@@ -4,13 +4,14 @@ FR-ANA-10)."""
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from typing import Any
 
 import pytest
 from fake_aws import client_error
 from httpx import AsyncClient
+from sqlalchemy import text
 from test_budgets import ACCOUNT, OTHER, workspace
 from test_digest import member
 from test_invites import Outbox, outbox  # noqa: F401 (fixture)
@@ -138,6 +139,22 @@ def test_ladder_fx_and_risk() -> None:
     empty = advisor.baseline([0.0] * 20, 0)
     assert advisor.decline_tolerance_percent(empty, o) is None
     assert advisor.target_coverage_percent(empty, o, None, None, 0) is None
+
+
+@pytest.mark.parametrize("hours", [14, 1, -10])
+@pytest.mark.parametrize("at", [time(23, 30), time(0, 30)])
+def test_days_left_count_utc_days(hours: int, at: time) -> None:
+    """The database hands the end over in its session's zone. Days left count UTC days (the
+    page shows the end date in UTC): a plan ending 50 days on has 50 left read 14 hours ahead
+    of UTC, 1 ahead (Lagos) or 10 behind, at 23:30 or at 00:30 UTC. The end's date in that
+    zone gave 51 ahead of UTC at 23:30, and 49 behind it at 00:30."""
+    now = datetime(2026, 12, 31, at.hour, at.minute, tzinfo=UTC)
+    zone = timezone(timedelta(hours=hours))
+    ends_at = (now + timedelta(days=50)).astimezone(zone)
+    assert ends_at.utcoffset() == timedelta(hours=hours)
+    assert service.days_left(ends_at, now) == 50
+    assert service.days_left(ends_at, now.astimezone(zone)) == 50
+    assert service.days_left(now - timedelta(hours=1), now) == 0  # ended: never below 0
 
 
 def test_expiry_thresholds() -> None:
@@ -499,6 +516,36 @@ async def test_refresh_lists_commitments_and_cost_explorer_view(
     assert await service.refresh(uuid.UUID(tid), uuid.UUID(connection)) == "skipped"
     r = await client.post(f"{url}/refresh", headers=admin)
     assert r.json() == {"status": "skipped", "connections": 0}
+
+
+SESSION_ZONE = text("SELECT set_config('TimeZone', :zone, true)")
+RAW_END = text("SELECT ends_at FROM commitment WHERE commitment_id = :id")
+
+
+async def test_held_reads_days_left_in_utc_from_a_session_in_lagos(
+    client: AsyncClient, login, owner_sql, world: World
+) -> None:
+    """The real read: a session in Africa/Lagos (UTC+1, where the local database ran on
+    31 Dec 2026) hands ``held()`` the end at +01:00. A plan ending at 23:30 UTC 50 days on
+    ends the next day in Lagos; it has 50 days left, not 51, and its end is given in UTC.
+    (Every zone and both times of day: ``test_days_left_count_utc_days``.)"""
+    tenant, _, connection = await healthy_workspace(client, login, owner_sql)
+    tid = uuid.UUID(tenant["id"])
+    now = datetime.combine(NOW.date(), time(23, 30), UTC)
+    world.sp_end = now + timedelta(days=50)
+    await service.refresh(tid, uuid.UUID(connection))
+    async with get_sessionmaker()() as session, session.begin():
+        await scope(session, tenant_id=tid)
+        await session.execute(SESSION_ZONE, {"zone": "Africa/Lagos"})
+        raw = (await session.execute(RAW_END, {"id": SP_ARN})).scalar_one()
+        [sp] = [h for h in await service.held(session, now) if h.commitment_id == SP_ARN]
+    # The session's zone reached Python (psycopg falls back to UTC for a zone it cannot map,
+    # which would make this test pass without testing anything).
+    assert raw.utcoffset() == timedelta(hours=1)
+    assert sp.ends_at == world.sp_end
+    assert sp.ends_at is not None and sp.ends_at.utcoffset() == timedelta(0)
+    assert raw.date() == sp.ends_at.date() + timedelta(days=1)  # the next day in Lagos
+    assert sp.days_left == 50
 
 
 async def test_refresh_failing_to_assume_the_billing_role(

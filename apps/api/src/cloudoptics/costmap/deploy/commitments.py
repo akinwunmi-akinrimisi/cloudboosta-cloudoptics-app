@@ -81,7 +81,7 @@ import re
 from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from decimal import ROUND_HALF_EVEN, Decimal
 from typing import Any, Literal, Protocol
 
@@ -268,7 +268,9 @@ def held_from_rows(rows: Sequence[CommitmentRowLike]) -> tuple[Held, ...]:
                 commitment_id=str(r.commitment_id),
                 kind=kind,
                 hourly_usd=_hourly(r),
-                ends_at=r.ends_at,
+                # UTC: the row comes in the database session's zone, and every reader takes
+                # ``ends_at.date()`` as a UTC day.
+                ends_at=r.ends_at.astimezone(UTC),
                 family=family,
                 region=region,
                 engine=engine,

@@ -176,11 +176,9 @@ class LocalExportSource:
         return path
 
     def list_keys(self, prefix: str) -> list[str]:
-        return sorted(
-            str(p.relative_to(self._root))
-            for p in self._root.rglob("*")
-            if p.is_file() and str(p.relative_to(self._root)).startswith(prefix)
-        )
+        # Keys as the bucket has them: "/" between parts on every OS (str() gives "\" on Windows).
+        keys = (p.relative_to(self._root).as_posix() for p in self._root.rglob("*") if p.is_file())
+        return sorted(key for key in keys if key.startswith(prefix))
 
     def read_text(self, key: str) -> str:
         path = self._path(key)
