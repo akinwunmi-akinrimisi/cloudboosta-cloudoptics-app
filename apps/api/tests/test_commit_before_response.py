@@ -19,20 +19,26 @@ transaction that loses to a concurrent one (40001).
 from __future__ import annotations
 
 import asyncio
+import functools
 import gzip
 import inspect
 import logging
+import re
 import secrets
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Annotated, Any
 
 import psycopg
 import pytest
-from fastapi import APIRouter, Depends, FastAPI
+from fastapi import APIRouter, Depends, FastAPI, Response
 from fastapi.datastructures import DefaultPlaceholder
-from fastapi.dependencies.models import _get_cache_key
+from fastapi.dependencies.models import (
+    _get_cache_key,
+    _is_async_gen_callable,
+    _is_gen_callable,
+)
 from fastapi.dependencies.utils import get_typed_return_annotation
 from fastapi.exceptions import DependencyScopeError
 from fastapi.responses import StreamingResponse
@@ -523,21 +529,32 @@ STREAMS_WITHOUT_THE_SESSION: dict[tuple[str, str], str] = {
 }
 
 
+#: A response class whose body is sent after the endpoint returns, built in the endpoint.
+BUILDS_A_STREAM = re.compile(r"(?:StreamingResponse|EventSourceResponse)\(")
+
+
 def streams(route: Any) -> bool:
-    """The route's body is sent after the commit: a generator endpoint, which FastAPI 0.169
-    streams as JSON Lines (marked ``is_json_stream``), as Server-Sent Events (``is_sse_stream``)
-    or raw (``response_class=StreamingResponse``, marked neither, so the test is on the
-    endpoint itself), or a route declared to answer a ``StreamingResponse``."""
-    endpoint = route.endpoint
-    if inspect.isasyncgenfunction(endpoint) or inspect.isgeneratorfunction(endpoint):
+    """The route's body is sent after the commit. FastAPI 0.169 streams a generator endpoint
+    whatever its response class: as JSON Lines (``is_json_stream``), as Server-Sent Events
+    (``is_sse_stream``) or raw (``response_class=StreamingResponse``, marked neither). It tells
+    a generator with ``_is_async_gen_callable`` and ``_is_gen_callable``, which look through
+    ``functools.wraps``, ``partial`` and ``__call__`` (``fastapi/dependencies/models.py``), and
+    sets both flags from that test (``fastapi/routing.py``, ``_populate_api_route_state``): the
+    walk asks the same two, so it sees every route either flag marks. A route that returns a
+    stream instead is seen by its declaration (``response_class`` or the return type) or, when
+    it declares a plain ``Response``, by the stream its own source builds."""
+    call = route.dependant.call
+    if _is_async_gen_callable(call) or _is_gen_callable(call):
         return True
     declared = route.response_class
     if isinstance(declared, DefaultPlaceholder):
         declared = declared.value
-    returns = get_typed_return_annotation(endpoint)
-    return any(
-        isinstance(c, type) and issubclass(c, StreamingResponse) for c in (declared, returns)
-    )
+    returns = get_typed_return_annotation(route.endpoint)
+    if any(isinstance(c, type) and issubclass(c, StreamingResponse) for c in (declared, returns)):
+        return True
+    # Read through functools.wraps. A source Python cannot read fails the walk (OSError,
+    # TypeError) rather than passing the route.
+    return BUILDS_A_STREAM.search(inspect.getsource(inspect.unwrap(route.endpoint))) is not None
 
 
 @dataclass
@@ -553,7 +570,14 @@ def commit_order(app: FastAPI) -> Walked:
     with ``scope="function"`` (commit before the response), never ``session_dependency``
     alone; each is solved with one cache key, so the route, the access checks and the signed-in
     user share one session; and its body is not streamed after the commit (that body would be
-    refused at its first read, ``release``), unless it is listed with why it never reads."""
+    refused at its first read, ``release``), unless it is listed with why it never reads.
+
+    Known limits, not checked here: a background task given the session
+    (``BackgroundTasks.add_task(f, session)``) runs after the response, where the session is
+    released, and the walk does not look at what a route hands its tasks; and a stream built
+    outside the endpoint and returned under a plain ``Response`` declaration (no
+    ``response_class``, no ``StreamingResponse`` return type) is not seen, since only the
+    endpoint's own source is read."""
     found = Walked()
     for route in api_routes(app):
         name = f"{'/'.join(sorted(route.methods))} {route.path}"
@@ -612,14 +636,24 @@ def test_commit_order_the_walk_sees_include_time_dependencies() -> None:
     ]
 
 
+def answered() -> StreamingResponse:
+    """A stream built outside the endpoint, so the endpoint's own source does not name it."""
+    return StreamingResponse(iter([b"a"]))
+
+
 def test_commit_order_a_stream_that_takes_the_session_is_refused() -> None:
     """A streamed body runs after the commit, where the session refuses its first read: a
-    generator endpoint (JSON Lines, Server-Sent Events, raw) or a route that answers a
-    ``StreamingResponse`` may not take the session unless listed with its reason."""
+    generator endpoint, ``async def`` or plain ``def`` (JSON Lines, Server-Sent Events, raw), or
+    a route declared to answer a ``StreamingResponse`` (``response_class`` or the return type)
+    may not take the session unless listed with its reason."""
     inner = APIRouter()
 
     @inner.get("/lines")
     async def lines(session: Session) -> AsyncIterator[str]:
+        yield "a"
+
+    @inner.get("/lines-sync")
+    def lines_sync(session: Session) -> Iterator[str]:
         yield "a"
 
     @inner.get("/events", response_class=EventSourceResponse)
@@ -634,6 +668,14 @@ def test_commit_order_a_stream_that_takes_the_session_is_refused() -> None:
     async def answer(session: Session) -> StreamingResponse:
         return StreamingResponse(iter([b"a"]))
 
+    @inner.get("/declared", response_class=StreamingResponse)
+    async def declared(session: Session) -> Response:
+        return answered()
+
+    @inner.get("/typed")
+    async def typed(session: Session) -> StreamingResponse:
+        return answered()
+
     @inner.get("/plain")
     async def not_streamed(session: Session) -> dict[str, bool]:
         return {"ok": True}
@@ -645,11 +687,74 @@ def test_commit_order_a_stream_that_takes_the_session_is_refused() -> None:
     probe = FastAPI()
     probe.include_router(inner)
     marked = {r.path: (r.is_json_stream, r.is_sse_stream) for r in api_routes(probe)}
-    assert marked["/lines"] == (True, False) and marked["/events"] == (False, True)
-    assert marked["/raw"] == marked["/answer"] == (False, False)
+    assert marked["/lines"] == marked["/lines-sync"] == (True, False)
+    assert marked["/events"] == (False, True)
+    assert marked["/raw"] == marked["/answer"] == marked["/declared"] == (False, False)
     assert commit_order(probe).problems == [
         f"GET /{path}: streams its body after the commit"
-        for path in ("lines", "events", "raw", "answer")
+        for path in ("lines", "lines-sync", "events", "raw", "answer", "declared", "typed")
+    ]
+
+
+def test_commit_order_a_stream_returned_under_a_plain_response_is_refused() -> None:
+    """A route declared ``-> Response``, with no ``response_class``, that builds and returns a
+    ``StreamingResponse`` or an ``EventSourceResponse``: nothing FastAPI or the declaration
+    holds says it streams, so the walk reads the endpoint's own source for one it builds."""
+    inner = APIRouter()
+
+    @inner.get("/undeclared")
+    async def undeclared(session: Session) -> Response:
+        return StreamingResponse(iter([b"a"]))
+
+    @inner.get("/undeclared-events")
+    async def undeclared_events(session: Session) -> Response:
+        return EventSourceResponse(iter([b"a"]))
+
+    probe = FastAPI()
+    probe.include_router(inner)
+    for route in api_routes(probe):
+        assert (route.is_json_stream, route.is_sse_stream) == (False, False)
+        assert isinstance(route.response_class, DefaultPlaceholder)
+    assert commit_order(probe).problems == [
+        f"GET /{path}: streams its body after the commit"
+        for path in ("undeclared", "undeclared-events")
+    ]
+
+
+def logged(endpoint: Any) -> Any:
+    """A decorator that keeps the endpoint's name and signature (``functools.wraps``)."""
+
+    @functools.wraps(endpoint)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        return endpoint(*args, **kwargs)
+
+    return wrapper
+
+
+def test_commit_order_a_wrapped_generator_is_a_stream() -> None:
+    """A generator endpoint under a plain ``def`` decorator made with ``functools.wraps`` is
+    not a generator function itself, but FastAPI looks through ``__wrapped__`` and streams it
+    (``fastapi/dependencies/models.py``, ``_is_async_gen_callable``): so does the walk."""
+    inner = APIRouter()
+
+    @inner.get("/wrapped")
+    @logged
+    async def wrapped(session: Session) -> AsyncIterator[str]:
+        yield "a"
+
+    @inner.get("/wrapped-sync")
+    @logged
+    def wrapped_sync(session: Session) -> Iterator[str]:
+        yield "a"
+
+    probe = FastAPI()
+    probe.include_router(inner)
+    for route in api_routes(probe):
+        assert not inspect.isasyncgenfunction(route.endpoint)
+        assert not inspect.isgeneratorfunction(route.endpoint)
+        assert route.is_json_stream
+    assert commit_order(probe).problems == [
+        f"GET /{path}: streams its body after the commit" for path in ("wrapped", "wrapped-sync")
     ]
 
 
