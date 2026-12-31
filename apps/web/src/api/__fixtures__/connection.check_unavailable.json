@@ -1,0 +1,6 @@
+{
+  "code": "check_unavailable",
+  "status": 503,
+  "title": "We couldn't check this connection just now. Nothing about it has changed; try again in a few minutes.",
+  "type": "about:blank"
+}

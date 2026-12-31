@@ -36,6 +36,7 @@ import { PermissionPanel, SiteLinks } from '../components/permissions'
 import { Alert, Button, Field, Logo, StatusPill, cx } from '../components/ui'
 import { INCOMING_LABEL, PROVIDER_LABEL, connectionLabel, isIncoming, providerOf } from '../lib/providers'
 import { DEMO_URL, HOW_IT_WORKS_STACK, absoluteSiteUrl } from '../lib/site'
+import { CHECK_UNAVAILABLE, couldntCheck } from '../lib/checkAgain'
 import type { AzureSignInReturn } from './connect/AzureSignIn'
 import { AZURE_SIGN_IN_KEY, AzureSignInFlow } from './connect/AzureSignIn'
 import { DigitalOceanConnect, SIGN_IN_KEY } from './connect/DigitalOceanConnect'
@@ -409,6 +410,14 @@ function nextSteps(provider: string): NextStep[] {
   ]
 }
 
+/**
+ * How long Check access waits before offering "Check again" and asking less often (3a-HOLD-3b):
+ * the stack's callback holds a check back up to 60 s, and a check AWS gave no answer to is tried
+ * again after 33, 39, 57 and 111 s (VALIDATE_RETRY, connectors/jobs.py). Past that nothing runs
+ * on its own until the 6-hourly safety net, so the page stops spinning in silence.
+ */
+const STILL_WAITING_MS = 5 * 60_000
+
 /** Shows the access check as it runs, then where to go next. */
 function CheckAccess({ tenantId, connectionId }: { tenantId: string; connectionId: string }) {
   const api = useApi()
@@ -416,22 +425,29 @@ function CheckAccess({ tenantId, connectionId }: { tenantId: string; connectionI
   const navigate = useNavigate()
   const [checking, setChecking] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // The last check's time when "Check again" found nothing stored (couldntCheck); undefined: none.
+  const [unchecked, setUnchecked] = useState<string | null>()
+  const [since] = useState(Date.now)
   const list = useQuery({
     queryKey: ['connections', tenantId],
     queryFn: () => api.listConnections(tenantId),
     refetchInterval: (q) => {
       const c = q.state.data?.find((x) => x.id === connectionId)
-      return !c || c.status === 'pending' || c.status === 'validating' ? 3000 : false
+      if (c && c.status !== 'pending' && c.status !== 'validating') return false
+      return q.state.dataUpdatedAt - since > STILL_WAITING_MS ? 15_000 : 3000
     },
   })
   const conn: Connection | undefined = list.data?.find((c) => c.id === connectionId)
   const running = !conn || conn.status === 'pending' || conn.status === 'validating' || checking
+  const waited = list.dataUpdatedAt - since > STILL_WAITING_MS
 
   const again = async () => {
     setChecking(true)
     setError(null)
+    setUnchecked(undefined)
+    const noted = conn?.lastValidatedAt
     try {
-      await api.validateConnection(tenantId, connectionId)
+      if (couldntCheck(noted, await api.validateConnection(tenantId, connectionId))) setUnchecked(noted)
       await qc.invalidateQueries({ queryKey: ['connections', tenantId] })
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Something went wrong. Try again.')
@@ -439,6 +455,11 @@ function CheckAccess({ tenantId, connectionId }: { tenantId: string; connectionI
       setChecking(false)
     }
   }
+  const againButton = (
+    <button type="button" className="ed-btn ghost" onClick={() => void again()} disabled={checking}>
+      Check again
+    </button>
+  )
 
   return (
     <section className="max-w-[760px]">
@@ -459,14 +480,18 @@ function CheckAccess({ tenantId, connectionId }: { tenantId: string; connectionI
       {running && (
         <div className="ed-wait" role="status">
           <span className="dot" aria-hidden="true" />
-          <p>Testing each permission…</p>
+          <p>{waited && !checking ? 'Still waiting to hear from AWS.' : 'Testing each permission…'}</p>
         </div>
       )}
+      {running && waited && <div className="ed-actions">{againButton}</div>}
       {error && (
         <div className="mt-4">
           <Alert tone="error">{error}</Alert>
         </div>
       )}
+      <p role="status" className="mt-4 empty:sr-only">
+        {unchecked !== undefined && conn?.lastValidatedAt === unchecked && CHECK_UNAVAILABLE}
+      </p>
       {conn && !running && (
         <>
           <div className="mt-4 flex flex-wrap items-center gap-2 text-sm">
@@ -475,11 +500,7 @@ function CheckAccess({ tenantId, connectionId }: { tenantId: string; connectionI
           {conn.status === 'healthy' && <Next steps={nextSteps(providerOf(conn.provider))} />}
           <Checks checks={conn.permissionChecks} />
           <div className="ed-actions end">
-            {conn.status !== 'healthy' && (
-              <button type="button" className="ed-btn ghost" onClick={() => void again()} disabled={checking}>
-                Check again
-              </button>
-            )}
+            {conn.status !== 'healthy' && againButton}
             <button type="button" className="ed-btn" onClick={() => void navigate({ to: '/overview' })}>
               Go to my workspace
             </button>

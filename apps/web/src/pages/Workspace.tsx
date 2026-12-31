@@ -31,6 +31,7 @@ import { BASIS_LABEL } from '../lib/currency'
 import { formatRate, rateWords, showMoney, type MoneyFormat, type Shown } from '../lib/money'
 import { FAILED, forgetShown, storeFor, type ShowItem } from '../lib/shownStore'
 import { RateTip } from '../components/RateTip'
+import { CHECK_UNAVAILABLE, couldntCheck } from '../lib/checkAgain'
 import type { CloudWords, Provider } from '../lib/providers'
 import {
   PROVIDER_LABEL,
@@ -757,7 +758,11 @@ function ConnectionActions({
     void qc.invalidateQueries({ queryKey: ['connections', tenantId] })
     void qc.invalidateQueries({ queryKey: ['accounts', tenantId] })
   }
-  const check = useMutation({ mutationFn: () => api.validateConnection(tenantId, c.id), onSettled: refresh })
+  // Takes the last check's time when pressed, to tell a check that could not run (couldntCheck).
+  const check = useMutation<Connection, Error, string | null>({
+    mutationFn: () => api.validateConnection(tenantId, c.id),
+    onSettled: refresh,
+  })
   const disconnect = useMutation({
     mutationFn: () => api.disconnectConnection(tenantId, c.id),
     onSuccess: () => setConfirming(false),
@@ -791,6 +796,8 @@ function ConnectionActions({
     },
   })
   const error = check.error ?? disconnect.error ?? reconnect.error
+  // Said until a later check (the queue's retry) stores a new time.
+  const unchecked = check.data && couldntCheck(check.variables, check.data) && c.lastValidatedAt === check.variables
   const busy = check.isPending || disconnect.isPending || reconnect.isPending
 
   if (providerOf(c.provider) === 'digitalocean') {
@@ -830,7 +837,7 @@ function ConnectionActions({
           </div>
         ) : (
           <div className="flex flex-wrap items-start gap-2">
-            <Button variant="secondary" disabled={busy || c.status === 'validating'} onClick={() => check.mutate()}>
+            <Button variant="secondary" disabled={busy || c.status === 'validating'} onClick={() => check.mutate(c.lastValidatedAt)}>
               {check.isPending || c.status === 'validating' ? 'Checking…' : 'Check again'}
             </Button>
             {c.credentialType === 'oauth' ? (
@@ -867,6 +874,9 @@ function ConnectionActions({
   return (
     <div className="mt-4 flex flex-col gap-3">
       {error && <Alert tone="error">{error.message}</Alert>}
+      <p role="status" className="text-sm empty:sr-only">
+        {unchecked && CHECK_UNAVAILABLE}
+      </p>
       {confirming ? (
         <div ref={confirmPanel} className="flex flex-col gap-2 rounded-sm bg-surface-2 p-3 text-sm">
           {gcp ? (
@@ -903,7 +913,7 @@ function ConnectionActions({
         </div>
       ) : (
         <div className="flex flex-wrap gap-2">
-          <Button variant="secondary" disabled={busy || c.status === 'validating'} onClick={() => check.mutate()}>
+          <Button variant="secondary" disabled={busy || c.status === 'validating'} onClick={() => check.mutate(c.lastValidatedAt)}>
             {check.isPending || c.status === 'validating' ? 'Checking…' : 'Check again'}
           </Button>
           {azure ? (
