@@ -4,29 +4,39 @@ traffic range").
 Where the application's traffic has been over the last 12 weeks, on the break-even axis: k, a
 multiple of **today's traffic**, the traffic month the curves scale (the shared draws' month:
 30 whole local days drawn from the last 56 complete ones, weekday from weekday and weekend day
-from weekend day, ending with the newest complete bill day; ``draws.shared_draws``).
+from weekend day, ending with the newest complete bill day; ``draws.shared_draws``). k is a
+sustained level (every hour of a month times k), so the range is of **weekly levels**, not of
+single days (review S1).
 
 - **Source.** The workload's hourly demand as the report reads it (``features.demand`` over the
   stored ``map_metric_series``, the profile job's tier-H/D series, kept 400 days): the same r_h
-  the curves multiply by k. No AWS call.
+  the curves multiply by k. No AWS call. The series starts at the demand metric's own first
+  point: before it (a load balancer or target group newer than the compute) there is no
+  reading.
 - **Days.** Whole local days in the application's time zone, as the draws take them: 24
-  consecutive hours from local midnight (a day the clock change makes 23 or 25 hours long is
-  left out). A day counts only when every hour has a reading. Inside the stored series, an hour
-  CloudWatch has no point for is no traffic (§2.2: "Elastic Load Balancing reports metrics to
-  CloudWatch only when requests are flowing"), as the profile and the draws read it; an hour
-  the series does not cover (before the workload was first seen, after the newest read) has no
-  reading, and its day is left out: **never zero**.
+  consecutive hours from local midnight. A day counts only when all 24 hours have a reading.
+  Inside the series, an hour CloudWatch has no point for is no traffic (§2.2: "Elastic Load
+  Balancing reports metrics to CloudWatch only when requests are flowing"), as the profile and
+  the draws read it; an hour the series does not cover (before its first point, after the
+  newest read) has no reading, and its day is left out: **never zero**. A day the clock change
+  makes 23 or 25 hours long is not a whole day and is left out too.
 - **Window.** The 84 local days ending with the newest whole local day before ``end``, the end
   of the newest complete bill day, where today's traffic month ends. The bill's newest day is
   still filling and is never "today"; nothing at or after ``end`` is counted.
-- **k of a day.** Its demand over today's mean day of the same kind (weekday or weekend), from
-  the draws' own source days (``draws._days`` on the report's ``History``); a kind the month has
-  no day of takes the mean of all its days, as the draws pick any day then. A uniform change of
-  traffic reads as that multiple on every day; the weekly cycle the month already holds does
-  not widen the range. A day whose kind has no traffic today has no finite k and is left out.
-- **Range.** The lowest and the highest k (not a percentile band: the page says "your traffic
-  ran from … to …", true only for the extremes). With fewer than ``MIN_DAYS`` days of k it is
-  null with ``HISTORY``; when today's month has no traffic at all, ``NO_TRAFFIC_TODAY``.
+- **Weeks.** Every run of 7 consecutive days in the window, each day counted: their demand over
+  today's demand for the same 7 days, each day's today being the mean day of its kind (weekday
+  or weekend) over the draws' own source days (``draws._days`` on the report's ``History``; a
+  kind the month has no day of takes the mean of all its days, as the draws pick any day then).
+  That is a 7-day moving average of the seasonally adjusted days (FPP3 §3.3: "a 7-MA can be used
+  to estimate the trend-cycle of daily data with a weekly seasonality"): one holiday, outage or
+  load test moves a week by a seventh, day-to-day noise mostly cancels, and since every week
+  holds each day of the week once, a weekend on other days than the draws' Saturday and Sunday
+  doesn't widen it. A week holding a day left out (no reading, or a clock change) is left out:
+  in most zones at most one clock change falls in 84 days, so at most 7 of the 78 weeks.
+- **Range.** The lowest and the highest weekly level (the page says "your traffic ran from …
+  to …"). With fewer than ``MIN_BLOCKS`` weeks (28 consecutive whole days) it is null with
+  ``HISTORY``; with today's month not built because the readings stop before ``end``,
+  ``BEHIND``; when today's month has no traffic at all, ``NO_TRAFFIC_TODAY``.
 
 Pure (S40).
 """
@@ -43,23 +53,34 @@ from cloudoptics.costmap.deploy.types import History, TrafficRange
 from cloudoptics.costmap.profile.series import Series
 
 __all__ = [
+    "BEHIND",
+    "BLOCK_DAYS",
     "HISTORY",
+    "MIN_BLOCKS",
     "MIN_DAYS",
     "NO_TRAFFIC_TODAY",
     "WINDOW_DAYS",
     "daily_demand",
     "today_levels",
     "traffic_range",
+    "weekly_levels",
 ]
 
 #: Twelve weeks.
 WINDOW_DAYS: Final = 84
-#: Days with a reading the range needs: four whole weeks, the profile's own history floor
+#: A week: the 7-day moving average (FPP3 §3.3).
+BLOCK_DAYS: Final = 7
+#: Consecutive whole days the range needs: four weeks, the profile's own history floor
 #: (``features.MIN_HISTORY_DAYS``, the How it runs page's "we need 28 days").
 MIN_DAYS: Final = 28
-#: Fewer than ``MIN_DAYS`` days with a reading, or no traffic month to compare them with.
+#: The weeks of 7 that 28 consecutive whole days hold.
+MIN_BLOCKS: Final = MIN_DAYS - BLOCK_DAYS + 1
+#: Fewer than ``MIN_BLOCKS`` weeks with every day read, or no readings at all.
 HISTORY: Final = "history"
-#: Today's traffic month has no traffic: no day is a multiple of it.
+#: The readings stop before the newest complete bill day (the profile job is behind): today's
+#: traffic month can't be built yet.
+BEHIND: Final = "readings_behind"
+#: Today's traffic month has no traffic: no week is a multiple of it.
 NO_TRAFFIC_TODAY: Final = "no_traffic_today"
 _HOUR = timedelta(hours=1)
 
@@ -106,6 +127,30 @@ def today_levels(history: History | None) -> dict[bool, float] | None:
     return levels
 
 
+def weekly_levels(
+    days: dict[date, float], levels: dict[bool, float], first: date, last: date
+) -> list[float]:
+    """Every run of ``BLOCK_DAYS`` consecutive days from ``first`` to ``last``, each day in
+    ``days``: its demand over today's for the same days (module docstring). ``levels`` has a
+    kind above zero, and every week holds both kinds, so no week divides by zero."""
+    out: list[float] = []
+    start = first
+    while start + timedelta(days=BLOCK_DAYS - 1) <= last:
+        week = [start + timedelta(days=i) for i in range(BLOCK_DAYS)]
+        if all(d in days for d in week):
+            today = sum(levels[d.weekday() < 5] for d in week)
+            out.append(sum(days[d] for d in week) / today)
+        start += timedelta(days=1)
+    return out
+
+
+def _behind(series: Series | None, end: datetime) -> bool:
+    """The readings started before ``end`` but stop short of it."""
+    if series is None or series.start >= end:
+        return False
+    return series.start + len(series.values) * timedelta(seconds=series.period_s) < end
+
+
 def traffic_range(
     series: Series | None, end: datetime, tz: str, history: History | None
 ) -> TrafficRange:
@@ -114,17 +159,14 @@ def traffic_range(
     with the same ``end`` and ``tz``)."""
     last = end.astimezone(ZoneInfo(tz)).date() - timedelta(days=1)
     first = last - timedelta(days=WINDOW_DAYS - 1)
-    levels = today_levels(history)
     days = daily_demand(series, tz, first, last)
+    levels = today_levels(history)
     if levels is None:
-        return TrafficRange(None, None, 0, first, last, HISTORY)
+        why = BEHIND if _behind(series, end) else HISTORY
+        return TrafficRange(None, None, len(days), 0, first, last, why)
     if all(v <= 0 for v in levels.values()):
-        return TrafficRange(None, None, 0, first, last, NO_TRAFFIC_TODAY)
-    ks = [
-        total / levels[day.weekday() < 5]
-        for day, total in days.items()
-        if levels[day.weekday() < 5] > 0
-    ]
-    if len(ks) < MIN_DAYS:
-        return TrafficRange(None, None, len(ks), first, last, HISTORY)
-    return TrafficRange(min(ks), max(ks), len(ks), first, last)
+        return TrafficRange(None, None, len(days), 0, first, last, NO_TRAFFIC_TODAY)
+    weeks = weekly_levels(days, levels, first, last)
+    if len(weeks) < MIN_BLOCKS:
+        return TrafficRange(None, None, len(days), len(weeks), first, last, HISTORY)
+    return TrafficRange(min(weeks), max(weeks), len(days), len(weeks), first, last)

@@ -34,6 +34,7 @@ from cloudoptics.costmap import deploy_jobs
 from cloudoptics.costmap.deploy.draws import PROFILE_OUTDATED_OVER_LIMIT
 from cloudoptics.costmap.deploy.plan import Plan, WorkloadPlan, canonical
 from cloudoptics.costmap.deploy.replatform import OptionEval
+from cloudoptics.costmap.deploy.traffic import HISTORY
 from cloudoptics.costmap.deploy.types import DeployContext
 from cloudoptics.costmap.deploy_jobs import ReportRows
 from cloudoptics.costmap.deploy_reviews import sync_report
@@ -45,8 +46,15 @@ from cloudoptics.costmap.deploy_views import (
     report_view,
     show_range,
     stored_pack,
+    traffic_range12w,
 )
-from cloudoptics.costmap.report.copy import RANGE_LEGEND, fmt_money, fmt_payback, fmt_range_parts
+from cloudoptics.costmap.report.copy import (
+    RANGE12W_WHY,
+    RANGE_LEGEND,
+    fmt_money,
+    fmt_payback,
+    fmt_range_parts,
+)
 from cloudoptics.costmap.report.narrative import write_narrative
 from cloudoptics.fx import shown as fx_shown
 from cloudoptics.platform.db import get_sessionmaker, scope
@@ -455,16 +463,22 @@ async def test_break_even_404_for_pending(  # type: ignore[no-untyped-def]
         assert (await client.get(be, headers=w.headers)).status_code == 404
         approve_all(owner_sql, group)
         # PRD 3d-4: the web workload's last 12 weeks, worked out by the report's own function
-        # (1.3 times today's traffic until eight weeks ago, one quiet day at 0.6).
-        quiet = LAST - timedelta(days=70)
+        # (two weeks at 1.3 times today's traffic, then one at 0.6, then today's); the other
+        # workload has too little history, so null with why.
+        busy_until = LAST - timedelta(days=69)  # 22 Sep
         ranged = measure(
-            hourly(120, lambda d: 0.6 if d == quiet else 1.3 if d < quiet + timedelta(14) else 1.0)
+            hourly(
+                120,
+                lambda d: 1.3 if d < busy_until else 0.6 if d < busy_until + timedelta(7) else 1.0,
+            )
         )
         assert (ranged.lo, ranged.hi, ranged.reason) == (0.6, 1.3, None)
+        short = measure(hourly(20))
+        assert (short.lo, short.reason) == (None, HISTORY)
         plan = replace(
             plan,
             workloads=tuple(
-                replace(wp, traffic_range=ranged) if wp.workload_id == wl else wp
+                replace(wp, traffic_range=ranged if wp.workload_id == wl else short)
                 for wp in plan.workloads
             ),
         )
@@ -476,10 +490,43 @@ async def test_break_even_404_for_pending(  # type: ignore[no-untyped-def]
         assert curve is not None
         assert len(body["points"]) == len(curve.curve) and body["today"] == 1
         assert [c["k"] for c in body["crossings"]] == [float(f"{c.k:.9g}") for c in curve.crossings]
-        assert body["range12w"] == [0.6, 1.3]
+        assert (body["range12w"], body["range12wWhy"]) == ([0.6, 1.3], None)
         _write("deploy.breakeven.json", body, {})
     finally:
         clear(owner_sql, w)
+
+
+def test_3d_4_break_even_shows_the_asked_workloads_own_range() -> None:
+    """PRD 3d-4 (review S3, R1): the break-even view serves the asked workload's stored range,
+    never another's, even when another workload comes first in the report; a range the report
+    could not work out is null with why, and a report from before the range is null alone.
+    Figures go out to 3 significant figures."""
+
+    def wp(workload: str, r: dict[str, Any] | None) -> dict[str, Any]:
+        return {"workload_id": workload, "options": [], "traffic_range": r}
+
+    stored = Stored(
+        report_id="r1",
+        created_at=DAY1,
+        plan={
+            "workloads": [
+                wp("wA", {"lo": "0.5", "hi": "2", "reason": None}),
+                wp("wB", {"lo": None, "hi": None, "reason": HISTORY}),
+                wp("wC", None),
+                wp("wD", {"lo": "0.123456", "hi": "1.98765", "reason": None}),
+                wp("wF", {"lo": "0.000412", "hi": "1", "reason": None}),
+            ]
+        },
+        reviews={},
+        labels={},
+    )
+    assert traffic_range12w(stored, "wA") == ((0.5, 2.0), None)
+    assert traffic_range12w(stored, "wB") == (None, RANGE12W_WHY[HISTORY])
+    assert traffic_range12w(stored, "wC") == (None, None)
+    assert traffic_range12w(stored, "wD") == ((0.123, 1.99), None)  # 3 significant figures
+    assert traffic_range12w(stored, "wE") == (None, None)
+    # A tiny level stays above zero (review N5): the page says "under 0.01", never "0".
+    assert traffic_range12w(stored, "wF") == ((0.000412, 1.0), None)
 
 
 async def test_workload_not_in_report_404(  # type: ignore[no-untyped-def]

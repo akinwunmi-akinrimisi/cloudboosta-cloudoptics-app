@@ -65,6 +65,7 @@ from cloudoptics.costmap.report.copy import (
     GATE_TEXT,
     NO_OTHER_WAYS,
     NOTHING_UNSEEN,
+    RANGE12W_WHY,
     RANGE_LEGEND,
     REJECTED_LABEL,
     REJECTED_TEXT,
@@ -376,9 +377,12 @@ class BreakEvenView(ApiModel):
     always_cheaper: Literal["alt", "present"] | None
     vetoed: list[VetoedStretch]
     today: float
-    #: The quietest and the busiest whole day of the last 12 weeks, as multiples of today's
-    #: traffic (ADR-024 §4.5.1, PRD 3d-4); null under 28 days of readings or none worked out.
+    #: The quietest and the busiest week of the last 12, as multiples of today's traffic
+    #: (ADR-024 §4.5.1, PRD 3d-4); null under 28 days of readings or none worked out.
     range12w: tuple[float, float] | None = Field(alias="range12w")
+    #: Why ``range12w`` is null, in words (``RANGE12W_WHY``); null when it isn't, or when the
+    #: report worked no range out (a report from before it did).
+    range12w_why: str | None = Field(alias="range12wWhy")
     #: Traffic in six months at the profile's trend, as a multiple of today's; null unknown.
     trend6m: float | None = Field(alias="trend6m")
 
@@ -773,24 +777,36 @@ def option_detail(stored: Stored, o: Mapping[str, Any]) -> OptionDetail:
     )
 
 
-def traffic_range12w(stored: Stored, workload_id: str) -> tuple[float, float] | None:
+def _figure(value: object) -> float:
+    """A stored range end to 3 significant figures: everything the page shows (1 decimal from
+    1, 2 below), and a tiny non-zero level stays non-zero (review N5)."""
+    return float(f"{float(str(value)):.3g}")
+
+
+def traffic_range12w(
+    stored: Stored, workload_id: str
+) -> tuple[tuple[float, float] | None, str | None]:
     """The workload's 12-week traffic range as the report stored it (``WorkloadPlan.
-    traffic_range``, ADR-024 §4.5.1): ``(lo, hi)`` as multiples of today's traffic, or ``None``
-    when the report worked out none or found too little history (its ``reason``)."""
+    traffic_range``, ADR-024 §4.5.1): ``(lo, hi)`` as multiples of today's traffic, else
+    ``None`` with why in words (``RANGE12W_WHY`` by its ``reason``; ``None`` when the report
+    worked out none)."""
     for wp in stored.plan.get("workloads") or []:
         if str(wp.get("workload_id")) != workload_id:
             continue
         r = wp.get("traffic_range")
-        if not isinstance(r, Mapping) or r.get("lo") is None or r.get("hi") is None:
-            return None
-        return (round(float(r["lo"]), 3), round(float(r["hi"]), 3))
-    return None
+        if not isinstance(r, Mapping):
+            return None, None
+        if r.get("lo") is None or r.get("hi") is None:
+            return None, RANGE12W_WHY.get(str(r.get("reason")))
+        return (_figure(r["lo"]), _figure(r["hi"])), None
+    return None, None
 
 
 def break_even_view(
     o: Mapping[str, Any],
     trend_month_pct: float | None,
     range12w: tuple[float, float] | None = None,
+    range12w_why: str | None = None,
 ) -> BreakEvenView:
     """The cost against traffic of the present and the option (ADR-024 §4.5): the P10-P90
     bands, where they cross, the stretches a veto blocks, today (k = 1), the last 12 weeks'
@@ -826,6 +842,7 @@ def break_even_view(
         vetoed=stretches,
         today=1.0,
         range12w=range12w,
+        range12w_why=range12w_why,
         trend6m=None if trend is None else round(trend, 3),
     )
 

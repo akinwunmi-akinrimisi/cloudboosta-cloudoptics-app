@@ -328,14 +328,16 @@ class History:
 @dataclass(frozen=True)
 class TrafficRange:
     """The 12-week traffic range of the break-even view (ADR-024 §4.5.1, "The 12-week traffic
-    range"; ``traffic.traffic_range``): the quietest (``lo``) and the busiest (``hi``) whole
-    local day of the last 84 as multiples of the same kind of day in today's traffic month,
-    over ``days`` days with a reading from ``first_day`` to ``last_day``. ``lo`` and ``hi``
-    are ``None`` with a ``reason`` (``traffic.HISTORY``, ``traffic.NO_TRAFFIC_TODAY``)."""
+    range"; ``traffic.traffic_range``): the quietest (``lo``) and the busiest (``hi``) week of 7
+    consecutive whole local days among the last 84, as multiples of today's traffic month, over
+    ``blocks`` such weeks from ``days`` days with a reading, ``first_day`` to ``last_day``.
+    ``lo`` and ``hi`` are ``None`` with a ``reason`` (``traffic.HISTORY``, ``traffic.BEHIND``,
+    ``traffic.NO_TRAFFIC_TODAY``)."""
 
     lo: float | None
     hi: float | None
     days: int
+    blocks: int
     first_day: date | None
     last_day: date | None
     reason: str | None = None

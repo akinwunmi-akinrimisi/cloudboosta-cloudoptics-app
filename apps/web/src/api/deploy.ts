@@ -268,8 +268,10 @@ export interface BreakEvenView {
   alwaysCheaper: 'alt' | 'present' | null
   vetoed: { kLo: number; kHi: number; vetoId: string; reason: string }[]
   today: number
-  /** The last 12 weeks' traffic as multiples of today's; null until the API stores it. */
+  /** The quietest and the busiest week of the last 12, as multiples of today's traffic; null with too little history. */
   range12w: [number, number] | null
+  /** Why range12w is null, in the API's words; null when it isn't. */
+  range12wWhy: string | null
   /** Traffic in six months at the measured trend, as a multiple of today's; null when unknown. */
   trend6m: number | null
 }

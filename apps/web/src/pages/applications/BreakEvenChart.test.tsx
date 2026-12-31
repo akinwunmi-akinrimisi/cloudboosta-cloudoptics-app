@@ -84,7 +84,7 @@ describe('BreakEvenChart', () => {
   })
 
   it('today, the 12-week range, the trend and the crossing are in words', () => {
-    // The API sends no 12-week range yet (PR #192); when it does, the chart draws and says it.
+    // The demo sends no 12-week range; when the API does, the chart draws and says it.
     draw({ ...FARGATE(), range12w: [0.8, 1.3] })
     const svg = screen.getByRole('img', { name: /Cost a month as traffic changes/ })
     expect(within(svg as unknown as HTMLElement).getByText(CHART.today)).toBeTruthy()
@@ -105,6 +105,13 @@ describe('BreakEvenChart', () => {
     expect(container.querySelector('[data-range12w]')).toBeNull()
     expect(container.querySelector('[data-trend]')).toBeNull()
     expect(screen.getByRole('list', { name: CHART.key }).textContent).not.toMatch(/12 weeks|trend/)
+  })
+
+  it("no 12-week range yet: says why, in the API's words", () => {
+    const why = 'Not enough history yet to show your last 12 weeks: we need 28 days.'
+    const { container } = draw({ ...FARGATE(), range12w: null, range12wWhy: why })
+    expect(screen.getByText(why)).toBeTruthy()
+    expect(container.querySelector('[data-range12w]')).toBeNull()
   })
 
   it('an option the report did not work out says so and draws nothing', () => {
