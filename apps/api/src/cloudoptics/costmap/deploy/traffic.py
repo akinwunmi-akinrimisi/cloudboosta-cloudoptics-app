@@ -18,7 +18,7 @@ from weekend day, ending with the newest complete bill day; ``draws.shared_draws
   reading, and its day is left out: **never zero**.
 - **Window.** The 84 local days ending with the newest whole local day before ``end``, the end
   of the newest complete bill day, where today's traffic month ends. The bill's newest day is
-  still filling and is never "today"; nothing at or after ``end`` is read.
+  still filling and is never "today"; nothing at or after ``end`` is counted.
 - **k of a day.** Its demand over today's mean day of the same kind (weekday or weekend), from
   the draws' own source days (``draws._days`` on the report's ``History``); a kind the month has
   no day of takes the mean of all its days, as the draws pick any day then. A uniform change of
@@ -62,34 +62,29 @@ HISTORY: Final = "history"
 #: Today's traffic month has no traffic: no day is a multiple of it.
 NO_TRAFFIC_TODAY: Final = "no_traffic_today"
 _HOUR = timedelta(hours=1)
-_WHOLE = list(range(24))
 
 
-def daily_demand(
-    series: Series | None, end: datetime, tz: str, first: date, last: date
-) -> dict[date, float]:
-    """Each whole local day from ``first`` to ``last`` with a reading in every hour, before
-    ``end``: its demand (module docstring). Days without one are absent, never 0."""
+def daily_demand(series: Series | None, tz: str, first: date, last: date) -> dict[date, float]:
+    """Each whole local day from ``first`` to ``last`` with a reading in every hour: its demand
+    (module docstring). Days without one are absent, never 0. ``traffic_range`` makes ``last``
+    the newest local day that ends by ``end``, so nothing at or after ``end`` is counted."""
     if series is None or series.period_s != 3600 or not series.values:
         return {}
     where = ZoneInfo(tz)
-    # From the UTC hour a day before ``first`` (no zone is a day off UTC), up to ``end``.
+    # From the UTC hour a day before ``first`` (no zone is a day off UTC).
     lo = datetime.combine(first, datetime.min.time(), where) - timedelta(days=1)
     skip = max(int((lo - series.start).total_seconds() // 3600), 0)
-    hours: dict[date, list[tuple[int, float | None]]] = defaultdict(list)
+    hours: dict[date, list[float | None]] = defaultdict(list)
     for i in range(skip, len(series.values)):
-        at = series.start + i * _HOUR
-        if at >= end:
-            break
-        local = at.astimezone(where)
+        local = (series.start + i * _HOUR).astimezone(where)
         if first <= local.date() <= last:
-            hours[local.date()].append((local.hour, series.values[i]))
+            hours[local.date()].append(series.values[i])
     out: dict[date, float] = {}
     for day, got in hours.items():
-        if [h for h, _ in got] != _WHOLE:
-            continue  # part of the day, or a clock change
-        values = [v for _, v in got if v is not None]
-        if len(values) == 24:
+        values = [v for v in got if v is not None]
+        # A whole day: 24 hours from local midnight (a part of a day has fewer, a clock change
+        # makes 23 or 25), every one of them read.
+        if len(got) == 24 and len(values) == 24:
             out[day] = float(sum(values))
     return out
 
@@ -120,7 +115,7 @@ def traffic_range(
     last = end.astimezone(ZoneInfo(tz)).date() - timedelta(days=1)
     first = last - timedelta(days=WINDOW_DAYS - 1)
     levels = today_levels(history)
-    days = daily_demand(series, end, tz, first, last)
+    days = daily_demand(series, tz, first, last)
     if levels is None:
         return TrafficRange(None, None, 0, first, last, HISTORY)
     if all(v <= 0 for v in levels.values()):
