@@ -4,13 +4,14 @@ FR-ANA-10)."""
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any
 
 import pytest
 from fake_aws import client_error
 from httpx import AsyncClient
+from sqlalchemy import text
 from test_budgets import ACCOUNT, OTHER, workspace
 from test_digest import member
 from test_invites import Outbox, outbox  # noqa: F401 (fixture)
@@ -499,6 +500,36 @@ async def test_refresh_lists_commitments_and_cost_explorer_view(
     assert await service.refresh(uuid.UUID(tid), uuid.UUID(connection)) == "skipped"
     r = await client.post(f"{url}/refresh", headers=admin)
     assert r.json() == {"status": "skipped", "connections": 0}
+
+
+SESSION_ZONE = text("SELECT set_config('TimeZone', :zone, true)")
+# Lagos (UTC+1, where the local database ran), and POSIX zones 14 hours ahead and 10 behind
+# (as far as zones go; POSIX specs need no time zone files on the server).
+ZONES = ("Africa/Lagos", "<+14>-14", "<-10>+10")
+
+
+@pytest.mark.parametrize("at", [time(23, 30), time(0, 30)])
+async def test_days_left_count_utc_days_whatever_the_database_zone(
+    client: AsyncClient, login, owner_sql, world: World, at: time
+) -> None:
+    """Days left count UTC calendar days, the days the page shows the end date in
+    (Commitments.tsx ``day``, ``timeZone: 'UTC'``), whatever the database session's time zone.
+    The end's date in the session's zone against today's UTC date gave 51 for a plan ending at
+    23:30 UTC 50 days on, in a zone ahead of UTC (31 Dec 2026, a local database in Lagos
+    time), and 49 for one ending at 00:30 UTC in a zone behind it."""
+    tenant, _, connection = await healthy_workspace(client, login, owner_sql)
+    tid = uuid.UUID(tenant["id"])
+    now = datetime.combine(NOW.date(), at, UTC)
+    world.sp_end = now + timedelta(days=50)
+    await service.refresh(tid, uuid.UUID(connection))
+    for zone in ZONES:
+        async with get_sessionmaker()() as session, session.begin():
+            await scope(session, tenant_id=tid)
+            await session.execute(SESSION_ZONE, {"zone": zone})
+            [sp] = [h for h in await service.held(session, now) if h.commitment_id == SP_ARN]
+        assert (zone, sp.days_left) == (zone, 50)
+        assert sp.ends_at == world.sp_end
+        assert sp.ends_at is not None and sp.ends_at.utcoffset() == timedelta(0)  # read as UTC
 
 
 async def test_refresh_failing_to_assume_the_billing_role(
