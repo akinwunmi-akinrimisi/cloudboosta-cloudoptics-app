@@ -9,6 +9,7 @@ model. Database tests use the migrated test database (``app`` fixture).
 from __future__ import annotations
 
 import ast
+import asyncio
 import importlib.util
 import json
 import re
@@ -18,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, EndpointConnectionError
 from costmap_stub import stubbed
 
 from cloudoptics.costmap import deploy_jobs, price_source
@@ -852,6 +853,10 @@ class PriceList:
         #: filters keys AWS no longer lists (an empty answer).
         self.gone: set[str] = set()
         self.on_call: Any = None
+        #: The ``publicationDate`` to answer with (default: the fixture's own, whatever the
+        #: version; AWS writes the version as the publication time, so a test that moves one
+        #: without the other says so).
+        self.published: str | None = None
 
     async def __call__(self, ref: PriceRef, region: str) -> list[str]:
         key = json.dumps(ref.filters, sort_keys=True)
@@ -866,7 +871,8 @@ class PriceList:
         if key in self.gone:
             return []
         version = odd if isinstance(odd, str) else self.version
-        return [json.dumps({**d, "version": version}) for d in _get_products(ref, region)]
+        dated = {"publicationDate": self.published} if self.published else {}
+        return [json.dumps({**d, "version": version, **dated}) for d in _get_products(ref, region)]
 
 
 def _key(ref: PriceRef) -> tuple[str, str]:
@@ -946,16 +952,21 @@ async def test_price_group_a_switch_covers_every_ref_fetched_in_full(app, owner_
             ),
             "ThrottlingException",
         ),
-        (price_source.PageCapError("GetProducts: more than 200 pages"), "PageCapError"),
+        (
+            EndpointConnectionError(endpoint_url="https://api.pricing.us-east-1.amazonaws.com"),
+            "EndpointConnectionError",
+        ),
         (V3, "mixed_versions"),  # AWS published again between the calls
     ],
-    ids=["throttled", "page_cap", "another_version"],
+    ids=["throttled", "unreachable", "another_version"],
 )
 async def test_price_group_a_switch_that_cannot_cover_is_refused(  # type: ignore[no-untyped-def]
     app, owner_sql, odd: Exception | str, code: str
 ) -> None:
-    """When a ref the new version must cover can't be fetched under it, the switch is refused:
-    nothing is written, and A's prices still read under v1 (Z waits for a later fetch)."""
+    """When a ref the new version must cover can't be fetched under it for a reason that passes
+    (a throttle, AWS unreachable, AWS publishing between the calls), the switch is refused:
+    nothing is written, and A's prices still read under v1 (Z waits for a later fetch). A
+    failure that would come back every time does not hold the group (review #239 S2, below)."""
     _owner_reset(owner_sql)
     await _refresh_at([NAT_HOURS, NAT_BYTES], PriceList(owner_sql, V1), NOW)
     before = owner_sql("SELECT sku, term, version, fetched_at FROM aws_price_rate ORDER BY 1, 2, 3")
@@ -1024,7 +1035,12 @@ async def test_price_group_covers_only_refs_listed_under_the_current_version(  #
 async def test_price_group_gives_up_after_bounded_rounds(app, owner_sql) -> None:  # type: ignore[no-untyped-def]
     """Another writer records a new ref under the current version each time this one widens.
     After ``MAX_WIDEN_ROUNDS`` rounds of fetching, the switch is refused and nothing is written;
-    every round's fetch ran with nothing held."""
+    every round's fetch ran with nothing held.
+
+    Review #239 N2: the rounds run out because our own writers contend, not because AWS is
+    publishing, so the code is ``group_busy``: no miss (the report says "price not cached
+    yet", and the ref is asked for again at the next run, not a week later), and the region
+    planner's ask is remembered with that outcome (its one-hour cooldown)."""
     _owner_reset(owner_sql)
     await _refresh_at([NAT_HOURS], PriceList(owner_sql, V1), NOW)
     before = owner_sql("SELECT count(*) FROM aws_price_rate")
@@ -1047,7 +1063,10 @@ async def test_price_group_gives_up_after_bounded_rounds(app, owner_sql) -> None
     b = PriceList(owner_sql, V2)
     b.on_call = racing
     got = await _refresh_at([GP3], b, NOW + timedelta(days=1))
-    assert got.ok == [] and got.failed == [("AmazonEC2", EUW2, "partial_version")]
+    assert got.ok == [] and got.failed == [("AmazonEC2", EUW2, "group_busy")]
+    asked = {price_source.ref_key(GP3, EUW2)}
+    assert price_source.misses_of(got, asked) == {}
+    assert price_source.outcomes_of(got, asked) == {price_source.ref_key(GP3, EUW2): "group_busy"}
     assert rounds["n"] == price_source.MAX_WIDEN_ROUNDS == 3
     assert len(b.calls) == 1 + price_source.MAX_WIDEN_ROUNDS and set(b.held) == {0}
     assert owner_sql("SELECT count(*) FROM aws_price_rate") == before
@@ -1204,6 +1223,308 @@ async def test_price_group_s5b_arch_and_location_share_one_version(  # type: ign
     version, rates, whole = await state(at)
     assert version == V4 and set(rates.values()) == {V4} and all(whole.values())
     assert set(_listed(owner_sql).values()) == {V4}
+
+
+# --- Review #239 round 1 (31 Dec 2026): the version order, a widened ref that keeps failing ------
+#
+# S1: the card's version and the listed records must name the same version, or the next switch
+# covers nothing. The card reads the newest version AWS published (publicationDate, then the
+# version), never the run that started last; a fetch of an older version than the card's writes
+# nothing ("stale_version"); a listed record never moves back. S2: a widened ref whose fetch
+# fails the same way every time (a malformed document, the page cap) does not hold the group.
+
+#: A fourth EC2 ref in the eu-west-2 fixture (the Multi-AZ gp3 volume), asked for by nobody else.
+MULTI_GP3 = PriceRef(
+    service="AmazonEC2", filters={"usagetype__bare": "EBS:VolumeUsage.MULTI_AZ_1.gp3"}
+)
+NAT_AND_GP3 = [NAT_HOURS, NAT_BYTES, GP3]
+
+
+async def test_price_group_the_card_reads_the_newest_version_not_the_newest_run(  # type: ignore[no-untyped-def]
+    app, owner_sql
+) -> None:
+    """Probe P1 of the #239 review. ``fetched_at`` is a run's start: the weekly check (a 30-minute
+    job) starts at T+5 min and reaches the EC2 group after AWS published v2, while a planner run
+    started at T+15 min wrote v1 meanwhile. The card reads v2, the newest version, as every
+    listed record says; so the next narrow switch (v3) covers all three refs."""
+    _owner_reset(owner_sql)
+    assert (await _refresh_at([NAT_HOURS], PriceList(owner_sql, V1), NOW)).ok
+    planner_at = NOW + timedelta(minutes=15)
+    assert (await _refresh_at([NAT_BYTES], PriceList(owner_sql, V1), planner_at)).ok
+    weekly = PriceList(owner_sql, V2)
+    got = await _refresh_at([GP3], weekly, NOW + timedelta(minutes=5))
+    assert got.ok == [("AmazonEC2", EUW2)]
+    assert weekly.calls == [_key(GP3), _key(NAT_BYTES), _key(NAT_HOURS)]
+    assert (await _versions_priced([], planner_at.date()))["card"] == V2
+    assert set(_listed(owner_sql).values()) == {V2} and len(_listed(owner_sql)) == 3
+    later = NOW + timedelta(days=2)
+    moves = PriceList(owner_sql, V3)
+    assert (await _refresh_at([MULTI_GP3], moves, later)).ok == [("AmazonEC2", EUW2)]
+    assert sorted(moves.calls[1:]) == sorted(_key(r) for r in NAT_AND_GP3)
+    assert await _versions_priced(NAT_AND_GP3, later.date()) == {
+        "card": V3, "NatGateway-Hours": V3, "NatGateway-Bytes": V3, "EBS:VolumeUsage.gp3": V3,
+    }  # fmt: skip
+
+
+class _Gated(PriceList):
+    """A fake Price List whose widened calls (any ref but ``own``) wait on ``gate``."""
+
+    def __init__(self, owner_sql: Any, version: str, own: PriceRef) -> None:
+        super().__init__(owner_sql, version)
+        self.own = _key(own)[1]
+        self.gate = asyncio.Event()
+        self.waiting = asyncio.Event()
+
+    async def __call__(self, ref: PriceRef, region: str) -> list[str]:
+        if json.dumps(ref.filters, sort_keys=True) != self.own:
+            self.waiting.set()
+            await self.gate.wait()
+        return await super().__call__(ref, region)
+
+
+async def test_price_group_a_switch_between_rounds_never_moves_listed_back(  # type: ignore[no-untyped-def]
+    app, owner_sql
+) -> None:
+    """Probe P2 of the #239 review: two writers, real Postgres, real concurrency. B asks gp3 at v2
+    and must widen to the NAT refs (listed at v1). While B's widened fetch is in flight (nothing
+    held, as designed), C, which started later, switches the group to v3 covering all three.
+    B's next round finds v3 current: its v2 fetch is older, so it writes nothing
+    ("stale_version") and the listed records stay at v3. The next narrow switch (v4) covers
+    every ref."""
+    _owner_reset(owner_sql)
+    assert (await _refresh_at([NAT_HOURS, NAT_BYTES], PriceList(owner_sql, V1), NOW)).ok
+    b = _Gated(owner_sql, V2, GP3)
+    t_b = NOW + timedelta(days=1)
+    t_c = t_b + timedelta(minutes=1)
+
+    async def writer_b() -> price_source.RefreshResult:
+        return await _refresh_at([GP3], b, t_b)
+
+    async def writer_c() -> price_source.RefreshResult:
+        await b.waiting.wait()  # B is between rounds, its widened fetch in flight
+        got = await _refresh_at(NAT_AND_GP3, PriceList(owner_sql, V3), t_c)
+        b.gate.set()
+        return got
+
+    got_b, got_c = await asyncio.gather(writer_b(), writer_c())
+    assert got_c.ok == [("AmazonEC2", EUW2)]
+    assert got_b.ok == [] and got_b.failed == [("AmazonEC2", EUW2, "stale_version")]
+    assert set(b.held) == {0}  # the hold rule holds
+    # Not a miss: B's callers ask again and find v3 (no week-long skip).
+    assert price_source.misses_of(got_b, {price_source.ref_key(GP3, EUW2)}) == {}
+    assert (await _versions_priced([], t_c.date()))["card"] == V3
+    assert set(_listed(owner_sql).values()) == {V3} and len(_listed(owner_sql)) == 3
+    at_d = t_c + timedelta(days=1)
+    d = PriceList(owner_sql, V4)
+    assert (await _refresh_at([MULTI_GP3], d, at_d)).ok == [("AmazonEC2", EUW2)]
+    assert await _versions_priced(NAT_AND_GP3, at_d.date()) == {
+        "card": V4, "NatGateway-Hours": V4, "NatGateway-Bytes": V4, "EBS:VolumeUsage.gp3": V4,
+    }  # fmt: skip
+
+
+#: The fixture's own publication time of the EC2 eu-west-2 rows (V1 is the same, as digits).
+PUBLISHED = "2026-12-22T00:01:54Z"
+
+
+async def test_price_group_an_older_version_never_switches_the_group(  # type: ignore[no-untyped-def]
+    app, owner_sql
+) -> None:
+    """AWS's ``current`` is "the latest version of the price list files" (bulk API docs), and the
+    card reads the newest version. A fetch that answers with an older one than the card's (a
+    run that started before AWS published) writes nothing and widens nothing: "stale_version",
+    no miss, the region planner's ask remembered with that outcome."""
+    _owner_reset(owner_sql)
+    await _refresh_at([NAT_HOURS, NAT_BYTES], PriceList(owner_sql, V2), NOW)
+    rates = "SELECT sku, term, version, fetched_at FROM aws_price_rate ORDER BY 1, 2, 3"
+    before, listed = owner_sql(rates), _listed(owner_sql)
+    old = PriceList(owner_sql, V1)
+    got = await _refresh_at([GP3], old, NOW + timedelta(days=1))
+    assert got.ok == [] and got.failed == [("AmazonEC2", EUW2, "stale_version")]
+    assert old.calls == [_key(GP3)]
+    assert owner_sql(rates) == before and _listed(owner_sql) == listed
+    asked = {price_source.ref_key(GP3, EUW2)}
+    assert price_source.misses_of(got, asked) == {}
+    assert price_source.outcomes_of(got, asked) == {
+        price_source.ref_key(GP3, EUW2): "stale_version"
+    }
+
+
+async def test_price_group_versions_order_by_publication_date_then_version(  # type: ignore[no-untyped-def]
+    app, owner_sql
+) -> None:
+    """``publicationDate`` is "The date and time in UTC format when a service price list file was
+    published"; each new file "contains a new version number", written as that time in digits
+    (the docs' examples, and every file read). So the newest is the latest publicationDate, then
+    the greatest version (AWS publishing the same publicationDate under a new version string),
+    and a fetch that is older by either is never written: the card and the listed records
+    could not then agree."""
+    _owner_reset(owner_sql)
+    await _refresh_at([NAT_HOURS], PriceList(owner_sql, V2), NOW)
+    # The same publicationDate under a new version string: newer, it switches.
+    same_date = PriceList(owner_sql, V3)
+    same_date.published = PUBLISHED
+    assert (await _refresh_at([NAT_HOURS], same_date, NOW + timedelta(days=1))).ok
+    assert (await _versions_priced([NAT_HOURS], NOW.date()))["card"] == V3
+    # A greater version string published earlier, or a smaller one published later: refused.
+    older = [("20270201000000", "2026-12-01T00:00:00Z"), (V1, "2027-02-01T00:00:00Z")]
+    for version, published in older:
+        odd = PriceList(owner_sql, version)
+        odd.published = published
+        got = await _refresh_at([NAT_HOURS], odd, NOW + timedelta(days=2))
+        assert got.failed == [("AmazonEC2", EUW2, "stale_version")], (version, published)
+    assert (await _versions_priced([NAT_HOURS], NOW.date()))["card"] == V3
+    # The card reads by publicationDate first, whatever wrote the rows: a row with a greater
+    # version string but an earlier publicationDate is never the current one.
+    owner_sql(
+        "INSERT INTO aws_price_rate (service, region, sku, term, unit, usd, attrs, version,"
+        " publication_date, effective_date, fetched_at)"
+        " SELECT service, region, sku, term, unit, usd, attrs, '20270301000000',"
+        " publication_date - interval '1 day', effective_date, fetched_at + interval '9 days'"
+        " FROM aws_price_rate WHERE version = %s",
+        V3,
+    )
+    assert (await _versions_priced([NAT_HOURS], NOW.date()))["card"] == V3
+
+
+async def test_price_group_a_listed_record_never_moves_back(app, owner_sql) -> None:  # type: ignore[no-untyped-def]
+    """``RECORD_LISTED`` moves a record forward only: a write recording an older version than the
+    record's (a writer that lost the race to a newer version) leaves it, so the record keeps
+    naming the version the card reads."""
+    from cloudoptics.platform.db import get_sessionmaker
+
+    _owner_reset(owner_sql)
+    gp3 = _key(GP3)[1]
+
+    async def record(version: str) -> None:
+        params = {"service": "AmazonEC2", "region": EUW2, "filters_key": gp3, "fetched_at": NOW}
+        async with get_sessionmaker()() as db, db.begin():
+            await db.execute(price_source.RECORD_LISTED, {**params, "version": version})
+
+    await record(V3)
+    await record(V2)
+    assert _listed(owner_sql) == {gp3: V3}
+    await record(V4)
+    assert _listed(owner_sql) == {gp3: V4}
+
+
+class _Broken(PriceList):
+    """A fake whose answer for one ref fails the same way every time: the page cap, or a
+    document the parser refuses (no SKU; a price that is not a number)."""
+
+    def __init__(self, owner_sql: Any, version: str, broken: PriceRef, how: str) -> None:
+        super().__init__(owner_sql, version)
+        self.broken = _key(broken)[1]
+        self.how = how
+
+    async def __call__(self, ref: PriceRef, region: str) -> list[str]:
+        docs = await super().__call__(ref, region)
+        if _key(ref)[1] != self.broken:
+            return docs
+        if self.how == "page_cap":
+            raise price_source.PageCapError("GetProducts: more than 200 pages")
+        out = []
+        for raw in docs:
+            doc = json.loads(raw)
+            if self.how == "no_sku":
+                del doc["product"]["sku"]
+            for term in doc["terms"]["OnDemand"].values():
+                for dim in term["priceDimensions"].values():
+                    if self.how == "price_not_a_number":
+                        dim["pricePerUnit"]["USD"] = "n/a"
+            out.append(json.dumps(doc))
+        return out
+
+
+@pytest.mark.parametrize(
+    ("how", "code"),
+    [
+        ("page_cap", "PageCapError"),
+        ("no_sku", "KeyError"),
+        ("price_not_a_number", "InvalidOperation"),
+    ],
+)
+async def test_price_group_a_widened_ref_that_keeps_failing_does_not_hold_the_group(  # type: ignore[no-untyped-def]
+    app, owner_sql, how: str, code: str
+) -> None:
+    """Probe P3 of the #239 review. The NAT hours were fetched in full under v1; under v2 their
+    fetch fails the same way every time. Other callers' switches no longer wait for it (it
+    would hold the group until every price went stale): it is logged and reported
+    (``RefreshResult.unfetched``), it keeps its v1 record, and it reads as couldn't price,
+    unknown, never zero. Its own caller asking again still fails its own group; a later switch
+    does not fetch it again."""
+    _owner_reset(owner_sql)
+    assert (await _refresh_at(NAT_AND_GP3, PriceList(owner_sql, V1), NOW)).ok
+    nat_hours = price_source.ref_key(NAT_HOURS, EUW2)
+    asked = {price_source.ref_key(r, EUW2) for r in (GP3, NAT_BYTES)}
+    for day in (1, 8, 15, 22, 29, 36):
+        aws = _Broken(owner_sql, V2, NAT_HOURS, how)
+        got = await _refresh_at([GP3, NAT_BYTES], aws, NOW + timedelta(days=day))
+        assert got.ok == [("AmazonEC2", EUW2)] and got.failed == [], (day, got)
+        if day == 1:  # the switch: the NAT hours are widened, and fail
+            assert aws.calls == [_key(GP3), _key(NAT_BYTES), _key(NAT_HOURS)]
+            assert got.unfetched == {nat_hours: code}
+            assert price_source.misses_of(got, asked) == {}
+        else:  # v2 is current: no switch, nothing widened
+            assert aws.calls == [_key(GP3), _key(NAT_BYTES)] and got.unfetched == {}
+    day36 = NOW + timedelta(days=36)
+    assert await _versions_priced(NAT_AND_GP3, day36.date()) == {
+        "card": V2, "NatGateway-Hours": None, "NatGateway-Bytes": V2, "EBS:VolumeUsage.gp3": V2,
+    }  # fmt: skip
+    assert _listed(owner_sql)[_key(NAT_HOURS)[1]] == V1
+    # Its own caller: its own group fails (couldn't price), the others' prices stay.
+    got = await _refresh_at([NAT_HOURS], _Broken(owner_sql, V2, NAT_HOURS, how), day36)
+    assert got.failed == [("AmazonEC2", EUW2, code)]
+    # A later switch does not cover it again: it was never fetched in full under v2.
+    v3 = PriceList(owner_sql, V3)
+    assert (await _refresh_at([GP3], v3, day36 + timedelta(days=1))).ok
+    assert v3.calls == [_key(GP3), _key(NAT_BYTES)]
+
+
+async def test_price_group_reads_the_current_version_after_taking_the_lock(  # type: ignore[no-untyped-def]
+    app, owner_sql
+) -> None:
+    """Review #239 N5 (mutant M4). Under READ COMMITTED a statement sees what was committed when it
+    began (PostgreSQL 16 §13.2.1), so a current version read before waiting for the group's
+    lock is the state from before the writer it waited for. W (v3, a narrow ask) queues on the
+    lock; the holder meanwhile switches the group to v2 with the NAT refs listed at v2. W must
+    read v2 after the lock, and cover them (or be refused), never switch to v3 without them."""
+    from cloudoptics.platform.db import get_sessionmaker
+
+    _owner_reset(owner_sql)
+    await _refresh_at([NAT_HOURS, NAT_BYTES], PriceList(owner_sql, V1), NOW)
+    waiting = ADVISORY_LOCKS + " AND NOT granted"  # this test database's only
+    w_fetch = PriceList(owner_sql, V3)
+    w_at = NOW + timedelta(days=2)
+    tasks: list[asyncio.Task[price_source.RefreshResult]] = []
+    try:
+        async with get_sessionmaker()() as holder, holder.begin():
+            key = price_source.group_lock_key("AmazonEC2", EUW2)
+            await holder.execute(price_source.LOCK_GROUP, {"k": key})
+            tasks.append(asyncio.create_task(_refresh_at([GP3], w_fetch, w_at)))
+            for _ in range(400):
+                await asyncio.sleep(0.025)
+                if owner_sql(waiting) == [(1,)]:
+                    break
+            assert owner_sql(waiting) == [(1,)], "W did not wait for the group's lock"
+            # While W waits, the holder writes v2 for the NAT refs and records them at v2.
+            v2_at = NOW + timedelta(days=1)
+            members = {price_source.ref_key(r, EUW2): r for r in (NAT_HOURS, NAT_BYTES)}
+            got = price_source._Fetched()
+            await price_source._fetch_refs(PriceList(owner_sql, V2), EUW2, members, v2_at, got)
+            written = await price_source._write_rows(
+                holder, "AmazonEC2", EUW2, members, got, [], False, v2_at
+            )
+            assert written is None
+    finally:
+        done = await asyncio.gather(*tasks, return_exceptions=True)
+    [w] = done
+    assert isinstance(w, price_source.RefreshResult), w
+    priced = await _versions_priced(NAT_AND_GP3, w_at.date())
+    if w.ok:  # it covered the refs listed under v2
+        assert sorted(w_fetch.calls[1:]) == sorted(_key(r) for r in (NAT_HOURS, NAT_BYTES))
+        assert set(priced.values()) == {V3}, priced
+    else:  # or it was refused, and v2 stays for every caller
+        assert priced["card"] == V2 and priced["NatGateway-Hours"] == V2, (w, priced)
 
 
 # --- the weekly check (X7) and the daily freshness check -----------------------------------------

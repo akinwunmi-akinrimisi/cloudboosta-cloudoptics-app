@@ -338,6 +338,46 @@ def test_t17_a_gb_between_zones_is_billed_on_both_sides_once() -> None:
     assert option.confidence_rules == []
 
 
+def test_t17_one_gb_from_the_bill_prices_at_two_cents_through_the_pricing_sum() -> None:
+    """Review #239 N4, the test that must hold before any path fills the cross-AZ drivers. CUR
+    shows one GB moved between zones as two ``{Region}-DataTransfer-Regional-Bytes`` line items
+    of 1 GB, one for each side ("you'll see two `DataTransfer-Regional-Bytes` line items for
+    each data transfer"). Through the pricing sum (``simulate.price``: quantity x rate over the
+    cost terms) that GB costs what the bill charges for the two lines, 0.02 USD: one line per
+    driver. Both drivers filled from both lines is 0.04; one side only is 0.01.
+
+    The usage type is regional transfer, not cross-AZ only: the Price List describes the product
+    as "regional data transfer - in/out/between EC2 AZs or using elastic IPs or ELB", and the EC2
+    page charges public or Elastic IPv4 and other-VPC IPv6 traffic at the same rate (ADR-024
+    §3.3). A driver filled from it carries all of that."""
+    from cloudoptics.costmap.deploy.simulate import price
+
+    option = CATALOGUE.options["cross_az_transfer"]
+    region = "eu-west-2"
+    card = RateCard(
+        rows_from_price_list("AWSDataTransfer", region, _get_products(_xaz(), region), FETCHED),
+        [],
+        TODAY,
+    )
+    [product] = _get_products(_xaz(), region)
+    [term] = json.loads(product)["terms"]["OnDemand"].values()
+    [dim] = term["priceDimensions"].values()
+    assert "in/out/between EC2 AZs or using elastic IPs" in dim["description"]
+    lines = [  # CUR's shape: one line per side, each 1 GB at the listed rate
+        {"line_item_usage_type": "EUW2-DataTransfer-Regional-Bytes", "usage": Decimal(1)},
+        {"line_item_usage_type": "EUW2-DataTransfer-Regional-Bytes", "usage": Decimal(1)},
+    ]
+    rate = Decimal(dim["pricePerUnit"]["USD"])
+    billed = sum(line["usage"] * rate for line in lines)
+    assert billed == Decimal("0.02")
+    one_line_each = {"gb_out_of_az": 1.0, "gb_into_az": 1.0}
+    assert price(one_line_each, option, None, region, card) == billed  # type: ignore[arg-type]
+    both_from_both = {"gb_out_of_az": 2.0, "gb_into_az": 2.0}
+    assert price(both_from_both, option, None, region, card) == Decimal("0.04")  # type: ignore[arg-type]
+    one_side = {"gb_out_of_az": 1.0}
+    assert price(one_side, option, None, region, card) == Decimal("0.01")  # type: ignore[arg-type]
+
+
 def test_t17_the_moves_and_the_catalogue_share_one_cross_az_ref() -> None:
     """Architecture move M7 subtracts the same inter-AZ price: one ref, so one fetch and one
     ``aws_price_listed`` row serve both."""

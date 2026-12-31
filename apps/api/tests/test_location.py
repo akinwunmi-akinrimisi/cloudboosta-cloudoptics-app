@@ -1408,6 +1408,43 @@ async def test_6a_2_a_failed_fetch_is_not_asked_again_within_its_cooldown(  # ty
     assert owner_sql("SELECT outcome FROM aws_price_attempt") == [("RuntimeError",)]
 
 
+async def test_6a_2_a_fetch_stopped_at_its_deadline_still_starts_the_cooldown(  # type: ignore[no-untyped-def]
+    app, owner_sql, location_on
+) -> None:
+    # Review #239 N1: the job's deadline (``platform.jobs.deadline_middleware``, 15 minutes)
+    # cancels the fetch with CancelledError, which ``except Exception`` never catches. The ask
+    # is still remembered ("cancelled"), so the next ask waits out the cooldown instead of
+    # repeating the same long fetch; the cancellation itself goes on.
+    import asyncio
+
+    _reset_prices(owner_sql)
+    started = asyncio.Event()
+
+    async def slow(ref: PriceRef, region: str) -> list[str]:
+        started.set()
+        await asyncio.sleep(3600)
+        return []
+
+    raw = [("AmazonEC2", "BoxUsage:t3.medium", EU)]
+    job = asyncio.create_task(jobs.prices_run(raw, fetch=slow, now=NOW))
+    await asyncio.wait_for(started.wait(), timeout=30)
+    job.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await job
+    key = json.dumps({"usagetype__bare": "BoxUsage:t3.medium"})
+    assert owner_sql("SELECT service, region, filters_key, outcome FROM aws_price_attempt") == [
+        ("AmazonEC2", EU, key, "cancelled")
+    ]
+    asked: list[str] = []
+
+    async def fetch(ref: PriceRef, region: str) -> list[str]:
+        asked.append(region)
+        return []
+
+    assert await jobs.prices_run(raw, fetch=fetch, now=NOW + timedelta(minutes=59)) == 0
+    assert asked == []
+
+
 def test_6a_2_prices_task_registered(app) -> None:  # type: ignore[no-untyped-def]
     from cloudoptics.platform import jobs as platform_jobs
 
