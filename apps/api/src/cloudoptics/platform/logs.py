@@ -13,6 +13,7 @@ request data too (a validation error's input, a URL's query). So:
   error the driver's class, its SQLSTATE and the constraint's name (psycopg's ``Diagnostic``),
   never the message. The one exception is an ``OwnWords`` error, whose message is only our
   own words (the runbooks quote them); each is listed in the tests with why.
+  ``reason_text(exc)`` gives such a message alone, for a line that quotes only the reason.
 - ``install()``, run once by the API (``main.create_app``) and the worker (``worker.main``),
   makes every log record of the process safe, whoever logs it, uvicorn and Procrastinate
   included:
@@ -129,6 +130,12 @@ def error_summary(exc: BaseException) -> str:
         more = len(exc.exceptions) - len(inner)
         details.append("; ".join(inner) + (f"; {more} more" if more > 0 else ""))
     return f"{name} ({', '.join(details)})" if details else name
+
+
+def reason_text(exc: BaseException) -> str:
+    """A refusal's reason as a log line gives it: an ``OwnWords`` exception's message alone,
+    on one line (``no signature matches``); any other exception, its ``error_summary``."""
+    return _one_line(str(exc)) if isinstance(exc, OwnWords) else error_summary(exc)
 
 
 def traceback_text(exc_info: ExcInfo) -> str:

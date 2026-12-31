@@ -539,13 +539,17 @@ OWN_WORDS = {
     "RolesAnywhereError": "our words, an HTTP status and AWS's error message about our own "
     "certificate and role (connectors/rolesanywhere.py); RB-20 and RB-34 act on them",
     "StaleAlertNotSentError": "a date and 'sent to nobody' (fx/stale.py); RB-27 quotes it",
+    "SignatureError": "fixed reasons (billing/signatures.py); RB-26 quotes them",
+    "ProviderError": "our words, an HTTP status and a type name (identity/auth.py)",
+    "ProviderCredentialError": "ProviderError's: our words and an HTTP status",
 }
 
 
 def test_only_the_listed_exceptions_have_their_message_logged(app) -> None:  # type: ignore[no-untyped-def]
+    from cloudoptics.billing.signatures import SignatureError
     from cloudoptics.connectors.rolesanywhere import RolesAnywhereError
     from cloudoptics.platform.jobs import get_job_app
-    from cloudoptics.platform.logs import OwnWords, error_summary
+    from cloudoptics.platform.logs import OwnWords, error_summary, reason_text
 
     get_job_app()  # with create_app (``app``), every module that defines one is imported
 
@@ -558,6 +562,8 @@ def test_only_the_listed_exceptions_have_their_message_logged(app) -> None:  # t
     assert {c.__name__ for c in subclasses(OwnWords)} == set(OWN_WORDS)
     said = error_summary(RolesAnywhereError("CreateSession failed: HTTP 403\nUntrusted"))
     assert said == "RolesAnywhereError: CreateSession failed: HTTP 403 Untrusted"
+    assert reason_text(SignatureError("no signature\nmatches")) == "no signature matches"
+    assert reason_text(ValueError(EMAIL)) == "ValueError"
 
 
 # --- the source scan: database errors are logged through the summary ----------------------------

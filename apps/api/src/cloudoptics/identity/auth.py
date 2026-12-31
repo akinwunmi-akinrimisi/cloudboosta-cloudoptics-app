@@ -47,6 +47,7 @@ import jwt
 from fastapi import HTTPException, Request, status
 from starlette.concurrency import run_in_threadpool
 
+from cloudoptics.platform.logs import OwnWords
 from cloudoptics.platform.settings import Settings, get_settings
 
 DEV_ISSUER = "cloudoptics-dev"
@@ -64,8 +65,9 @@ AUTHKIT_ISSUER = re.compile(r"https://[a-z0-9-]+\.authkit\.app")
 log = logging.getLogger(__name__)
 
 
-class ProviderError(Exception):
-    """The identity provider could not be used (a server-side problem, not a bad token)."""
+class ProviderError(OwnWords, Exception):
+    """The identity provider could not be used (a server-side problem, not a bad token). Its
+    message is our words, an HTTP status and a type name: logged with its type."""
 
 
 class ProviderCredentialError(ProviderError):
