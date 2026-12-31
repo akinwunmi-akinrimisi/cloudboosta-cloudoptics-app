@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
 import uuid
 from collections.abc import Callable
@@ -15,7 +14,6 @@ from typing import Any, Literal
 import anyio.to_thread
 from botocore.exceptions import ClientError, ConnectTimeoutError, ReadTimeoutError
 from fastapi import APIRouter, HTTPException, Request, Response, status
-from procrastinate.exceptions import AlreadyEnqueued
 from pydantic import Field
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
@@ -510,18 +508,21 @@ async def start_validation(
             await send_connection_alert(session, tenant_id, connection_id)
         return False
 
-    from cloudoptics.platform.jobs import defer_task, get_job_app
+    from cloudoptics.connectors.jobs import QUEUED_FOR, defer_validation, stored_tag
+    from cloudoptics.platform.jobs import get_job_app
 
-    job_app = get_job_app()
-    task = job_app.configure_task(
-        "connectors:connection.validate",
-        queueing_lock=f"validate:{connection_id}",
-        schedule_in={"seconds": delay_seconds} if delay_seconds else None,
+    # The job carries a tag of the External ID it is for: one queued before a reconnect then
+    # leaves the reconnected connection alone (3a-HOLD-3b).
+    row = (await session.execute(QUEUED_FOR, {"c": connection_id})).one_or_none()
+    # Through the process's open pool (the API's lifespan); never open and close the app
+    # here, which would close that pool under every other request (ADR-029 §7).
+    await defer_validation(
+        get_job_app(),
+        str(tenant_id),
+        str(connection_id),
+        stored_tag(row.provider, row.external_id_enc) if row else None,
+        delay_seconds=delay_seconds,
     )
-    with contextlib.suppress(AlreadyEnqueued):  # one queued validation is enough
-        # Through the process's open pool (the API's lifespan); never open and close the app
-        # here, which would close that pool under every other request (ADR-029 §7).
-        await defer_task(job_app, task, tenant_id=str(tenant_id), connection_id=str(connection_id))
     await session.execute(
         text(
             "UPDATE cloud_connection SET status = 'validating' "

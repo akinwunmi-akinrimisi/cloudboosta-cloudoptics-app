@@ -102,12 +102,19 @@ async def get_connection(session: AsyncSession, connection_id: uuid.UUID) -> Any
 
 
 async def _store_result(
-    session: AsyncSession, connection_id: uuid.UUID, result: ValidationResult, verified: bool
+    session: AsyncSession,
+    connection_id: uuid.UUID,
+    result: ValidationResult,
+    verified: bool,
+    secret: bytes,
 ) -> bool:
-    """Store a validation result; False when the connection was disconnected meanwhile.
+    """Store a validation result; False when the connection was disconnected meanwhile, or
+    holds another External ID than ``secret``, the ciphertext the check used.
 
     Disconnect is final: a validation that was queued (or running) when an admin or the stack
-    disconnected never brings the connection back (security audit run 1, lead 4).
+    disconnected never brings the connection back (security audit run 1, lead 4). A check
+    that ran while an admin disconnected and reconnected the account answers for the old
+    External ID, so it stores nothing on the reconnected connection (3a-HOLD-3b).
     """
     stored = await session.execute(
         text(
@@ -118,7 +125,8 @@ async def _store_result(
             "cur_region = COALESCE(:region, cur_region), "
             "cur_export_arn = COALESCE(:export_arn, cur_export_arn), "
             "account_verified_at = CASE WHEN :verified THEN coalesce(account_verified_at, now()) "
-            "ELSE account_verified_at END WHERE id = :c AND status <> 'disconnected'"
+            "ELSE account_verified_at END "
+            "WHERE id = :c AND status <> 'disconnected' AND external_id_enc = :secret"
         ),
         {
             "status": result.status,
@@ -130,23 +138,25 @@ async def _store_result(
             "export_arn": result.cur_export_arn,
             "verified": verified,
             "c": connection_id,
+            "secret": secret,
         },
     )
     return bool(getattr(stored, "rowcount", 0))
 
 
 async def _apply_stack(
-    session: AsyncSession, tenant_id: uuid.UUID, conn: Any, stack: dict[str, Any]
+    session: AsyncSession, tenant_id: uuid.UUID, conn: Any, stack: dict[str, Any], secret: bytes
 ) -> bool:
     """The values a stack reported are proven (its role was assumed), so they replace the
-    stored ones. False when the connection was disconnected meanwhile."""
+    stored ones. False when the connection was disconnected meanwhile, or holds another
+    ciphertext than ``secret``, as for the result (``_store_result``)."""
     applied = await session.execute(
         text(
             "UPDATE cloud_connection SET account_type = :type, role_arn = :arn, "
             "stack_name = :stack, stack_version = :version, create_cur_export = true, "
             "cur_bucket = COALESCE(:bucket, cur_bucket), "
             "cur_prefix = COALESCE(:prefix, cur_prefix), pending_stack = NULL "
-            "WHERE id = :c AND status <> 'disconnected'"
+            "WHERE id = :c AND status <> 'disconnected' AND external_id_enc = :secret"
         ),
         {
             "type": stack["accountType"],
@@ -156,6 +166,7 @@ async def _apply_stack(
             "bucket": stack.get("curBucket"),
             "prefix": stack.get("curPrefix"),
             "c": conn.id,
+            "secret": secret,
         },
     )
     if not getattr(applied, "rowcount", 0):
@@ -183,10 +194,11 @@ async def run_validation(
 ) -> ValidationResult | None:
     """Validate one connection inside the caller's transaction (tenant scope already set).
 
-    Returns None, without calling AWS, for a disconnected connection. When a stack callback
-    reported new values for the connection (``pending_stack``), those are checked first. They
-    replace the stored ones only if their role can be assumed; otherwise they are dropped and
-    the known-good values are checked instead.
+    Returns None, without calling AWS, for a disconnected connection, and None, storing
+    nothing, when the row no longer holds the ciphertext the check used (``_store_result``).
+    When a stack callback reported new values for the connection (``pending_stack``), those
+    are checked first. They replace the stored ones only if their role can be assumed;
+    otherwise they are dropped and the known-good values are checked instead.
     """
     conn = await get_connection(session, connection_id)
     if conn.status == "disconnected":
@@ -194,7 +206,10 @@ async def run_validation(
     stack: dict[str, Any] | None = conn.pending_stack
     role_arn = stack["roleArn"] if stack else conn.role_arn
     account_type = stack["accountType"] if stack else conn.account_type
-    external_id = await read_external_id(session, conn, tenant_id)
+    external_id, upgraded = open_external_id(conn, tenant_id)
+    await store_external_id(session, conn, upgraded)
+    # The ciphertext this check answers for (``_store_result``).
+    secret = bytes(conn.external_id_enc) if upgraded is None else upgraded
     factory = get_session_factory()
     started = datetime.now(UTC)
 
@@ -222,11 +237,17 @@ async def run_validation(
         raise
     if stack is not None:
         if result.status == "failed":
-            # Not proven: keep what works. The audit log says what the stack asked for.
-            await session.execute(
-                text("UPDATE cloud_connection SET pending_stack = NULL WHERE id = :c"),
-                {"c": connection_id},
+            # Not proven: keep what works. The audit log says what the stack asked for. As for
+            # the result, only while the row holds the ciphertext this check used.
+            dropped = await session.execute(
+                text(
+                    "UPDATE cloud_connection SET pending_stack = NULL "
+                    "WHERE id = :c AND external_id_enc = :secret"
+                ),
+                {"c": connection_id, "secret": secret},
             )
+            if not getattr(dropped, "rowcount", 0):
+                return None
             await audit.record(
                 session,
                 tenant_id=tenant_id,
@@ -244,7 +265,7 @@ async def run_validation(
             return await run_validation(
                 session, tenant_id=tenant_id, connection_id=connection_id, actor=actor
             )
-        if not await _apply_stack(session, tenant_id, conn, stack):
+        if not await _apply_stack(session, tenant_id, conn, stack, secret):
             return None
     # The optional map role is checked only once the billing role works. Its check is listed
     # with the others but the status above was already decided without it (S4).
@@ -263,7 +284,7 @@ async def run_validation(
     verified = any(c.id == "assume_role" and c.status == "ok" for c in result.checks)
     try:
         async with session.begin_nested():
-            stored = await _store_result(session, connection_id, result, verified)
+            stored = await _store_result(session, connection_id, result, verified, secret)
     except IntegrityError:
         result = ValidationResult(
             "failed",
@@ -278,7 +299,7 @@ async def run_validation(
             ],
             error={"code": "AccountInUse", "check": "assume_role"},
         )
-        stored = await _store_result(session, connection_id, result, verified=False)
+        stored = await _store_result(session, connection_id, result, False, secret)
     if not stored:
         return None
     if map_check is not None and result.status != "failed":
