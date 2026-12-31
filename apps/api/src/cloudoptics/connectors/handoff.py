@@ -297,7 +297,9 @@ async def _view(session: AsyncSession, row: Any) -> InviteView:
 def invite_email(to: str, row: Any, token: str, sender: str) -> Email:
     cloud = provider_label(row.provider)
     link = f"{get_settings().app_url.rstrip('/')}/connect-invite/{token}"
-    until = f"{row.expires_at.astimezone(UTC):%d %B %Y}"
+    # The link stops at a time of day (the time it was sent), so the time is given too, in UTC
+    # as the privacy and support emails give theirs.
+    until = f"{row.expires_at.astimezone(UTC):%d %B %Y at %H:%M} UTC"
     subject = f"{sender} asked you to connect {row.workspace}'s {cloud} to Cloudoptics"
     lines = [
         f"{sender} asked you to connect {cloud} for {row.workspace} to Cloudoptics, a cloud "
@@ -341,8 +343,8 @@ def outcome_email(row: Any, outcome: Literal["connected", "expired"]) -> Email:
         subject = f"Your request to {row.email} to connect {cloud} expired"
         words = (
             f"The link you sent {row.email} to connect {cloud} for {row.workspace} expired "
-            f"on {row.expires_at.astimezone(UTC):%d %B %Y} without being used. Send a new "
-            "one from the Connections page."
+            f"on {row.expires_at.astimezone(UTC):%d %B %Y at %H:%M} UTC without being used. "
+            "Send a new one from the Connections page."
         )
     return Email(
         [row.sender_email],

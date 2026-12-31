@@ -429,12 +429,17 @@ async def test_a_failed_email_is_shown(client: AsyncClient, login) -> None:
         set_mailer(None)
 
 
-async def test_the_emails_give_the_utc_day_whatever_the_session_zone(
-    client: AsyncClient, login, outbox: Outbox, owner_sql: Sql
+@pytest.mark.parametrize("hour, minute", [(20, 0), (23, 30)])
+async def test_the_emails_give_the_utc_time_whatever_the_session_zone(
+    client: AsyncClient, login, outbox: Outbox, owner_sql: Sql, hour: int, minute: int
 ) -> None:
-    """The date a link works until, and the date it expired on, are UTC days. PostgreSQL hands
-    a ``timestamptz`` over in the session's ``TimeZone`` and psycopg keeps that zone, so the
-    value as read gave the session's day: 20:00 UTC is 10:00 the next day at UTC+14."""
+    """The time a link works until, and the time it expired, are given in UTC with the hour, as
+    the privacy and support emails give theirs: the link stops at the time it was sent, not at
+    the end of a day. PostgreSQL hands a ``timestamptz`` over in the session's ``TimeZone`` and
+    psycopg keeps that zone, so the value as read gave the session's day and hour: 20:00 UTC is
+    10:00 the next day at UTC+14. 23:30 UTC is already the next day one hour east of UTC, so a
+    bare ``.astimezone()`` (the machine's zone) shows here on any machine east of UTC; CI runs
+    in UTC, where it cannot show."""
     from datetime import UTC, datetime, timedelta
 
     from sqlalchemy import text
@@ -443,7 +448,7 @@ async def test_the_emails_give_the_utc_day_whatever_the_session_zone(
 
     tenant, owner = await workspace(client, login, "Acme Ltd")
     invite = (await send(client, tenant, owner, admin_email(), "aws")).json()
-    until = datetime.now(UTC).replace(hour=20, minute=0, second=0, microsecond=0)
+    until = datetime.now(UTC).replace(hour=hour, minute=minute, second=0, microsecond=0)
     until += timedelta(days=3)
     owner_sql("UPDATE connect_invite SET expires_at = %s WHERE id = %s", until, invite["id"])
     async with get_sessionmaker()() as session, session.begin():
@@ -456,9 +461,9 @@ async def test_the_emails_give_the_utc_day_whatever_the_session_zone(
     # and there it is the next day: otherwise this test would test nothing.
     assert row.expires_at.utcoffset() == timedelta(hours=14)
     assert row.expires_at.date() == until.date() + timedelta(days=1)
-    day = f"{until:%d %B %Y}"
+    when = f"{until:%d %B %Y at %H:%M} UTC"
     sent = handoff.invite_email(admin_email(), row, "token", "Ada")
-    assert f"works until {day}. If" in sent.text and f"works until {day}. If" in sent.html
+    assert f"works until {when}. If" in sent.text and f"works until {when}. If" in sent.html
     expired = handoff.outcome_email(row, "expired")
-    assert f"expired on {day} without" in expired.text
-    assert f"expired on {day} without" in expired.html
+    assert f"expired on {when} without" in expired.text
+    assert f"expired on {when} without" in expired.html
