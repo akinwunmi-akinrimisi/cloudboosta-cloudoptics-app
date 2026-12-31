@@ -193,9 +193,10 @@ review before use).
 4. **Staff access.** Funnel readers must be on `CLOUDOPTICS_PLATFORM_ADMIN_EMAILS` and sign in
    with MFA.
 5. **Exit gate population.** Set `CLOUDOPTICS_MAP_GATE_EXCLUDED_WORKSPACES` on staging and
-   production to the ids of Cloudoptics' own and test workspaces (the GitHub variables
+   production to the ids of Cloudoptics' own and test workspaces (the GitHub secrets
    `MAP_GATE_EXCLUDED_WORKSPACES` and `PRODUCTION_MAP_GATE_EXCLUDED_WORKSPACES`, then each
-   environment's setup run; never the DigitalOcean console, docs/11g RB-18), and record the stage 4 release
-   date above as the start of the measurement.
+   environment's setup run; secrets because the run's settings are printed in the public log;
+   never the DigitalOcean console, docs/11g RB-18), and record the stage 4 release date above as
+   the start of the measurement.
 6. **Design partners.** Add each partner's workspace at `/staff/partners`, record the six
    answers there, and decide what counts as an "active partner" for the stage 3c gate.

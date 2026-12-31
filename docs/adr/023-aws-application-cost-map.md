@@ -965,6 +965,10 @@ choices the ADR left open. M9 needs CloudWatch (`ConsumedLCUs`) and comes in PR 
 - **Setting.** `CLOUDOPTICS_COSTMAP_MOVES` (default false) and `CLOUDOPTICS_COSTMAP_MOVES_WORKSPACES`
   (workspace ids). Off, or on for other workspaces, the route answers S5b's exact
   `404 {"detail": "Not available for this workspace."}`. S5b's own setting does not turn it on.
+  Each environment turns it on by itself: the GitHub variable `COSTMAP_MOVES` = `true`
+  (production `PRODUCTION_COSTMAP_MOVES`) and the secret `COSTMAP_MOVES_WORKSPACES` (production
+  `PRODUCTION_COSTMAP_MOVES_WORKSPACES`), then that environment's setup run (docs/11g RB-18);
+  never the DigitalOcean console.
 - **Route.** `GET /v1/tenants/{t}/map/applications/{g}/architecture-moves`, viewers and up,
   through `require_role` and in the route-table test. §9 named it `…/moves`; ADR-024's
   deployment-model moves came first, so these are "architecture moves". It reads only: there is
