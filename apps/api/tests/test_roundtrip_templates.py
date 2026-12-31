@@ -538,6 +538,9 @@ NOT_NEEDED = {
     "firehose:": "no log delivery to Firehose",
     "managed-fleets:": "plain ASG",
     "vpc-lattice:": "no VPC Lattice target groups",
+    # cfn-lint 1.64.0's schemas (2026-12-17): ELB keeps a QUIC target group's connection-ID key
+    # in a secret it creates (QuicCidEncryptionEnabled, QUIC and TCP_QUIC only).
+    "secretsmanager:CreateSecret": "no QUIC target groups",
     "lambda:PutFunctionConcurrency": "no reserved concurrency",
     "lambda:DeleteFunctionConcurrency": "no reserved concurrency",
     "lambda:GetProvisionedConcurrencyConfig": "no provisioned concurrency",

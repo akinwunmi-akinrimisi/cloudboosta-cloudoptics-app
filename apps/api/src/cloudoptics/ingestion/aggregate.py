@@ -182,7 +182,7 @@ def _money(value: float) -> Decimal:
 
 def _zero(column: Any) -> Any:
     """True where the amount is 0 or missing."""
-    filled: Any = pc.fill_null(column, 0.0)
+    filled: Any = pc.fill_null(column, pa.scalar(0.0))
     zero: Any = pc.equal(filled, pa.scalar(0.0))
     return pc.fill_null(zero, pa.scalar(True))
 
