@@ -27,6 +27,10 @@ What it does, in order:
    the customer there, and ``/__e2e/azure/authorize`` for Microsoft's sign-in page ("Connect
    Azure": the user is an Owner and approves at once). Then it serves the app with uvicorn on
    127.0.0.1.
+5. Turns the founder weekly review on (``CLOUDOPTICS_WEEKLY_REVIEW``, ADR-038) for this
+   test-only server, so the suite reaches its pages; no deployment sets it. ``POST
+   /__e2e/weekly-review`` (``tenantId``) runs this week's send for one workspace as on Monday
+   morning; the emails land in the outbox (``GET /__e2e/emails``).
 
 Every workspace's connection reads the same bills; the stack callback, validation, the
 resource scan, metrics and analysis all run for real against the fakes.
@@ -69,6 +73,8 @@ DEFAULTS = {
     # The fake DigitalOcean's OAuth app (apps/api/tests/fake_digitalocean.py CLIENT_ID/SECRET).
     "CLOUDOPTICS_DO_OAUTH_CLIENT_ID": "fake-do-client-id",
     "CLOUDOPTICS_DO_OAUTH_CLIENT_SECRET": "fake-do-client-secret",
+    # The weekly review's pages (/review, /review/act) for the axe checks; off everywhere else.
+    "CLOUDOPTICS_WEEKLY_REVIEW": "true",
 }
 # Same throwaway password as the pytest suite: the role is shared by every database on a
 # developer's PostgreSQL, so both must agree.
@@ -321,6 +327,33 @@ def add_outbox(app: Any) -> None:
     app.add_api_route("/__e2e/emails", emails, methods=["GET"])
 
 
+def add_weekly_review(app: Any) -> None:
+    """``POST /__e2e/weekly-review``: this week's review for one workspace, sent as the hourly
+    job would on Monday at 07:30 in its time zone (the week before is last week)."""
+    import uuid
+    from datetime import timedelta
+
+    from fastapi import Body
+    from sqlalchemy import text
+
+    from cloudoptics.platform.db import get_sessionmaker, scope
+    from cloudoptics.reporting import digest, review
+
+    time_zone = text("SELECT time_zone FROM tenant WHERE id = :t")
+
+    async def weekly_review(tenant_id: str = Body(embed=True, alias="tenantId")) -> dict[str, int]:
+        tid = uuid.UUID(tenant_id)
+        async with get_sessionmaker()() as session, session.begin():
+            await scope(session, tenant_id=tid)
+            zone = (await session.execute(time_zone, {"t": tid})).scalar_one()
+        local = datetime.now(digest.zone(zone))
+        monday = local - timedelta(days=local.weekday())
+        at = monday.replace(hour=7, minute=30, second=0, microsecond=0)
+        return {"sent": await review.send_due(tid, at)}
+
+    app.add_api_route("/__e2e/weekly-review", weekly_review, methods=["POST"])
+
+
 def main() -> None:
     urls = configure()
     sys.path.insert(0, str(HERE))
@@ -343,6 +376,7 @@ def main() -> None:
     add_azure_routes(app, azure)
     add_digitalocean_routes(app, digitalocean)
     add_outbox(app)
+    add_weekly_review(app)
     config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning")
     # psycopg's async driver needs a selector event loop (Windows defaults to proactor).
     asyncio.run(uvicorn.Server(config).serve(), loop_factory=asyncio.SelectorEventLoop)

@@ -91,6 +91,8 @@ CROSS_TENANT_POLICIES: dict[tuple[str, str], str] = {
     ("map_setting", "scheduler_read"): "the build sweep finds settings newer than the map (0055)",
     ("export_job", "scheduler_expire_read"): "the cleanup job finds expired exports",
     ("export_job", "scheduler_expire_delete"): "the cleanup job deletes expired exports",
+    ("review_link", "scheduler_expire_read"): "the daily clean-up finds expired review links",
+    ("review_link", "scheduler_expire_delete"): "the daily clean-up deletes expired review links",
     ("support_access_grant", "staff_own_read"): "staff see their own break-glass grants",
     ("support_access_grant", "support_console_read"): "staff console, after admin+MFA checks",
     ("support_access_request", "support_console_read"): "staff console, after admin+MFA checks",

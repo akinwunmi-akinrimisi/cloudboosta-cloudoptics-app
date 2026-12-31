@@ -8,6 +8,7 @@ import {
   Handshake,
   LayoutDashboard,
   Lightbulb,
+  ListChecks,
   LogOut,
   MapPin,
   Menu,
@@ -50,8 +51,20 @@ const NAV = [
 // adds about 0.3 KB to the first load, within the 300 KB budget).
 const LOCATION = { to: '/location', label: 'Data location', icon: MapPin } as const
 
-function MainNav({ onNavigate, location = false }: { onNavigate?: () => void; location?: boolean }) {
-  const items = location ? [...NAV.slice(0, -2), LOCATION, ...NAV.slice(-2)] : NAV
+// PRD v2 REV (ADR-038): the weekly review, second, only when the deployment has it on.
+const REVIEW = { to: '/review', label: 'Weekly review', icon: ListChecks } as const
+
+function MainNav({
+  onNavigate,
+  location = false,
+  review = false,
+}: {
+  onNavigate?: () => void
+  location?: boolean
+  review?: boolean
+}) {
+  const middle = location ? [...NAV.slice(1, -2), LOCATION] : NAV.slice(1, -2)
+  const items = [NAV[0], ...(review ? [REVIEW] : []), ...middle, ...NAV.slice(-2)]
   return (
     <nav aria-label="Main" className="flex flex-col gap-1 px-2 pb-4">
       {items.map(({ to, label, icon: Icon }) => (
@@ -145,10 +158,14 @@ export function AppShell() {
         <div className="flex h-14 items-center gap-2 px-4 font-semibold">
           <Logo size={26} /> Cloudoptics
         </div>
-        <MainNav location={tenant.data?.dataLocation === true} />
+        <MainNav location={tenant.data?.dataLocation === true} review={tenant.data?.weeklyReview === true} />
       </aside>
       <Drawer open={menuOpen} onClose={() => setMenuOpen(false)} label="Cloudoptics" trigger={menuButton}>
-        <MainNav location={tenant.data?.dataLocation === true} onNavigate={() => setMenuOpen(false)} />
+        <MainNav
+          location={tenant.data?.dataLocation === true}
+          review={tenant.data?.weeklyReview === true}
+          onNavigate={() => setMenuOpen(false)}
+        />
       </Drawer>
       <div className="min-w-0" inert={menuOpen}>
         {api.mode === 'demo' && <SampleDataBanner />}

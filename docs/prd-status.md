@@ -8,9 +8,9 @@ Caveat: the number after each item is how many tests the manifest cites, not a m
 
 ## All items
 
-done 56, gated 17, partial 37, todo 29, owner 11, phase7 12
+done 56, gated 25, partial 31, todo 27, owner 11, phase7 12
 
-Stages 3a to 6c: done 7, gated 9, partial 19, todo 20, owner 8, phase7 0
+Stages 3a to 6c: done 7, gated 11, partial 17, todo 20, owner 8, phase7 0
 
 Items proven only by samples: 9
 
@@ -89,13 +89,13 @@ done 0, gated 1, partial 2, todo 2, owner 0, phase7 0
 
 ## Stage 3b · Beta features
 
-done 2, gated 1, partial 2, todo 1, owner 0, phase7 0
+done 2, gated 3, partial 0, todo 1, owner 0, phase7 0
 
 - `3b-1` done (6 tests): Currency switch: USD, NGN, GBP, default USD (CUR)
 - `3b-2` done (10 tests): Exchange-rate truth (FXT)
 - `3b-3` gated (6 tests): Guardrail check (GRD)
-- `3b-4` partial (5 tests): Credits countdown, sharper (CRD)
-- `3b-5` partial (3 tests): Founder weekly review (REV)
+- `3b-4` gated (6 tests): Credits countdown, sharper (CRD)
+- `3b-5` gated (6 tests): Founder weekly review (REV)
 - `3b-gate` todo (0 tests): All ACs for CUR, FXT, GRD, CRD and REV pass.
 
 ## Stage 3c · Beta running
@@ -238,7 +238,7 @@ done 9, gated 0, partial 0, todo 0, owner 0, phase7 0
 - `CUR-AC2` done (3 tests): USD is the default for every new user, including users of existing workspaces after this ships.
 - `CUR-AC3` done (7 tests): The choice is saved per user on the server and follows them across devices. Changing it does not affect anyone else.
 - `CUR-AC4` done (10 tests): Every money value on screen, in charts, CSV exports and PDF reports follows the viewer's currency. Each export states its currency and rate basis in the header.
-- `CUR-AC5` done (7 tests): Emails and alerts use each recipient's own choice.
+- `CUR-AC5` done (8 tests): Emails and alerts use each recipient's own choice.
 - `CUR-AC6` done (11 tests): Converted values show the rate, its date and its basis (official, market or rate you paid) on hover or tap.
 - `CUR-AC7` done (38 tests): Past costs use the rate for the cost date; forecasts and budgets use the latest rate (unchanged from PRD v1 FR-FX-03).
 - `CUR-AC8` done (5 tests): Budgets are stored in the currency they were set in and shown converted for other viewers, with that noted.
@@ -269,23 +269,23 @@ done 0, gated 6, partial 0, todo 0, owner 0, phase7 0
 
 ## Spec CRD — Credits countdown (sharper) (stage 3b)
 
-done 4, gated 0, partial 1, todo 0, owner 0, phase7 0
+done 4, gated 1, partial 0, todo 0, owner 0, phase7 0
 
 - `CRD-AC1` done (3 tests): Builds on the existing credits runway (PRD v1 US-2.4).
 - `CRD-AC2` done (5 tests): Works for AWS credits where the bill shows them. Google Cloud and Azure credits (where the bill shows them) and DigitalOcean credits (where the API exposes them) follow in 7a.
 - `CRD-AC3` done (21 tests): Shows days left, the run-out date and the first full month's bill after credits, in the viewer's currency.
-- `CRD-AC4` partial (4 tests): From 90 days out, the weekly review includes a "cut before the cliff" list: the top savings that bring the first real bill down.
+- `CRD-AC4` gated (5 tests): From 90 days out, the weekly review includes a "cut before the cliff" list: the top savings that bring the first real bill down.
 - `CRD-AC5` done (24 tests): Alerts at 90, 30 and 7 days to workspace admins.
 
 ## Spec REV — Founder weekly review (stage 3b)
 
-done 0, gated 0, partial 3, todo 2, owner 0, phase7 0
+done 0, gated 5, partial 0, todo 0, owner 0, phase7 0
 
-- `REV-AC1` partial (1 test): Replaces the current weekly digest. Sent Monday morning, workspace time zone.
-- `REV-AC2` partial (2 tests): One page: spend last week versus the week before, month-end forecast, guardrail status, credits status, and at most five actions.
-- `REV-AC3` todo (0 tests): Each action has an owner (assignable), the saving, the risk and the exact steps.
-- `REV-AC4` todo (0 tests): Each action can be marked done or "not relevant" from the email or the app; dismissed items feed recommendation ranking.
-- `REV-AC5` partial (1 test): Readable by someone non-technical; no item needs a term we don't explain.
+- `REV-AC1` gated (18 tests): Replaces the current weekly digest. Sent Monday morning, workspace time zone.
+- `REV-AC2` gated (16 tests): One page: spend last week versus the week before, month-end forecast, guardrail status, credits status, and at most five actions.
+- `REV-AC3` gated (2 tests): Each action has an owner (assignable), the saving, the risk and the exact steps.
+- `REV-AC4` gated (17 tests): Each action can be marked done or "not relevant" from the email or the app; dismissed items feed recommendation ranking.
+- `REV-AC5` gated (8 tests): Readable by someone non-technical; no item needs a term we don't explain.
 
 ## Spec ALR — Early spike warning and channels (stage 4b)
 

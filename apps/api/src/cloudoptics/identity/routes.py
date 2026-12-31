@@ -199,6 +199,9 @@ class Tenant(ApiModel):
     # Jira issues from recommendations are on for this deployment (PRD v2 4b-JIRA, ADR-033):
     # the web app shows the Jira settings and the "Create Jira issue" action only then.
     jira_issues: bool = Field(default_factory=lambda: get_settings().jira_issues)
+    # The founder weekly review replaces the weekly digest for this deployment (PRD v2 REV,
+    # ADR-038): the web shows its page and link only when this is true.
+    weekly_review: bool = Field(default_factory=lambda: get_settings().weekly_review)
 
 
 class Member(ApiModel):

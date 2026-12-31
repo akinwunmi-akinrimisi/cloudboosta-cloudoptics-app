@@ -214,6 +214,10 @@ import { GRANTS, WHO_CAN } from '../lib/handoff'
 const noJira = async (): Promise<never> => {
   throw new ApiError(404, 'Jira is not part of the demo.')
 }
+// Nor is the weekly review (PRD v2 REV): no demo workspace has `weeklyReview`.
+const noReview = async (): Promise<never> => {
+  throw new ApiError(404, 'The weekly review is not part of the demo.')
+}
 
 const KEY = 'co.demo.v1'
 // Illustrative rates for the demo only; real rates are set by Cloudoptics staff (FR-FX-06).
@@ -2336,6 +2340,10 @@ export class DemoApi implements Api {
   }
 
   jiraCall = noJira
+  weeklyReview: Api['weeklyReview'] = noReview
+  markReviewAction: Api['markReviewAction'] = noReview
+  checkReviewLink: Api['checkReviewLink'] = noReview
+  applyReviewLink: Api['applyReviewLink'] = noReview
 
   /** The demo signs in for you: DigitalOcean's consent page is skipped. */
   async digitalOceanOAuth(tenantId: string): Promise<DigitalOceanOAuthConfig> {

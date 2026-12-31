@@ -44,6 +44,8 @@ PUBLIC: dict[tuple[str, str], str] = {
     ("POST", "/v1/cfn/callback"): "the AWS stack's callback, proven by its External ID",
     ("GET", "/v1/azure/consent"): "the page Entra sends the browser back to; reads nothing",
     ("POST", "/v1/site/visits"): "the public site's anonymous page views",
+    ("POST", "/v1/review-link/check"): "a weekly review email link's page; reads, signs no one in",
+    ("POST", "/v1/review-link/use"): "its button: one change by the link's own person, once",
 }
 
 

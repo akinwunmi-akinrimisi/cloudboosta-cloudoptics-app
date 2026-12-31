@@ -144,6 +144,8 @@ export interface Tenant {
   dataLocation?: boolean
   /** Jira issues from recommendations are on for this deployment (PRD v2 4b-JIRA, ADR-033). */
   jiraIssues?: boolean
+  /** The founder weekly review replaces the weekly digest for this deployment (PRD v2 REV, ADR-038). */
+  weeklyReview?: boolean
 }
 
 export type CheckStatus = 'ok' | 'warning' | 'error' | 'skipped'
@@ -1547,6 +1549,49 @@ export interface DigestPreview {
   html: string
 }
 
+/** PRD v2 REV (ADR-038): the founder weekly review as the email words it; every sentence is the API's. */
+export interface WeeklyReview {
+  weekStart: string
+  weekEnd: string
+  heading: string
+  intro: string
+  /** Spend, forecast, budget alerts, credits, and from 90 days out the cut list; `path` is the app page for more. */
+  sections: { title: string; lines: string[]; path: '/costs' | '/overview' | '/recommendations'; link: string }[]
+  actionsTitle: string
+  actionsEmpty: string
+  actions: ReviewAction[]
+  wordsTitle: string
+  words: { term: string; meaning: string }[]
+  footer: string
+  /** Admins and members mark actions and choose owners; viewers read. */
+  canAct: boolean
+}
+
+export interface ReviewAction {
+  id: string
+  title: string
+  saving: string
+  risk: string
+  owner: string
+  assigneeId: string | null
+  steps: string[]
+  consoleUrl: string | null
+  /** What happened since the week's review was made (`stateText` says it); `open` while it is to do. */
+  state: 'open' | 'done' | 'not_relevant' | 'closed'
+  stateText: string | null
+}
+
+export type ReviewMark = 'done' | 'not_relevant'
+
+/** The page an email link opens (no sign-in). */
+export interface ReviewLinkPage {
+  state: 'ready' | 'done' | 'not_relevant' | 'used' | 'expired' | 'changed' | 'refused'
+  heading: string
+  message: string
+  /** The button's words while the link can still be used. */
+  button: string | null
+}
+
 export interface Invite {
   id: string
   email: string
@@ -1919,6 +1964,14 @@ export interface Api extends DeployApi, PartnerApi, JiraApi, RateDeskApi {
   saveNotificationDefaults(tenantId: string, change: Partial<NotificationChoices>): Promise<NotificationPreferences>
   /** Last full week's digest as emailed; 404 when there are no bills for it. */
   digestPreview(tenantId: string): Promise<DigestPreview>
+  /** PRD v2 REV (ADR-038): the last full week's review; 404 while the deployment has it off, or without bills. */
+  weeklyReview(tenantId: string): Promise<WeeklyReview>
+  /** Members and admins: Done or Not relevant from the review page; 409 once it is no longer open. */
+  markReviewAction(tenantId: string, recommendationId: string, action: ReviewMark): Promise<void>
+  /** An email link's page, with no sign-in: what it says. Changes nothing. */
+  checkReviewLink(token: string): Promise<ReviewLinkPage>
+  /** The link page's button: the change, once. */
+  applyReviewLink(token: string): Promise<ReviewLinkPage>
   getCredits(tenantId: string): Promise<CreditsRunway>
   /** PRD v2 CRD: the first full month without credits and what to cut before it. Not on the Overview. */
   getCreditsCliff(tenantId: string): Promise<CreditsCliff>

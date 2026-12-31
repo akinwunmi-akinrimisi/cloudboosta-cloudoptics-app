@@ -10,7 +10,8 @@ from sqlalchemy import text
 
 from cloudoptics.platform.db import get_sessionmaker, scheduler_scope, scope
 from cloudoptics.platform.jobs import defer_once
-from cloudoptics.reporting import monthly
+from cloudoptics.platform.settings import get_settings
+from cloudoptics.reporting import monthly, review, review_links
 from cloudoptics.reporting.digest import send
 
 blueprint = procrastinate.Blueprint()
@@ -21,8 +22,12 @@ REPORT_TASK = "reporting:report.monthly"
 
 @blueprint.task(name="digest.weekly", queue="notifications", retry=2)
 async def weekly(tenant_id: str) -> int:
-    """Send the workspace's weekly digest when it is due (Monday from 07:00 local)."""
+    """Send the workspace's weekly email when it is due (Monday from 07:00 local): the founder
+    weekly review with ``Settings.weekly_review`` on (ADR-038), else the weekly digest. Both use
+    the same line per person and week in the email log, so nobody gets both, or either twice."""
     tid = uuid.UUID(tenant_id)
+    if get_settings().weekly_review:
+        return await review.send_due(tid, datetime.now(UTC))
     async with get_sessionmaker()() as session, session.begin():
         await scope(session, tenant_id=tid)
         return await send(session, tid, datetime.now(UTC))
@@ -51,6 +56,19 @@ async def poll(timestamp: int) -> int:
         await defer_once(app, DIGEST_TASK, f"digest:{tenant_id}", tenant_id=tenant_id)
         await defer_once(app, REPORT_TASK, f"report:{tenant_id}", tenant_id=tenant_id)
     return len(tenant_ids)
+
+
+@blueprint.periodic(cron="33 3 * * *")
+@blueprint.task(
+    name="review_link.expire", queue="notifications", queueing_lock="review_link.expire"
+)
+async def expire_review_links(timestamp: int) -> int:
+    """Daily: delete the weekly review's email links 30 days after they expired (ADR-038 §5),
+    as ``export.expire`` does for exports. It runs whether or not the review is on, so links
+    from a time it was on do not stay until the workspace is deleted."""
+    async with get_sessionmaker()() as session, session.begin():
+        await scheduler_scope(session)
+        return await review_links.expire(session)
 
 
 @blueprint.task(name="report.monthly", queue="notifications", retry=2)

@@ -50,6 +50,8 @@ const OptionDetail = lazyRouteComponent(() => import('../pages/applications/Opti
 const DeployReport = lazyRouteComponent(() => import('../pages/applications/Report'), 'Report')
 // PRD v2 LOC (ADR-035): off unless the deployment turns it on; the page sends anyone else to the Overview.
 const DataLocation = lazyRouteComponent(() => import('../pages/location/Location'), 'DataLocation')
+const WeeklyReview = lazyRouteComponent(() => import('../pages/WeeklyReview'), 'WeeklyReview')
+const ReviewLink = lazyRouteComponent(() => import('../pages/WeeklyReview'), 'ReviewLink')
 
 /** For routes whose component wraps a lazy page: load the page's chunk with the route. */
 const preload = (page: { preload?: () => Promise<void> | undefined }) => async () => {
@@ -289,6 +291,16 @@ const azureCallback = createRoute({
   },
 })
 
+// The page a "Mark as done" or "Not relevant" link in the weekly review email opens (ADR-038 §5).
+// Not signed in: the link's secret is in the fragment, which no request carries; the page asks,
+// and only its button changes anything.
+const reviewLink = createRoute({
+  getParentRoute: () => root,
+  path: '/review/act',
+  loader: preload(ReviewLink),
+  component: ReviewLink,
+})
+
 const app = createRoute({
   getParentRoute: () => root,
   id: 'app',
@@ -414,6 +426,7 @@ const reports = createRoute({
   },
 })
 const dataLocation = createRoute({ getParentRoute: () => app, path: '/location', component: DataLocation })
+const weeklyReview = createRoute({ getParentRoute: () => app, path: '/review', component: WeeklyReview })
 const settings = createRoute({
   getParentRoute: () => app,
   path: '/settings',
@@ -441,6 +454,7 @@ const routeTree = root.addChildren([
   onboarding,
   doCallback,
   connectInvite,
+  reviewLink,
   azureCallback,
   app.addChildren([
     overview,
@@ -460,6 +474,7 @@ const routeTree = root.addChildren([
     applicationGroup,
     reports,
     dataLocation,
+    weeklyReview,
     settings,
   ]),
 ])
