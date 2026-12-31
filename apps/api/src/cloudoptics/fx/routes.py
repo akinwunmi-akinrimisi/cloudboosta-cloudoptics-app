@@ -162,7 +162,11 @@ class RateCreate(ApiModel):
         # The rate desk's day (Lagos), the one a rate's age counts to (``stale.lagos_today``).
         today = stale.lagos_today(datetime.now(UTC))
         if self.rate_date and self.rate_date < today and not (self.reason or "").strip():
-            raise ValueError("a back-dated rate needs a reason")
+            # Between 23:00 and 24:00 UTC that includes the UTC date: say which day counts.
+            raise ValueError(
+                f"a back-dated rate needs a reason: {self.rate_date.isoformat()} is before "
+                f"today's date in Lagos ({today.isoformat()}), the day rates are dated by"
+            )
         return self
 
 

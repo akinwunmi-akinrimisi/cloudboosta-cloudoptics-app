@@ -186,6 +186,83 @@ async def test_fx_stale_a_rate_entered_without_a_date_takes_the_lagos_date(
     assert routes.RateCreate(currency="XSF", rate=Decimal("1500"), rate_date=FRI).reason is None
 
 
+async def test_fx_stale_a_rate_entered_at_2359_in_lagos_takes_that_day(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One minute before Lagos's midnight (22:59 UTC) it is still Thursday there: a rate entered
+    with no date takes Thursday, and a rate dated Thursday is not back-dated."""
+    from cloudoptics.fx import routes
+
+    at = datetime(2027, 1, 7, 22, 59, tzinfo=UTC)  # 23:59 Thursday in Lagos
+
+    class Frozen(datetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> datetime:  # type: ignore[override]
+            return at.astimezone(tz)
+
+    entered: dict[str, Any] = {}
+
+    async def set_rate(_session: Any, **kw: Any) -> Any:
+        entered.update(kw)
+        return type("Set", (), {**kw, "source": "manual", "estimated": False})
+
+    monkeypatch.setattr(routes, "datetime", Frozen)
+    monkeypatch.setattr(routes.service, "set_rate", set_rate)
+    await routes.set_rate(routes.RateCreate(currency="XSF", rate=Decimal("1500")), None, None)  # type: ignore[arg-type]
+    assert entered["rate_date"] == THU7 == stale.lagos_today(at)
+    assert routes.RateCreate(currency="XSF", rate=Decimal("1500"), rate_date=THU7).reason is None
+
+
+@pytest.mark.parametrize(
+    "at", [datetime(2027, 1, 7, 23, 30, tzinfo=UTC), datetime(2027, 1, 8, 0, 30, tzinfo=UTC)]
+)
+async def test_fx_stale_the_hour_lagos_is_a_day_ahead_of_utc(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, staff_list, monkeypatch: pytest.MonkeyPatch, at: datetime
+) -> None:
+    """From 00:00 in Lagos to 00:00 UTC (23:00 to 24:00 UTC) the desk's day is a day ahead of
+    the customers' day, which is the UTC day. A rate entered then with no date takes Lagos's
+    date: 0 working days old on the desk, while customers keep the previous rate until 00:00
+    UTC. A rate given that hour's UTC date is back-dated, so without a reason it is refused,
+    with a detail that says why. At 00:30 UTC both days are Friday."""
+    from cloudoptics.fx import routes, service
+
+    class Frozen(datetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> datetime:  # type: ignore[override]
+            return at.astimezone(tz)
+
+    monkeypatch.setattr(routes, "datetime", Frozen)
+    assert stale.lagos_today(at) == FRI
+    ahead = at.date() < FRI  # 23:30 UTC on Thursday
+    ccy = "XSR" if ahead else "XSS"
+    staff = await login(STAFF, mfa=True)
+    thursday = {"currency": ccy, "rate": "100", "rateDate": "2027-01-07", "reason": "Thursday's"}
+    r = await client.post("/v1/admin/fx/rates", json=thursday, headers=staff)
+    assert r.status_code == 201, r.text
+    r = await client.post(
+        "/v1/admin/fx/rates", json={"currency": ccy, "rate": "101"}, headers=staff
+    )
+    assert (r.status_code, r.json()["rateDate"]) == (201, "2027-01-08"), r.text
+    desk = (await client.get("/v1/admin/fx/rates", headers=staff)).json()["rates"]
+    mine = [
+        (x["rateDate"], x["workingDaysSinceUpdate"], x["stale"])
+        for x in desk
+        if x["currency"] == ccy
+    ]
+    assert mine == [("2027-01-08", 0, False)]
+    async with get_sessionmaker()() as session, session.begin():
+        seen = await service.quote(session, ccy, at.date())  # a customer's "today" (UTC)
+    assert seen is not None
+    assert (seen.rate, seen.rate_date) == ((100.0, THU7) if ahead else (101.0, FRI))
+    utc_day = {"currency": ccy, "rate": "101", "rateDate": at.date().isoformat(), "confirm": True}
+    r = await client.post("/v1/admin/fx/rates", json=utc_day, headers=staff)
+    if ahead:
+        assert r.status_code == 422, r.text
+        assert "2027-01-07 is before today's date in Lagos (2027-01-08)" in r.text, r.text
+    else:
+        assert r.status_code == 201, r.text
+
+
 # --- the alert job --------------------------------------------------------------------------
 
 
