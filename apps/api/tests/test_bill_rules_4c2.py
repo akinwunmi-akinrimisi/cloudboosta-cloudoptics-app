@@ -2134,16 +2134,21 @@ GENERAL_EXPIRED = (
     "The rule no longer finds this, and the bill does not show the charge stopped on two full "
     "bill days, so it is not counted as done. It opens again if the rule finds it again."
 )
+# Round 6 (the coordinator's words): true both in the bill month that bills Advantage and in
+# the month after, which carries it (round 5).
+R19_SAID = (
+    "This account was billed for Kinesis in {region} under On-demand Advantage this bill month "
+    "or the month before. On-demand Advantage has no per-stream charge, so the bill cannot show "
+    "whether the stream was deleted."
+)
 R19_EXPIRED = (
-    "The rule no longer finds this stream. This account bills Kinesis in {region} under "
-    "On-demand Advantage, which has no per-stream charge, so the bill cannot show whether the "
-    "stream was deleted. It is not counted as done, and opens again if the rule finds it again."
+    "The rule no longer finds this stream. " + R19_SAID + " It is not counted as done, and "
+    "opens again if the rule finds it again."
 )
 R19_NOT_VERIFIED = (
-    "Marked done more than 72 hours ago. This account bills Kinesis in {region} under "
-    "On-demand Advantage, which has no per-stream charge, so the bill cannot show whether the "
-    "stream was deleted. It is checked again after each scan, and verified once two full bill "
-    "days without On-demand Advantage show no charge for the stream."
+    "Marked done more than 72 hours ago. " + R19_SAID + " It is checked again after each "
+    "scan, and verified once two full bill days without On-demand Advantage show no charge "
+    "for the stream."
 )
 NEW_ADVANTAGE_TYPE = "OnDemandAdvantage-WarmThroughputHrs"  # not in the Price List (yet)
 
@@ -2355,6 +2360,7 @@ def test_the_timeline_says_why_a_bill_checked_row_is_not_done() -> None:
         "Marked done more than 72 hours ago, but the latest scan still shows no change. "
         "It is checked again after each scan."
     )
+    assert verification.SAID["kinesis_on_demand_advantage"] == R19_SAID
     mode = verification.ACCOUNT_MODE[KDS]
     assert mode.code == "kinesis_on_demand_advantage"
     item = billed_item(KDS, {})

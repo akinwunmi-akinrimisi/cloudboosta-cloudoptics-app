@@ -762,6 +762,10 @@ risk it trades: a row may stay not verified, or expire, for up to a month after 
 leaves Advantage, until that month bills a stream-hour in the Region or a whole bill month
 passes without an Advantage line; a real deletion is then verified late, never credited
 early. The pilot's recorded export (4c-gate) should show how the shortfall is metered.
+R19's notes under Advantage say what is true in both months (round 6, the coordinator's
+words): "This account was billed for Kinesis in {region} under On-demand Advantage this
+bill month or the month before. On-demand Advantage has no per-stream charge, so the bill
+cannot show whether the stream was deleted."
 
 Sources: as for round 3 (read 31 Dec 2026); the earlier offers 20251118005655,
 20260717054856 and 20260911124443 from the same Price List version index

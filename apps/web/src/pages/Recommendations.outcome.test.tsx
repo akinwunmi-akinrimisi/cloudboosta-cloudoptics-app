@@ -10,8 +10,9 @@ import { Outcome } from './Recommendations'
 // (check-words.json, kept equal to the API's by apps/api/tests/test_bill_rules_4c2.py), with the
 // Region for R19 under Kinesis On-demand Advantage, where the bill cannot show a deletion.
 
+// Round 6: true in the bill month that bills Advantage and in the month after, which carries it.
 const ADVANTAGE =
-  'This account bills Kinesis in eu-west-1 under On-demand Advantage, which has no per-stream charge, so the bill cannot show whether the stream was deleted.'
+  'This account was billed for Kinesis in eu-west-1 under On-demand Advantage this bill month or the month before. On-demand Advantage has no per-stream charge, so the bill cannot show whether the stream was deleted.'
 
 function rec(status: Recommendation['status'], check: string, outcome = 'not_implemented'): Recommendation {
   return {

@@ -509,6 +509,15 @@ def _instance_type(item: Item) -> Check:
     return UNCHANGED
 
 
+# R19 under Kinesis On-demand Advantage: true in a bill month that bills Advantage and in the
+# month after, which carries it (``under_account_mode``; review of #235, round 6: the
+# coordinator's words). ``EXPIRED_SAID`` and ``NOT_VERIFIED_SAID`` say it too.
+_ADVANTAGE_SAID = (
+    "This account was billed for Kinesis in {region} under On-demand Advantage this bill month "
+    "or the month before. On-demand Advantage has no per-stream charge, so the bill cannot show "
+    "whether the stream was deleted."
+)
+
 # What Cloudoptics says on the timeline, by check code.
 SAID = {
     "volume_deleted": "The volume is deleted.",
@@ -539,26 +548,22 @@ SAID = {
     "full days.",
     "provisioned_concurrency_not_billed": "The bill shows no provisioned concurrency for the "
     "function on two full days.",
-    "kinesis_on_demand_advantage": "This account bills Kinesis in {region} under On-demand "
-    "Advantage, which has no per-stream charge, so the bill cannot show whether the stream was "
-    "deleted.",
+    "kinesis_on_demand_advantage": _ADVANTAGE_SAID,
     "unchanged": "The latest scan shows no change yet.",
 }
 # The notes of a check code with a reason of its own, when the row expires or is not
 # verified ({region}: the row's Region). The web shows ``SAID`` and ``NOT_VERIFIED_SAID`` too
 # (apps/web/src/lib/check-words.json; review of #235, round 3: N-r3-1, the reviewer's words).
 EXPIRED_SAID = {
-    "kinesis_on_demand_advantage": "The rule no longer finds this stream. This account bills "
-    "Kinesis in {region} under On-demand Advantage, which has no per-stream charge, so the bill "
-    "cannot show whether the stream was deleted. It is not counted as done, and opens again if "
-    "the rule finds it again.",
+    "kinesis_on_demand_advantage": "The rule no longer finds this stream. "
+    + _ADVANTAGE_SAID
+    + " It is not counted as done, and opens again if the rule finds it again.",
 }
 NOT_VERIFIED_SAID = {
-    "kinesis_on_demand_advantage": "Marked done more than 72 hours ago. This account bills "
-    "Kinesis in {region} under On-demand Advantage, which has no per-stream charge, so the bill "
-    "cannot show whether the stream was deleted. It is checked again after each scan, and "
-    "verified once two full bill days without On-demand Advantage show no charge for the "
-    "stream.",
+    "kinesis_on_demand_advantage": "Marked done more than 72 hours ago. "
+    + _ADVANTAGE_SAID
+    + " It is checked again after each scan, and verified once two full bill days without "
+    "On-demand Advantage show no charge for the stream.",
 }
 
 
