@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import ast
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -112,6 +112,26 @@ def test_held_from_rows_kinds_and_families() -> None:
     # commitment already is the whole hourly amount): 0.05 + 876 / (12 x 730) = 0.15.
     assert got["ri-1"].hourly_usd == D("0.150000")
     assert got["sp-c"].hourly_usd == D("1")
+
+
+def test_held_ends_in_utc_whatever_zone_the_row_was_read_in() -> None:
+    """The database hands ``ends_at`` over in its session's zone, and every reader of a Held
+    takes ``ends_at.date()`` as a UTC day: live (``effective_cost``), the stranded days, plan,
+    replatform, tune's "ends on" and the report pack. Read 14 hours ahead of UTC or 10 behind,
+    the end is the same UTC instant and the same UTC day."""
+    late = datetime(2027, 1, 20, 23, 30, tzinfo=UTC)
+    early = datetime(2027, 1, 21, 0, 30, tzinfo=UTC)
+    ahead, behind = timezone(timedelta(hours=14)), timezone(timedelta(hours=-10))
+    rows = [
+        Row("savings_plan", "ahead", "Compute", ends_at=late.astimezone(ahead)),
+        Row("savings_plan", "behind", "Compute", ends_at=early.astimezone(behind)),
+    ]
+    got = {h.commitment_id: h.ends_at for h in held_from_rows(rows)}
+    assert got == {"ahead": late, "behind": early}
+    assert {k: (v.utcoffset(), v.date()) for k, v in got.items()} == {
+        "ahead": (timedelta(0), date(2027, 1, 20)),
+        "behind": (timedelta(0), date(2027, 1, 21)),
+    }
 
 
 def test_portability_table() -> None:
