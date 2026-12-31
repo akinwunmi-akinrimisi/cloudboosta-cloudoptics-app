@@ -36,6 +36,7 @@ REFERENCE = text(
     " FROM aws_price_rate r JOIN cur USING (service, region, version)"
 )
 REGIONS = ("af-south-1", "eu-west-1", "eu-west-2", "us-east-1")
+SERVICES = ("AWSLambda", "AmazonEC2", "AmazonRDS")
 T0 = datetime(2026, 12, 1, tzinfo=UTC)
 INSERT = (
     "INSERT INTO aws_price_rate (service, region, sku, term, unit, usd, attrs, version,"
@@ -60,24 +61,27 @@ def _version(
 @pytest.fixture
 def versions(owner_sql: Any) -> None:
     """Three services in each of three Regions, five versions each, published a week apart;
-    us-east-1 is not priced. The tricky groups: AmazonEC2 in eu-west-2, whose newest run
-    fetched an older version (the newest version is not the newest fetch), and AmazonRDS in
-    af-south-1, where two versions share one publication date (the greater version wins)."""
+    us-east-1 is not priced. The tricky groups, every service of their Region (the first
+    service of a Region is found by the query's first step, the others by its recursive step):
+    in eu-west-2 the newest run fetched an older version (the newest version is not the newest
+    fetch), and in af-south-1 two versions share one publication date (the greater version
+    wins)."""
     owner_sql("TRUNCATE aws_price_rate, aws_price_listed")
     for region in REGIONS[:3]:
-        for service in ("AWSLambda", "AmazonEC2", "AmazonRDS"):
+        for service in SERVICES:
             for week in range(5):
                 published = T0 + timedelta(weeks=week)
                 version = published.strftime("%Y%m%d%H%M%S")
                 _version(
                     owner_sql, service, region, version, published, published + timedelta(hours=1)
                 )
-    # An older version fetched last (a long run reaching the group late).
     old = T0 + timedelta(weeks=2, days=1)
-    _version(owner_sql, "AmazonEC2", "eu-west-2", "20261216000000", old, T0 + timedelta(weeks=9), 7)
-    # A tie on the publication date: the greater version is the newer.
     tie = T0 + timedelta(weeks=4)
-    _version(owner_sql, "AmazonRDS", "af-south-1", "20261229000001", tie, tie, 3)
+    for service in SERVICES:
+        # An older version fetched last (a long run reaching the group late).
+        _version(owner_sql, service, "eu-west-2", "20261216000000", old, T0 + timedelta(weeks=9), 7)
+        # A tie on the publication date: the greater version is the newer.
+        _version(owner_sql, service, "af-south-1", "20261229000001", tie, tie, 3)
     owner_sql("ANALYZE aws_price_rate")
 
 
@@ -95,11 +99,12 @@ async def test_current_rates_are_the_reference_rows(app, versions, regions: list
     got = await _rows(price_source.CURRENT_RATES, regions)
     assert got == await _rows(REFERENCE, regions)
     current = {(r[0], r[1]): r[7] for r in got}
-    if "eu-west-2" in regions:
-        assert current[("AmazonEC2", "eu-west-2")] == "20261229000000"
-    if "af-south-1" in regions:
-        assert current[("AmazonRDS", "af-south-1")] == "20261229000001"
-        assert sum(1 for r in got if r[:2] == ("AmazonRDS", "af-south-1")) == 3
+    for service in SERVICES:
+        if "eu-west-2" in regions:
+            assert current[(service, "eu-west-2")] == "20261229000000"
+        if "af-south-1" in regions:
+            assert current[(service, "af-south-1")] == "20261229000001"
+            assert sum(1 for r in got if r[:2] == (service, "af-south-1")) == 3
     if regions in (["us-east-1"], []):
         assert got == []
 
