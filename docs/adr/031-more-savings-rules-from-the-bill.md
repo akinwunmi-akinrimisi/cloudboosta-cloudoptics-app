@@ -629,7 +629,7 @@ says nothing for them until the next scan.
 | N2: R16 may never fire | Open item: check on a recorded export; not counted among the ten until then ("R16" above) | (none) |
 | N3: R16's saving was 30 days | Cost ÷ hours billed × 730, as the other rules | `test_lambda_provisioned_concurrency_never_used`, `test_lambda_threshold_and_bill_shapes_it_cannot_read` |
 | N4: 4c-1 marked done | `prd-trace.yaml` marks 4c-1 partial; `prd-status` regenerated | `scripts/prd_trace.py` |
-| Verification | `CHECKS` for R3c (`ebs_gp3_billed`: no io1 IOPS charge and the gp3 volume billed), R17 (`dynamodb_ia_billed`: no Standard storage and Standard-IA storage billed), R19, R20, R22 and R16 (their own charge not billed). Each is "implemented" only when that charge stopped on the newest complete bill day; otherwise the row expires | `test_the_bill_shows_whether_each_fix_was_made`, `test_from_the_stored_bill_to_the_api` |
+| Verification | `CHECKS` for R3c (`ebs_gp3_billed`: no io1 IOPS charge and the gp3 volume billed), R17 (`dynamodb_ia_billed`: no Standard storage and Standard-IA storage billed), R19, R20, R22 and R16 (their own charge not billed). Each is "implemented" only when that charge stopped on the newest complete bill day; otherwise the row expires. R19: a day on which the account bills any On-demand Advantage usage type in the Region does not count (round 3 below) | `test_the_bill_shows_whether_each_fix_was_made`, `test_from_the_stored_bill_to_the_api` |
 
 **Open: R22 is built but not counted, until R22-ENABLE (review of #235, round 2).** R22 stays
 in the code, and says nothing for any tenant today, for three reasons that all ship in the
@@ -702,6 +702,41 @@ Sources (read 30 Dec 2026):
   https://docs.aws.amazon.com/lambda/latest/dg/provisioned-concurrency.html
 - DescribeCapacityReservations (response `capacityReservationSet`):
   https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DescribeCapacityReservations.html
+
+## Review of PR #235, round 3 (31 Dec 2026)
+
+Rebased onto main 24885772 (#244, CI only); migration 0090 still revises 0093;
+`MAPPING_VERSION` unchanged (`cur2-focus-2`).
+
+| Item | Change | Tests |
+|---|---|---|
+| S-r2-1: R19's check verified a stream that only moved to On-demand Advantage | On-demand Advantage is an account-level setting for every on-demand stream in the Region, with no per-stream charge, so a stream's `OnDemand-StreamHour` lines stop while the stream stays. `_with_bill` now reads the Kinesis usage types the account bills in the row's Region on each day, from `cost_daily` (an account-level line, such as the shortfall, may carry no resource ID, and then is only there) and `cost_resource_daily` (`ACCOUNT_USAGE_ON`). A day with any On-demand Advantage usage type is not known, so the check cannot say the stream stopped (it stays open, or expires once the rule stops finding it) and `measure` never credits it. The rule and the check share one list of usage types (`services.ADVANTAGE_USAGE_TYPES`, from the Price List), which the rule's loader reads too (the channel lines were not loaded before) | `test_an_idle_stream_under_on_demand_advantage_is_not_a_fix` (the reviewer's probe, provisioned to on-demand, the shortfall alone, and the deletion control, through the daily job, the analysis and `measure`), `test_on_demand_advantage_on_a_complete_day_says_nothing_of_the_stream` (each complete day, a partial newest day, another account, Region or service), `test_on_demand_advantage_is_read_on_the_account_s_own_days`, `test_on_demand_advantage_usage_types_are_the_price_list_s` |
+| N-r2-3: mutants X1 and X2 | The reviewer's probes are repo tests | `test_an_underscore_in_the_function_name_is_not_a_wildcard`, `test_provisioned_concurrency_under_any_id_of_the_function` |
+
+On-demand Advantage usage types (AmazonKinesis Price List, offer 20261210175517, the current
+one on 31 Dec 2026; the us-east-1, eu-west-1 and eu-central-1 files read):
+`Advantage-BilledIncomingBytes` (data in, and the ingest shortfall),
+`Advantage-BilledOutgoingBytes` (data out, enhanced fan-out, and the retrieval shortfall),
+`Advantage-RetentionByteHrs` (extended and long-term retention),
+`OnDemandAdvantage-QueueBytes`, `On-demand-Advantage-Channel-ProcessedBytes-S3Destination` and
+`On-demand-Advantage-Channel-ProcessedBytes-S3TablesDestination`. Region prefixes as for the
+other usage types: none in us-east-1 except the channel lines (`USE1-`), `EU-` in eu-west-1,
+`EUC1-` in eu-central-1. Neither the pricing page nor the developer guide names them.
+
+Sources (read 31 Dec 2026):
+
+- Amazon Kinesis Data Streams Developer Guide, "Choose the right mode to stream in"
+  (On-demand Advantage "is an account-level setting that ... provides a different pricing
+  structure for all On-demand streams in the Region"; "you no longer see fixed, per-stream
+  charges"; at least 25 MiB/s in and out, "charged the difference as a shortfall"; 24 hours
+  before it can be turned off):
+  https://docs.aws.amazon.com/streams/latest/dev/how-do-i-size-a-stream.html
+- Amazon Kinesis Data Streams pricing ("There is no fixed stream-hour charge"; the minimum
+  is "at the account level across all on-demand streams"):
+  https://aws.amazon.com/kinesis/data-streams/pricing/
+- AWS Price List bulk API, AmazonKinesis offer 20261210175517:
+  https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonKinesis/current/us-east-1/index.json
+  (and `/eu-west-1/`, `/eu-central-1/`)
 
 ## Candidates for the next rules (research, 25 Dec 2026)
 

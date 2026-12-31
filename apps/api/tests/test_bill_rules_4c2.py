@@ -22,6 +22,7 @@ import re
 import uuid
 from collections.abc import Iterable
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -65,7 +66,7 @@ from cloudoptics.analysis.pricing import HOURS_PER_MONTH, PriceBook
 from cloudoptics.analysis.settings import RULE_IDS, RuleSettings
 from cloudoptics.commitments import service as commitments
 from cloudoptics.ingestion import reload
-from cloudoptics.ingestion.aggregate import ResourceDailyCost
+from cloudoptics.ingestion.aggregate import DailyCost, ResourceDailyCost
 from cloudoptics.ingestion.pipeline import LoadedExport
 from cloudoptics.ingestion.source import Manifest
 from cloudoptics.platform.db import get_sessionmaker, scope
@@ -367,6 +368,8 @@ def loaded(service: str, usage_type: str, resource_id: str = "") -> bool:
         ("OnDemand-LongTermRetention-ByteHrs", "AmazonKinesis", True),
         ("Advantage-BilledIncomingBytes", "AmazonKinesis", True),
         ("OnDemandAdvantage-QueueBytes", "AmazonKinesis", True),
+        ("EU-On-demand-Advantage-Channel-ProcessedBytes-S3Destination", "AmazonKinesis", True),
+        ("OnDemandStandard-QueueBytes", "AmazonKinesis", False),
         ("EnhancedFanoutHour", "AmazonKinesis", False),
         ("Storage-ShardHour", "AmazonKinesisFirehose", False),
         ("USE1-ClientVPN-EndpointHours", "AmazonVPC", True),
@@ -1795,3 +1798,315 @@ async def test_a_deleted_table_is_not_a_table_moved_to_standard_ia(
     insert(owner_sql, tenant, connection, later(other + ia, (1, 2, 3)))
     await engine.run_analysis(uuid.UUID(tenant), now=datetime(2026, 10, 3, 12, tzinfo=UTC))
     assert statuses(owner_sql, tenant)[DDB] == want
+
+
+# --- review round 3 -------------------------------------------------------------------------
+
+# Every AmazonKinesis usage type in AWS's Price List (offer 20261210175517, the current one on
+# 31 Dec 2026), us-east-1 without a Region prefix (the channel lines carry USE1- even there):
+# the On-demand Advantage ones (group "OnDemand Advantage", the Advantage queue and channel
+# lines), and the others.
+KINESIS_PRICE_LIST = {
+    "Advantage-BilledIncomingBytes": True,  # data in, and the ingest shortfall
+    "Advantage-BilledOutgoingBytes": True,  # data out, enhanced fan-out, retrieval shortfall
+    "Advantage-RetentionByteHrs": True,  # extended and long-term retention
+    "OnDemandAdvantage-QueueBytes": True,
+    "USE1-On-demand-Advantage-Channel-ProcessedBytes-S3Destination": True,
+    "USE1-On-demand-Advantage-Channel-ProcessedBytes-S3TablesDestination": True,
+    "EnhancedFanoutHour": False,
+    "Extended-ShardHour": False,
+    "LongTermRetention-ByteHrs": False,
+    "LongTermRetention-ReadBytes": False,
+    "OnDemand-BilledIncomingBytes": False,
+    "OnDemand-BilledOutgoingBytes": False,
+    "OnDemand-BilledOutgoingEFOBytes": False,
+    "OnDemand-ExtendedRetention-ByteHrs": False,
+    "OnDemand-LongTermRetention-ByteHrs": False,
+    "OnDemand-StreamHour": False,
+    "OnDemandStandard-QueueBytes": False,
+    "PutRequestPayloadUnits": False,
+    "ReadBytes": False,
+    "Storage-ShardHour": False,
+    "USE1-On-demand-Standard-Channel-ProcessedBytes-S3Destination": False,
+    "USE1-On-demand-Standard-Channel-ProcessedBytes-S3TablesDestination": False,
+}
+
+
+def test_on_demand_advantage_usage_types_are_the_price_list_s() -> None:
+    """Review of #235, round 2: S-r2-1. R19 and its bill check name On-demand Advantage by the
+    usage types AWS bills it under, with any Region prefix (eu-west-1 ``EU-``, eu-central-1
+    ``EUC1-``, the same offer), and nothing else: not any Kinesis line. The rule loads them."""
+    for usage_type, advantage in KINESIS_PRICE_LIST.items():
+        for prefix in ("", "EU-", "EUC1-", "USE1-"):
+            name = prefix + billing.bare_usage_type(usage_type)
+            assert services.on_demand_advantage(name) is advantage, name
+            if advantage:
+                assert loaded("AmazonKinesis", name), name
+    assert len(services.ADVANTAGE_USAGE_TYPES) == sum(KINESIS_PRICE_LIST.values())
+    channel = "USE1-On-demand-Advantage-Channel-ProcessedBytes-S3Destination"
+    lines = [*streams(), kinesis("adv-ch", channel, "GB", 0.01, 1.0, BUSY_STREAM)]
+    assert found(run(bill(lines)), KDS) == []
+
+
+DAILY_INSERT = (
+    "INSERT INTO cost_daily (tenant_id, connection_id, provider, usage_date, billing_period, "
+    "provider_account_id, service_code, service_name, service_category, region_id, usage_type, "
+    "charge_category, billed_cost_usd, effective_cost_usd, net_cost_usd, usage_quantity, "
+    "data_version) VALUES (%s, %s, 'aws', %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, "
+    "'v1')"
+)
+
+
+def shortfall(days: Iterable[int], account: tuple[str, str] = PROD,
+              region: str = "us-east-1", service: str = "AmazonKinesis") -> list[Any]:  # fmt: skip
+    """The On-demand Advantage ingest shortfall of an account (25 MiB/s committed, less
+    written) on these days of October, as ingestion stores it: an account-level line, no
+    resource ID, so only in ``cost_daily`` (``cost_resource_daily`` keeps lines with one)."""
+    line = Line("adv-shortfall", account, region, "", service,
+                PREFIX[region] + "Advantage-BilledIncomingBytes",
+                "AdvantageDataIngestionShortfall", "", "GB", 0.032, 1000.0)  # fmt: skip
+    agg = aggregate_export(table(line, period=OCT))
+    assert agg.resource_rows() == []
+    wanted = {date(2026, 10, d) for d in days}
+    return [x for x in agg.finish() if x.usage_date in wanted and x.service_code == service]
+
+
+def insert_daily(owner_sql: Any, tenant: str, connection: str, rows: Iterable[Any]) -> None:
+    for x in rows:
+        owner_sql(DAILY_INSERT, tenant, connection, x.usage_date, x.usage_date.replace(day=1),
+                  x.account_id, x.service_code, x.service_name, x.service_category, x.region_id,
+                  x.usage_type, x.charge_category, x.billed_cost, x.effective_cost, x.net_cost,
+                  x.usage_quantity)  # fmt: skip
+
+
+def background(account: tuple[str, str] = PROD,
+               region: str = "us-east-1") -> list[rules.BilledUsage]:  # fmt: skip
+    """Other usage in the account and Region every day of September (so each day is known)."""
+    return bill(busy_function(rid=f"arn:aws:lambda:{region}:{account[0]}:function:bg",
+                              account=account, region=region))  # fmt: skip
+
+
+async def read_check(tenant: str, rule_id: str, rid: str, current: dict[str, Any] | None = None,
+                     region: str = "us-east-1", account: str = PROD[0],
+                     ) -> tuple[tuple[str, str, str | None], list[tuple[date, bool]]]:  # fmt: skip
+    """An open row's check read through the real SQL (``_with_bill``), then ``check_for`` and
+    ``decide``: (the outcome, each day read and whether it counts)."""
+    item = dataclasses.replace(billed_item(rule_id, None, current=current or {}),
+                               resource_id=rid, region_id=region, account_id=account)  # fmt: skip
+    async with get_sessionmaker()() as session, session.begin():
+        await scope(session, tenant_id=uuid.UUID(tenant))
+        got = await verification._with_bill(session, item, {})
+    days = [(d.day, d.known) for d in got.bill] if got.bill is not None else []
+    return outcome(dataclasses.replace(got, stale=True)), days
+
+
+def realised(owner_sql: Any, tenant: str, rule_id: str) -> tuple[Any, Any]:
+    ((value, basis),) = owner_sql(
+        "SELECT realised_savings_usd_month, realised_basis FROM recommendation "
+        "WHERE tenant_id = %s AND rule_id = %s", tenant, rule_id)  # fmt: skip
+    return value, basis
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["into_advantage", "provisioned_into_advantage", "advantage_without_resource_id", "deleted"],
+)
+async def test_an_idle_stream_under_on_demand_advantage_is_not_a_fix(
+    client: AsyncClient, login: Any, owner_sql: Any, case: str
+) -> None:
+    """Review of #235, round 2: S-r2-1 (the reviewer's probe, shape 25). On-demand Advantage
+    is "an account-level setting ... for all On-demand streams in the Region": with it "you
+    no longer see fixed, per-stream charges" and the account commits to 25 MiB/s in and out
+    (KDS developer guide, read 31 Dec 2026). September: R19 finds an idle stream (on-demand,
+    or provisioned), beside a busy on-demand one. From 1 Oct the account is on Advantage:
+    the idle stream still exists but bills no hours; the busy one bills Advantage data in
+    (with its ARN), or the account bills only its shortfall (no resource ID: only in
+    ``cost_daily``). The rule stops finding the stream (it says nothing under Advantage), and
+    the check must too: the daily job leaves the row open and the analysis expires it, and
+    nothing is credited when savings are measured. Deleted (the control): the idle stream's
+    hours stop while the account stays on On-demand Standard: verified, and credited from
+    the bill."""
+    tenant, connection = await without_r8(client, login, owner_sql)
+    idle, busy = STREAM_ARN, f"arn:aws:kinesis:us-east-1:{PROD[0]}:stream/od-busy"
+    if case == "provisioned_into_advantage":
+        sept = bill(streams(), busy_on_demand(), busy_function())  # idle shards, busy ones
+    else:
+        sept = bill(kinesis("od-idle", "OnDemand-StreamHour", "StreamHr", 0.04, 24, idle),
+                    busy_on_demand(), busy_function())  # fmt: skip
+    # Every line of the bill in cost_daily as well, as ingestion stores it: measure reads the
+    # account's last bill day there.
+    insert(owner_sql, tenant, connection, sept)
+    insert_daily(owner_sql, tenant, connection, rows_of(sept))
+    await engine.run_analysis(uuid.UUID(tenant), now=datetime(2026, 10, 1, 6, tzinfo=UTC))
+    assert statuses(owner_sql, tenant) == {KDS: ("new", None)}
+
+    def october(days: tuple[int, ...]) -> None:
+        if case == "deleted":
+            more = later([x for x in sept if x.resource_id != idle], days)
+        elif case == "advantage_without_resource_id":
+            more = later(bill(busy_function()), days)
+            insert_daily(owner_sql, tenant, connection, shortfall(days))
+        else:
+            advantage = bill(kinesis("adv-in", "Advantage-BilledIncomingBytes", "GB", 0.032, 0.5,
+                                     busy), busy_function())  # fmt: skip
+            more = later(advantage, days)
+        insert(owner_sql, tenant, connection, more)
+        insert_daily(owner_sql, tenant, connection, rows_of(more))
+
+    october((1, 2, 3))
+    fixed = case == "deleted"
+    verified = ("verified", "kinesis_stream_not_billed")
+    # The daily job, on 3 Oct (2 Oct is the newest complete day), then an analysis.
+    await daily_verify(tenant, datetime(2026, 10, 3, 12, tzinfo=UTC))
+    assert statuses(owner_sql, tenant) == {KDS: verified if fixed else ("new", None)}
+    await engine.run_analysis(uuid.UUID(tenant), now=datetime(2026, 10, 3, 12, tzinfo=UTC))
+    assert statuses(owner_sql, tenant) == {KDS: verified if fixed else ("expired", "unchanged")}
+    # Eight days of bills after the change: realised savings are measured, from the bill.
+    october(tuple(range(4, 12)))
+    await daily_verify(tenant, datetime(2026, 10, 12, 12, tzinfo=UTC))
+    value, basis = realised(owner_sql, tenant, KDS)
+    if fixed:
+        assert (float(value) > 0, basis) == (True, "cur")
+    else:
+        assert (value, basis) == (None, None)
+
+
+def rows_of(lines: list[rules.BilledUsage]) -> list[DailyCost]:
+    """Each line as a ``cost_daily`` row."""
+    return [
+        DailyCost(usage_date=x.day, account_id=x.account_id, service_code=x.service_code,
+                  service_name=x.service_code, service_category="Other", region_id=x.region_id,
+                  usage_type=x.usage_type, charge_category="Usage", tag_set_hash=None,
+                  billed_cost=Decimal(str(x.cost)), effective_cost=Decimal(str(x.cost)),
+                  net_cost=Decimal(str(x.cost)), list_cost=None,
+                  usage_quantity=Decimal(str(x.quantity)))
+        for x in lines
+    ]  # fmt: skip
+
+
+def advantage_in(days: Iterable[int], account: tuple[str, str] = PROD,
+                 region: str = "us-east-1") -> list[rules.BilledUsage]:  # fmt: skip
+    """A busy stream's On-demand Advantage data in (named by its ARN) on these days of
+    October, with the account's other usage in the Region (so the day is known)."""
+    busy = f"arn:aws:kinesis:{region}:{account[0]}:stream/od-busy"
+    return later(bill(kinesis("adv-in", "Advantage-BilledIncomingBytes", "GB", 0.032, 0.5, busy,
+                              account, region)) + background(account, region), days)  # fmt: skip
+
+
+ADVANTAGE_CASES = {
+    # case: (October's lines, the stream's stop verified, whether 1, 2 and 3 Oct count)
+    "standard": (lambda: [], True, (True, True, True)),
+    "advantage_on_every_day": (lambda: advantage_in((1, 2, 3)), False, (False, False, False)),
+    "shortfall_only": (lambda: [], False, (False, False, False)),
+    "partial_newest_day": (lambda: advantage_in((1, 2)), False, (False, False, True)),
+    "from_the_newest_day": (lambda: advantage_in((3,)), True, (True, True, False)),
+    "from_the_newest_complete_day": (lambda: advantage_in((2, 3)), False, (True, False, False)),
+    "on_the_day_before_only": (lambda: advantage_in((1,)), False, (False, True, True)),
+    "another_account": (lambda: advantage_in((1, 2, 3), DEV), True, (True, True, True)),
+    "another_region": (lambda: advantage_in((1, 2, 3), region="eu-west-1"), True,
+                       (True, True, True)),
+    "another_service": (lambda: [], True, (True, True, True)),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("case", list(ADVANTAGE_CASES))
+async def test_on_demand_advantage_on_a_complete_day_says_nothing_of_the_stream(
+    client: AsyncClient, login: Any, owner_sql: Any, case: str
+) -> None:
+    """Review of #235, round 2: S-r2-1, through the real SQL. An idle on-demand stream billed
+    to 30 Sep; from 1 Oct no stream hours (bill to 3 Oct, still filling: 1 and 2 Oct are the
+    complete days, #224's rule). A day on which the account bills any On-demand Advantage
+    usage type in the stream's Region, named or not (the shortfall has no resource ID: only
+    in ``cost_daily``), does not count: the stream may still be there, its hours replaced by
+    the account's minimum. Both complete days must count; the newest day, still filling,
+    does not decide (Advantage from 3 Oct: the hours had already stopped on 1 and 2 Oct,
+    under On-demand Standard). Another account's or Region's Advantage, or a line of another
+    service named like it (a decoy, shape 29), says nothing of this stream."""
+    lines, fixed, counts = ADVANTAGE_CASES[case]
+    tenant, connection = await without_r8(client, login, owner_sql)
+    sept = bill(kinesis("od-idle", "OnDemand-StreamHour", "StreamHr", 0.04, 24))
+    bg = background() + background(DEV) + background(region="eu-west-1")
+    october = later(bg, (1, 2, 3)) + lines()
+    if case == "partial_newest_day":
+        october = partial_newest(october)
+    insert(owner_sql, tenant, connection, sept + bg + october)
+    if case == "shortfall_only":
+        insert_daily(owner_sql, tenant, connection, shortfall((1, 2, 3)))
+    if case == "another_service":
+        insert_daily(owner_sql, tenant, connection,
+                     shortfall((1, 2, 3), service="AmazonKinesisFirehose"))  # fmt: skip
+    got, days = await read_check(tenant, KDS, STREAM)
+    assert days == [(date(2026, 10, d), c) for d, c in zip((1, 2, 3), counts, strict=True)]
+    assert got == (("implemented", "kinesis_stream_not_billed", "verified") if fixed else EXPIRED)
+
+
+@pytest.mark.parametrize("advantage", [True, False])
+async def test_on_demand_advantage_is_read_on_the_account_s_own_days(
+    client: AsyncClient, login: Any, owner_sql: Any, advantage: bool
+) -> None:
+    """Review of #235, round 2: S-r2-1 with an account behind another (shape 28). PROD's bill
+    ends on 1 Oct, still filling (its complete days are 29 and 30 Sep); DEV's goes on to
+    3 Oct. PROD's idle stream bills no hours from 29 Sep. With PROD on On-demand Advantage
+    on 29 and 30 Sep (none yet on 1 Oct), the stop says nothing: expired. Without it, the
+    stream's stop is read on PROD's own days: verified."""
+    tenant, connection = await without_r8(client, login, owner_sql)
+    stream = [x for x in bill(kinesis("od-idle", "OnDemand-StreamHour", "StreamHr", 0.04, 24))
+              if x.day.day <= 28]  # fmt: skip
+    prod = background()
+    dev = background(DEV)
+    lines = stream + prod + partial_newest(later(prod, (1,))) + dev + later(dev, (1, 2, 3))
+    if advantage:
+        busy = f"arn:aws:kinesis:us-east-1:{PROD[0]}:stream/od-busy"
+        adv = bill(kinesis("adv-in", "Advantage-BilledIncomingBytes", "GB", 0.032, 0.5, busy))
+        lines += [x for x in adv if x.day.day >= 29]
+    insert(owner_sql, tenant, connection, lines)
+    got, days = await read_check(tenant, KDS, STREAM)
+    read = (date(2026, 9, 29), date(2026, 9, 30), date(2026, 10, 1))
+    assert days == list(zip(read, (not advantage, not advantage, True), strict=True))
+    want = EXPIRED if advantage else ("implemented", "kinesis_stream_not_billed", "verified")
+    assert got == want
+
+
+@pytest.mark.parametrize(
+    ("october_rid", "fixed"),
+    [
+        (FN, False),  # the bare function name (reviewer's mutant X2)
+        (FN_ARN, False),  # the unqualified ARN; the row was found on :live
+        (f"{FN_ARN}:$LATEST", False),
+        (f"{FN_ARN}-v2:live", True),  # another function whose name starts the same
+    ],
+)
+async def test_provisioned_concurrency_under_any_id_of_the_function(
+    client: AsyncClient, login: Any, owner_sql: Any, october_rid: str, fixed: bool
+) -> None:
+    """Review of #235, round 2: N-r2-3 (the reviewer's probe ``test_s1_function_ids``).
+    September: R16 finds idle provisioned concurrency on checkout-api:live. October: the
+    same provisioned concurrency billed under another ID of the function (its bare name,
+    its unqualified ARN): still billed, the row expires. Under another function: verified."""
+    tenant, connection = await without_r8(client, login, owner_sql)
+    live = f"{FN_ARN}:live"
+    bg = background()
+    moved = bill(provisioned(rid=october_rid))
+    insert(owner_sql, tenant, connection,
+           bill(provisioned(rid=live)) + bg + later(bg + moved, (1, 2, 3)))  # fmt: skip
+    got, _ = await read_check(tenant, PC, live)
+    done = ("implemented", "provisioned_concurrency_not_billed", "verified")
+    assert got == (done if fixed else EXPIRED), october_rid
+
+
+async def test_an_underscore_in_the_function_name_is_not_a_wildcard(
+    client: AsyncClient, login: Any, owner_sql: Any
+) -> None:
+    """Review of #235, round 2: N-r2-3 (the reviewer's mutant X1). The row's function is
+    check_out; another function, checkXout, keeps its provisioned concurrency. ``_`` is
+    escaped in the LIKE pattern, so checkXout:live is not read as an alias of check_out and
+    the removal is verified."""
+    tenant, connection = await without_r8(client, login, owner_sql)
+    mine = f"arn:aws:lambda:us-east-1:{PROD[0]}:function:check_out"
+    other = f"arn:aws:lambda:us-east-1:{PROD[0]}:function:checkXout:live"
+    bg = background()
+    insert(owner_sql, tenant, connection,
+           bill(provisioned(rid=f"{mine}:live")) + bg
+           + later(bg + bill(provisioned(rid=other)), (1, 2, 3)))  # fmt: skip
+    got, _ = await read_check(tenant, PC, f"{mine}:live")
+    assert got == ("implemented", "provisioned_concurrency_not_billed", "verified")

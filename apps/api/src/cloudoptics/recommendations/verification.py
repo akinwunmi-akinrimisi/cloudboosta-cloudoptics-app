@@ -17,15 +17,17 @@ scan saw it:
   seen: ``resolved_externally`` (FR-REC-07). It counts as realised savings only if the
   resource's own bills show the cost drop.
 - Rules found from the bill whose fix shows on the bill (``BILLED_RULES``: R3b, R10, R14,
-  R15) are checked against the resource's bill lines, of the rule's own service, on the two
-  newest complete bill days of its account (``newest_bill_days``, as the rules): done only
-  when the very charge stopped on both (the NAT gateway or endpoint hours, the io1/io2 IOPS
-  with gp3 billed instead, the bucket's data moved into S3 Standard), both days are known
-  (the account has bill lines in the Region that day: a missing day is a late bill, not a
-  stop) and the newest day, still filling, shows no hours or IOPS (review of #224, round 3:
-  B1, B2, S2). The S3 move counts only on bill days up to 10 days after the row was marked
-  done (72 hours, then 7 more): S3 Standard also grows from the bucket's other writes, so
-  later a deleted class could pass for a moved one (review of #224, round 4: S-r4-1).
+  R15, and the second set, ADR-031: R3c, R16, R17, R19, R20, R22) are checked against the
+  resource's bill lines, of the rule's own service, on the two newest complete bill days of
+  its account (``newest_bill_days``, as the rules): done only when the very charge stopped
+  on both (the NAT gateway or endpoint hours, the io1/io2 IOPS with gp3 billed instead, the
+  bucket's data moved into S3 Standard), both days are known (the account has bill lines in
+  the Region that day: a missing day is a late bill, not a stop; for R19, none of Kinesis
+  On-demand Advantage, which bills no stream-hours: review of #235, round 2: S-r2-1) and the
+  newest day, still filling, shows no hours or IOPS (review of #224, round 3: B1, B2, S2).
+  The S3 move counts only on bill days up to 10 days after the row was marked done (72
+  hours, then 7 more): S3 Standard also grows from the bucket's other writes, so later a
+  deleted class could pass for a moved one (review of #224, round 4: S-r4-1).
   A Region with no other bill lines is never known, so such a fix shows as expired, never
   as verified (fails safe). A rule that stops finding one for another reason (the resource
   got busier, newer than the window, or its IOPS went up) is no fix: the row is
@@ -68,6 +70,7 @@ from cloudoptics.analysis.services import (
     _STREAM_HOURS,
     _UNUSED,
     lambda_function,
+    on_demand_advantage,
 )
 from cloudoptics.analysis.settings import RuleSettings, load_rule_settings
 from cloudoptics.analysis.storage import _IA_CLASSES, _IA_STORAGE, _RDS_IOPS
@@ -108,7 +111,8 @@ class BillDay:
     day: date
     # The account has bill lines in the row's Region that day. Without any, the day's bill
     # is missing (late, or not loaded) and a charge absent from it says nothing (review of
-    # #224, round 3: B1).
+    # #224, round 3: B1). Nor does it on a day the account bills in a mode with no such
+    # charge (``ACCOUNT_MODE``: R19 under On-demand Advantage).
     known: bool
     # The resource's lines of the rule's own service: bare usage type -> quantity.
     billed: dict[str, float]
@@ -649,6 +653,23 @@ BILLED_DAYS = text(
     "SELECT DISTINCT usage_date FROM cost_resource_daily WHERE provider = :p "
     "AND provider_account_id = :a AND region_id = :r AND usage_date = ANY(:days)"
 )
+# The usage types of one service that the account bills in the row's Region on some days,
+# with a resource ID or without: ``cost_resource_daily`` keeps only lines with one, so an
+# account-level line (such as the On-demand Advantage shortfall) is read from ``cost_daily``.
+ACCOUNT_USAGE_ON = text(
+    "SELECT usage_date, usage_type FROM cost_daily WHERE provider = :p "
+    "AND provider_account_id = :a AND region_id = :r AND service_code = :s "
+    "AND usage_date = ANY(:days) "
+    "UNION SELECT usage_date, usage_type FROM cost_resource_daily WHERE provider = :p "
+    "AND provider_account_id = :a AND region_id = :r AND service_code = :s "
+    "AND usage_date = ANY(:days)"
+)
+# Checks whose charge is not billed at all on a day the account bills its service in another
+# mode: on such a day its absence says nothing (the day is not known). R19: under On-demand
+# Advantage, an account-level setting for every on-demand stream in the Region, a stream
+# bills no stream-hours, though it still exists; the rule says nothing either (review of
+# #235, round 2: S-r2-1).
+ACCOUNT_MODE: dict[str, Callable[[str], bool]] = {"R19_idle_kinesis_stream": on_demand_advantage}
 
 
 def _bill_ids(item: Item) -> tuple[list[str], list[str]]:
@@ -682,7 +703,10 @@ async def _with_bill(session: AsyncSession, item: Item, newest: dict[str, dict[s
     """The item with its resource's bill on its account's two newest complete bill days and
     on its newest day, still filling. The account's newest day comes from
     ``newest_bill_days``, as for the rules: each account's own (review of #224, round 3:
-    B2)."""
+    B2). A day on which the account bills its service in another mode (``ACCOUNT_MODE``) is
+    not known: on the two complete days, the check then cannot say the charge stopped; the
+    row stays open (expires once the rule no longer finds it), or marked done, is not
+    verified, and nothing is credited (review of #235, round 2: S-r2-1)."""
     if item.provider not in newest:
         newest[item.provider] = await newest_bill_days(session, item.provider)
     last = newest[item.provider].get(item.account_id)
@@ -692,10 +716,14 @@ async def _with_bill(session: AsyncSession, item: Item, newest: dict[str, dict[s
     days = (complete - timedelta(days=1), complete, last)
     where = {"p": item.provider, "a": item.account_id, "r": item.region_id, "days": list(days)}
     known = {day for (day,) in await session.execute(BILLED_DAYS, where)}
+    service = BILLED_SERVICE[item.rule_id]
+    other_mode = ACCOUNT_MODE.get(item.rule_id)
+    if other_mode is not None:
+        lines = await session.execute(ACCOUNT_USAGE_ON, {**where, "s": service})
+        known -= {day for day, usage_type in lines if usage_type and other_mode(usage_type)}
     keys, patterns = _bill_ids(item)
     rows = await session.execute(
-        BILLED_ON,
-        {**where, "s": BILLED_SERVICE[item.rule_id], "keys": keys, "suffixes": patterns},
+        BILLED_ON, {**where, "s": service, "keys": keys, "suffixes": patterns}
     )
     billed: dict[date, dict[str, float]] = {day: {} for day in days}
     for day, usage_type, qty in rows:

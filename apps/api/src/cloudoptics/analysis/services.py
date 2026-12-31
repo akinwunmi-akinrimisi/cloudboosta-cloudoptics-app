@@ -423,7 +423,28 @@ _PUTS = "PutRequestPayloadUnits"
 _DATA_IN = "OnDemand-BilledIncomingBytes"
 _WRITES = {_PUTS, _DATA_IN}
 _LONG_TERM = {"LongTermRetention-ByteHrs", "OnDemand-LongTermRetention-ByteHrs"}
-_ADVANTAGE = ("Advantage-", "OnDemandAdvantage-")
+# On-demand Advantage: "an account-level setting ... for all On-demand streams in the Region";
+# it bills no stream-hours ("you no longer see fixed, per-stream charges") and commits the
+# account to 25 MiB/s in and out (KDS developer guide, read 31 Dec 2026). Its usage types,
+# without the Region prefix: every Advantage one in AWS's AmazonKinesis Price List (offer
+# 20261210175517, current on 31 Dec 2026: group "OnDemand Advantage", and the Advantage queue
+# and channel lines). The shortfall under the commitment is billed as the first two
+# (operations AdvantageDataIngestionShortfall and AdvantageDataRetrievalShortfall): a charge
+# "at the account level" (pricing page), which may name no stream (no resource ID).
+ADVANTAGE_USAGE_TYPES = frozenset({
+    "Advantage-BilledIncomingBytes",
+    "Advantage-BilledOutgoingBytes",
+    "Advantage-RetentionByteHrs",
+    "OnDemandAdvantage-QueueBytes",
+    "On-demand-Advantage-Channel-ProcessedBytes-S3Destination",
+    "On-demand-Advantage-Channel-ProcessedBytes-S3TablesDestination",
+})  # fmt: skip
+
+
+def on_demand_advantage(usage_type: str) -> bool:
+    """A Kinesis line billed under On-demand Advantage (``EU-``, ``USE1-``... prefix or none):
+    R19 and its bill check say nothing of a stream in that account and Region."""
+    return bare_usage_type(usage_type) in ADVANTAGE_USAGE_TYPES
 
 
 def _stream(resource_id: str) -> str:
@@ -467,7 +488,7 @@ def idle_kinesis_streams(ctx: Context, resources: list[Resource]) -> Iterator[Ca
             continue
         kind = bare_usage_type(line.usage_type)
         key = (line.account_id, line.region_id, _stream(line.resource_id))
-        if kind.startswith(_ADVANTAGE):
+        if on_demand_advantage(kind):
             advantage.add(key[:2])
         elif kind in _WRITES:
             written[key] += line.quantity

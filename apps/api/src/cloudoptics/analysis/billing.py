@@ -96,12 +96,15 @@ DYNAMODB_USAGE_TYPES = (
     r"|(Read|Write|ReplWrite)CapacityUnit-Hrs)$"
 )
 DYNAMODB_TABLE = r"^arn:[^:]+:dynamodb:[^:]*:[^:]*:table/"
-# R19: Kinesis Data Streams shard and stream hours, writes, long-term retention and any
-# On-demand Advantage line (AmazonKinesis price list, 25 Dec 2026).
+# R19: Kinesis Data Streams shard and stream hours, writes, long-term retention (AmazonKinesis
+# price list, 25 Dec 2026) and every On-demand Advantage usage type
+# (``services.ADVANTAGE_USAGE_TYPES``: offer 20261210175517, read 31 Dec 2026).
 KINESIS_USAGE_TYPES = (
     r"^((EU|[A-Z]{3}[0-9])-)?(Storage-ShardHour|Extended-ShardHour|PutRequestPayloadUnits"
     r"|OnDemand-(StreamHour|BilledIncomingBytes|LongTermRetention-ByteHrs)"
-    r"|LongTermRetention-ByteHrs|(OnDemand)?Advantage-[A-Za-z-]+)$"
+    r"|LongTermRetention-ByteHrs|Advantage-(BilledIncomingBytes|BilledOutgoingBytes"
+    r"|RetentionByteHrs)|OnDemandAdvantage-QueueBytes"
+    r"|On-demand-Advantage-Channel-ProcessedBytes-S3(Tables)?Destination)$"
 )
 # R16: Lambda provisioned concurrency, the requests it served and on-demand duration, x86 and
 # Arm (AWSLambda price list usage types, groups AWS-Lambda-Provisioned-Concurrency[-ARM],
