@@ -4,8 +4,12 @@
 #      kms input, the KMS key for connection secrets (owner steps: ADR-007 amendment,
 #      docs/11g RB-20).
 #   2. App Platform: broker key, template URLs, WorkOS client ID and API key, and the
-#      Postmark server token (POSTMARK_API) and sender (POSTMARK_FROM) when present; the
-#      app spec's alert rules, and with ALERT_EMAILS their recipients and uptime checks.
+#      Postmark server token (POSTMARK_API) and sender (POSTMARK_FROM) when present, and the
+#      optional settings of the apply step below (staff and rate-owner addresses, the Jira
+#      app, the Anthropic key, the rate feed, workspace lists, feature switches); the app
+#      spec's alert rules, and with ALERT_EMAILS their recipients and uptime checks. Every
+#      setting the app needs from this environment comes from here or from app.yaml (docs/11g
+#      RB-18): never type one into the DigitalOcean console, the next run removes it.
 # Run it by hand from main (Actions -> Staging setup -> Run workflow). It reads credentials
 # from a GitHub environment. AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, WORKOS_API_KEY,
 # DIGITALOCEAN_TOKEN and POSTMARK_API must be secrets: GitHub masks secrets in logs but not
@@ -83,6 +87,14 @@ jobs:
           WORKOS_API_KEY: ${{ secrets.WORKOS_API_KEY }}
           DIGITALOCEAN_TOKEN: ${{ secrets.DIGITALOCEAN_TOKEN }}
           ENVIRONMENT: ${{ inputs.environment }}
+          # The switches (docs/11g RB-18), checked here, before anything is created, rotated
+          # or written; provision.py checks them again with the same rule.
+          JIRA_ISSUES: ${{ vars.JIRA_ISSUES }}
+          COSTMAP_MOVES: ${{ vars.COSTMAP_MOVES }}
+          DATA_LOCATION: ${{ vars.DATA_LOCATION }}
+          FX_STALE_ALERTS: ${{ vars.FX_STALE_ALERTS }}
+          MAPPING_RELOAD_ENABLED: ${{ vars.MAPPING_RELOAD_ENABLED }}
+          NARRATIVE_ENABLED: ${{ vars.NARRATIVE_ENABLED }}
         run: |
           missing=""
           for v in AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY WORKOS_API_KEY DIGITALOCEAN_TOKEN; do
@@ -91,6 +103,23 @@ jobs:
           [ -n "$WORKOS_CLIENT_ID" ] || missing="$missing WORKOS_CLIENT_ID (secret or variable)"
           if [ -n "$missing" ]; then
             echo "::error::Missing in environment '$ENVIRONMENT':$missing (add as secrets)"
+            exit 1
+          fi
+          # A switch is true or false, any case, spaces around it ignored; empty: not set.
+          bad=""
+          for switch in JIRA_ISSUES COSTMAP_MOVES DATA_LOCATION FX_STALE_ALERTS MAPPING_RELOAD_ENABLED NARRATIVE_ENABLED; do
+            value=${!switch}
+            [ -n "$value" ] || continue
+            value=${value,,}
+            value=${value#"${value%%[![:space:]]*}"}
+            value=${value%"${value##*[![:space:]]}"}
+            case "$value" in
+              true | false) ;;
+              *) bad="$bad $switch" ;;
+            esac
+          done
+          if [ -n "$bad" ]; then
+            echo "::error::Must be true or false in environment '$ENVIRONMENT':$bad (variables, docs/11g RB-18)"
             exit 1
           fi
       - name: Check the Postmark token works
@@ -169,6 +198,35 @@ jobs:
           # Unset: the Google Cloud wizard says Google Cloud is not switched on.
           CLOUDOPTICS_GCP_WORKLOAD_PROVIDER: ${{ vars.CLOUDOPTICS_GCP_WORKLOAD_PROVIDER }}
           CLOUDOPTICS_GCP_SERVICE_ACCOUNT_PROJECT: ${{ vars.CLOUDOPTICS_GCP_SERVICE_ACCOUNT_PROJECT }}
+          # Optional; each is kept on the app when unset here (provision.py). A value typed in
+          # the DigitalOcean console instead is removed by the next run: set these here.
+          # Addresses, keys and workspace ids are secrets: this step's env is printed in this
+          # public repository's log, and only secrets are masked there.
+          # Cloudoptics staff (ADR-010) and the stale-rate alert's rate owners.
+          PLATFORM_ADMIN_EMAILS: ${{ secrets.PLATFORM_ADMIN_EMAILS }}
+          FX_RATE_OWNER_EMAILS: ${{ secrets.FX_RATE_OWNER_EMAILS }}
+          # ADR-010: the reference rate feed (a keyed feed carries its key in the URL).
+          FX_FEED_URL: ${{ secrets.FX_FEED_URL }}
+          # ADR-033 §8: staging's own Atlassian app. The client ID may be a variable.
+          JIRA_CLIENT_ID: ${{ secrets.JIRA_CLIENT_ID || vars.JIRA_CLIENT_ID }}
+          JIRA_CLIENT_SECRET: ${{ secrets.JIRA_CLIENT_SECRET }}
+          # The report's wording by Claude (owner action O11). Not ANTHROPIC_API_KEY: the Claude
+          # GitHub App's setup asks for a repository secret of that name (CI's own key), which
+          # this job would read whenever its environment held none.
+          CLOUDOPTICS_ANTHROPIC_API_KEY: ${{ secrets.CLOUDOPTICS_ANTHROPIC_API_KEY }}
+          # Workspace ids kept by staff.
+          MAP_GATE_EXCLUDED_WORKSPACES: ${{ secrets.MAP_GATE_EXCLUDED_WORKSPACES }}
+          COSTMAP_DEPLOY_WORKSPACES: ${{ secrets.COSTMAP_DEPLOY_WORKSPACES }}
+          COSTMAP_MOVES_WORKSPACES: ${{ secrets.COSTMAP_MOVES_WORKSPACES }}
+          COSTMAP_ROUNDTRIP_WORKSPACE: ${{ secrets.COSTMAP_ROUNDTRIP_WORKSPACE }}
+          # Feature switches (docs/11g RB-18): variables, true or false. Unset: the value on the
+          # app is kept (so set false to switch one off); never set: the code default, off.
+          JIRA_ISSUES: ${{ vars.JIRA_ISSUES }}
+          COSTMAP_MOVES: ${{ vars.COSTMAP_MOVES }}
+          DATA_LOCATION: ${{ vars.DATA_LOCATION }}
+          FX_STALE_ALERTS: ${{ vars.FX_STALE_ALERTS }}
+          MAPPING_RELOAD_ENABLED: ${{ vars.MAPPING_RELOAD_ENABLED }}
+          NARRATIVE_ENABLED: ${{ vars.NARRATIVE_ENABLED }}
         run: uv run python infra/digitalocean/provision.py app
       - name: Wait for the deployment
         env:

@@ -157,6 +157,14 @@ jobs:
           WORKOS_API_KEY: ${{ secrets.PRODUCTION_WORKOS_API_KEY }}
           POSTMARK_API: ${{ secrets.PRODUCTION_POSTMARK_API }}
           ALERT_EMAILS: ${{ secrets.PRODUCTION_ALERT_EMAILS }}
+          # The switches (docs/11g RB-18), checked here, before anything is created, rotated
+          # or written; provision.py checks them again with the same rule.
+          JIRA_ISSUES: ${{ vars.PRODUCTION_JIRA_ISSUES }}
+          COSTMAP_MOVES: ${{ vars.PRODUCTION_COSTMAP_MOVES }}
+          DATA_LOCATION: ${{ vars.PRODUCTION_DATA_LOCATION }}
+          FX_STALE_ALERTS: ${{ vars.PRODUCTION_FX_STALE_ALERTS }}
+          MAPPING_RELOAD_ENABLED: ${{ vars.PRODUCTION_MAPPING_RELOAD_ENABLED }}
+          NARRATIVE_ENABLED: ${{ vars.PRODUCTION_NARRATIVE_ENABLED }}
         run: |
           missing=""
           for v in DIGITALOCEAN_TOKEN AWS_DEPLOYER_ROLE_ARN WORKOS_API_KEY POSTMARK_API ALERT_EMAILS; do
@@ -167,6 +175,23 @@ jobs:
           done
           if [ -n "$missing" ]; then
             echo "::error::Missing in the production environment:$missing (docs/11g RB-25)"
+            exit 1
+          fi
+          # A switch is true or false, any case, spaces around it ignored; empty: not set.
+          bad=""
+          for switch in JIRA_ISSUES COSTMAP_MOVES DATA_LOCATION FX_STALE_ALERTS MAPPING_RELOAD_ENABLED NARRATIVE_ENABLED; do
+            value=${!switch}
+            [ -n "$value" ] || continue
+            value=${value,,}
+            value=${value#"${value%%[![:space:]]*}"}
+            value=${value%"${value##*[![:space:]]}"}
+            case "$value" in
+              true | false) ;;
+              *) bad="$bad PRODUCTION_$switch" ;;
+            esac
+          done
+          if [ -n "$bad" ]; then
+            echo "::error::Must be true or false in the production environment:$bad (variables, docs/11g RB-18)"
             exit 1
           fi
       - name: Check the Postmark server is production's
@@ -298,6 +323,28 @@ jobs:
           POSTMARK_API: ${{ secrets.PRODUCTION_POSTMARK_API }}
           ALERT_EMAILS: ${{ secrets.PRODUCTION_ALERT_EMAILS }}
           PLATFORM_ADMIN_EMAILS: ${{ secrets.PRODUCTION_PLATFORM_ADMIN_EMAILS }}
+          # Optional, as on staging (staging-setup.yml): kept on the app when unset here; a value
+          # typed in the DigitalOcean console instead is removed by the next run. Addresses,
+          # keys and pilot customers' workspace ids are secrets (this env is printed in the
+          # public log; only secrets are masked).
+          FX_RATE_OWNER_EMAILS: ${{ secrets.PRODUCTION_FX_RATE_OWNER_EMAILS }}
+          FX_FEED_URL: ${{ secrets.PRODUCTION_FX_FEED_URL }}
+          # ADR-033 §8: production's own Atlassian app, never staging's.
+          JIRA_CLIENT_ID: ${{ secrets.PRODUCTION_JIRA_CLIENT_ID || vars.PRODUCTION_JIRA_CLIENT_ID }}
+          JIRA_CLIENT_SECRET: ${{ secrets.PRODUCTION_JIRA_CLIENT_SECRET }}
+          CLOUDOPTICS_ANTHROPIC_API_KEY: ${{ secrets.PRODUCTION_ANTHROPIC_API_KEY }}
+          MAP_GATE_EXCLUDED_WORKSPACES: ${{ secrets.PRODUCTION_MAP_GATE_EXCLUDED_WORKSPACES }}
+          COSTMAP_DEPLOY_WORKSPACES: ${{ secrets.PRODUCTION_COSTMAP_DEPLOY_WORKSPACES }}
+          COSTMAP_MOVES_WORKSPACES: ${{ secrets.PRODUCTION_COSTMAP_MOVES_WORKSPACES }}
+          COSTMAP_ROUNDTRIP_WORKSPACE: ${{ secrets.PRODUCTION_COSTMAP_ROUNDTRIP_WORKSPACE }}
+          # Feature switches (docs/11g RB-18): variables, true or false; production's own, so
+          # staging can switch one on first. Unset: the value on the app is kept.
+          JIRA_ISSUES: ${{ vars.PRODUCTION_JIRA_ISSUES }}
+          COSTMAP_MOVES: ${{ vars.PRODUCTION_COSTMAP_MOVES }}
+          DATA_LOCATION: ${{ vars.PRODUCTION_DATA_LOCATION }}
+          FX_STALE_ALERTS: ${{ vars.PRODUCTION_FX_STALE_ALERTS }}
+          MAPPING_RELOAD_ENABLED: ${{ vars.PRODUCTION_MAPPING_RELOAD_ENABLED }}
+          NARRATIVE_ENABLED: ${{ vars.PRODUCTION_NARRATIVE_ENABLED }}
         run: uv run python infra/digitalocean/provision.py app
       - name: Wait for the deployment
         env:

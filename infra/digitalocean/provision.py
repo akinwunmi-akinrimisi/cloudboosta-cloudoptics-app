@@ -281,6 +281,28 @@ def app_secrets(cluster: dict[str, Any]) -> dict[str, str]:
 # production-setup.yml) rather than from the app spec. Plain values are visible in the App
 # Platform console; secrets are stored encrypted. When a run does not supply one, the value
 # already on the app is kept.
+#
+# Where a setting belongs (SETTINGS-CARRY, docs/11g RB-18): the same in every environment and
+# public (tuning, public URLs, switches listed in test_provision.SPEC_SWITCHES) -> both app
+# specs, through a reviewed PR (ADR-036 keeps them equal); different per environment, secret,
+# or addresses -> a GitHub secret or variable of the environment, carried by these maps
+# (production's names start PRODUCTION_; test_provision.py checks both workflows). App
+# Platform keeps console values in the app spec and every run sends the whole spec: a setting
+# typed in the DigitalOcean console that neither the spec nor these maps name is wiped by the
+# next Staging setup or Production setup run (the run's log names it).
+#
+# Feature switches each environment turns on by itself: a plain GitHub variable (staging NAME,
+# production PRODUCTION_NAME) set to true or false, then that environment's setup run. Never
+# set: the setting is not on the app and the code default (off) applies. Deleting the variable
+# keeps the value on the app, so `false` is how a switch goes off.
+RUNTIME_SWITCHES = {
+    "CLOUDOPTICS_JIRA_ISSUES": "JIRA_ISSUES",  # ADR-033 §8
+    "CLOUDOPTICS_COSTMAP_MOVES": "COSTMAP_MOVES",  # ADR-023 §6 (5b-MOVES)
+    "CLOUDOPTICS_DATA_LOCATION": "DATA_LOCATION",  # ADR-035
+    "CLOUDOPTICS_FX_STALE_ALERTS": "FX_STALE_ALERTS",  # ADR-010
+    "CLOUDOPTICS_MAPPING_RELOAD_ENABLED": "MAPPING_RELOAD_ENABLED",  # ADR-035 (MAP-RELOAD)
+    "CLOUDOPTICS_NARRATIVE_ENABLED": "NARRATIVE_ENABLED",  # ADR-024, owner action O11
+}
 RUNTIME_PLAIN = {
     "CLOUDOPTICS_AWS_BROKER_ROLE_ARN": "CLOUDOPTICS_AWS_BROKER_ROLE_ARN",
     "CLOUDOPTICS_CLOUDOPTICS_PRINCIPAL_ARN": "CLOUDOPTICS_AWS_BROKER_ROLE_ARN",
@@ -304,6 +326,18 @@ RUNTIME_PLAIN = {
     # ADR-019: the Google Cloud side printed by infra/gcp/setup.sh. None of it is secret.
     "CLOUDOPTICS_GCP_WORKLOAD_PROVIDER": "CLOUDOPTICS_GCP_WORKLOAD_PROVIDER",
     "CLOUDOPTICS_GCP_SERVICE_ACCOUNT_PROJECT": "CLOUDOPTICS_GCP_SERVICE_ACCOUNT_PROJECT",
+    # ADR-033 §8: this environment's own Atlassian OAuth 2.0 (3LO) app (never another's).
+    "CLOUDOPTICS_JIRA_CLIENT_ID": "JIRA_CLIENT_ID",
+    # Workspace ids kept by staff, different in each environment: the map exit gate's
+    # exclusions (ADR-023 S4-F2), deployment advice (ADR-024, O9), the architecture moves
+    # (5b-MOVES) and the workspace whose round-trip judge caps confidence (ADR-024 I1). Plain
+    # on the app, but read from GitHub secrets only: GitHub prints each step's env in the
+    # public log and masks only secrets, and production's lists name pilot customers.
+    "CLOUDOPTICS_MAP_GATE_EXCLUDED_WORKSPACES": "MAP_GATE_EXCLUDED_WORKSPACES",
+    "CLOUDOPTICS_COSTMAP_DEPLOY_WORKSPACES": "COSTMAP_DEPLOY_WORKSPACES",
+    "CLOUDOPTICS_COSTMAP_MOVES_WORKSPACES": "COSTMAP_MOVES_WORKSPACES",
+    "CLOUDOPTICS_COSTMAP_ROUNDTRIP_WORKSPACE": "COSTMAP_ROUNDTRIP_WORKSPACE",
+    **RUNTIME_SWITCHES,
 }
 RUNTIME_SECRET = {
     "AWS_ACCESS_KEY_ID": "BROKER_AWS_ACCESS_KEY_ID",
@@ -316,17 +350,107 @@ RUNTIME_SECRET = {
     # Cloudoptics staff (exchange rates, the staff console): addresses, so a secret, masked in
     # the public log. Kept across runs like the rest once set.
     "CLOUDOPTICS_PLATFORM_ADMIN_EMAILS": "PLATFORM_ADMIN_EMAILS",
+    # ADR-010: who gets the stale-rate alert (addresses; empty: the staff above).
+    "CLOUDOPTICS_FX_RATE_OWNER_EMAILS": "FX_RATE_OWNER_EMAILS",
+    # ADR-010: the reference rate feed. A keyed feed carries its key in the URL path
+    # (ExchangeRate-API: /v6/<key>/latest/USD), so it is a secret, never a spec value.
+    "CLOUDOPTICS_FX_FEED_URL": "FX_FEED_URL",
+    # ADR-033 §8: the Atlassian app's client secret.
+    "CLOUDOPTICS_JIRA_CLIENT_SECRET": "JIRA_CLIENT_SECRET",
+    # The report's wording by Claude (ADR-024, owner action O11); unused while
+    # CLOUDOPTICS_NARRATIVE_ENABLED is off. Not ANTHROPIC_API_KEY: the Claude GitHub App's
+    # setup asks for a repository secret of that name (CI's own key), and Staging setup would
+    # read it whenever its environment held none. Production: PRODUCTION_ANTHROPIC_API_KEY.
+    "CLOUDOPTICS_ANTHROPIC_API_KEY": "CLOUDOPTICS_ANTHROPIC_API_KEY",
 }
+#: Every setting the runs manage on the API and the worker (supplied, or kept as it is).
+MANAGED = {*RUNTIME_PLAIN, *RUNTIME_SECRET, "CLOUDOPTICS_CFN_QUICK_CREATE_ENABLED"}
+#: Comma-separated values. GitHub masks a secret only as the whole string ("largely relies on
+#: finding an exact match"), so each item is masked on its own too, before anything prints.
+LIST_SOURCES = (
+    "PLATFORM_ADMIN_EMAILS",
+    "FX_RATE_OWNER_EMAILS",
+    "ALERT_EMAILS",
+    "MAP_GATE_EXCLUDED_WORKSPACES",
+    "COSTMAP_DEPLOY_WORKSPACES",
+    "COSTMAP_MOVES_WORKSPACES",
+)
 RUNTIME_COMPONENTS = ("api", "worker")
 # Taken off the app when bootstrap.py reports BROKER_USER_DELETED: the user's key is dead.
 BROKER_USER_KEYS = ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY")
 
 
-def apply_runtime_config(spec: dict[str, Any], current: dict[str, Any] | None) -> None:
+def mask_list(value: str) -> None:
+    """Mask a comma-separated value whole and item by item (an item split out of it later
+    would not match the whole string)."""
+    mask(value)
+    for item in value.split(","):
+        mask(item.strip())
+
+
+#: How the app reads a boolean setting (pydantic: "a string, which when converted to lowercase
+#: is one of" these; nothing else, not even with spaces around it). test_provision.py checks
+#: this against the app's Settings.
+APP_FALSE = ("0", "off", "f", "false", "n", "no")
+APP_TRUE = ("1", "on", "t", "true", "y", "yes")
+
+
+def app_bool(value: str) -> bool | None:
+    """``value`` as the app's Settings reads a boolean, or None when the app refuses it."""
+    folded = value.lower() if value.isascii() else value
+    return True if folded in APP_TRUE else False if folded in APP_FALSE else None
+
+
+def read_switches(
+    level: str,
+    entries: dict[str, dict[str, Any]],
+    supplied: dict[str, dict[str, str]],
+    written: list[str],
+    refused: list[str],
+) -> dict[str, dict[str, Any]]:
+    """``entries`` (kept from the app) with each switch read as the app reads it: written back
+    as true or false (named in ``written``), or left out when the app would refuse it (named
+    in ``refused``: it could not start with it, so no running deployment has it, and the
+    switch is off). An encrypted value cannot be read and is kept as it is; a supplied one
+    replaces it anyway. Names only."""
+    read: dict[str, dict[str, Any]] = {}
+    for key, env in entries.items():
+        value = "" if env.get("value") is None else str(env["value"])
+        if (
+            key in RUNTIME_SWITCHES
+            and key not in supplied
+            and env.get("type") != "SECRET"
+            and value not in ("true", "false")
+        ):
+            parsed = app_bool(value)
+            if parsed is None:
+                refused.append(f"{level}:{key}")
+                continue
+            env = {**env, "value": "true" if parsed else "false"}
+            written.append(f"{level}:{key}")
+        read[key] = env
+    return read
+
+
+def warn(text: str) -> None:
+    """A warning in the Actions log (names only, never values)."""
+    prefix = "::warning::" if os.environ.get("GITHUB_ACTIONS") == "true" else "warning: "
+    print(f"{prefix}{text}")
+
+
+def supplied_settings() -> dict[str, dict[str, str]]:
+    """The settings this run's environment supplies, as App Platform env entries."""
+    for source in LIST_SOURCES:
+        mask_list(os.environ.get(source) or "")
     supplied: dict[str, dict[str, str]] = {}
     for key, source in RUNTIME_PLAIN.items():
         if os.environ.get(source):
-            supplied[key] = {"key": key, "value": os.environ[source], "scope": "RUN_TIME"}
+            value = os.environ[source]
+            if key in RUNTIME_SWITCHES:
+                value = value.strip().lower()
+                if value not in ("true", "false"):
+                    sys.exit(f"{source} must be true or false (docs/11g RB-18)")
+            supplied[key] = {"key": key, "value": value, "scope": "RUN_TIME"}
     for key, source in RUNTIME_SECRET.items():
         if os.environ.get(source):
             supplied[key] = {
@@ -341,23 +465,113 @@ def apply_runtime_config(spec: dict[str, Any], current: dict[str, Any] | None) -
             "value": "true",
             "scope": "RUN_TIME",
         }
-    managed = set(RUNTIME_PLAIN) | set(RUNTIME_SECRET) | {"CLOUDOPTICS_CFN_QUICK_CREATE_ENABLED"}
+    return supplied
+
+
+def apply_runtime_config(spec: dict[str, Any], current: dict[str, Any] | None) -> list[str]:
+    """Put the supplied settings, and the managed ones already on the app, on the API and the
+    worker. Returns the live settings this names itself (``level:KEY``: moved from the app's
+    level, or a switch taken off), which the removal report leaves out."""
+    supplied = supplied_settings()
+    managed = MANAGED
+    live = current or {}
+    written: list[str] = []
+    refused: list[str] = []
+    # A managed setting typed under App-Level Environment Variables reaches every component,
+    # the static sites' builds too ("accessible to all components at both build and runtime",
+    # DigitalOcean). It moves onto the API and the worker with its type (a secret stays one)
+    # and scope RUN_TIME; the spec, built from app.yaml, has no app-level copy. A component's
+    # own value wins over it, as on App Platform. DigitalOcean does not say whether an
+    # encrypted value may change level; if App Platform refused one, /apps/propose fails
+    # before anything is changed. Only a value the running app could see moves: scope
+    # RUN_TIME or RUN_AND_BUILD_TIME (App Platform's default). A BUILD_TIME one never reached
+    # the app; moving it would turn on what was never on, so it is left out and named as
+    # removed.
+    at_app_level = {
+        e["key"]: {**{k: v for k, v in e.items() if k != "scope"}, "scope": "RUN_TIME"}
+        for e in live.get("envs") or []
+        if e["key"] in managed
+        and e.get("scope", "RUN_AND_BUILD_TIME") in ("RUN_TIME", "RUN_AND_BUILD_TIME")
+    }
+    app_level = read_switches("(app)", at_app_level, supplied, written, refused)
     previous: dict[str, dict[str, dict[str, Any]]] = {}
-    for comp in (current or {}).get("services", []) + (current or {}).get("workers", []):
-        previous[comp["name"]] = {e["key"]: e for e in comp.get("envs", []) if e["key"] in managed}
+    for comp in live.get("services", []) + live.get("workers", []):
+        kept = {e["key"]: e for e in comp.get("envs", []) if e["key"] in managed}
+        if comp["name"] in RUNTIME_COMPONENTS:
+            kept = read_switches(comp["name"], kept, supplied, written, refused)
+        previous[comp["name"]] = kept
     dropped = BROKER_USER_KEYS if os.environ.get("BROKER_USER_DELETED") == "true" else ()
     for comp in spec.get("services", []) + spec.get("workers", []):
         if comp["name"] not in RUNTIME_COMPONENTS:
             continue
-        merged = {**previous.get(comp["name"], {}), **supplied}
+        merged = {**app_level, **previous.get(comp["name"], {}), **supplied}
         for key in dropped:
             merged.pop(key, None)
         comp["envs"] = [e for e in comp.get("envs", []) if e["key"] not in merged]
         comp["envs"] += list(merged.values())
+    moved = sorted(key for key in app_level if key not in dropped)
     if supplied:
         print("runtime config supplied:", ", ".join(sorted(supplied)))
+    if moved:
+        print("moved from the app's level to api and worker (scope RUN_TIME):", ", ".join(moved))
+    if written:
+        print(
+            "switch values written back as true or false, read as the app reads them:",
+            ", ".join(sorted(written)),
+        )
+    if refused:
+        # A switch must be true or false: set its GitHub variable (docs/11g RB-18).
+        warn(
+            "switch values the app would refuse, taken off the app (off until the GitHub "
+            f"variable says true): {', '.join(sorted(refused))}"
+        )
     if dropped:
         print("removed the deleted broker user's key:", ", ".join(dropped))
+    return sorted({f"(app):{key}" for key in at_app_level} | set(refused))
+
+
+def _envs_by_level(s: dict[str, Any]) -> dict[str, dict[str, dict[str, Any]]]:
+    """Each level's env entries by key: ``(app)`` and every component."""
+    found = {"(app)": {e["key"]: e for e in s.get("envs") or []}}
+    for kind in ("services", "workers", "jobs", "static_sites"):
+        for comp in s.get(kind) or []:
+            found[comp["name"]] = {e["key"]: e for e in comp.get("envs") or []}
+    return found
+
+
+def settings_dropped(spec: dict[str, Any], current: dict[str, Any] | None) -> list[str]:
+    """The settings the live app has and ``spec`` leaves out (``component:KEY``; ``(app)`` for
+    app-level ones): typed in the console, or taken out of the spec. Names only, never values."""
+    if not current:
+        return []
+    new = _envs_by_level(spec)
+    return sorted(
+        f"{name}:{key}"
+        for name, old in _envs_by_level(current).items()
+        for key in old.keys() - new.get(name, {}).keys()
+    )
+
+
+def settings_reverted(spec: dict[str, Any], current: dict[str, Any] | None) -> list[str]:
+    """Plain settings ``spec`` sets whose live value differs: a console change the run puts
+    back (``component:KEY``). Names only. Secrets are left out (App Platform returns them
+    encrypted, so they always differ), and so are managed settings (GitHub's or kept)."""
+    if not current:
+        return []
+    live = _envs_by_level(current)
+
+    def text(env: dict[str, Any]) -> str:
+        return "" if env.get("value") is None else str(env["value"])
+
+    return sorted(
+        f"{name}:{key}"
+        for name, entries in _envs_by_level(spec).items()
+        for key, env in entries.items()
+        if key not in MANAGED
+        and env.get("type") != "SECRET"
+        and key in live.get(name, {})
+        and text(live[name][key]) != text(env)
+    )
 
 
 def find_app() -> dict[str, Any] | None:
@@ -629,7 +843,22 @@ def deploy_app(branch: str = "main") -> None:
     left = sorted(set(PLACEHOLDER.findall(json.dumps(spec))))
     if left:
         sys.exit(f"the app spec still has placeholders: {', '.join(left)}")
-    apply_runtime_config(spec, existing["spec"] if existing else None)
+    live = existing["spec"] if existing else None
+    reported = apply_runtime_config(spec, live)  # named there: moved, or a switch taken off
+    # Made after the kept values are back, so a kept setting is never named. Names only.
+    removed = [s for s in settings_dropped(spec, live) if s not in reported]
+    reverted = settings_reverted(spec, live)
+    if removed:
+        # Not carried by the spec or RUNTIME_PLAIN / RUNTIME_SECRET (or an app-level value only
+        # builds saw): give it a route (a GitHub secret or variable, or the spec) instead of
+        # typing it in the console again.
+        warn(f"settings removed from the app (not carried): {', '.join(removed)}")
+    if reverted:
+        # The spec sets these: change them in app.yaml by PR, never in the console.
+        warn(
+            "settings put back to the app spec's value (changed in the console): "
+            f"{', '.join(reverted)}"
+        )
     for site in spec.get("static_sites", []):
         site["git"]["branch"] = branch  # main normally; a feature branch for a trial deploy
     proposal: dict[str, Any] = {"spec": spec}

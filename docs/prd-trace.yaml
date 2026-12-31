@@ -1027,7 +1027,7 @@ items:
       - "apps/api/tests/test_location.py::test_loc_ac1_off_by_default_and_no_deployment_turns_it_on"
       - "apps/api/tests/test_location.py::test_loc_ac1_routes_answer_like_a_missing_route_while_off"
       - "apps/web/src/pages/location/Location.test.tsx::LOC-AC1: while off there is no link"
-    note: "Built and off (ADR-035). Turning it on is a founder decision after design partners answer question 5: set CLOUDOPTICS_DATA_LOCATION in infra/digitalocean/app.yaml, then Staging setup."
+    note: "Built and off (ADR-035). Turning it on is a founder decision after design partners answer question 5: the GitHub variable DATA_LOCATION=true (production PRODUCTION_DATA_LOCATION), then that environment's setup run (docs/11g RB-18); never app.yaml (test_location.py keeps it out) or the DigitalOcean console."
   - id: 6b-1
     text: "Opt-in write role and one-click fixes"
     status: todo
