@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 import yaml
 from httpx import AsyncClient
+from pydantic import ValidationError
 from test_costmap_group_routes import WEB_FIXTURES
 from test_cur_rates import STAFF as NEW_USER
 from test_cur_rates import add_rates
@@ -148,6 +149,41 @@ def test_fx_stale_lagos_midnight_is_the_day_boundary() -> None:
     # A Monday rate: fresh until Lagos midnight on Thursday, stale from then on.
     assert stale.working_days_since(MON4, stale.lagos_today(thu_2230)) == 3
     assert stale.working_days_since(MON4, stale.lagos_today(thu_2330)) == 4
+
+
+async def test_fx_stale_a_rate_entered_without_a_date_takes_the_lagos_date(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """At 00:30 on Friday in Lagos it is still Thursday in UTC. A rate entered then with no date
+    takes Friday, the day its age counts to (``stale.lagos_today``), so it is 0 working days
+    old, not 1 at once. A rate dated Thursday is back-dated on the same Lagos clock, and needs a
+    reason."""
+    from cloudoptics.fx import routes
+
+    at = datetime(2027, 1, 7, 23, 30, tzinfo=UTC)  # 00:30 Friday in Lagos
+
+    class Frozen(datetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> datetime:  # type: ignore[override]
+            return at.astimezone(tz)
+
+    entered: dict[str, Any] = {}
+
+    async def set_rate(_session: Any, **kw: Any) -> Any:
+        entered.update(kw)
+        return type("Set", (), {**kw, "source": "manual", "estimated": False})
+
+    monkeypatch.setattr(routes, "datetime", Frozen)
+    monkeypatch.setattr(routes.service, "set_rate", set_rate)
+    body = routes.RateCreate(currency="XSF", rate=Decimal("1500"))
+    quote = await routes.set_rate(body, None, None)  # type: ignore[arg-type]
+    assert entered["rate_date"] == quote.rate_date == FRI == stale.lagos_today(at)
+    assert stale.working_days_since(quote.rate_date, stale.lagos_today(at)) == 0
+    with pytest.raises(ValidationError, match="a back-dated rate needs a reason"):
+        routes.RateCreate(currency="XSF", rate=Decimal("1500"), rate_date=THU7)
+    late = routes.RateCreate(currency="XSF", rate=Decimal("1500"), rate_date=THU7, reason="late")
+    assert late.rate_date == THU7
+    assert routes.RateCreate(currency="XSF", rate=Decimal("1500"), rate_date=FRI).reason is None
 
 
 # --- the alert job --------------------------------------------------------------------------

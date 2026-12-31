@@ -159,7 +159,8 @@ class RateCreate(ApiModel):
     def _checks(self) -> RateCreate:
         if self.currency == "USD":
             raise ValueError("rates are per 1 USD; USD itself is always 1")
-        today = datetime.now(UTC).date()
+        # The rate desk's day (Lagos), the one a rate's age counts to (``stale.lagos_today``).
+        today = stale.lagos_today(datetime.now(UTC))
         if self.rate_date and self.rate_date < today and not (self.reason or "").strip():
             raise ValueError("a back-dated rate needs a reason")
         return self
@@ -337,7 +338,9 @@ async def set_rate(body: RateCreate, actor: Staff, session: Session) -> Quote:
             actor=actor,
             currency=body.currency,
             rate=body.rate,
-            rate_date=body.rate_date or datetime.now(UTC).date(),
+            # Lagos's date, as the staff page counts a rate's age (``stale.lagos_today``): a UTC
+            # date entered between 00:00 and 01:00 there was yesterday, 1 working day old at once.
+            rate_date=body.rate_date or stale.lagos_today(datetime.now(UTC)),
             basis=body.basis,
             source_note=body.source_note,
             reason=body.reason,

@@ -13,7 +13,7 @@ import httpx
 import pytest
 from httpx import AsyncClient
 
-from cloudoptics.fx import feed, service
+from cloudoptics.fx import feed, service, stale
 from cloudoptics.identity.auth import DevVerifier
 from cloudoptics.platform.db import get_sessionmaker
 from cloudoptics.platform.settings import get_settings
@@ -103,7 +103,7 @@ async def test_staff_need_mfa_on_every_rate_route(
         if method != "HEAD"
     )
     assert ("POST", "/v1/admin/fx/rates") in routes
-    today = datetime.now(UTC).date()
+    today = stale.lagos_today(datetime.now(UTC))  # a rate entered with no date takes it
     body = {"currency": "MAD", "rate": "10.1", "confirm": True}
     without = await login(STAFF)
     for method, path in routes:
@@ -226,17 +226,20 @@ async def test_feed_is_used_only_without_manual_rates(
         "/v1/admin/fx/rates", json={"currency": "KES", "rate": "129"}, headers=staff
     )
     assert r.status_code == 201, r.text
+    # With no date it takes the rate desk's (Lagos's) date: from 23:00 UTC, tomorrow's.
+    entered = stale.lagos_today(datetime.now(UTC))
+    assert r.json()["rateDate"] == entered.isoformat()
     # The history shows a feed rate with no entrant and a manual one as "Cloudoptics staff".
     history = await client.get(
         "/v1/fx/rates",
-        params={"currency": "KES", "from": past.isoformat(), "to": today.isoformat()},
+        params={"currency": "KES", "from": past.isoformat(), "to": entered.isoformat()},
         headers=await login(),
     )
     assert history.status_code == 200, history.text
     assert [(e["rateDate"], e["source"], e["enteredBy"]) for e in history.json()] == [
         (past.isoformat(), "manual", "Cloudoptics staff"),
         (today.isoformat(), "feed", None),
-        (today.isoformat(), "manual", "Cloudoptics staff"),
+        (entered.isoformat(), "manual", "Cloudoptics staff"),
     ]
     # With no manual history, a new rate is checked against the feed.
     r = await client.post(

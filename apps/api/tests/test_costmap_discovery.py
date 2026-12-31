@@ -11,6 +11,7 @@ import json
 import threading
 import uuid
 from collections.abc import Callable
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -440,6 +441,52 @@ async def test_regions_limited_to_costed_plus_us_east_1(
     assert regions == [EU, US]
     scanned = {r for s, r, op, _ in world.calls if op == "DescribeVpcs"}
     assert scanned == {EU, US}
+
+
+def costed_on(owner_sql, tenant: uuid.UUID, connection: uuid.UUID, region: str, day: date) -> None:  # type: ignore[no-untyped-def]
+    owner_sql(
+        "INSERT INTO cost_daily (tenant_id, connection_id, usage_date, billing_period, "
+        "provider_account_id, service_code, service_name, service_category, region_id, "
+        "charge_category, billed_cost_usd, effective_cost_usd, net_cost_usd, data_version) "
+        "VALUES (%s, %s, %s, date_trunc('month', CAST(%s AS date))::date, '111122223333', "
+        "'AmazonEC2', 'EC2', 'Compute', %s, 'Usage', 1, 1, 1, 'v1')",
+        str(tenant),
+        str(connection),
+        day,
+        day,
+        region,
+    )
+
+
+SESSION_ZONE = text("SELECT set_config('TimeZone', :zone, true)")
+SESSION_NOW = text("SELECT now()")
+
+
+async def test_costed_regions_count_utc_days_whatever_the_session_zone(
+    client: AsyncClient, login, owner_sql, world
+) -> None:
+    """``cost_daily.usage_date`` is a UTC day (the bill's ``ChargePeriodStart`` in UTC,
+    ``ingestion/focus.py``), so the 35 days count back from today in UTC, not from the database
+    session's date. At any hour one of these zones is on another date than UTC: 14 hours ahead
+    from 10:00 UTC, 12 behind before 12:00. There, ``current_date`` moved the edge by a day."""
+    from cloudoptics.platform.db import get_sessionmaker, scope
+
+    tenant, connection, _ = await mapped(client, login, owner_sql)
+    now = datetime.now(UTC)
+    zone, hours = ("Pacific/Kiritimati", 14) if now.hour >= 10 else ("Etc/GMT+12", -12)
+    edge = now.date() - timedelta(days=discovery().COST_DAYS)
+    costed_on(owner_sql, tenant, connection, EU, edge)  # 35 UTC days back: counted
+    costed_on(owner_sql, tenant, connection, "ap-south-1", edge - timedelta(days=1))  # 36: not
+    async with get_sessionmaker()() as session, session.begin():
+        await scope(session, tenant_id=tenant)
+        await session.execute(SESSION_ZONE, {"zone": zone})
+        raw = (await session.execute(SESSION_NOW)).scalar_one()
+        # The session's zone reached Python (psycopg falls back to UTC for a zone it cannot
+        # map), and its date is not UTC's: otherwise this test would test nothing.
+        assert raw.utcoffset() == timedelta(hours=hours)
+        assert raw.date() != raw.astimezone(UTC).date()
+        scan = await discovery().regions_to_scan(session, connection, [US, EU, "ap-south-1"])
+    assert scan == [EU, US]
 
 
 async def test_deadline_marks_unstarted_regions_error(

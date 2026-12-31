@@ -4,7 +4,7 @@ cached Price List rows and Spot history. No AWS call and no database here."""
 from __future__ import annotations
 
 import json
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -118,6 +118,47 @@ def test_stale_rates_block_pricing() -> None:
     edge = datetime.combine(TODAY - timedelta(days=STALE_AFTER_DAYS), datetime.min.time(), UTC)
     assert isinstance(
         RateCard(ec2_rows(edge), [], TODAY).resolve(EC2_REF, "us-east-1", None, CTX), Rate
+    )
+
+
+#: The last fetch at the 35-day edge, by UTC day: fresh at 00:30 UTC on the edge day, stale at
+#: 23:30 UTC the day before. Read 10 hours behind UTC, the fresh one fell on the day before; read
+#: 1 hour (Lagos) or 14 hours ahead, the stale one fell on the edge day.
+EDGE_DAY = TODAY - timedelta(days=STALE_AFTER_DAYS)
+FRESH_AT = datetime.combine(EDGE_DAY, datetime.min.time(), UTC) + timedelta(minutes=30)
+STALE_AT = FRESH_AT - timedelta(hours=1)
+SESSION_ZONES = pytest.mark.parametrize(
+    "zone", [timezone(timedelta(hours=h)) for h in (-10, 1, 14)], ids=["-10", "+1", "+14"]
+)
+
+
+def _read_in(zone: timezone) -> tuple[datetime, datetime]:
+    fresh, stale = FRESH_AT.astimezone(zone), STALE_AT.astimezone(zone)
+    assert fresh.utcoffset() == stale.utcoffset() == zone.utcoffset(None)
+    return fresh, stale
+
+
+@SESSION_ZONES
+def test_stale_counts_utc_days_whatever_zone_the_fetch_was_read_in(zone: timezone) -> None:
+    """The database hands ``fetched_at`` over in its session's zone; the 35 days count UTC days,
+    as ``today`` is a UTC day (``price_source.load_rate_card`` callers pass a UTC now's date)."""
+    fresh, stale = _read_in(zone)
+    ok = RateCard(ec2_rows(fresh), [], TODAY).resolve(EC2_REF, "us-east-1", None, CTX)
+    assert isinstance(ok, Rate), ok
+    old = RateCard(ec2_rows(stale), [], TODAY).resolve(EC2_REF, "us-east-1", None, CTX)
+    assert old == CouldntPrice("stale", STALE_MESSAGE)
+
+
+@SESSION_ZONES
+def test_spot_stale_counts_utc_days_whatever_zone_the_fetch_was_read_in(zone: timezone) -> None:
+    """The same rule on the Region's last Spot fetch (``aws_spot_fetch.fetched_at``)."""
+    fresh, stale = _read_in(zone)
+    points = [_spot("use1-az1", _day(40), "0.0100")]
+    ok = RateCard([], points, TODAY, spot_fetched={"us-east-1": fresh})
+    assert ok.spot_p50("us-east-1", ["use1-az1"], "m7g.large") == Decimal("0.0100")
+    old = RateCard([], points, TODAY, spot_fetched={"us-east-1": stale})
+    assert old.spot_p50("us-east-1", ["use1-az1"], "m7g.large") == CouldntPrice(
+        "stale", STALE_MESSAGE
     )
 
 

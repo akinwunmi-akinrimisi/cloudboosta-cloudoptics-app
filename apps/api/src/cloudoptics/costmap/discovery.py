@@ -19,6 +19,7 @@ import uuid
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 from botocore.exceptions import BotoCoreError, ClientError
@@ -87,9 +88,11 @@ ACCOUNT_GLOBAL_CLIENTS = {
 DiscoveryStatus = Literal["skipped", "succeeded", "partial", "failed"]
 AccountAccess = Literal["ok", "no_map_role", "error"]
 
+#: ``:since`` is a UTC day from Python, as ``usage_date`` is (the bill's UTC charge day);
+#: ``current_date`` would be the database session's date.
 COSTED_REGIONS = text(
     "SELECT DISTINCT region_id FROM cost_daily WHERE connection_id = :c "
-    "AND region_id IS NOT NULL AND usage_date >= current_date - :days"
+    "AND region_id IS NOT NULL AND usage_date >= :since"
 )
 
 
@@ -131,7 +134,8 @@ async def regions_to_scan(
     session: AsyncSession, connection_id: uuid.UUID, enabled: Sequence[str]
 ) -> list[str]:
     """Regions with cost in the last 35 days, plus us-east-1, kept only if enabled, sorted."""
-    rows = await session.execute(COSTED_REGIONS, {"c": connection_id, "days": COST_DAYS})
+    since = datetime.now(UTC).date() - timedelta(days=COST_DAYS)
+    rows = await session.execute(COSTED_REGIONS, {"c": connection_id, "since": since})
     wanted = {str(r[0]) for r in rows} | {HOME_REGION}
     return sorted(r for r in set(enabled) if r in wanted)
 

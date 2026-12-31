@@ -14,7 +14,7 @@ import ast
 import re
 import threading
 import uuid
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -29,6 +29,7 @@ from test_costmap_cost_routes import W, workspace
 from cloudoptics.connectors import service as connectors
 from cloudoptics.costmap import jobs as costmap_jobs
 from cloudoptics.costmap import profile_jobs
+from cloudoptics.costmap.options.rates import Rate, RateCard
 from cloudoptics.costmap.profile import plan
 from cloudoptics.costmap.profile.lambda_memory import lambda_memory_gb
 from cloudoptics.platform import jobs as platform_jobs
@@ -1015,3 +1016,42 @@ async def test_weekly_warm_pool_series_keeps_the_daily_window_at_48_hours(  # ty
                 assert warm == []
     finally:
         clear(owner_sql, w)
+
+
+# --- The opt-in's price date --------------------------------------------------------------------
+
+
+class _NoBudgetRow:
+    """A session whose only read, the month's budget row, finds none."""
+
+    async def execute(self, *_: Any, **__: Any) -> Any:
+        class Result:
+            def first(self) -> None:
+                return None
+
+        return Result()
+
+
+@pytest.mark.parametrize("hours", [-10, 1, 14])
+async def test_price_date_is_the_utc_day_whatever_zone_it_was_read_in(
+    monkeypatch: pytest.MonkeyPatch, hours: int
+) -> None:
+    """The Price List's ``publicationDate`` is a UTC time (midnight here) and comes back in the
+    database session's zone. The opt-in's price date is its UTC day: read 10 hours behind UTC,
+    the date in that zone was the day before."""
+    published = datetime(2026, 12, 11, tzinfo=UTC)
+    read = published.astimezone(timezone(timedelta(hours=hours)))
+    assert read.utcoffset() == timedelta(hours=hours)
+    rate = Rate("FAKESKUCW", RATE, "Metrics", VERSION, read, read)
+
+    async def no_workloads(*_: Any) -> tuple[None, list[Any], dict[str, Any]]:
+        return None, [], {}
+
+    async def card(_db: Any, _regions: Any, today: date) -> RateCard:
+        return RateCard([], [], today)
+
+    monkeypatch.setattr(profile_jobs, "load_workloads", no_workloads)
+    monkeypatch.setattr(profile_jobs.price_source, "load_rate_card", card)
+    monkeypatch.setattr(profile_jobs, "price", lambda _card, _regions: (Decimal(0), rate, None))
+    got = await profile_jobs.estimate(_NoBudgetRow(), uuid.uuid4(), now=DAY1)  # type: ignore[arg-type]
+    assert got.price_date == date(2026, 12, 11)

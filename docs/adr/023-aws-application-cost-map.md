@@ -1082,6 +1082,17 @@ choices the ADR left open. M9 needs CloudWatch (`ConsumedLCUs`) and comes in PR 
   move. M1 adds a free *gateway* endpoint; it is not the 4c rule R15, which removes idle
   *interface* endpoints.
 
+## Amendment: dates are UTC days (31 Dec 2026)
+
+- A rate card's age (`options/rates.py`, Price List and Spot), the price date of a profile
+  estimate (`profile_jobs.py`) and the 35 days of costed regions that discovery scans
+  (`discovery.py`) count UTC days, as `cost_daily.usage_date` (the bill's UTC charge day) and
+  the rate card's `today` do. PostgreSQL hands a `timestamptz` over in the session's
+  `TimeZone`, so the code takes `.astimezone(UTC).date()`, and the window's first day comes
+  from Python, not from `current_date`, which is the session's date. Tests read the values in
+  zones from UTC-12 to UTC+14; the discovery test sets the session's zone and checks that the
+  raw read came back in it.
+
 ## Open questions for the founder (as raised)
 
 - **Q1.** PRD AC1 says billing-only stays the default, but `cloudoptics-access` already creates the resource role for everyone. Make the resource role optional too, or accept it as the default?
@@ -1245,3 +1256,10 @@ All accessed 15 Dec 2026.
 - Idle load balancer: R2 (and M10) call a load balancer idle when it is active with no healthy targets; Trusted Advisor calls one idle on no back-end instances or under 100 requests a day for 7 days, and checks Classic Load Balancers only. The ALB health check page says a target group with only unhealthy targets still gets requests (fail-open), so M10's steps check `RequestCount` before deleting.
 - Inter-AZ transfer: the CUR guide charges `DataTransfer-Regional-Bytes` "for both inbound and outbound traffic", while the Price List lists the `xAZ-In`/`xAZ-Out` rows at 0.00. M7's × 2 follows the CUR guide and is stated on the card as an assumption until a real bill (T7/T9) shows the NAT traffic's lines.
 - ElastiCache Graviton: the supported node types page lists `cache.m7g`, `m6g`, `r7g`, `r6g` and `t4g` in its tables but names only T4g in a sentence; the features page's Graviton sentence is about R6gd data tiering, which M4 does not offer. M4 cites the node types page.
+
+**Dates (read 31 Dec 2026; amendment above)**
+- PostgreSQL 16, Date/Time Types §8.5.1.3 (a `timestamptz` is output in the current `TimeZone`): https://www.postgresql.org/docs/16/datatype-datetime.html
+- PostgreSQL 16, Date/Time Functions §9.9.5 (`current_date` and `now()` follow the session's zone and the transaction's start): https://www.postgresql.org/docs/16/functions-datetime.html
+- PostgreSQL 16, Client Connection Defaults (`TimeZone`; initdb sets it from the system's zone): https://www.postgresql.org/docs/16/runtime-config-client.html
+- psycopg 3, Adapting basic Python types, date/time (a `timestamptz` comes back in the connection's zone): https://www.psycopg.org/psycopg3/docs/basic/adapt.html
+- Python, datetime (`astimezone`, `date`): https://docs.python.org/3/library/datetime.html
