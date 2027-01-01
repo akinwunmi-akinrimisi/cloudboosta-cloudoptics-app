@@ -25,6 +25,7 @@ from cloudoptics.costmap.deploy_jobs import _BacktestInput, _Read, work_out
 from cloudoptics.costmap.model import MapNodeRecord, ScalingRow
 from cloudoptics.costmap.moves.catalogue import load_moves
 from cloudoptics.costmap.options.catalogue import load_catalogue
+from cloudoptics.costmap.profile.features import Known
 from cloudoptics.costmap.profile.series import Series
 from cloudoptics.costmap.report.copy import BACKTEST_REASON
 
@@ -180,6 +181,7 @@ def inputs(
     counts_skipped: frozenset[date] = frozenset(),
     no_arn: frozenset[str] = frozenset(),
     unmapped_billed: dict[int, frozenset[str]] | None = None,
+    known: Known | None = None,
 ) -> _BacktestInput:
     """``mapped``: the nodes the snapshot maps bill lines to, with their kinds. ``first``: an
     instance's first billed day of the year (default: the year's first day, so it was running
@@ -201,6 +203,7 @@ def inputs(
         counts_skipped=counts_skipped,
         no_arn=no_arn,
         unmapped_billed=unmapped_billed or {},
+        known=known or Known(),
     )
 
 
@@ -224,6 +227,11 @@ HEALTHY = (
     "LoadBalancer=app/web/1;TargetGroup=targetgroup/web/1|Average"
 )
 LB_REQUESTS = f"{ACCT}|{REGION}|AWS/ApplicationELB|RequestCount|LoadBalancer=app/web/1|Sum"
+
+
+#: The map shows the load balancer forwards every request to this one target group
+#: (``plan.sole_groups``: its listeners' default actions and rules, read in full).
+WEB_ONLY = Known(sole={"app/web/1": "targetgroup/web/1"})
 
 
 def born_at(y: Year, hour: int, key: str = REQUESTS) -> dict[Any, Series]:
@@ -326,12 +334,43 @@ def test_backtest_door_that_existed_but_was_quiet_at_the_years_start() -> None:
     assert got is not None and len(got) == hours
     assert got[:33] == [0.0] * 33 and got[33] == 50.0
     # The load balancer's LCUs show the load balancer, not this target group, which can be
-    # newer than it (a target group replaced under an older load balancer: DEMAND-TG-SWAP).
+    # newer than it (a target group replaced under an older load balancer). With nothing from
+    # the map, the group's hours before its first point stay unknown, load balancer or not.
+    lb_requests = Series(s0, 3600, weekdays)
+    tg_lb = {**tg_door, (LCUS, 3600): lcus, (LB_REQUESTS, 3600): lb_requests}
     assert deploy_jobs.year_demand({**tg_door, (LCUS, 3600): lcus}, start, hours) is None
+    assert deploy_jobs.year_demand(tg_lb, start, hours) is None
+    # DEMAND-TG-SWAP: where the map shows the load balancer forwards only to this group, its
+    # own requests are the group's before the group's first point, from where its LCUs show it.
+    got = deploy_jobs.year_demand(tg_lb, start, hours, known=WEB_ONLY)
+    assert got is not None and got[:33] == [0.0] * 33 and got[33] == 50.0
     # A door read at the load balancer: its own LCUs show it.
     lb_door = {(LB_REQUESTS, 3600): Series(s0, 3600, weekdays), (LCUS, 3600): lcus}
     got = deploy_jobs.year_demand(lb_door, start, hours)
     assert got is not None and got[:33] == [0.0] * 33 and got[33] == 50.0
+
+
+def test_backtest_target_group_replaced_10_days_ago_under_a_year_old_load_balancer() -> None:
+    """DEMAND-TG-SWAP: the group's first point is 10 days before the run, its load balancer's
+    requests and LCUs go back the whole year. Where the map shows the load balancer serves
+    only this group, the year reads from the load balancer before the group's first hour and
+    from the group after it, and is back-tested; two groups under the load balancer, or a
+    layout the map doesn't show in full, stay "not enough history"."""
+    y = year()
+    hours = sum(y.months)
+    swap = hours - 10 * DAY
+    stored = born_at(y, swap)
+    stored[(LB_REQUESTS, 3600)] = Series(y.start, 3600, tuple(y.requests))
+    stored[(LCUS, 3600)] = Series(y.start, 3600, (0.5,) * hours)
+    got = deploy_jobs.year_demand(stored, y.start, hours, known=WEB_ONLY)
+    assert got == y.requests
+    assert compute(inputs(y, stored=stored, known=WEB_ONLY), y)["status"] == "reported"
+    # The layout not known (an old snapshot, or listeners and rules not read): unknown.
+    assert deploy_jobs.year_demand(stored, y.start, hours) is None
+    assert compute(inputs(y, stored=stored), y)["status"] == "not_enough_history"
+    # Two target groups under the load balancer: its requests are not this group's.
+    two = {**stored, (NEW_TG, 3600): stored[(REQUESTS, 3600)]}
+    assert deploy_jobs.year_demand(two, y.start, hours, known=WEB_ONLY) is None
 
 
 def test_backtest_target_groups_series_show_its_load_balancer() -> None:

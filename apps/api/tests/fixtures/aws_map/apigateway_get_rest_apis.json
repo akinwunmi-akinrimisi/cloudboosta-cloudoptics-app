@@ -15,7 +15,8 @@
       "tags": {
         "Name": "orders-rest"
       },
-      "rootResourceId": "abc123"
+      "rootResourceId": "abc123",
+      "createdDate": "2026-11-02T09:00:00Z"
     },
     {
       "id": "f6g7h8i9j0",

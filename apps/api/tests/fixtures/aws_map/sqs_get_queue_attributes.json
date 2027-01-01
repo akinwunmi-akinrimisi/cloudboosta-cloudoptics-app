@@ -1,6 +1,7 @@
 {
   "Attributes": {
     "QueueArn": "arn:aws:sqs:us-east-1:111122223333:orders",
-    "RedrivePolicy": "{\"deadLetterTargetArn\": \"arn:aws:sqs:us-east-1:111122223333:orders-dlq\", \"maxReceiveCount\": 5}"
+    "RedrivePolicy": "{\"deadLetterTargetArn\": \"arn:aws:sqs:us-east-1:111122223333:orders-dlq\", \"maxReceiveCount\": 5}",
+    "CreatedTimestamp": "1763113500"
   }
 }

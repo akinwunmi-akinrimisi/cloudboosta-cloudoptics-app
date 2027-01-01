@@ -19,7 +19,10 @@ REGION = "us-east-1"
 SERVICES = ("rds", "elasticache", "dynamodb", "sqs", "sns", "apigateway", "apigatewayv2")
 ORDERS_URL = f"https://sqs.{REGION}.amazonaws.com/{ACCOUNT}/orders"
 DLQ_URL = f"https://sqs.{REGION}.amazonaws.com/{ACCOUNT}/orders-dlq"
-QUEUE_ATTRS = ["QueueArn", "RedrivePolicy"]
+#: DEMAND-RECREATE: with the queue's creation time ("CreatedTimestamp – Returns the time when the
+#: queue was created in seconds (epoch time)", SQS API Reference, GetQueueAttributes, read 1 Jan
+#: 2027), in the same one call per queue.
+QUEUE_ATTRS = ["QueueArn", "RedrivePolicy", "CreatedTimestamp"]
 
 
 class Rig:
@@ -357,8 +360,8 @@ def test_dynamodb_keeps_billing_mode_size_indexes_stream() -> None:
     }
 
 
-def test_sqs_requests_only_arn_and_redrive() -> None:
-    # Stubber expected_params pins AttributeNames to exactly these two, never "All".
+def test_sqs_requests_only_arn_redrive_and_creation_time() -> None:
+    # Stubber expected_params pins AttributeNames to exactly these three, never "All".
     with sqs_rig() as rig:
         out = rig.collect()
     orders = one(out, "orders")
@@ -367,9 +370,10 @@ def test_sqs_requests_only_arn_and_redrive() -> None:
     assert orders.attrs == {
         "QueueArn": arn("sqs", "orders"),
         "RedrivePolicy": {"deadLetterTargetArn": arn("sqs", "orders-dlq"), "maxReceiveCount": 5},
+        "CreatedTimestamp": "1763113500",
     }
     dlq = one(out, "orders-dlq")
-    assert dlq.attrs == {"QueueArn": arn("sqs", "orders-dlq")}
+    assert dlq.attrs == {"QueueArn": arn("sqs", "orders-dlq"), "CreatedTimestamp": "1763113560"}
     assert calls_of(out, "sqs:") == {"sqs:ListQueues": "ok", "sqs:GetQueueAttributes": "ok"}
     assert ORDERS_URL not in json.dumps([n.attrs for n in out.nodes])
 
@@ -465,7 +469,12 @@ def test_apigateway_list_paths_only() -> None:
     rest = one(out, "orders-api")
     assert rest.kind == "apigw_rest" and rest.native_id == "a1b2c3d4e5"
     assert rest.arn == f"arn:aws:apigateway:{REGION}::/restapis/a1b2c3d4e5"
-    assert rest.attrs == {"endpointConfiguration": {"types": ["REGIONAL"]}}
+    # DEMAND-RECREATE: the API's creation time, from the same GetRestApis call ("createdDate:
+    # The timestamp when the API was created", API Gateway REST API Reference, read 1 Jan 2027).
+    assert rest.attrs == {
+        "endpointConfiguration": {"types": ["REGIONAL"]},
+        "createdDate": "2026-11-02T09:00:00Z",
+    }
     assert rest.tags == {"Name": "orders-rest"}
     private = one(out, "internal-api")
     assert private.attrs == {
