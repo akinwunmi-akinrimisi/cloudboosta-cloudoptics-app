@@ -4,6 +4,27 @@ Unit of work: (connection, billing period, export version). A version is loaded 
 AWS delivery for the same period (a restatement) replaces that period's aggregates in one
 transaction, so readers see either the old or the new numbers (docs/11b §2.5). A version
 that fails a blocking check is recorded as failed and the previous good one stays live.
+
+What goes wrong on one version is that version's alone (CUR-CONTINUE): an error from the bill
+or the bucket (``LOAD_ERRORS``, code ``load_failed``) or from our own code reading or storing it
+(code ``internal``) is recorded, the version is not stored, and the run goes on with the next,
+so a version our code cannot read never stops the newer months. The next poll tries it again.
+Only the database, a time limit or a cancellation (the job's deadline) stops the run
+(``STOPS_A_LOAD``, ``STOPS_A_STORE``): it is recorded, and ``ingest_connection`` raises it. The
+job (``jobs.ingest``) gets it in ``IngestResult.stopped`` instead, queues the follow-ups of the
+months stored before it, and then raises it, so the job fails and its retry runs (the retry skips
+those months, as they are loaded).
+
+Sources (read 1 Jan 2027): AWS Data Exports, "Understanding export delivery"
+(https://docs.aws.amazon.com/cur/latest/userguide/dataexports-export-delivery.html): CUR 2.0 is
+refreshed "at least once a day", and "After the billing period ends, AWS may update the export
+delivery for the previous billing period within the first two weeks after it ended"; the
+``Manifest.json`` "is only delivered once all of the export data files have been delivered".
+Python 3.13 asyncio: ``CancelledError`` "must be re-raised" in almost all situations, and
+``asyncio.timeout()`` turns the cancellation into ``TimeoutError`` outside its block
+(https://docs.python.org/3.13/library/asyncio-exceptions.html, asyncio-task.html).
+Procrastinate: "jobs will be retried on any type of exceptions"
+(https://procrastinate.readthedocs.io/en/stable/howto/advanced/retry.html).
 """
 
 from __future__ import annotations
@@ -18,9 +39,11 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any, Literal
 
+import psycopg
 import pyarrow as pa
 from botocore.exceptions import BotoCoreError, ClientError
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
@@ -40,6 +63,7 @@ from cloudoptics.ingestion.source import (
 )
 from cloudoptics.platform.db import get_sessionmaker, scope
 from cloudoptics.platform.ids import uuid7
+from cloudoptics.platform.logs import error_summary
 from cloudoptics.platform.settings import get_settings
 
 log = logging.getLogger(__name__)
@@ -47,8 +71,17 @@ log = logging.getLogger(__name__)
 INGESTABLE = ("healthy", "degraded")
 #: What a bill or the bucket can cause: the run goes on with the next version (``load_failed``).
 LOAD_ERRORS = (ClientError, BotoCoreError, ManifestError, OSError, pa.ArrowException)
-#: ``sync_run.error_code`` of a run that any other error stopped (CUR-ROBUST): our side failed.
+#: ``sync_run.error_code`` of a run in which our side failed (CUR-ROBUST): an error outside
+#: ``LOAD_ERRORS`` on a version (which was skipped), or one that stopped the run.
 INTERNAL = "internal"
+#: The database (SQLAlchemy wraps the driver's errors; psycopg's own are listed too).
+DATABASE_ERRORS: tuple[type[Exception], ...] = (SQLAlchemyError, psycopg.Error)
+#: What stops the run while a version is read (in a worker thread, no database): the database
+#: and a time limit. ``TimeoutError`` is an ``OSError``, so it is matched before ``LOAD_ERRORS``.
+#: A cancellation (the job's deadline reaches the run as one) is no ``Exception``: it always stops.
+STOPS_A_LOAD: tuple[type[Exception], ...] = (*DATABASE_ERRORS, TimeoutError)
+#: What stops the run while a version is stored: the database, and the connection to it.
+STOPS_A_STORE: tuple[type[Exception], ...] = (*DATABASE_ERRORS, OSError)
 # How long recording a failed run may take, in seconds. After the deadline has cancelled the
 # load nothing else bounds it (the app's connections have no statement_timeout), so a database
 # that stops answering would hold the job, its worker slot and its bills:<connection> lock past
@@ -93,13 +126,21 @@ class IngestResult:
     errors: list[str] = field(default_factory=list)
     records: int = 0
     loaded_periods: list[date] = field(default_factory=list)
+    #: A version or manifest failed on our side and was skipped (``error_code`` ``internal``).
+    internal: bool = False
+    #: What stopped the run (the database, a time limit, a cancellation), recorded already:
+    #: ``ingest_connection`` raises it; the job raises it after queuing the follow-ups of
+    #: ``loaded_periods`` (CUR-CONTINUE).
+    stopped: BaseException | None = None
 
 
 def discover(
     source: ExportSource, conn: Any
 ) -> tuple[list[Manifest], dict[date, tuple[str, Exception]]]:
     """The newest manifest of each billing period in the bucket and, per period, the manifest
-    key that could not be read and why (listing errors are raised)."""
+    key that could not be read and why: a read or parse error, or one of our code's on a shape
+    it does not expect (CUR-CONTINUE), which is that month's alone. Listing errors are raised.
+    Runs in a worker thread: no database."""
     prefix = (conn.cur_prefix or "").strip("/")
     keys = manifest_keys(source.list_keys(f"{prefix}/" if prefix else ""))
     manifests: list[Manifest] = []
@@ -114,14 +155,9 @@ def discover(
                     prefix=prefix,
                 )
             )
-        except LOAD_ERRORS as exc:
+        except Exception as exc:
             unreadable[period] = (key, exc)
     return manifests, unreadable
-
-
-def _discover(source: ExportSource, conn: Any) -> tuple[list[Manifest], list[str]]:
-    manifests, unreadable = discover(source, conn)
-    return manifests, [f"{key}: {exc}" for _, (key, exc) in sorted(unreadable.items())]
 
 
 def _error_code(exc: Exception) -> str:
@@ -147,7 +183,31 @@ def is_absent(exc: Exception) -> bool:
 
 
 async def ingest_connection(tenant_id: uuid.UUID, connection_id: uuid.UUID) -> IngestResult:
-    """Load every export version of one connection that is not loaded yet."""
+    """Load every export version of one connection that is not loaded yet. Raises what stopped
+    the run (the database, a time limit, a cancellation), after recording it."""
+    result = await run_ingest(tenant_id, connection_id)
+    if result.stopped is not None:
+        raise result.stopped
+    return result
+
+
+def _our_side(
+    result: IngestResult, connection_id: uuid.UUID, period: date, where: str, exc: Exception
+) -> None:
+    """A version (``where``: month@version) or a manifest (its key) that our code could not
+    read or store: recorded (``internal``) by ``error_summary``, never its message, and skipped
+    with a warning (ids and the error's type only). It is not stored, so the next run tries it
+    again; a fix in our code and a run load it."""
+    summary = error_summary(exc)
+    result.errors.append(f"{where}: {summary}")
+    result.internal = True
+    log.warning("cur.ingest: %s of %s was skipped (%s)", f"{period:%Y-%m}", connection_id, summary)
+
+
+async def run_ingest(tenant_id: uuid.UUID, connection_id: uuid.UUID) -> IngestResult:
+    """``ingest_connection`` for the job (the AWS plug-in's ``BillingSource.ingest``): what
+    stopped the run is returned in ``stopped``, not raised, so the job can queue the follow-ups
+    of the months stored before it, then raise it (module docstring)."""
     maker = get_sessionmaker()
     started = datetime.now(UTC)
     async with maker() as session, session.begin():
@@ -171,12 +231,17 @@ async def ingest_connection(tenant_id: uuid.UUID, connection_id: uuid.UUID) -> I
     try:
         try:
             source = await run_in_threadpool(_source_factory, conn, tenant_id)
-            manifests, result.errors = await run_in_threadpool(_discover, source, conn)
+            manifests, unreadable = await run_in_threadpool(discover, source, conn)
         except LOAD_ERRORS as exc:
             result.status = "failed"
             result.errors.append(_error_code(exc))
             await _record_run(maker, tenant_id, connection_id, started, result)
             return result
+        for period, (key, unread) in sorted(unreadable.items()):
+            if isinstance(unread, LOAD_ERRORS):
+                result.errors.append(f"{key}: {unread}")
+            else:
+                _our_side(result, connection_id, period, key, unread)
 
         settings = get_settings()
         norm_base = (
@@ -192,12 +257,23 @@ async def ingest_connection(tenant_id: uuid.UUID, connection_id: uuid.UUID) -> I
                 loaded = await run_in_threadpool(
                     load_export, source, manifest, norm_base, conn.provider
                 )
+            except STOPS_A_LOAD:
+                raise
             except LOAD_ERRORS as exc:
                 result.errors.append(f"{label}: {_error_code(exc)}")
                 continue
-            async with maker() as session, session.begin():
-                await scope(session, tenant_id=tenant_id)
-                await _store(session, tenant_id, conn, loaded)
+            except Exception as exc:  # our own code on this version's bill
+                _our_side(result, connection_id, manifest.billing_period, label, exc)
+                continue
+            try:
+                async with maker() as session, session.begin():
+                    await scope(session, tenant_id=tenant_id)
+                    await _store(session, tenant_id, conn, loaded)
+            except STOPS_A_STORE:
+                raise
+            except Exception as exc:  # our own code storing it: rolled back with its transaction
+                _our_side(result, connection_id, manifest.billing_period, label, exc)
+                continue
             if loaded.ok:
                 result.loaded.append(label)
                 result.loaded_periods.append(manifest.billing_period)
@@ -205,13 +281,17 @@ async def ingest_connection(tenant_id: uuid.UUID, connection_id: uuid.UUID) -> I
             else:
                 result.rejected.append(label)
     except (Exception, asyncio.CancelledError) as exc:
-        # Anything else (a fault on our side: a bug, the database, the job deadline cancelling
-        # the load) is recorded too before the job fails, so the connection's runs never miss
-        # a failed load (CUR-ROBUST; shape 41). The error type only: a message can carry bill
-        # data. Re-raised, so the job fails (and retries) as before. The versions stored
-        # before it stay, and this version is not in ingest_batch, so the next run tries it.
-        result.errors.append(f"{label}: {type(exc).__name__}" if label else type(exc).__name__)
+        # The database, a time limit or a cancellation (the job's deadline) stopped the run, or
+        # our code failed outside any one version. Recorded before the job fails, so the
+        # connection's runs never miss a failed load (CUR-ROBUST; shape 41): by the error's
+        # type, SQLSTATE and constraint (error_summary), never its message, which can carry
+        # bill data. The versions stored before it stay, and this one is not in ingest_batch,
+        # so the next run tries it. Handed back in ``stopped``, not swallowed: the caller
+        # raises it (the job after queuing the stored months' follow-ups).
+        summary = error_summary(exc)
+        result.errors.append(f"{label}: {summary}" if label else summary)
         result.status = "partial" if result.loaded else "failed"
+        result.stopped = exc
         try:
             async with asyncio.timeout(RECORD_S):  # works in a cancelled task (3.11+)
                 await _record_run(maker, tenant_id, connection_id, started, result, code=INTERNAL)
@@ -219,15 +299,22 @@ async def ingest_connection(tenant_id: uuid.UUID, connection_id: uuid.UUID) -> I
             log.warning(
                 "cur.ingest: the failed run of %s was not recorded (%s)",
                 connection_id,
-                type(record_exc).__name__,
+                error_summary(record_exc),
             )
-        raise
+        return result
 
     if result.errors or result.rejected:
         result.status = "partial" if result.loaded else "failed"
     elif result.loaded:
         result.status = "succeeded"
-    await _record_run(maker, tenant_id, connection_id, started, result)
+    try:
+        await _record_run(
+            maker, tenant_id, connection_id, started, result,
+            code=INTERNAL if result.internal else None,
+        )  # fmt: skip
+    except (Exception, asyncio.CancelledError) as exc:
+        # The months are stored; the run stops here, and the job still queues their follow-ups.
+        result.stopped = exc
     return result
 
 

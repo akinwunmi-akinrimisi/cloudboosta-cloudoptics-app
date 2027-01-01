@@ -398,8 +398,9 @@ async def test_cur_robust_an_unexpected_error_is_recorded_as_a_failed_run(
     client: AsyncClient, login, owner_sql, bucket, monkeypatch
 ) -> None:
     """An error outside LOAD_ERRORS still records the run: code internal, the error type only
-    (never its message), and the months loaded before it. The job still fails, and the next
-    run loads the month again."""
+    (never its message), and the months loaded before it. Since CUR-CONTINUE it is the
+    version's alone, so the run ends without raising, and the next run loads the month
+    again."""
     tenant, connection, _ = await connected(client, login, owner_sql)
     for period in (AUG, SEPT):
         write_export(generate(period), bucket / "cloudoptics")
@@ -411,8 +412,8 @@ async def test_cur_robust_an_unexpected_error_is_recorded_as_a_failed_run(
         return load_export(source, manifest, *args)
 
     monkeypatch.setattr(service, "load_export", failing_in_september)
-    with pytest.raises(RuntimeError):
-        await service.ingest_connection(uuid.UUID(tenant), uuid.UUID(connection))
+    result = await service.ingest_connection(uuid.UUID(tenant), uuid.UUID(connection))
+    assert (result.status, result.internal, result.stopped) == ("partial", True, None)
     august_rows = generate(AUG).table.num_rows
     assert runs_of(owner_sql, connection) == [
         (
@@ -543,19 +544,25 @@ async def test_cur_robust_a_run_that_cannot_be_recorded_raises_the_original_erro
 ) -> None:
     """If recording the failed run fails too, the original error is the one the job reports,
     and the warning names the connection and the error type only, never a message (review
-    #273 S2, the reviewer's probe P4)."""
+    #273 S2, the reviewer's probe P4). The original error is one that stops the run (the
+    database's); since CUR-CONTINUE our code's own errors on a version do not."""
+    import psycopg
+
     tenant, connection, _ = await connected(client, login, owner_sql)
     write_export(generate(SEPT), bucket / "cloudoptics")
 
-    def boom(*args):  # type: ignore[no-untyped-def]
-        raise KeyError("secret bill text 123456789012")
+    async def boom(*args, **kwargs):  # type: ignore[no-untyped-def]
+        raise psycopg.OperationalError("secret bill text 123456789012")
 
     async def record_down(*args, **kwargs):  # type: ignore[no-untyped-def]
         raise ConnectionRefusedError("db down at 10.0.0.1")
 
-    monkeypatch.setattr(service, "load_export", boom)
+    monkeypatch.setattr(service, "_store", boom)
     monkeypatch.setattr(service, "_record_run", record_down)
-    with caplog.at_level(logging.WARNING), pytest.raises(KeyError, match="secret bill text"):
+    with (
+        caplog.at_level(logging.WARNING),
+        pytest.raises(psycopg.OperationalError, match="secret bill text"),
+    ):
         await service.ingest_connection(uuid.UUID(tenant), uuid.UUID(connection))
     lines = [r.getMessage() for r in caplog.records if r.name == service.__name__]
     assert lines == [

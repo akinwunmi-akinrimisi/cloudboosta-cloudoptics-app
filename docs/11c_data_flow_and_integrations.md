@@ -35,6 +35,12 @@
 └────────────────────────────────────────────────────────────────────────┘
 ```
 
+**When one bill version fails** (as built, CUR-CONTINUE, 1 Jan 2027; `ingestion/service.py`, `ingestion/reload.py`, `ingestion/jobs.py`). `cur.ingest` reads the versions not loaded yet in month order, each in its own transaction.
+- **A version's own failure never stops the others.** A read or checks failure (the bill or the bucket: `load_failed`, `quality_check_failed`) and an error of our own code reading or storing a version or its manifest (`internal`) are recorded on the run (`sync_run`), by the error's type only, and the run goes on with the next version. So a version our code cannot read never stops the newer months (review #273, P6). It is not stored, so every poll tries it again; a fix in our code and the next poll load it (RB-01 step 4).
+- **What stops a run**: the database, a time limit, or a cancellation (the job's 60-minute deadline). The run is recorded (`internal`), the job fails and Procrastinate's retry runs (`retry=2`: "jobs will be retried on any type of exceptions", Procrastinate docs, `howto/advanced/retry`, read 1 Jan 2027).
+- **Stored months are always followed up.** Before a stopped job fails, it queues F5 to F7 (and the map's costs) for the months it stored: its retry skips them, as they are loaded, and would never queue them (review #273, P5). It matters most for a restatement of a closed month, which AWS may deliver "within the first two weeks after it ended" (Data Exports, "Understanding export delivery", read 1 Jan 2027): its new totals are reconciled like any other.
+- **Reloads** follow the same two rules: a month our code cannot read or store is `failed` (`internal: <type>`) and the others are reloaded; a stopped reload queues the follow-ups of the months it reloaded, then fails.
+
 **Reloads and mapping changes** (as built, 26 Dec 2026, review round 1 30 Dec 2026; `ingestion/reload.py`).
 - **Mapping version.** Each batch records the mapping that produced it (`ingest_batch.mapping_version`, `MAPPING_VERSION` in `ingestion/focus.py`).
 - **Reload bills.** An admin's Reload bills reads the latest export version of a month (or of every month in the bucket) again. It stores it unless the version, the mapping version, the row counts, the cost sums and the usage sums are all the same (`unchanged`).

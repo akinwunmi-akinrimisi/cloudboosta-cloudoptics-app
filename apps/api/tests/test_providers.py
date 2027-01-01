@@ -128,7 +128,7 @@ async def test_jobs_dispatch_by_the_connections_provider(
 
     from cloudoptics.ingestion import service
 
-    monkeypatch.setattr(service, "ingest_connection", aws_ingest)  # the AWS plug-in's target
+    monkeypatch.setattr(service, "run_ingest", aws_ingest)  # the AWS plug-in's target
 
     assert await providers.connection_provider(uuid.UUID(tenant), uuid.UUID(gcp_conn)) == "gcp"
     assert await ingestion_jobs.ingest(tenant, aws_conn) == "up_to_date"

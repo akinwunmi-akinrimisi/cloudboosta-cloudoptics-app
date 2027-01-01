@@ -65,19 +65,23 @@ class Accounts:
 
 
 class BillingSource:
-    """CUR 2.0 from the customer's S3 bucket, mapped to FOCUS (``cur2-focus-2``)."""
+    """CUR 2.0 from the customer's S3 bucket, mapped to FOCUS (``cur2-focus-2``).
+
+    What stopped a run (the database, the job's deadline) comes back in the outcome's
+    ``stopped``, not raised: the caller raises it, the job after queuing the follow-ups of the
+    months stored before it (CUR-CONTINUE, ``ingestion.jobs``)."""
 
     async def ingest(self, tenant_id: uuid.UUID, connection_id: uuid.UUID) -> IngestResult:
         from cloudoptics.ingestion import service
 
-        return await service.ingest_connection(tenant_id, connection_id)
+        return await service.run_ingest(tenant_id, connection_id)
 
     async def reload(
         self, tenant_id: uuid.UUID, connection_id: uuid.UUID, period: date | None
     ) -> ReloadResult:
         from cloudoptics.ingestion import reload
 
-        return await reload.reload_connection(tenant_id, connection_id, period)
+        return await reload.run_reload(tenant_id, connection_id, period)
 
 
 class Reconcile:

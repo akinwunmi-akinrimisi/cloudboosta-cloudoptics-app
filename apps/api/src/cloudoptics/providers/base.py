@@ -57,6 +57,10 @@ class ValidationOutcome(Protocol):
 
 
 class IngestOutcome(Protocol):
+    """A plug-in raises what stops a run, or, as AWS's does, returns it in an optional
+    ``stopped`` attribute after the months it stored: the job queues their follow-ups, then
+    raises it (``ingestion.jobs``, CUR-CONTINUE)."""
+
     @property
     def status(self) -> str: ...
     @property
@@ -64,6 +68,8 @@ class IngestOutcome(Protocol):
 
 
 class ReloadOutcome(Protocol):
+    """As ``IngestOutcome``: ``stopped`` is optional."""
+
     @property
     def status(self) -> str: ...
     @property

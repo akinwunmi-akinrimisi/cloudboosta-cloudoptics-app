@@ -46,6 +46,15 @@ poll queues none and a job queued before reloads nothing. Bounded:
   Older months, which only on-demand views (Cost Explorer months, exports) read, keep their
   figures until an admin reloads them.
 
+**What goes wrong on one month** is that month's alone (CUR-CONTINUE), as in an ingest
+(``service``): a read or checks failure, and an error of our own code reading or storing the
+month (``failed``, detail ``internal: <type>``, never the message), so a month our code cannot
+read never stops the others. An automatic run counts it as a try. Only the database, a time
+limit or a cancellation (the job's deadline) stops the run: the run's row is left as a run cut
+off leaves it (``running``, then ``interrupted`` or "did not finish"), and ``run_reload`` hands
+it back in ``stopped`` after the months reloaded before it, whose follow-ups the job queues
+before it raises it (``reload_connection`` raises it at once).
+
 A reload is recorded in ``sync_run`` (``cur.reload``, ``scope.reason`` ``requested`` or
 ``mapping_change``, ``scope.mapping``): ``running`` from the request, committed before the job is
 queued (the worker may start it at once), then the outcome per period in ``scope``. The job takes
@@ -63,6 +72,7 @@ count.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
 from dataclasses import dataclass, field
@@ -81,6 +91,7 @@ from cloudoptics.ingestion.focus import MAPPING_VERSION
 from cloudoptics.ingestion.pipeline import LoadedExport, load_export
 from cloudoptics.platform.db import get_sessionmaker, scope
 from cloudoptics.platform.ids import uuid7
+from cloudoptics.platform.logs import error_summary
 from cloudoptics.platform.settings import get_settings
 
 JOB_TYPE = "cur.reload"
@@ -147,6 +158,9 @@ class ReloadResult:
     #: mapping that wait for their next try (``held_periods``), so the page does not say
     #: nothing was left (review #240 N9).
     held: list[date] = field(default_factory=list)
+    #: What stopped the run (the database, a time limit, a cancellation): ``reload_connection``
+    #: raises it; the job raises it after queuing the follow-ups of ``reloaded`` (CUR-CONTINUE).
+    stopped: BaseException | None = None
 
     @property
     def reloaded(self) -> list[date]:
@@ -868,8 +882,30 @@ async def reload_connection(
     reason: Reason = REQUESTED,
     today: date | None = None,
 ) -> ReloadResult:
+    """``run_reload``, raising what stopped the run (the database, a cancellation)."""
+    result = await run_reload(tenant_id, connection_id, period, reason=reason, today=today)
+    if result.stopped is not None:
+        raise result.stopped
+    return result
+
+
+def _ours(exc: Exception) -> str:
+    """A month our own code could not read or store, as the run records it: ``internal`` and
+    the error's type (``error_summary``), never its message."""
+    return f"{service.INTERNAL}: {error_summary(exc)}"
+
+
+async def run_reload(
+    tenant_id: uuid.UUID,
+    connection_id: uuid.UUID,
+    period: date | None = None,
+    *,
+    reason: Reason = REQUESTED,
+    today: date | None = None,
+) -> ReloadResult:
     """Load the latest export version of ``period`` (every period in the bucket when
-    ``None``) again. Each period is stored in its own transaction.
+    ``None``) again. Each period is stored in its own transaction. What stopped the run comes
+    back in ``stopped`` (module docstring).
 
     ``reason`` ``mapping_change`` (the poll's automatic reload, ``period`` None): the
     ``stale_periods`` instead, read when the run starts (an ingest that ran first may have
@@ -935,7 +971,7 @@ async def reload_connection(
     # A manifest S3 did not give (SlowDown, InternalError, AccessDenied, a bad file) is a
     # failure of this read, tried again like a data file; only a gone one is not in the bucket.
     unread = {
-        p: service._error_code(exc)
+        p: service._error_code(exc) if isinstance(exc, service.LOAD_ERRORS) else _ours(exc)
         for p, (_, exc) in unreadable.items()
         if not service.is_absent(exc)
     }
@@ -961,36 +997,54 @@ async def reload_connection(
     )
     # An automatic run: the months begun so far (those whose manifest it could not read too).
     attempted = sorted(unread)
-    for manifest in sorted(manifests, key=lambda m: m.billing_period):
-        p, version = manifest.billing_period, manifest.export_version
-        if stale is not None:
-            attempted.append(p)
-            await _attempted(maker, tenant_id, run_id, attempted)
-        try:
-            loaded = await run_in_threadpool(
-                load_export, source, manifest, norm_base, conn.provider
-            )
-        except service.LOAD_ERRORS as exc:
-            result.periods.append(PeriodResult(p, "failed", version, service._error_code(exc)))
-            continue
-        async with maker() as session, session.begin():
-            await scope(session, tenant_id=tenant_id)
-            if loaded.ok and _loaded_figures(loaded).same_as(
-                await _stored_figures(session, connection_id, p)
-            ):
-                result.periods.append(PeriodResult(p, "unchanged", version))
+    try:
+        for manifest in sorted(manifests, key=lambda m: m.billing_period):
+            p, version = manifest.billing_period, manifest.export_version
+            if stale is not None:
+                attempted.append(p)
+                await _attempted(maker, tenant_id, run_id, attempted)
+            try:
+                loaded = await run_in_threadpool(
+                    load_export, source, manifest, norm_base, conn.provider
+                )
+            except service.STOPS_A_LOAD:
+                raise
+            except service.LOAD_ERRORS as exc:
+                result.periods.append(PeriodResult(p, "failed", version, service._error_code(exc)))
                 continue
-            await service._store(
-                session, tenant_id, conn, loaded, reload=(p, version) in loaded_before
-            )
-        if loaded.ok:
-            result.periods.append(PeriodResult(p, "reloaded", version))
-            result.records += loaded.row_count
-        else:
-            failed = sorted(c.id for c in loaded.checks if c.status == "error")
-            result.periods.append(
-                PeriodResult(p, "failed", version, "Failed the checks: " + ", ".join(failed))
-            )
+            except Exception as exc:  # our own code on this month's bill
+                result.periods.append(PeriodResult(p, "failed", version, _ours(exc)))
+                continue
+            try:
+                async with maker() as session, session.begin():
+                    await scope(session, tenant_id=tenant_id)
+                    if loaded.ok and _loaded_figures(loaded).same_as(
+                        await _stored_figures(session, connection_id, p)
+                    ):
+                        result.periods.append(PeriodResult(p, "unchanged", version))
+                        continue
+                    await service._store(
+                        session, tenant_id, conn, loaded, reload=(p, version) in loaded_before
+                    )
+            except service.STOPS_A_STORE:
+                raise
+            except Exception as exc:  # our own code storing it: rolled back with its transaction
+                result.periods.append(PeriodResult(p, "failed", version, _ours(exc)))
+                continue
+            if loaded.ok:
+                result.periods.append(PeriodResult(p, "reloaded", version))
+                result.records += loaded.row_count
+            else:
+                failed = sorted(c.id for c in loaded.checks if c.status == "error")
+                result.periods.append(
+                    PeriodResult(p, "failed", version, "Failed the checks: " + ", ".join(failed))
+                )
+    except (Exception, asyncio.CancelledError) as exc:
+        # The database, a time limit or a cancellation (the job's deadline) stopped the run.
+        # Its row is left as a run cut off leaves it (``attempted``: a try of the months begun),
+        # and the months reloaded before it are handed back with it, for their follow-ups.
+        result.stopped = exc
+        return result
     result.periods.extend(PeriodResult(p, "not_in_bucket") for p in sorted(missing))
     result.periods.sort(key=lambda r: r.period)
     result.status = _status(result, period)

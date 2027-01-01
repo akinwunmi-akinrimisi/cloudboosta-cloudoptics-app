@@ -25,6 +25,7 @@ resource ID. Our CUR fixture generator writes that shape too since FIXTURE-SP (#
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import io
 import json
@@ -1156,7 +1157,7 @@ async def test_a_run_cut_off_tries_only_the_month_it_was_reading(
 
     def cut_off_in_august(source: Any, manifest: Any, *args: Any, **kwargs: Any) -> Any:
         if manifest.billing_period == AUG.start.date():
-            raise RuntimeError("cut off")  # not a load error: the run stops here
+            raise asyncio.CancelledError("cut off")  # the job deadline: the run stops here
         return real(source, manifest, *args, **kwargs)
 
     monkeypatch.setattr(reload, "load_export", cut_off_in_august)
@@ -1166,7 +1167,7 @@ async def test_a_run_cut_off_tries_only_the_month_it_was_reading(
         if await reload.queue_mapping_reload(t, c):
             try:
                 seen.append(await jobs.reload(tenant, conn, "", reason=reload.MAPPING_CHANGE))
-            except RuntimeError:
+            except asyncio.CancelledError:
                 seen.append("cut off")
 
     await poll()
@@ -1212,12 +1213,12 @@ async def test_tries_left_of_a_run_cut_off_are_the_month_it_was_reading(
 
     def cut_off_in_august(source: Any, manifest: Any, *args: Any, **kwargs: Any) -> Any:
         if manifest.billing_period == AUG.start.date():
-            raise RuntimeError("cut off")
+            raise asyncio.CancelledError("cut off")
         return real(source, manifest, *args, **kwargs)
 
     monkeypatch.setattr(reload, "load_export", cut_off_in_august)
     assert await reload.queue_mapping_reload(uuid.UUID(tenant), uuid.UUID(conn))
-    with pytest.raises(RuntimeError):
+    with pytest.raises(asyncio.CancelledError):
         await jobs.reload(tenant, conn, "", reason=reload.MAPPING_CHANGE)
     earlier(owner_sql, conn, hours=3)  # still shown running past STALE_AFTER: cut off
     [(scope_row,)] = owner_sql(
@@ -1335,12 +1336,13 @@ async def test_every_month_reports_a_new_month_whose_manifest_could_not_be_read(
 
 def cut_off_in(period: BillingPeriod) -> Any:
     """``load_export`` stopped while it reads ``period`` (a worker crash, the job deadline):
-    an error that is not a load error, so the run's row stays ``running``."""
+    a cancellation, which stops the run (since CUR-CONTINUE an error of our code is the month's
+    alone), so the run's row stays ``running``."""
     real = reload.load_export
 
     def load(source: Any, manifest: Any, *args: Any, **kwargs: Any) -> Any:
         if manifest.billing_period == period.start.date():
-            raise RuntimeError("worker gone")
+            raise asyncio.CancelledError("worker gone")
         return real(source, manifest, *args, **kwargs)
 
     return load
@@ -1360,7 +1362,7 @@ async def test_a_rerun_after_a_crash_says_the_month_waits_not_that_nothing_was_l
     real = reload.load_export
     monkeypatch.setattr(reload, "load_export", cut_off_in(AUG))
     assert await reload.queue_mapping_reload(uuid.UUID(tenant), uuid.UUID(conn))
-    with pytest.raises(RuntimeError):
+    with pytest.raises(asyncio.CancelledError):
         await jobs.reload(tenant, conn, "", reason=reload.MAPPING_CHANGE)
     monkeypatch.setattr(reload, "load_export", real)
     # The same job again: its queued row was taken over by the crashed run already.
@@ -1399,7 +1401,7 @@ async def test_a_cut_off_automatic_run_never_asks_the_admin_to_try_again(
     t, c = uuid.UUID(tenant), uuid.UUID(conn)
     monkeypatch.setattr(reload, "load_export", cut_off_in(AUG))
     assert await reload.queue_mapping_reload(t, c)
-    with pytest.raises(RuntimeError):
+    with pytest.raises(asyncio.CancelledError):
         await jobs.reload(tenant, conn, "", reason=reload.MAPPING_CHANGE)
     earlier(owner_sql, conn, hours=3)  # past STALE_AFTER, still shown running
     status = await reload_status(client, tenant, conn, headers)
@@ -1449,7 +1451,7 @@ async def test_an_unreadable_manifest_in_a_run_cut_off_is_a_try(
     monkeypatch.setattr(s3, "read_text", slow_for_september)
     monkeypatch.setattr(reload, "load_export", cut_off_in(AUG))
     assert await reload.queue_mapping_reload(uuid.UUID(tenant), uuid.UUID(conn))
-    with pytest.raises(RuntimeError):
+    with pytest.raises(asyncio.CancelledError):
         await jobs.reload(tenant, conn, "", reason=reload.MAPPING_CHANGE)
     [(attempted,)] = owner_sql(
         "SELECT scope->'attempted' FROM sync_run WHERE connection_id = %s "
@@ -1571,7 +1573,6 @@ async def test_cur_continue_p5_months_reloaded_before_the_deadline_get_their_fol
 ) -> None:  # type: ignore[no-untyped-def]
     """The same through the worker's deadline (cut to 5 s): cut off while storing
     September, the job queues August's follow-ups and fails with the deadline."""
-    import asyncio
     from types import SimpleNamespace
 
     from cloudoptics.platform import jobs as platform_jobs
