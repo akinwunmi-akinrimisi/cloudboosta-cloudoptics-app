@@ -295,7 +295,7 @@ def _quota_table(conn: Any) -> tuple[object, ...]:
 
 
 def test_0095_round_trip_as_a_plain_owner() -> None:
-    """From 0098 as a plain owner (no superuser, no BYPASSRLS): the table and its grants, a
+    """From 0097 as a plain owner (no superuser, no BYPASSRLS): the table and its grants, a
     quota name outside the pattern refused; and back."""
     import psycopg
     from alembic import command
@@ -303,7 +303,7 @@ def test_0095_round_trip_as_a_plain_owner() -> None:
     from test_drift_migration import plain_owner
 
     with (
-        plain_owner("0098") as (cfg, name),
+        plain_owner("0097") as (cfg, name),
         psycopg.connect(_with_db(ADMIN_URL, name), autocommit=True) as conn,
     ):
         assert _quota_table(conn) == ((), ())
@@ -315,7 +315,7 @@ def test_0095_round_trip_as_a_plain_owner() -> None:
         with pytest.raises(psycopg.errors.CheckViolation):
             conn.execute("INSERT INTO aws_price_quota VALUES ('a b', now())")
         assert conn.execute("SELECT version_num FROM alembic_version").fetchall() == [("0095",)]
-        command.downgrade(cfg, "0098")
+        command.downgrade(cfg, "0097")
         assert _quota_table(conn) == ((), ())
         command.upgrade(cfg, "0095")
         assert _quota_table(conn)[0][0] == ("quota", "text", True)

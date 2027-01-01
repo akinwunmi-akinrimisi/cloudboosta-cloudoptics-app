@@ -19,13 +19,13 @@ Public state like 0064's ``aws_price_rate``: no ``tenant_id``, no row-level secu
 (``test_only_worker_modules_write_price_tables``).
 
 Revision ID: 0095
-Revises: 0098
+Revises: 0097
 """
 
 from cloudoptics.platform.migration_sql import run_sql
 
 revision = "0095"
-down_revision = "0098"
+down_revision = "0097"
 branch_labels = None
 depends_on = None
 
