@@ -332,6 +332,80 @@ def test_every_shard_requires_its_database(tmp_path: Path) -> None:
         assert log.read_text(encoding="utf-8").splitlines() == ["1"], shard
 
 
+FIXTURES = "apps/web/src/api/__fixtures__"
+UNCHANGED = "Committed web fixtures unchanged by the tests"
+
+
+def git_repo(root: Path) -> Any:
+    """A git repository at ``root`` with its own settings (no signing, no line-ending change),
+    and a function that runs git in it."""
+
+    def git(*args: str) -> str:
+        done = subprocess.run(  # noqa: S603 - git on a temporary repository
+            ["git", *args],  # noqa: S607
+            cwd=root,
+            env={
+                **os.environ,
+                "GIT_AUTHOR_NAME": "test",
+                "GIT_AUTHOR_EMAIL": "test@example.com",
+                "GIT_COMMITTER_NAME": "test",
+                "GIT_COMMITTER_EMAIL": "test@example.com",
+            },
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return done.stdout
+
+    root.mkdir(parents=True)
+    git("init", "-q")
+    git("config", "commit.gpgsign", "false")
+    git("config", "core.autocrlf", "false")
+    return git
+
+
+def test_a_test_that_changes_a_committed_web_fixture_fails_its_shard(tmp_path: Path) -> None:
+    """The web tests read the fixtures committed under apps/web/src/api/__fixtures__; API tests
+    that write fixtures of their own write to a copy. Right after its tests, every shard fails
+    when one of those files changed or a new one appeared there, and names it: every shard,
+    since the recorded durations decide which one a writing test lands in."""
+    job = flow()["jobs"]["backend-tests"]
+    names = [s.get("name", "") for s in job["steps"]]
+    tests = step(job, "Tests in this shard")
+    assert names.index(UNCHANGED) == names.index(tests["name"]) + 1
+    script = step(job, UNCHANGED)["run"]
+    repo = tmp_path / "repo"
+    git = git_repo(repo)
+    fixture = repo / FIXTURES / "tenant.dayrate.json"
+    fixture.parent.mkdir(parents=True)
+    fixture.write_text('{"weeklyReview": false}\n', encoding="utf-8", newline="\n")
+    (repo / "README.md").write_text("one\n", encoding="utf-8", newline="\n")
+    git("add", "-A")
+    git("commit", "-q", "-m", "fixtures")
+
+    def check() -> subprocess.CompletedProcess[str]:
+        return run_step(script, {}, repo, UV_FAILS)
+
+    done = check()
+    assert done.returncode == 0, done.stdout + done.stderr
+    # A change elsewhere in the tree is not this step's business.
+    (repo / "README.md").write_text("two\n", encoding="utf-8", newline="\n")
+    assert check().returncode == 0
+    fixture.write_text('{"weeklyReview": true}\n', encoding="utf-8", newline="\n")
+    done = check()
+    assert done.returncode != 0
+    assert "::error::" in done.stdout and "tenant.dayrate.json" in done.stdout
+    git("checkout", "--", FIXTURES)
+    assert check().returncode == 0
+    fixture.unlink()
+    assert check().returncode != 0
+    git("checkout", "--", FIXTURES)
+    (fixture.parent / "tenant.new.json").write_text("{}\n", encoding="utf-8", newline="\n")
+    done = check()
+    assert done.returncode != 0
+    assert "::error::" in done.stdout and "tenant.new.json" in done.stdout
+
+
 def test_judge_d_runs_in_its_own_job_with_all_its_examples(tmp_path: Path) -> None:
     job = flow()["jobs"]["backend-judge-d"]
     [run] = [s for s in job["steps"] if "test_judge_d.py" in s.get("run", "")]

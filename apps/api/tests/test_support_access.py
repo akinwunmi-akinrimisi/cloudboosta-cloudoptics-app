@@ -8,7 +8,7 @@ import re
 import secrets
 import uuid
 from collections.abc import Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import psycopg
@@ -399,3 +399,36 @@ def test_the_grant_email_says_what_the_audit_log_shows() -> None:
     assert html.escape(shows) in paragraphs and html.escape(kept) in paragraphs
     for body in (email.text, email.html):
         assert "Every use" not in body and "every use" not in body
+
+
+async def test_the_grant_email_gives_the_end_in_utc_whatever_the_session_zone(
+    client: AsyncClient, login, staff_email, outbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The email labels the end "UTC", so it shows the UTC time. The grant's ``expires_at`` is
+    read back in the database session's ``TimeZone`` (PostgreSQL hands a ``timestamptz`` over
+    in it and psycopg keeps it): formatted as read, 20:00 UTC said "10:00 UTC" at UTC+14."""
+    from cloudoptics.support import routes
+
+    read: list[datetime] = []
+    real = routes._grant
+
+    async def in_a_far_zone(session: Any, grant_id: uuid.UUID) -> Any:
+        await session.execute(
+            text("SELECT set_config('TimeZone', :zone, true)"), {"zone": "Pacific/Kiritimati"}
+        )
+        got = await real(session, grant_id)
+        read.append(got.expires_at)
+        return got
+
+    monkeypatch.setattr(routes, "_grant", in_a_far_zone)
+    tenant, _, _ = await workspace(client, login)
+    staff = await login(staff_email, mfa=True)
+    await grant(client, staff, tenant)
+    # The session's zone reached Python (psycopg falls back to UTC for a zone it cannot map):
+    # otherwise this test would test nothing.
+    [ends] = read
+    assert ends.utcoffset() == timedelta(hours=14)
+    utc = ends.astimezone(UTC)
+    [email] = outbox.sent
+    assert f"The access ends automatically at {utc:%d %B %Y %H:%M} UTC." in email.text
+    assert f"{ends:%H:%M} UTC" not in email.text

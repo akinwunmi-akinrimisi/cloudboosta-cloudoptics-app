@@ -1029,6 +1029,14 @@ async def test_response_captures_written(client: AsyncClient, login, owner_sql) 
     for e in entries:  # group ids are uuid7s made in the same instant: order by name instead
         e["groups"].sort(key=lambda g: (g["name"], g["signal"]))
     one = await detail(client, w, web["id"])
+    # The detail lists its members, addable resources and edges in the database's text order
+    # (MEMBERS, ADDABLE and EDGES in group_routes), and that follows the database's collation:
+    # a glibc en_US.utf8 database (CI's PostgreSQL image) ignores the "_" and puts
+    # vpce_interface before vpc_peering, a "C" database the other way round. The capture uses
+    # the same keys in code point order, so it is the same file on every database.
+    one["members"].sort(key=lambda m: (m["role"] != "member", m["kind"], m["nodeId"]))
+    one["addable"].sort(key=lambda a: (a["kind"], a["nodeId"]))
+    one["edges"].sort(key=lambda e: (e["src"], e["dst"], e["kind"]))
     ids: dict[str, str] = {}
     WEB_FIXTURES.mkdir(parents=True, exist_ok=True)
     for name, value in (

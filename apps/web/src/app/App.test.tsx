@@ -581,12 +581,17 @@ describe('Cloudoptics web app', () => {
     // Review 2: every AWS credit has an expiry date, so it is required.
     expect(screen.getByLabelText('Credit 1: expires on')).toHaveProperty('required', true)
     fireEvent.change(screen.getByLabelText('Credit 1: expires on'), { target: { value: '2099-06-30' } })
+    // The credits applied after the balance's date, up to yesterday, are taken off. On the 1st of
+    // a month none has been applied since the last day of last month, so the balance is dated a
+    // week ago here: some are taken off whatever today's date.
+    const weekAgo = new Date(now.getTime() - 7 * 86_400_000).toISOString().slice(0, 10)
+    fireEvent.change(screen.getByLabelText('Amounts as of'), { target: { value: weekAgo } })
     await user.click(screen.getByRole('button', { name: 'Save balance' }))
     expect(await screen.findByText(/in about \d+ days/)).toBeTruthy()
     const runway = await api.getCredits(tenant.id)
     expect(runway.status).toBe('ending_soon')
-    // Dated the last day of last month, so the credits applied since then are already taken off.
-    expect(runway.balance!.asOf).toBe(lastMonthEnd)
+    // Dated a week ago, so the credits applied since then are already taken off.
+    expect(runway.balance!.asOf).toBe(weekAgo)
     expect(runway.remainingUsd).toBeLessThan(1000)
     // PRD v2 CRD AC3, AC4: the first full month without credits, and what to cut before it.
     expect(await screen.findByText(/The first full month without them, \w+ \d{4}, is likely to cost about \$/)).toBeTruthy()
