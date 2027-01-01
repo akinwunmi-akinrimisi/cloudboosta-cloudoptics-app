@@ -353,9 +353,15 @@ def test_backtest_door_that_existed_but_was_quiet_at_the_years_start() -> None:
 def test_backtest_target_group_replaced_10_days_ago_under_a_year_old_load_balancer() -> None:
     """DEMAND-TG-SWAP: the group's first point is 10 days before the run, its load balancer's
     requests and LCUs go back the whole year. Where the map shows the load balancer serves
-    only this group, the year reads from the load balancer before the group's first hour and
-    from the group after it, and is back-tested; two groups under the load balancer, or a
-    layout the map doesn't show in full, stay "not enough history"."""
+    only this group, the year reads from the load balancer before the group's first request
+    and from the group after it; two groups under the load balancer, or a layout the map
+    doesn't show in full, stay "not enough history".
+
+    Review round 1 T2: the back-test's model is calibrated as of the end of month 9, and the
+    calibration never reads the load balancer standing in (it can hold another app's requests,
+    which makes the CPU per request too low). The group has none of its own hours then, so
+    month 10 can't be priced for want of the line: its own reason, which clears once four
+    weeks of the group's own traffic are stored before the months compared."""
     y = year()
     hours = sum(y.months)
     swap = hours - 10 * DAY
@@ -364,7 +370,11 @@ def test_backtest_target_group_replaced_10_days_ago_under_a_year_old_load_balanc
     stored[(LCUS, 3600)] = Series(y.start, 3600, (0.5,) * hours)
     got = deploy_jobs.year_demand(stored, y.start, hours, known=WEB_ONLY)
     assert got == y.requests
-    assert compute(inputs(y, stored=stored, known=WEB_ONLY), y)["status"] == "reported"
+    tested = compute(inputs(y, stored=stored, known=WEB_ONLY), y)
+    assert tested["status"] == "couldnt_price"
+    assert (tested["month"], tested["reason_key"]) == (10, "calibration")
+    # The same year with the group's own requests all year is back-tested.
+    assert compute(inputs(y, known=WEB_ONLY), y)["status"] == "reported"
     # The layout not known (an old snapshot, or listeners and rules not read): unknown.
     assert deploy_jobs.year_demand(stored, y.start, hours) is None
     assert compute(inputs(y, stored=stored), y)["status"] == "not_enough_history"

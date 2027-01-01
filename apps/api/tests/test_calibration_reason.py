@@ -251,6 +251,26 @@ def test_container_insights_new_needs_72_hours_of_the_service() -> None:
     assert got is None and why == cal.SERVICE_NEW
 
 
+def test_a_service_that_rarely_ran_is_not_told_about_container_insights() -> None:
+    """An ECS service first seen 40 days ago that ran tasks in only 24 of the 28 days' hours
+    (scaled to zero the rest): "The metrics only reflect the resources with running tasks"
+    (ECS Developer Guide, Container Insights, read 1 Jan 2027), so no running tasks does not
+    show Container Insights is off, and the service is not new. No reason of its own: the old
+    words."""
+    series = _series(None)
+    cpu = series[(CPU, 3600)].values
+    ran = range(N - 40 * 24, N - 40 * 24 + 24)
+    late = range(N - 48 + 24, N)
+    series[(CPU, 3600)] = Series(
+        START, 3600, tuple(v if i in ran or i in late else None for i, v in enumerate(cpu))
+    )
+    got = cal.calibration_with_reason(_workload("ecs_service"), series, STATIC, now=NOW)
+    assert got == (None, None)
+    series[(TASKS, 3600)] = _from(24, [2.0] * N)
+    got = cal.calibration_with_reason(_workload("ecs_service"), series, STATIC, now=NOW)
+    assert got == (None, None)
+
+
 def test_no_container_insights_words_when_the_size_is_unknown() -> None:
     """Review round 1 N5 (X19): with the task size unknown, turning Container Insights on would
     not give a line, so the words must not ask the customer to turn it on (and pay for it)."""

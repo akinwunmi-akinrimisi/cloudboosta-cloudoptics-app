@@ -220,6 +220,14 @@ REPLATFORM_COULDNT_CHECK: Mapping[str, str] = MappingProxyType(
             "CPU each request takes. It is read every day, and this clears once it has 72 hours "
             "of readings."
         ),
+        # Review round 1 E2: the service itself started (or was made again under the same name)
+        # less than 72 hours ago, whatever its cluster's Container Insights.
+        "service_new": (
+            "This ECS service started less than 72 hours ago (or was made again under the same "
+            "name), so we don't yet have enough hours of it to work out how much CPU each "
+            "request takes. It is read every day, and this clears once the service has run for "
+            "72 hours."
+        ),
         "cpu": (
             "CloudWatch had no CPU readings for these servers in the last 28 days. CPU is read "
             "every day, so this clears once the servers have run with CPU readings."

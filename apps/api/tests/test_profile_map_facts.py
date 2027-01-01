@@ -305,7 +305,12 @@ def test_stand_in_ends_at_the_groups_first_request_not_its_registration() -> Non
     series = {
         (LB_REQ, 3600): Series(START, 3600, (100.0,) * N),
         (LCUS, 3600): Series(START, 3600, (0.5,) * N),
-        (TG_REQ, 3600): Series(START, 3600, tuple(None if i < first else 100.0 for i in range(N))),
+        # A stored zero at the registration is no request.
+        (TG_REQ, 3600): Series(
+            START,
+            3600,
+            tuple(0.0 if i == registered else None if i < first else 100.0 for i in range(N)),
+        ),
         (TG_HEALTHY, 3600): Series(
             START, 3600, tuple(None if i < registered else 2.0 for i in range(N))
         ),

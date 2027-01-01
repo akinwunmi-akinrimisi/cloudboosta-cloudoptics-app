@@ -863,6 +863,9 @@ class _Read:
     deploy: DeployFacts | None = None
     #: The application's workloads stored over the profiling limit (fix round 1, 7).
     over_limit: tuple[str, ...] = ()
+    #: The Regions whose load balancer layout the snapshot read in full
+    #: (``profile_jobs.elb_read``; DEMAND-TG-SWAP review round 1 N1).
+    elb_read: frozenset[str] = frozenset()
     #: What the report carries over from the previous ready report and the daily drift check
     #: (plan Task 37, ``rank.Boundary``).
     boundary: Boundary = NO_BOUNDARY
@@ -1209,6 +1212,7 @@ async def _read_application(
     ]
     lines: dict[str, list[PricedLine]] = {}
     series: dict[str, Series | None] = {}
+    read_elb = await profile_jobs.elb_read(db, snapshot)
     for w in workloads:
         lines[w.workload_id] = await priced_lines(
             db,
@@ -1221,7 +1225,7 @@ async def _read_application(
         )
         qs = profile_jobs.plan_queries([w], nodes, now=now, tiers=frozenset({"H"}))
         stored = await profile_jobs._stored(db, connection_id, [q.metric_key for q in qs])
-        known = profile_jobs.map_facts(w, nodes, qs)
+        known = profile_jobs.map_facts(w, nodes, qs, read_elb)
         series[w.workload_id] = demand(w, stored, now=now, known=known)
     return _Read(
         connection_id=connection_id,
@@ -1248,6 +1252,7 @@ async def _read_application(
         running=running,
         deploy=facts,
         over_limit=over_limit,
+        elb_read=read_elb,
         # The report's UTC day (N1), as the drift check's: a crossed item's window counts only
         # while it was stepped at most MAX_GAP_DAYS before it.
         boundary=drift.boundary(
@@ -2880,7 +2885,7 @@ async def _backtest_read(
     qs = profile_jobs.plan_queries([w], read.nodes, now=now, tiers=frozenset({"H"}))
     # Every workload's series are read: judge (c)'s facts come from them too (#180 review I3).
     stored = await profile_jobs._stored(db, read.connection_id, [q.metric_key for q in qs])
-    known = profile_jobs.map_facts(w, read.nodes, qs)
+    known = profile_jobs.map_facts(w, read.nodes, qs, read.elb_read)
     if not _modelled(ctx):
         return _BacktestInput(ctx, stored, {}, known=known)
     mapped = {

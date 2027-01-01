@@ -45,7 +45,7 @@ import json
 import logging
 import uuid
 from collections import defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -178,6 +178,8 @@ TRIM_PROFILES = text(
     "WHERE p.id = r.id AND p.connection_id = :c AND r.n > :keep"
 )
 ANSWER_ZONES = text("SELECT group_id, busiest_tz FROM map_group_answer WHERE group_id = ANY(:g)")
+#: What the snapshot's collection read, per call and Region (``plan.elb_read_regions``).
+SNAPSHOT_COVERAGE = text("SELECT coverage FROM map_snapshot WHERE id = :s")
 LATEST_CALIBRATIONS = text(
     "SELECT DISTINCT ON (workload_id) workload_id, calibration, computed_at FROM map_profile "
     "WHERE connection_id = :c ORDER BY workload_id, computed_at DESC, id DESC"
@@ -513,14 +515,25 @@ async def _rates(
     return out
 
 
+async def elb_read(session: AsyncSession, snapshot: uuid.UUID) -> frozenset[str]:
+    """The Regions whose load balancer layout the snapshot read in full (review round 1 N1):
+    ``plan.elb_read_regions`` of its coverage, in the caller's scoped transaction."""
+    coverage = (await session.execute(SNAPSHOT_COVERAGE, {"s": snapshot})).scalar_one_or_none()
+    return plan.elb_read_regions(coverage if isinstance(coverage, Mapping) else None)
+
+
 def map_facts(
-    w: Workload, nodes: Mapping[str, MapNodeRecord], qs: Sequence[plan.MetricQuery]
+    w: Workload,
+    nodes: Mapping[str, MapNodeRecord],
+    qs: Sequence[plan.MetricQuery],
+    elb_read: Collection[str],
 ) -> Known:
     """What the map adds to the workload's stored series (``features.Known``): each planned
     series' own resource's creation time (DEMAND-RECREATE) and its load balancers that forward
-    to one target group only (DEMAND-TG-SWAP). A snapshot from before either was kept gives
-    nothing, and the series read as before."""
-    return Known(born=plan.born_of(qs), sole=plan.sole_groups([w], nodes))
+    to one target group only, where the snapshot read their layout in full (``elb_read``,
+    DEMAND-TG-SWAP). A snapshot from before either was kept gives nothing, and the series read
+    as before."""
+    return Known(born=plan.born_of(qs), sole=plan.sole_groups([w], nodes, read=elb_read))
 
 
 def profile_of(
@@ -949,6 +962,7 @@ async def _write(
         for r in await db.execute(TIER_DATES, {"c": connection_id})
     }
     per_metric = None if total_usd is None or not metrics else total_usd / metrics
+    read_elb = await elb_read(db, snapshot)
     zones = {
         r.group_id: zone(r.busiest_tz)
         for r in await db.execute(ANSWER_ZONES, {"g": sorted({w.group_id for w in profiled})})
@@ -966,7 +980,7 @@ async def _write(
             static,
             now=now,
             tz=zones.get(w.group_id, "UTC"),
-            known=map_facts(w, nodes, qs),
+            known=map_facts(w, nodes, qs, read_elb),
         )
         read_dates = dict(previous.get(w.workload_id, {}))
         tiers = run.tiers.get(w.workload_id, frozenset())

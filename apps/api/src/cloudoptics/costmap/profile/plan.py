@@ -23,10 +23,15 @@ or REST API deleted and made again under the same name continues the old one's C
 series, so each series of one carries its own resource's creation time where AWS gives one
 (``BORN_ATTRS``), for ``features.parsed`` to start it there. A call stores every query's series
 over the call's whole window, so a read starting at the creation does not do that on its own.
+Not an ECS service's Container Insights series: Container Insights is turned on for the
+cluster, not with the service, and its metrics "do not appear before Container Insights has
+been set up completely" (CloudWatch User Guide, read 1 Jan 2027), so the service's creation is
+not when its count began (review round 1 E1).
 
 **One target group** (``sole_groups``; DEMAND-TG-SWAP). Which load balancers the map shows
 forwarding to one target group only, for ``features.demand_parts`` to read the load balancer's
-requests as that group's before the group's first point (ADR-024 §2.4).
+requests as that group's before the group's first request (ADR-024 §2.4). Only in a Region
+whose load balancer calls the snapshot read in full (``elb_read_regions``).
 
 **Limits** (same page): "as many as 500 different metrics in a single request, with a total of as
 many as 100,800 data points"; ``MaxDatapoints`` "If you omit this, the default of 100,800 is
@@ -72,7 +77,7 @@ from __future__ import annotations
 import hashlib
 import math
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal
@@ -567,13 +572,16 @@ def queries_for(
                 (ECS, "CPUUtilization", AVG_MAX, ()),
                 (ECS, "MemoryUtilization", AVG_MAX, ()),
             ]
+            b.add(primary, dims, specs, born=_born(primary))
             if f"{cluster}/{service}" in container_insights:
-                specs += [
+                # No creation time: Container Insights began when it was turned on for the
+                # cluster, not with the service (review round 1 E1; ``features._known_from``).
+                insights: list[_Spec] = [
                     (ECS_CI, "RunningTaskCount", AVG_MAX, ()),
                     (ECS_CI, "CpuReserved", AVG_MAX, ()),
                     (ECS_CI, "MemoryReserved", AVG_MAX, ()),
                 ]
-            b.add(primary, dims, specs, born=_born(primary))
+                b.add(primary, dims, insights)
         elif w.kind == "lambda_fn" and primary is not None:
             b.add(
                 primary,
@@ -610,15 +618,40 @@ def _forwards_to(node: MapNodeRecord) -> set[str] | None:
     return found
 
 
-def sole_groups(ws: Sequence[Workload], nodes: Mapping[str, MapNodeRecord]) -> dict[str, str]:
+#: The calls that show a load balancer's layout (``collectors.compute._elb``): the snapshot's
+#: coverage must say "ok" for each in the load balancer's Region (review round 1 N1).
+ELB_READS = (
+    "elasticloadbalancing:DescribeLoadBalancers",
+    "elasticloadbalancing:DescribeListeners",
+    "elasticloadbalancing:DescribeRules",
+    "elasticloadbalancing:DescribeTargetGroups",
+)
+
+
+def elb_read_regions(coverage: Mapping[str, Any] | None) -> frozenset[str]:
+    """The Regions whose load balancers, listeners, rules and target groups a snapshot read in
+    full: every call of ``ELB_READS`` "ok" there in its coverage (``{"calls": {action: {Region:
+    verdict}}}``, the worst verdict over its accounts, ``discovery.Run.calls``). A page lost
+    (throttled, denied, an error) or a call not made leaves the Region out."""
+    calls = (coverage or {}).get("calls") or {}
+    seen = [calls.get(action) or {} for action in ELB_READS]
+    regions = set(seen[0])
+    return frozenset(r for r in regions if all(by.get(r) == "ok" for by in seen))
+
+
+def sole_groups(
+    ws: Sequence[Workload], nodes: Mapping[str, MapNodeRecord], *, read: Collection[str]
+) -> dict[str, str]:
     """The workloads' Application Load Balancers the map shows forwarding to one target group
     only, ``LoadBalancer`` dimension -> that group's ``TargetGroup`` dimension (DEMAND-TG-SWAP,
-    ADR-024 §2.4). Only when the layout was read in full: at least one listener, and every
-    listener with its default rule (DescribeRules' output "includes the default rule", ELB API
-    Reference, read 1 Jan 2027, so a listener whose rules were not read has none); then the
-    groups every listener's default actions and every rule forward to, and every group whose
-    ``LoadBalancerArns`` names the load balancer ("You can use each target group with only one
-    load balancer"), must be one group. Anything else is left out: unknown, never guessed."""
+    ADR-024 §2.4). Only when the layout was read in full: the load balancer's Region in
+    ``read`` (``elb_read_regions``: every load balancer call "ok"), at least one listener, and
+    every listener with its default rule (DescribeRules' output "includes the default rule",
+    ELB API Reference, read 1 Jan 2027, so a listener whose rules were not read has none); then
+    the groups every listener's default actions and every rule forward to, and every group
+    whose ``LoadBalancerArns`` names the load balancer ("You can use each target group with
+    only one load balancer"), must be one group. Anything else is left out: unknown, never
+    guessed."""
     listeners = [n for n in nodes.values() if n.kind == "listener"]
     rules = [n for n in nodes.values() if n.kind == "listener_rule"]
     groups = [n for n in nodes.values() if n.kind == "target_group"]
@@ -626,7 +659,7 @@ def sole_groups(ws: Sequence[Workload], nodes: Mapping[str, MapNodeRecord]) -> d
     for w in ws:
         for door_id in w.front_door_ids:
             lb = nodes.get(door_id)
-            if lb is None or lb.kind != "alb":
+            if lb is None or lb.kind != "alb" or lb.region not in read:
                 continue
             arn = lb.arn or lb.native_id
             mine = [n for n in listeners if n.attrs.get("LoadBalancerArn") == arn]

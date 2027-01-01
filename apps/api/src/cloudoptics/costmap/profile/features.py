@@ -16,9 +16,11 @@ newer than the compute has no point before it existed (YEAR-DEMAND). For every o
 **What the map adds** (``Known``; empty for an old snapshot, which reads exactly as before).
 Where AWS gives a resource's creation time (a queue's, an ECS service's, a REST API's), its
 series start at the first whole hour after it: CloudWatch continues a same-name predecessor's
-series, and those hours are unknown, never zero (DEMAND-RECREATE). Where the map shows a load
+series, and those hours are unknown, never zero (DEMAND-RECREATE); a Container Insights count
+is known only from its own first point after it (``_known_from``). Where the map shows a load
 balancer forwards only to one target group, its own ``RequestCount`` is that group's demand
-before the group's first point (DEMAND-TG-SWAP, ``demand_parts``).
+before the group's first request (DEMAND-TG-SWAP, ``demand_parts``); the calibration never
+reads it (``demand_parts(stand_in=False)``).
 
 **Windows.** All end on the last whole hour the stored tier-H series reach (at most ``now``).
 The workload is first seen at its first point of any series; a workload whose only series are
@@ -242,7 +244,7 @@ class Parsed:
     #: (``Known.sole``): that group's ``TargetGroup`` dimension.
     sole: str | None = None
     #: The series counts only before this hour: a load balancer standing in for its one target
-    #: group before the group's first point (``demand_parts``).
+    #: group before the group's first request (``demand_parts``).
     until: datetime | None = None
 
     @property
@@ -313,6 +315,21 @@ def _whole_hour_after(at: datetime) -> datetime:
     return floor if floor == at.astimezone(UTC) else floor + timedelta(seconds=HOUR)
 
 
+def _known_from(key: Key, cut: datetime | None, seen: datetime | None) -> datetime | None:
+    """When a count is known to exist: from its resource's creation (``cut``, the first whole
+    hour after it) where the map has it, else from the first point of its resource's series
+    (``seen``, ``exists_from``). A Container Insights count is known only from the later of the
+    two: "Metrics do not appear before Container Insights has been set up completely"
+    (CloudWatch User Guide, Amazon ECS Container Insights metrics, read 1 Jan 2027), and it is
+    turned on for the cluster, not with the service, so a service's creation says nothing of
+    it. Before its first point its hours are unknown, never zero tasks (review round 1 E1)."""
+    if cut is None:
+        return seen
+    if key.namespace == ECS_CI:
+        return None if seen is None else max(cut, seen)
+    return cut
+
+
 def _since(s: Series, cut: datetime) -> Series:
     """``s`` from ``cut`` on; a series that ends before ``cut`` keeps no point (and its end)."""
     if cut <= s.start:
@@ -331,8 +348,9 @@ def parsed(
     hourly series too).
 
     With ``known`` (``Known``): a series whose resource's creation time the map has starts at
-    the first whole hour after it, and a count of it is known from there (DEMAND-RECREATE); a
-    load balancer's ``RequestCount`` carries the one target group the map shows it serves."""
+    the first whole hour after it, and a count of it is known from there (DEMAND-RECREATE),
+    except a Container Insights count (``_known_from``); a load balancer's ``RequestCount``
+    carries the one target group the map shows it serves."""
     known = known or NOTHING
     cuts = {k: _whole_hour_after(t) for k, t in known.born.items()}
     kept = {sk: _since(s, cuts[sk[0]]) if sk[0] in cuts else s for sk, s in series.items()}
@@ -345,7 +363,7 @@ def parsed(
         key = keys[k]
         since = None
         if _counts(key):
-            since = cuts.get(k) or exists_from(key, firsts)
+            since = _known_from(key, cuts.get(k), exists_from(key, firsts))
         sole = None
         if key.namespace == ALB and key.metric == "RequestCount" and not _has_tg(key):
             sole = known.sole.get(key.dimensions.get("LoadBalancer", ""))
@@ -489,34 +507,55 @@ def _has_tg(key: Key) -> bool:
     return "TargetGroup" in key.dimensions
 
 
+def _first_request(p: Parsed) -> datetime | None:
+    """The start of the series' first period with a request (a point above zero), or ``None``."""
+    s = p.series
+    for i, v in enumerate(s.values):
+        if v is not None and v > 0:
+            return s.start + timedelta(seconds=i * s.period_s)
+    return None
+
+
 def _stand_ins(items: Sequence[Parsed], groups: Sequence[Parsed]) -> list[Parsed]:
-    """DEMAND-TG-SWAP: a load balancer's own ``RequestCount`` for the hours before its one
-    target group is known to exist (``until``). Only where the map shows it forwards to that
+    """DEMAND-TG-SWAP: a load balancer's own ``RequestCount`` for the periods before its one
+    target group's first request (``until``). Only where the map shows it forwards to that
     group alone (``Parsed.sole``) and the group is the only one of its groups read; two groups,
     a group the map doesn't name, or a layout not read in full stay unknown. ALB
     ``RequestCount`` is "only incremented for requests where the load balancer node was able to
     choose a target", at the ``LoadBalancer`` and the ``LoadBalancer, TargetGroup`` dimensions
-    (ALB CloudWatch metrics, read 1 Jan 2027), so then the two count the same requests."""
+    (ALB CloudWatch metrics, read 1 Jan 2027), so then the two count the same requests.
+
+    It ends at the group's first request, not where the group is known to exist: a group's
+    ``HealthyHostCount`` is "Reported if there are registered targets", so a blue/green group
+    exists from its registration, and until the listener switches to it the load balancer's
+    requests are the old group's, the same app's. The group's quiet periods from its
+    registration to its first request read zero and add nothing (review round 1 T1)."""
     out: list[Parsed] = []
     for lb in pick(items, ALB, "RequestCount", ("Sum",), lambda k: not _has_tg(k)):
         mine = [g for g in groups if _of_resource(lb.key, g.key)]
         if lb.sole is None or len(mine) != 1:
             continue
         [group] = mine
-        until = first_hour(mine)
+        until = _first_request(group)
         if group.key.dimensions.get("TargetGroup") != lb.sole or until is None:
             continue
         out.append(replace(lb, until=until))
     return out
 
 
-def demand_parts(items: Sequence[Parsed]) -> list[Parsed]:
+def demand_parts(items: Sequence[Parsed], *, stand_in: bool = True) -> list[Parsed]:
     """The demand series r(t): the front-door count, else SQS messages sent, else invocations.
-    A target group's count comes with its load balancer's before the group's first point where
-    the map shows the load balancer serves only that group (``_stand_ins``)."""
+    A target group's count comes with its load balancer's before the group's first request
+    where the map shows the load balancer serves only that group (``_stand_ins``).
+
+    ``stand_in=False`` for the calibration (review round 1 T2): the map shows today's layout
+    only, so the load balancer's requests before the group's can hold another app's group it
+    served then. Too many requests make the features and the back-test's year busier, which
+    makes a move look dearer (the conservative side), but they make the CPU per request too low
+    (the unsafe side for sizing), so the line is fitted on the group's own hours only."""
     groups = pick(items, ALB, "RequestCount", ("Sum",), _has_tg)
     if groups:
-        return groups + _stand_ins(items, groups)
+        return groups + (_stand_ins(items, groups) if stand_in else [])
     for found in (
         pick(items, ALB, "RequestCount", ("Sum",), lambda k: not _has_tg(k)),
         pick(items, APIGW, "Count", ("Sum", "SampleCount")),
