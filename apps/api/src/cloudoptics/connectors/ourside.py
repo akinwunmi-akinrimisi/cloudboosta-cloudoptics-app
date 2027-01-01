@@ -116,6 +116,7 @@ from cloudoptics.notifications.once import NOTE_AFTER, STATUS_AFTER
 from cloudoptics.platform.db import get_sessionmaker
 from cloudoptics.platform.ids import uuid7
 from cloudoptics.platform.jobs import running_job
+from cloudoptics.platform.logs import error_summary
 from cloudoptics.platform.settings import Settings, get_settings
 
 log = logging.getLogger(__name__)
@@ -365,7 +366,7 @@ async def note(exc: BaseException) -> None:
         async with get_sessionmaker()() as session, session.begin():
             await session.execute(SIGNAL, _signal(None, "check", fault, running_job.get()))
     except Exception as err:
-        log.warning("our own AWS access: a refusal was not recorded: %s", type(err).__name__)
+        log.warning("our own AWS access: a refusal was not recorded: %s", error_summary(err))
 
 
 def _ask_aws() -> None:
@@ -429,7 +430,7 @@ def _give_back(taken: list[RenewalFailure]) -> None:
     try:
         get_session_factory().give_back_renewal_failures(taken)
     except Exception as exc:
-        log.warning("our own AWS access: renewal failures not given back: %s", type(exc).__name__)
+        log.warning("our own AWS access: renewal failures not given back: %s", error_summary(exc))
 
 
 @dataclass(frozen=True)
@@ -446,7 +447,7 @@ def _certificate(settings: Settings) -> Certificate | None:
     try:
         cert = load_certificates(settings.roles_anywhere_certificate)[0]
     except Exception as exc:
-        log.warning("our own AWS access: the certificate could not be read: %s", type(exc).__name__)
+        log.warning("our own AWS access: the certificate could not be read: %s", error_summary(exc))
         return None
     return Certificate(cert.not_valid_after_utc, cert.fingerprint(hashes.SHA256()).hex()[:16])
 
