@@ -57,6 +57,7 @@ from cloudoptics.notifications.email import Email, deliver, send_now
 from cloudoptics.platform import db, ratelimit
 from cloudoptics.platform.api import ApiModel, ApiProblem, user_actor
 from cloudoptics.platform.db import get_sessionmaker, scheduler_scope, scope
+from cloudoptics.platform.head import is_head
 from cloudoptics.platform.ids import uuid7
 from cloudoptics.platform.settings import get_settings
 from cloudoptics.providers.azure import routes as azure
@@ -541,10 +542,14 @@ async def send_invite(
 
 
 @router.get("", response_model=list[ConnectInvite])
-async def list_invites(access: AdminAccess, session: Session) -> list[ConnectInvite]:
-    """Newest first, each settled first, so a connection or an expiry shows at once."""
-    for (invite_id,) in (await session.execute(UNSETTLED, {"t": access.tenant_id})).all():
-        await settle(session, invite_id)
+async def list_invites(
+    request: Request, access: AdminAccess, session: Session
+) -> list[ConnectInvite]:
+    """Newest first, each settled first, so a connection or an expiry shows at once. A HEAD
+    settles nothing: the next GET or the sweep does (``platform/head.py``)."""
+    if not is_head(request, changes_body=True):
+        for (invite_id,) in (await session.execute(UNSETTLED, {"t": access.tenant_id})).all():
+            await settle(session, invite_id)
     rows = await session.execute(LIST, {"t": access.tenant_id})
     return [_model(r) for r in rows]
 
@@ -726,8 +731,11 @@ async def open_invite(body: InviteOpen, request: Request, session: Session) -> I
 
 
 @invite_router.get("/session", response_model=InviteView)
-async def read_session(invited: Invited, session: Session) -> InviteView:
-    """Who asked, the connect step's cloud, and the connection with its access check."""
+async def read_session(request: Request, invited: Invited, session: Session) -> InviteView:
+    """Who asked, the connect step's cloud, and the connection with its access check. Settled
+    first, except for a HEAD."""
+    if is_head(request, changes_body=True):
+        return await _view(session, invited.invite)
     return await _view(session, await settle(session, invited.invite.id))
 
 
@@ -769,13 +777,14 @@ async def aws_link(invited: Invited, session: Session) -> intents.IntentSetup:
 
 @invite_router.get("/session/aws/link/{intent_id}", response_model=intents.Intent)
 async def aws_link_status(
-    intent_id: uuid.UUID, invited: Invited, session: Session
+    intent_id: uuid.UUID, request: Request, invited: Invited, session: Session
 ) -> intents.Intent:
     _provider(invited, "aws")
     if invited.invite.intent_id is None or str(invited.invite.intent_id) != str(intent_id):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Link not found")
     intent = await intents.get_intent(intent_id, invited.access, session)
-    await settle(session, invited.invite.id)
+    if not is_head(request):  # the body is the intent's, which settling does not change
+        await settle(session, invited.invite.id)
     return intent
 
 

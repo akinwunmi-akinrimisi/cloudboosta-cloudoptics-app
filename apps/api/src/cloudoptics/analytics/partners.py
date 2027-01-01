@@ -14,6 +14,7 @@ Workspaces are named ``{workspace_id}``, not ``{tenant_id}``: staff are not thei
 - ``POST   /`` ``{workspaceId}``: put a workspace in the programme (404 unknown, 409 already in).
 - ``GET    /{workspace_id}``: one partner, with the six questions (their wording from
   ``partner_questions``) and the answers, who recorded each and when. ``partner.viewed``.
+  A HEAD on either read writes no audit row: it shows nothing (``platform/head.py``).
 - ``DELETE /{workspace_id}``: take it out of the programme; its answers go too.
 - ``PUT    /{workspace_id}/answers/{question}`` ``{answer}``: record or edit one answer.
 - ``DELETE /{workspace_id}/answers/{question}``: clear one answer.
@@ -73,6 +74,7 @@ from cloudoptics.audit.log import Actor
 from cloudoptics.identity.deps import CurrentUser, Session, staff_member
 from cloudoptics.platform.api import ApiModel, client_ip
 from cloudoptics.platform.db import scope
+from cloudoptics.platform.head import is_head
 from cloudoptics.platform.settings import get_settings
 
 log = logging.getLogger(__name__)
@@ -485,7 +487,7 @@ async def _audit_both(
 
 
 @router.get("", response_model=PartnerList)
-async def list_partners(staff: PartnerAccess, session: Session) -> PartnerList:
+async def list_partners(request: Request, staff: PartnerAccess, session: Session) -> PartnerList:
     """Every partner, oldest first, and the totals and exit-gate share across them."""
     as_of = (await session.execute(NOW)).scalar_one()
     partners = (await session.execute(PARTNERS)).all()  # analytics_read (0087)
@@ -503,7 +505,7 @@ async def list_partners(staff: PartnerAccess, session: Session) -> PartnerList:
         all_six_answered=sum(1 for r in rows if r.answered == len(QUESTIONS)),
     )
     # Every read first; then one audit row per workspace listed, in workspace id order.
-    for row in sorted(rows, key=lambda r: r.workspace_id):
+    for row in [] if is_head(request) else sorted(rows, key=lambda r: r.workspace_id):
         await scope(session, user_id=staff.user.id, tenant_id=row.workspace_id)
         await audit.record(
             session,
@@ -555,14 +557,15 @@ async def add_partner(body: PartnerAdd, staff: PartnerAccess, session: Session) 
 
 @router.get("/{workspace_id}", response_model=PartnerDetail)
 async def partner_detail(
-    workspace_id: WorkspaceId, staff: PartnerAccess, session: Session
+    workspace_id: WorkspaceId, request: Request, staff: PartnerAccess, session: Session
 ) -> PartnerDetail:
     """One partner: its activation, actions and the six questions with their answers."""
     partner = await _partner(session, staff, workspace_id)
     as_of = (await session.execute(NOW)).scalar_one()
     row = (await _read(session, staff, partner, as_of)).row
     answers = await _answers(session, workspace_id)
-    await _audit_both(session, staff, workspace_id, "partner.viewed", {})
+    if not is_head(request):
+        await _audit_both(session, staff, workspace_id, "partner.viewed", {})
     return PartnerDetail(**row.model_dump(), answers=answers)
 
 

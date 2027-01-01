@@ -10,7 +10,8 @@ workload) are read in that workspace's own scope, and every read is audited in i
   option, needing review, under the review's ``decision_key`` (the decision route's own test).
   Others stay live but unlisted. Names are read once per workspace, in its scope, and each
   workspace listed gets ``costmap.reviews_listed``, written after every read so the audit
-  chains' locks are held briefly.
+  chains' locks are held briefly. A HEAD on any of these reads writes no audit row: it shows
+  nothing (``platform/head.py``).
 - ``GET  /reviews/{id}``: the option as worked out, every number, the workload's profile, the
   gate, the customer pack's facts and the stored wording. ``costmap.review_viewed`` in the
   workspace's chain and the platform's.
@@ -100,6 +101,7 @@ from cloudoptics.costmap.report.copy import (
 from cloudoptics.identity.deps import CurrentUser, Session
 from cloudoptics.platform.api import ApiModel, client_ip
 from cloudoptics.platform.db import scope
+from cloudoptics.platform.head import is_head
 from cloudoptics.platform.settings import get_settings
 
 router = APIRouter(prefix="/v1/admin/costmap", tags=["deploy-staff"])
@@ -642,13 +644,15 @@ async def _audit_both(
 
 @router.get("/reviews", response_model=list[ReviewRow])
 async def review_queue(
+    request: Request,
     staff: Reviewer,
     session: Session,
     status_: Annotated[
         Literal["pending", "approved", "rejected", "superseded"], Query(alias="status")
     ] = "pending",
 ) -> list[ReviewRow] | JSONResponse:
-    """The reviews in one status, oldest first. Each workspace listed gets an audit entry."""
+    """The reviews in one status, oldest first. Each workspace listed gets an audit entry
+    (not for a HEAD, which shows nothing: ``platform/head.py``)."""
     if not get_settings().costmap_deploy:
         return not_available()
     rows = (await session.execute(REVIEWS, {"status": status_})).all()
@@ -664,15 +668,16 @@ async def review_queue(
             out[r.id] = ReviewRow(**_row(r, names[r.group_id]))
     # ...then the audit rows, in workspace id order: the chains' locks are held from here to
     # the commit only, and two requests take them in the same order, so they never deadlock.
-    await _audit_listed(
-        session,
-        staff,
-        tenants,
-        "costmap.reviews_listed",
-        "map_review",
-        {"status": status_},
-        "reviewIds",
-    )
+    if not is_head(request):
+        await _audit_listed(
+            session,
+            staff,
+            tenants,
+            "costmap.reviews_listed",
+            "map_review",
+            {"status": status_},
+            "reviewIds",
+        )
     return [out[r.id] for r in rows]
 
 
@@ -730,9 +735,10 @@ def _is_current(review_key: bytes, row: Any | None) -> bool:
 
 @router.get("/reviews/{review_id}", response_model=ReviewDetail)
 async def review_detail(
-    review_id: uuid.UUID, staff: Reviewer, session: Session
+    review_id: uuid.UUID, request: Request, staff: Reviewer, session: Session
 ) -> ReviewDetail | JSONResponse:
-    """One review with what it rests on. Audited in the workspace's log (and the platform's)."""
+    """One review with what it rests on. Audited in the workspace's log (and the platform's),
+    except for a HEAD."""
     if not get_settings().costmap_deploy:
         return not_available()
     review = (await session.execute(REVIEW, {"id": review_id})).first()
@@ -761,15 +767,16 @@ async def review_detail(
         ).first()
         profile = dict(found.features) if found is not None and found.features else None
     pack = dict(report.pack or {}) if report is not None else {}
-    await _audit_both(
-        session,
-        staff,
-        review.tenant_id,
-        "costmap.review_viewed",
-        str(review.id),
-        None,
-        {"groupId": str(review.group_id), "workloadId": review.workload_id},
-    )
+    if not is_head(request):
+        await _audit_both(
+            session,
+            staff,
+            review.tenant_id,
+            "costmap.review_viewed",
+            str(review.id),
+            None,
+            {"groupId": str(review.group_id), "workloadId": review.workload_id},
+        )
     return ReviewDetail(
         **_row(review, names),
         status=review.status,
@@ -969,12 +976,13 @@ def _about(r: Any) -> dict[str, Any]:
 
 @router.get("/build-requests", response_model=list[BuildRequestRow])
 async def build_request_list(
+    request: Request,
     staff: Reviewer,
     session: Session,
     status_: Annotated[Literal["open", "contacted", "closed"] | None, Query(alias="status")] = None,
 ) -> list[BuildRequestRow] | JSONResponse:
     """Build requests: the working list (without ``status``) or one status, oldest first; closed
-    ones newest first. Each workspace listed gets an audit entry."""
+    ones newest first. Each workspace listed gets an audit entry (not for a HEAD)."""
     if not get_settings().costmap_deploy:
         return not_available()
     statuses = [status_] if status_ is not None else list(WORKING)
@@ -994,24 +1002,25 @@ async def build_request_list(
         emails = await _requesters(session, listed)
         for r in listed:
             out[r.id] = _build_row(r, names[r.group_id], emails)
-    await _audit_listed(
-        session,
-        staff,
-        tenants,
-        "costmap.build_requests_listed",
-        "map_build_request",
-        {"statuses": statuses},
-        "requestIds",
-    )
+    if not is_head(request):
+        await _audit_listed(
+            session,
+            staff,
+            tenants,
+            "costmap.build_requests_listed",
+            "map_build_request",
+            {"statuses": statuses},
+            "requestIds",
+        )
     return [out[r.id] for r in rows]
 
 
 @router.get("/build-requests/{request_id}", response_model=BuildRequestRow)
 async def build_request_detail(
-    request_id: uuid.UUID, staff: Reviewer, session: Session
+    request_id: uuid.UUID, request: Request, staff: Reviewer, session: Session
 ) -> BuildRequestRow | JSONResponse:
     """One build request (the email's staff link). Audited in the workspace's log and the
-    platform's."""
+    platform's, except for a HEAD."""
     if not get_settings().costmap_deploy:
         return not_available()
     r = (await session.execute(BUILD_REQUEST, {"id": request_id})).first()
@@ -1019,16 +1028,17 @@ async def build_request_detail(
         raise HTTPException(status.HTTP_404_NOT_FOUND, BUILD_REQUEST_NOT_FOUND)
     names = await _names(session, staff, r.tenant_id, r.group_id)
     emails = await _requesters(session, [r])
-    await _audit_both(
-        session,
-        staff,
-        r.tenant_id,
-        "costmap.build_request_viewed",
-        str(r.id),
-        None,
-        _about(r),
-        target_type="map_build_request",
-    )
+    if not is_head(request):
+        await _audit_both(
+            session,
+            staff,
+            r.tenant_id,
+            "costmap.build_request_viewed",
+            str(r.id),
+            None,
+            _about(r),
+            target_type="map_build_request",
+        )
     return _build_row(r, names, emails)
 
 
