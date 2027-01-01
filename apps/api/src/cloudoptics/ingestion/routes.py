@@ -4,7 +4,7 @@ data")."""
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Annotated, Any, Literal, cast
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response, status
@@ -368,6 +368,14 @@ def _upcoming(at: datetime | None) -> datetime | None:
     return at if at is not None and at > datetime.now(UTC) else None
 
 
+def _minute_up(at: datetime) -> datetime:
+    """``at`` in UTC, rounded up to the whole minute: the 429 gives the time as HH:MM, and a
+    retry at that time is never refused (the limit lifts once the clock reaches ``at``)."""
+    at = at.astimezone(UTC)
+    whole = at.replace(second=0, microsecond=0)
+    return whole if whole == at else whole + timedelta(minutes=1)
+
+
 #: The 429 once an hour, by where the reload that holds the limit is: an admin's or the poll's
 #: reload that still waits in the queue has reloaded nothing yet.
 LIMITED = {
@@ -452,7 +460,7 @@ async def reload_bills(
             "A reload of this connection is already running."
             if next_at is None or last is None
             # Worded by where the reload that holds the limit is (review #240 N7).
-            else LIMITED[last.state].format(at=f"{next_at:%H:%M}")
+            else LIMITED[last.state].format(at=f"{_minute_up(next_at):%H:%M}")
         )
         raise HTTPException(
             status.HTTP_429_TOO_MANY_REQUESTS, message, headers={"Retry-After": str(wait)}

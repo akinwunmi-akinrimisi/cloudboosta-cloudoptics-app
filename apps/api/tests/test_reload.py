@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from datetime import date
+from datetime import UTC, date, timedelta
 from typing import Any
 
 import pytest
@@ -418,3 +418,58 @@ async def test_a_connection_that_stopped_working_is_not_reloaded(
     ).json()
     assert status["status"] == "failed"
     assert status["error"] == "The connection is not working, or has no export. Check it first."
+
+
+@pytest.mark.parametrize(
+    "past_the_minute, up",
+    [(timedelta(0), False), (timedelta(seconds=10), True), (timedelta(microseconds=1), True)],
+)
+async def test_the_wait_is_given_in_utc_whatever_the_session_zone(
+    client: AsyncClient,
+    login,
+    owner_sql,
+    monkeypatch: pytest.MonkeyPatch,
+    past_the_minute: timedelta,
+    up: bool,
+) -> None:
+    """The 429 says "Try again after HH:MM UTC", so it gives the UTC time. The latest reload's
+    ``started_at`` is read back in the database session's ``TimeZone`` (PostgreSQL hands a
+    ``timestamptz`` over in it and psycopg keeps it): formatted as read, it was that zone's.
+    The time is rounded up to the next whole minute, so a retry at the time stated is never
+    refused: the limit lifts once the clock reaches the hour after the last reload, and 10:42
+    for 10:42:10 was ten seconds early."""
+    from datetime import datetime
+
+    tenant, connection, headers = await connected(client, login, owner_sql)
+    started = datetime.now(UTC).replace(second=0, microsecond=0) - timedelta(minutes=10)
+    started += past_the_minute
+    owner_sql(
+        "INSERT INTO sync_run (id, tenant_id, connection_id, job_type, scope, status, "
+        "started_at) VALUES (%s, %s, %s, 'cur.reload', '{}', 'running', %s)",
+        str(uuid.uuid4()),
+        tenant,
+        connection,
+        started,
+    )
+    read: list[reload.LastRequest] = []
+    real = reload.last_request_state
+
+    async def in_a_far_zone(session: Any, connection_id: uuid.UUID) -> Any:
+        await session.execute(
+            text("SELECT set_config('TimeZone', :zone, true)"), {"zone": "Pacific/Kiritimati"}
+        )
+        got = await real(session, connection_id)
+        read.append(got)
+        return got
+
+    monkeypatch.setattr(reload, "last_request_state", in_a_far_zone)
+    r = await client.post(f"/v1/tenants/{tenant}/connections/{connection}/reload", headers=headers)
+    assert r.status_code == 429
+    # The session's zone reached Python (psycopg falls back to UTC for a zone it cannot map):
+    # otherwise this test would test nothing.
+    [last] = read
+    assert last.at.utcoffset() == timedelta(hours=14) and last.at == started
+    lifts = started + reload.RELOAD_EVERY
+    stated = lifts.replace(second=0, microsecond=0) + (timedelta(minutes=1) if up else timedelta())
+    said = r.json()["title"]
+    assert said == f"A reload of this connection is running. Try again after {stated:%H:%M} UTC."

@@ -1,6 +1,7 @@
 """Invites and member management (WBS ADM-3, PRD US-8.1)."""
 
 import dataclasses
+import secrets
 from collections.abc import Iterator
 from typing import Any
 
@@ -96,18 +97,21 @@ async def test_expired_and_revoked_invites_do_not_join(
 ) -> None:
     admin = await login()
     tenant = await create_tenant(client, admin)
-    late = (await invite(client, tenant, admin, "late@example.com", "member")).json()
+    # Addresses of this test's own: another test may sign in as "gone@example.com" and make a
+    # workspace, and these must have none.
+    late_to, gone_to = (f"{n}-{secrets.token_hex(3)}@example.com" for n in ("late", "gone"))
+    late = (await invite(client, tenant, admin, late_to, "member")).json()
     owner_sql(
         "UPDATE invite SET expires_at = now() - interval '1 minute' WHERE id = %s", late["id"]
     )
     [listed] = (await client.get(f"/v1/tenants/{tenant['id']}/invites", headers=admin)).json()
     assert listed["status"] == "expired"
-    gone = (await invite(client, tenant, admin, "gone@example.com", "member")).json()
+    gone = (await invite(client, tenant, admin, gone_to, "member")).json()
     r = await client.delete(f"/v1/tenants/{tenant['id']}/invites/{gone['id']}", headers=admin)
     assert r.status_code == 204
     r = await client.delete(f"/v1/tenants/{tenant['id']}/invites/{gone['id']}", headers=admin)
     assert r.status_code == 404
-    for email in ("late@example.com", "gone@example.com"):
+    for email in (late_to, gone_to):
         headers = await login(email)
         assert (await client.get("/v1/me", headers=headers)).json()["memberships"] == []
 
