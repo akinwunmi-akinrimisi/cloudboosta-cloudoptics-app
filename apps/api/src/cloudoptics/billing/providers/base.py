@@ -74,7 +74,15 @@ class RecordAge:
     ``clock_timestamp() - created_at`` (the database's clock at both ends), read at ``read_at``
     (``time.monotonic()``); from then on it ages by the monotonic clock. No wall clock of ours
     enters it, so our host's clock running ahead of or behind the database's changes nothing
-    (STRIPE-IDEM review S1, 1 Jan 2027)."""
+    (STRIPE-IDEM review S1, 1 Jan 2027).
+
+    What it does not count: time the app's machine is suspended. On Linux ``time.monotonic()``
+    is ``CLOCK_MONOTONIC``, and only ``CLOCK_BOOTTIME`` "also includes any time that the system
+    is suspended" (Python 3.13 ``time``, read 1 Jan 2027). A pause of more than about 30 s
+    between the age read and the send could let a late checkout through; Stripe then refuses
+    its ``expires_at`` (400, before it runs, so nothing is saved under the key), the checkout is
+    closed as failed and the customer gets a 502. Nothing is sent twice and no wrong state is
+    kept (review round 1, R1-N2: a note, not a change)."""
 
     seconds: float
     read_at: float

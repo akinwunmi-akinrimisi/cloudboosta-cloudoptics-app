@@ -20,6 +20,7 @@ import httpx
 import pytest
 from httpx import AsyncClient
 from pydantic import SecretStr
+from sqlalchemy import text
 from test_costmap_group_routes import WEB_FIXTURES, stable
 from test_data_deletion import account_id, connection, member, workspace
 
@@ -1077,6 +1078,32 @@ async def test_slow_queued_calls_run_after_the_send_and_cannot_make_it_late(
     started = await checkout(client, tenant, headers)
     assert [status for _, status in _checkout_rows(owner_sql, tenant)] == ["open"]
     assert _posted_keys(stripe) == [f"checkout-{started['checkoutId']}"]
+
+
+async def test_time_spent_in_the_transaction_counts_in_the_age(
+    client: AsyncClient, login: Any, billing: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review round 1, R1-N1 (probe P7): the record's age is read as ``clock_timestamp() -
+    created_at``, so database time spent in the transaction before the read (lock waits, the
+    audit lock; here a 0.1 s ``pg_sleep``, which "will be at least as long as specified") is in
+    it. With ``now()``, the transaction's start, which ``created_at`` is, the age would always
+    be 0."""
+    tenant, headers = await workspace(client, login, "Slow Txn Ltd")
+    real_get, real_age = service.get_checkout, service.checkout_age
+    ages: list[float] = []
+
+    async def slow_get(session: Any, checkout_id: Any) -> Any:
+        await session.execute(text("SELECT pg_sleep(0.1)"))
+        return await real_get(session, checkout_id)
+
+    async def seen_age(session: Any, checkout_id: Any) -> float:
+        ages.append(await real_age(session, checkout_id))
+        return ages[-1]
+
+    monkeypatch.setattr(service, "get_checkout", slow_get)
+    monkeypatch.setattr(service, "checkout_age", seen_age)
+    await checkout(client, tenant, headers)
+    assert len(ages) == 1 and ages[0] >= 0.1
 
 
 async def test_the_session_expiry_is_the_records_own_time(
