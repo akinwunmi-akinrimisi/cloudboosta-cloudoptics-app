@@ -435,6 +435,8 @@ async def test_a_record_that_cannot_be_made_safe_says_so(app, caplog) -> None:  
     said = formatted(caplog.records)
     assert not leaked(said), said
     assert WITHHELD in said
+    # A formatter may read the arguments itself (uvicorn's does): none are kept.
+    assert [(record.msg, record.args) for record in caplog.records] == [(WITHHELD, ())]
 
 
 async def test_a_structlog_field_holding_an_exception_is_its_summary(app, database, capsys) -> None:  # type: ignore[no-untyped-def]
