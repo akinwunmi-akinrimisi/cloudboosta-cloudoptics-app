@@ -139,8 +139,17 @@ describe('PR 10b words', () => {
 
   it('traffic in words', () => {
     expect(trafficTimes(1)).toBe("today's traffic")
+    // Rounded first: a level that reads 1 is today's traffic, never "1 times" (review, optional).
+    expect(trafficTimes(0.996)).toBe("today's traffic")
+    expect(trafficTimes(1.04)).toBe("today's traffic")
+    expect(trafficTimes(1.06)).toBe("1.1 times today's traffic")
     expect(trafficTimes(2.4371)).toBe("2.4 times today's traffic")
     expect(trafficTimes(0.0512)).toBe("0.05 times today's traffic")
+    // A tiny level is not shown as none, and none is none.
+    expect(trafficTimes(0.0004)).toBe("under 0.01 times today's traffic")
+    expect(trafficTimes(0.0049)).toBe("under 0.01 times today's traffic")
+    expect(trafficTimes(0.005)).toBe("0.01 times today's traffic")
+    expect(trafficTimes(0)).toBe("0 times today's traffic")
     expect(trafficTimes(12.3)).toBe("12 times today's traffic")
   })
 

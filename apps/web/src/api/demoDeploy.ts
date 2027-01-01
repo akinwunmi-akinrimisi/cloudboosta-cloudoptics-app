@@ -550,6 +550,8 @@ export function demoBreakEven(app: DemoApp, workloadId: string, optionId: string
     vetoed: [],
     today: 1,
     range12w: [0.8, 1.3],
+    range12wWeeks: 12,
+    range12wWhy: null,
     trend6m: 1.1,
   }
 }

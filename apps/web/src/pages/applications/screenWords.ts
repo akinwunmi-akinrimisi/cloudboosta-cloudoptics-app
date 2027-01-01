@@ -10,11 +10,11 @@ import { deployProblem, num } from './words'
 
 // --- PR 10b: other ways to run it, the option detail and the break-even chart (plan Task 33) -----
 
-/** "2.4 times today's traffic"; "today's traffic" at 1. */
+/** "2.4 times today's traffic"; "today's traffic" where it reads 1. */
 export function trafficTimes(k: number): string {
-  if (k === 1) return "today's traffic"
-  const n = k >= 10 ? String(Math.round(k)) : k >= 1 ? String(Number(k.toFixed(1))) : String(Number(k.toFixed(2)))
-  return `${n} times today's traffic`
+  // A tiny level that rounds to 0 still isn't none.
+  const n = k >= 10 ? String(Math.round(k)) : k >= 1 ? String(Number(k.toFixed(1))) : k > 0 && k < 0.005 ? 'under 0.01' : String(Number(k.toFixed(2)))
+  return n === '1' ? "today's traffic" : `${n} times today's traffic`
 }
 
 export const OTHER = {
@@ -89,8 +89,8 @@ export const CHART = {
   now: 'How it runs now',
   bands: 'Shaded bands run from low to high. The line is the likely cost.',
   today: 'your traffic today',
-  range12w: 'your traffic over the last 12 weeks',
-  range12wLine: (lo: string, hi: string) => `Over the last 12 weeks your traffic ran from ${lo} to ${hi}.`,
+  range12w: (n: number) => `your traffic over the last ${n} weeks`,
+  range12wLine: (n: number, lo: string, hi: string) => `Over the last ${n} weeks your traffic ran from ${lo} to ${hi}.`,
   trend: (k: string) => `At the six-month trend, traffic would be ${k} in six months.`,
   crossing: (k: number, altCheaperAbove: boolean, option: string) =>
     altCheaperAbove

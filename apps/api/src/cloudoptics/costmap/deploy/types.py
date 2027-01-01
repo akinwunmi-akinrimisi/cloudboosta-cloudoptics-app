@@ -30,7 +30,7 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, Literal
 
@@ -325,6 +325,27 @@ class History:
             raise ValueError("demand, weekday and local hour must be aligned hour by hour")
 
 
+@dataclass(frozen=True)
+class TrafficRange:
+    """The 12-week traffic range of the break-even view (ADR-024 §4.5.1, "The 12-week traffic
+    range"; ``traffic.traffic_range``): the quietest (``lo``) and the busiest (``hi``) week of 7
+    consecutive whole local days among the last 84, as multiples of today's traffic month, over
+    ``blocks`` such weeks from ``days`` days with a reading, in the window ``first_day`` to
+    ``last_day``; ``from_day`` is the first whole day read in it (``None`` with none), from
+    which the page counts the weeks the range covers (``traffic.weeks_covered``). ``lo`` and
+    ``hi`` are ``None`` with a ``reason`` (``traffic.HISTORY``, ``traffic.BEHIND``,
+    ``traffic.NO_TRAFFIC_TODAY``)."""
+
+    lo: float | None
+    hi: float | None
+    days: int
+    blocks: int
+    first_day: date | None
+    last_day: date | None
+    reason: str | None = None
+    from_day: date | None = None
+
+
 def _finite(value: object) -> object:
     """A NaN or infinite number is unknown, never a value (S49; the expression language also
     reads it as UNKNOWN)."""
@@ -367,6 +388,8 @@ class DeployContext:
     start_how: int = 0
     #: What the shared draws read (plan Task 25); ``None`` reads ``demand_h`` in UTC.
     history: History | None = None
+    #: The last 12 weeks' traffic against today's (PRD 3d-4); ``None``: not worked out.
+    traffic_range: TrafficRange | None = None
 
     @property
     def month_how(self) -> int:

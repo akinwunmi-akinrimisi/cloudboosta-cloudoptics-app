@@ -84,8 +84,8 @@ describe('BreakEvenChart', () => {
   })
 
   it('today, the 12-week range, the trend and the crossing are in words', () => {
-    // The API sends no 12-week range yet (PR #192); when it does, the chart draws and says it.
-    draw({ ...FARGATE(), range12w: [0.8, 1.3] })
+    // The demo sends no 12-week range; when the API does, the chart draws and says it.
+    draw({ ...FARGATE(), range12w: [0.8, 1.3], range12wWeeks: 12 })
     const svg = screen.getByRole('img', { name: /Cost a month as traffic changes/ })
     expect(within(svg as unknown as HTMLElement).getByText(CHART.today)).toBeTruthy()
     expect(screen.getByText(CHART.crossing(2.44, false, 'ECS on Fargate'))).toBeTruthy()
@@ -105,6 +105,36 @@ describe('BreakEvenChart', () => {
     expect(container.querySelector('[data-range12w]')).toBeNull()
     expect(container.querySelector('[data-trend]')).toBeNull()
     expect(screen.getByRole('list', { name: CHART.key }).textContent).not.toMatch(/12 weeks|trend/)
+  })
+
+  it('a door with 5 weeks of readings: the range says 5 weeks, not 12 (review S4)', () => {
+    const { container } = draw({ ...FARGATE(), range12w: [0.7, 1.4], range12wWeeks: 5 })
+    expect(screen.getByText("Over the last 5 weeks your traffic ran from 0.7 times today's traffic to 1.4 times today's traffic.")).toBeTruthy()
+    expect(screen.getByRole('list', { name: CHART.key }).textContent).toContain('your traffic over the last 5 weeks')
+    expect(container.textContent).not.toMatch(/12 weeks/)
+  })
+
+  it('a range without the weeks it covers is not shown', () => {
+    // The API always sends both; a range that can't say what it covers says nothing.
+    const { container } = draw({ ...FARGATE(), range12w: [0.8, 1.3], range12wWeeks: null })
+    expect(container.querySelector('[data-range12w]')).toBeNull()
+    expect(container.textContent).not.toMatch(/weeks/)
+  })
+
+  it('a range shown has no why line (review N9)', () => {
+    const { container } = draw({ ...FARGATE(), range12w: [0.8, 1.3], range12wWeeks: 12, range12wWhy: null })
+    const lines = [...container.querySelectorAll('figcaption p')].map((p) => p.textContent)
+    expect(lines.filter((t) => !t)).toEqual([])
+    expect(lines.filter((t) => /weeks/.test(t ?? ''))).toEqual([
+      "Over the last 12 weeks your traffic ran from 0.8 times today's traffic to 1.3 times today's traffic.",
+    ])
+  })
+
+  it("no 12-week range yet: says why, in the API's words", () => {
+    const why = 'Not enough history yet to show your last 12 weeks: we need 4 weeks of readings in a row.'
+    const { container } = draw({ ...FARGATE(), range12w: null, range12wWhy: why })
+    expect(screen.getByText(why)).toBeTruthy()
+    expect(container.querySelector('[data-range12w]')).toBeNull()
   })
 
   it('an option the report did not work out says so and draws nothing', () => {

@@ -1443,7 +1443,12 @@
       }
     }
   ],
-  "range12w": null,
+  "range12w": [
+    0.6,
+    1.3
+  ],
+  "range12wWeeks": 12,
+  "range12wWhy": null,
   "today": 1.0,
   "trend6m": null,
   "vetoed": []

@@ -101,6 +101,8 @@ export const BREAK_EVEN: Shape = {
   vetoed: [{ kLo: 'number', kHi: 'number', vetoId: 'string', reason: 'string' }],
   today: 'number',
   range12w: { either: ['null', ['number']] },
+  range12wWeeks: 'number|null',
+  range12wWhy: 'string|null',
   trend6m: 'number|null',
 }
 export const REPORT: Shape = {

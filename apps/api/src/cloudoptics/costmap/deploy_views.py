@@ -49,12 +49,13 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 from pydantic import Field
 
 from cloudoptics.costmap.deploy.draws import PROFILE_OUTDATED_OVER_LIMIT
 from cloudoptics.costmap.deploy.replatform import couldnt_check_text
+from cloudoptics.costmap.deploy.traffic import weeks_covered
 from cloudoptics.costmap.deploy.tune import reason_text
 from cloudoptics.costmap.deploy_couldnt_see import TEXT as COULDNT_TEXT
 from cloudoptics.costmap.deploy_couldnt_see import over_limit_item
@@ -65,6 +66,7 @@ from cloudoptics.costmap.report.copy import (
     GATE_TEXT,
     NO_OTHER_WAYS,
     NOTHING_UNSEEN,
+    RANGE12W_WHY,
     RANGE_LEGEND,
     REJECTED_LABEL,
     REJECTED_TEXT,
@@ -376,8 +378,15 @@ class BreakEvenView(ApiModel):
     always_cheaper: Literal["alt", "present"] | None
     vetoed: list[VetoedStretch]
     today: float
-    #: The 12-week traffic range as multiples of today's: no stored source yet (null).
+    #: The quietest and the busiest week of the last 12, as multiples of today's traffic
+    #: (ADR-024 §4.5.1, PRD 3d-4); null under 28 days of readings or none worked out.
     range12w: tuple[float, float] | None = Field(alias="range12w")
+    #: The whole weeks ``range12w`` covers, 4 to 12 (fewer than 12 for an application or
+    #: front door younger than that, review S4); null with ``range12w``.
+    range12w_weeks: int | None = Field(alias="range12wWeeks")
+    #: Why ``range12w`` is null, in words (``RANGE12W_WHY``); null when it isn't, or when the
+    #: report worked no range out (a report from before it did).
+    range12w_why: str | None = Field(alias="range12wWhy")
     #: Traffic in six months at the profile's trend, as a multiple of today's; null unknown.
     trend6m: float | None = Field(alias="trend6m")
 
@@ -772,10 +781,52 @@ def option_detail(stored: Stored, o: Mapping[str, Any]) -> OptionDetail:
     )
 
 
-def break_even_view(o: Mapping[str, Any], trend_month_pct: float | None) -> BreakEvenView:
+def _figure(value: object) -> float:
+    """A stored range end to 3 significant figures: everything the page shows (1 decimal from
+    1, 2 below), and a tiny non-zero level stays non-zero (review N5)."""
+    return float(f"{float(str(value)):.3g}")
+
+
+class Range12w(NamedTuple):
+    """The break-even view's traffic range: ``span`` (lo, hi) as multiples of today's traffic
+    over ``weeks`` whole weeks, else ``None`` with ``why`` in words."""
+
+    span: tuple[float, float] | None
+    weeks: int | None
+    why: str | None
+
+
+def traffic_range12w(stored: Stored, workload_id: str) -> Range12w:
+    """The workload's 12-week traffic range as the report stored it (``WorkloadPlan.
+    traffic_range``, ADR-024 §4.5.1): ``(lo, hi)`` as multiples of today's traffic over the
+    whole weeks from its first whole day read (``traffic.weeks_covered``), else ``None`` with
+    why in words (``RANGE12W_WHY`` by its ``reason``; ``None`` when the report worked out none,
+    or stored no first day read, so what the range covers can't be said)."""
+    for wp in stored.plan.get("workloads") or []:
+        if str(wp.get("workload_id")) != workload_id:
+            continue
+        r = wp.get("traffic_range")
+        if not isinstance(r, Mapping):
+            break
+        if r.get("lo") is None or r.get("hi") is None:
+            return Range12w(None, None, RANGE12W_WHY.get(str(r.get("reason"))))
+        if r.get("from_day") is None or r.get("last_day") is None:
+            break
+        weeks = weeks_covered(
+            date.fromisoformat(str(r["from_day"])), date.fromisoformat(str(r["last_day"]))
+        )
+        return Range12w((_figure(r["lo"]), _figure(r["hi"])), weeks, None)
+    return Range12w(None, None, None)
+
+
+def break_even_view(
+    o: Mapping[str, Any],
+    trend_month_pct: float | None,
+    range12w: Range12w | None = None,
+) -> BreakEvenView:
     """The cost against traffic of the present and the option (ADR-024 §4.5): the P10-P90
-    bands, where they cross, the stretches a veto blocks, today (k = 1) and the trend carried
-    six months on. The 12-week range has no stored source yet (null)."""
+    bands, where they cross, the stretches a veto blocks, today (k = 1), the last 12 weeks'
+    traffic range (``traffic_range12w``) and the trend carried six months on."""
     b = o.get("break_even") if isinstance(o.get("break_even"), Mapping) else {}
     assert isinstance(b, Mapping)
     vetoes = load_catalogue().vetoes
@@ -806,7 +857,9 @@ def break_even_view(o: Mapping[str, Any], trend_month_pct: float | None) -> Brea
         always_cheaper=b.get("always_cheaper"),
         vetoed=stretches,
         today=1.0,
-        range12w=None,
+        range12w=range12w.span if range12w else None,
+        range12w_weeks=range12w.weeks if range12w else None,
+        range12w_why=range12w.why if range12w else None,
         trend6m=None if trend is None else round(trend, 3),
     )
 

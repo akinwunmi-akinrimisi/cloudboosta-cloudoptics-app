@@ -778,7 +778,11 @@ async def application_break_even(
     ).first()
     features = dict(profile.features) if profile is not None and profile.features else {}
     trend = features.get("trend_month_pct")
-    view = views.break_even_view(o, float(trend) if isinstance(trend, int | float) else None)
+    view = views.break_even_view(
+        o,
+        float(trend) if isinstance(trend, int | float) else None,
+        views.traffic_range12w(latest.stored, workload_id),
+    )
     return await _shown(session, access, view)
 
 

@@ -355,17 +355,29 @@ def demand(
     period: int = HOUR,
     now: datetime | None = None,
 ) -> Series | None:
-    """Hourly (or, with ``period=60``, per-minute) demand of the workload, on one grid."""
+    """Hourly (or, with ``period=60``, per-minute) demand of the workload, on one grid.
+
+    The series starts at the demand metric's own first point, not the workload's: a front door
+    newer than the compute (a load balancer or target group added or replaced) has no point
+    before it existed, and those hours are unknown, not zero traffic (ADR-024 §4.5.1; PR #261
+    review S2). Zero-traffic gaps are 0 only from there on. With no point at all, the workload's
+    first seen stands (a door with no request in the whole read). Only the report job calls this
+    (``deploy_jobs``): the profile's own features read ``hourly`` from the workload's frame."""
     del workload  # the series are already the workload's own (``queries_for([w])``)
     f = frame(series, now=now or datetime.now(UTC), tz="UTC")
     parts = demand_parts(parsed(series, period))
     if f is None or not parts:
         return None
+    seen = [t for p in parts if (t := _first_point(p.series)) is not None]
+    first = _floor(min(seen), HOUR) if seen else f.first_seen
     if period == HOUR:
-        return Series(f.start, HOUR, tuple(hourly(parts, f)))
+        own = Frame(max(f.start, first), f.end, first, f.tz)
+        if own.start >= own.end:
+            return None
+        return Series(own.start, HOUR, tuple(hourly(parts, own)))
     start = min(p.series.start for p in parts)
     n = int((max(p.series.end for p in parts) - start).total_seconds() // period)
-    cols = [on_grid(p, start, n, period, f.first_seen) for p in parts]
+    cols = [on_grid(p, start, n, period, first) for p in parts]
     return Series(start, period, tuple(combine(cols, sum)))
 
 

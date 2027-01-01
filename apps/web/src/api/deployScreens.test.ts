@@ -139,7 +139,7 @@ describe('demo: PR 10b screens', () => {
     const shown = curves.filter((c) => c.points.length > 0)
     expect(shown.some((c) => c.vetoed.length > 0)).toBe(true)
     expect(shown.some((c) => c.crossings.length > 0)).toBe(true)
-    // Left out by the report's time box: no points. The 12-week range has no source yet (null).
+    // Left out by the report's time box: no points. The demo keeps no 12-week range (null).
     expect(curves.some((c) => c.points.length === 0)).toBe(true)
     for (const c of curves) expect(c.range12w).toBeNull()
     for (const c of shown) {

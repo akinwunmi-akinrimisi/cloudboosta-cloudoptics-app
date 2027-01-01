@@ -231,13 +231,15 @@ const NOT_COMPUTED: BreakEvenView = {
   vetoed: [],
   today: 1,
   range12w: null,
+  range12wWeeks: null,
+  range12wWhy: null,
   trend6m: null,
 }
 
 /** Cost against traffic for the present and for an option: where they cross, the option starts or stops winning. */
 export function breakEvenFor(optionId: string): BreakEvenView {
-  // The 12-week range has no stored source yet: the API sends null (PR #192).
-  const shape = { today: 1, range12w: null }
+  // The demo keeps no 12 weeks of readings: null, as the API sends under 28 days (ADR-024 §4.5.1).
+  const shape = { today: 1, range12w: null, range12wWeeks: null, range12wWhy: null }
   if (optionId === 'ecs_fargate') {
     // Fargate is cheaper until about 2.4 times today's traffic; above twelve times it a task would be too big.
     return {

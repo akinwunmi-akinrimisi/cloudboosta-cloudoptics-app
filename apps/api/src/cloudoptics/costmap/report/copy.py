@@ -951,6 +951,18 @@ RANGE_LEGEND = (
     "Each range shows a low, a likely and a high amount: our estimate is likely to fall "
     "between the low and the high."
 )
+#: Why the break-even view shows no 12-week traffic range, by the stored range's ``reason``
+#: (ADR-024 §4.5.1; ``deploy.traffic``), shown under the chart instead of the range.
+RANGE12W_WHY: Mapping[str, str] = MappingProxyType(
+    {
+        "history": (
+            "Not enough history yet to show your last 12 weeks: "
+            "we need 4 weeks of readings in a row."
+        ),
+        "readings_behind": "Your last 12 weeks show once our newest traffic readings are in.",
+        "no_traffic_today": "Your last 12 weeks can't show: there is no traffic today to compare.",
+    }
+)
 NO_TUNE = "We have no change to recommend to how this application runs today."
 NO_OTHER_WAYS = "We have no other way of running this application to recommend yet."
 NOTHING_UNSEEN = "We could see everything we needed for this report."
