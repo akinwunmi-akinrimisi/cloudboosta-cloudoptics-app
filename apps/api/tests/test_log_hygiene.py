@@ -382,7 +382,9 @@ async def test_text_made_from_an_exception_is_replaced_by_its_summary(
             "exc_info": (type(error), error, error.__traceback__),
         }
     )
-    lines = [logging.Formatter("%(message)s").format(built)]
+    # The exception as the message itself, set after the factory ran.
+    alone = logging.makeLogRecord({"name": "cloudoptics.log_hygiene", "msg": error})
+    lines = [logging.Formatter("%(message)s").format(record) for record in (built, alone)]
     log = logging.getLogger("cloudoptics.log_hygiene")
     with caplog.at_level(logging.INFO, logger="cloudoptics.log_hygiene"):
         log.warning("not saved: %s", [error])
@@ -392,9 +394,19 @@ async def test_text_made_from_an_exception_is_replaced_by_its_summary(
             log.warning("not saved: %s", str(exc))
             log.warning(f"not saved: {exc}")
             log.warning("not saved: %r", exc)
+        # Text made from the cause of the exception being handled.
+        try:
+            try:
+                raise error
+            except IntegrityError as inner:
+                raise RuntimeError("not saved") from inner
+        except RuntimeError as exc:
+            log.warning("because: " + str(exc.__cause__))
     said = "\n".join(lines) + "\n" + formatted(caplog.records)
     assert not leaked(said), said
-    assert said.count(SUMMARY) >= 6, said  # the built record's line and traceback, and 4 lines
+    # The built record's line and traceback, the record with the exception as its message,
+    # and 5 lines.
+    assert said.count(SUMMARY) >= 8, said
 
 
 async def test_a_warning_or_an_info_with_a_traceback_is_made_safe(app, database, caplog) -> None:  # type: ignore[no-untyped-def]
