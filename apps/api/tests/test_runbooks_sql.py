@@ -1428,13 +1428,15 @@ def thresholds() -> list[tuple[str, str]]:
         ("RB-34", f"A failure that heals within about {_span(ourside.PERSIST)}"),
         (
             "RB-34",
-            f"{ourside.NO_ANSWER_SWEEPS} sweeps in a row whose own call got no answer "
-            f"({(ourside.NO_ANSWER_SWEEPS - 1) * gap} minutes from the first)",
+            f"{ourside.FAILED_SWEEPS} sweeps in a row whose own call failed, refused or no answer "
+            f"in any mix ({(ourside.FAILED_SWEEPS - 1) * gap} minutes from the first)",
         ),
         (
             "RB-34",
-            f"within {(ourside.NO_ANSWER_SWEEPS - 1) * gap} to {ourside.NO_ANSWER_SWEEPS * gap} "
-            f"minutes of its start ({(ourside.NO_ANSWER_SWEEPS + 1) * gap} with one sweep late",
+            f"normally within {(ourside.FAILED_SWEEPS - 1) * gap} to {ourside.FAILED_SWEEPS * gap} "
+            f"minutes of its start, from about {(ourside.FAILED_SWEEPS - 2) * gap} when a sweep "
+            f"runs late or a stalled one is queued again just before the next, and "
+            f"{(ourside.FAILED_SWEEPS + 1) * gap} with one sweep missed",
         ),
         ("RB-34", f"`Our own AWS access is working again (RB-34)`, due for {working_for}"),
         ("RB-34", f"whether it ran in the last {2 * gap} minutes (two sweeps)"),

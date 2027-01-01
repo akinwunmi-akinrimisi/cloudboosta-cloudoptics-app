@@ -13,7 +13,12 @@ from dataclasses import asdict, dataclass, field
 from datetime import date, timedelta
 from typing import Any, Literal
 
-from botocore.exceptions import BotoCoreError, ClientError
+from botocore.exceptions import (
+    BotoCoreError,
+    ClientError,
+    NoCredentialsError,
+    PartialCredentialsError,
+)
 
 from cloudoptics.connectors.aws import BrokerRenewalError, about_us, no_answer, not_now
 
@@ -86,12 +91,16 @@ def _answered(exc: Exception, check: str) -> None:
     ``aws.no_answer`` (our own credentials, "not now", none at all). Once the role is assumed,
     every call is made as the customer's role in their account, so a code about the caller's
     credentials (OptInRequired, say) is about theirs: an answer. Only "not now" and botocore's
-    own errors are no answer there (#236 review N1)."""
+    own errors are no answer there (#236 review N1). No credentials of ours to sign with
+    (botocore's ``NoCredentialsError``, ``PartialCredentialsError``) is ours too, as the staff
+    alert's own call counts it (#272 review N10)."""
     ours = None
     if check == "assume_role":
         unanswered = no_answer(exc)
         if about_us(exc) and not (isinstance(exc, ClientError) and not_now(exc)):
             ours = "broker_role" if isinstance(exc, BrokerRenewalError) else "assume_role"
+        elif isinstance(exc, NoCredentialsError | PartialCredentialsError):
+            ours = "assume_role"
     else:
         unanswered = isinstance(exc, BotoCoreError) or (
             isinstance(exc, ClientError) and not_now(exc)

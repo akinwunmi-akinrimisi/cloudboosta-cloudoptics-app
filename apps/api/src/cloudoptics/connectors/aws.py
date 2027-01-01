@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import copy
 import logging
 import secrets
 import threading
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, Protocol
@@ -322,6 +323,12 @@ class BrokerRenewalError(ClientError):
     counts it as "no access" or "role gone" (ADR-029 §8). AWS's code is kept."""
 
 
+class RenewalInProgress(TimeoutError):  # noqa: N818 (an outcome, like CouldNotCheck)
+    """A caller with no usable broker credentials waited ``RENEW_WAIT_S`` for another caller's
+    renewal, which had not ended: no answer yet, about us. Its own type, so the staff alert
+    (``connectors.ourside``) tells it from any other timeout (#272 review N12)."""
+
+
 def _answer(exc: Exception) -> str:
     """What a failed AWS call is logged as: AWS's error code, or the exception's type; never
     its message."""
@@ -420,13 +427,35 @@ class RenewalFailure:
 RENEWAL_FAILURES_KEPT = 20
 
 
+class _Renewal(threading.Event):
+    """A renewal in progress, set when it ends. ``failed``: what it raised with nothing usable
+    left, for the callers that waited on it (``_renewed``)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.failed: BaseException | None = None
+
+
+def _raised_again(exc: BaseException) -> BaseException:
+    """A renewal's failure, for a caller that waited on it: a new exception of the same kind and
+    code, so no two threads raise the same object (#272 review S5, R11). botocore pickles
+    every ``ClientError`` as a plain one, so the refusal is built again as
+    ``BrokerRenewalError``."""
+    if isinstance(exc, ClientError):
+        return BrokerRenewalError(exc.response, exc.operation_name)
+    try:
+        return copy.copy(exc)
+    except Exception:
+        return RenewalInProgress("the broker's credentials are being renewed or could not be")
+
+
 @dataclass
 class _Renewable:
     """Credentials renewed before they expire, by one caller at a time (``_renewed``)."""
 
     session: Any = None
     expires: datetime | None = None
-    renewing: threading.Event | None = None
+    renewing: _Renewal | None = None
 
     def usable(self, now: datetime, margin: timedelta = timedelta(0)) -> Any:
         if self.session is None or self.expires is None or self.expires - now <= margin:
@@ -480,7 +509,9 @@ class SessionFactory:
         The renewal is a network call (STS, Roles Anywhere) and is made without the factory's
         lock: one caller renews while the others keep using the current credentials until
         they expire, so a slow or stalled renewal holds no one else up. A caller with nothing
-        usable waits for that renewal at most ``RENEW_WAIT_S``, then fails (``TimeoutError``).
+        usable waits for that renewal at most ``RENEW_WAIT_S``: it gets the renewed credentials,
+        or what the renewal failed with (a refusal is a refusal for every caller, #272 review
+        S5), or ``RenewalInProgress`` when it has not ended.
 
         A renewal that fails while the current credentials are still valid is logged (AWS's
         code or the type) and the renewer uses them too; the next caller tries again. They are
@@ -496,7 +527,7 @@ class SessionFactory:
             event = held.renewing
             mine = event is None
             if event is None:
-                held.renewing = event = threading.Event()
+                held.renewing = event = _Renewal()
         if not mine:
             if current is not None:
                 return current
@@ -505,7 +536,9 @@ class SessionFactory:
                     renewed = held.usable(self._clock())
                 if renewed is not None:
                     return renewed
-            raise TimeoutError("the broker's credentials are being renewed or could not be")
+                if event.failed is not None:
+                    raise _raised_again(event.failed)
+            raise RenewalInProgress("the broker's credentials are being renewed or could not be")
         try:
             try:
                 creds = renew()
@@ -521,7 +554,10 @@ class SessionFactory:
                     self._failed_renewal(held, exc)
                     return current
                 if isinstance(exc, ClientError) and not isinstance(exc, BrokerRenewalError):
-                    raise BrokerRenewalError(exc.response, exc.operation_name) from exc
+                    refused = BrokerRenewalError(exc.response, exc.operation_name)
+                    event.failed = refused
+                    raise refused from exc
+                event.failed = exc
                 raise
             session = self._from_credentials(creds)
             with self._lock:
@@ -541,12 +577,23 @@ class SessionFactory:
             kept = self._renewal_failures[-(RENEWAL_FAILURES_KEPT - 1) :]
             self._renewal_failures = [*kept, failure]
 
-    def renewal_failures(self) -> list[RenewalFailure]:
+    def renewal_failures(self) -> list[tuple[RenewalFailure, timedelta]]:
         """The renewals that failed while the current credentials still worked, since the last
-        call (``RenewalFailure``), oldest first: each is returned once."""
+        call (``RenewalFailure``), oldest first, each with how long ago it failed by this
+        factory's clock, so the caller places it on its own clock (#272 review N9). Each is
+        returned once, unless given back (``give_back_renewal_failures``)."""
         with self._lock:
+            now = self._clock()
             taken, self._renewal_failures = self._renewal_failures, []
-        return taken
+        return [(failure, now - failure.at) for failure in taken]
+
+    def give_back_renewal_failures(self, failures: Sequence[RenewalFailure]) -> None:
+        """Failures taken by ``renewal_failures`` that the caller could not record (its
+        transaction failed, #272 review N8): the next call returns them again, before any newer
+        one. The newest ``RENEWAL_FAILURES_KEPT`` are kept."""
+        with self._lock:
+            kept = [*failures, *self._renewal_failures]
+            self._renewal_failures = kept[-RENEWAL_FAILURES_KEPT:]
 
     def _process_session(self) -> Any:
         if self._credentials is None:

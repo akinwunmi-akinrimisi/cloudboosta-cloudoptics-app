@@ -292,9 +292,10 @@ class Settings(BaseSettings):
     fx_rate_owner_emails: str = ""
     # Our own AWS access failing (OURSIDE-ALERT, docs/11g RB-34, ADR-029 §8): every 15 minutes
     # the worker checks our own AWS credentials (``connectors.ourside``); once they have been
-    # refused for 10 minutes, or AWS has not answered four sweeps in a row, it emails staff
-    # once, and once more when they work again; with Roles Anywhere it also warns 7 days and 1
-    # day before the certificate expires. It goes to every ``platform_admin_emails`` address.
+    # refused for 10 minutes, or four sweeps in a row have failed (refused or no answer), it
+    # emails staff once, and once more when they work again; with Roles Anywhere it also warns
+    # 7 days and 1 day before the certificate expires. It goes to every ``platform_admin_emails``
+    # address.
     # Off, the job and the checks read, call, send and write nothing. Unset, it is on in
     # staging and production (``_ourside_alerts_where_deployed``), unlike the stale-rate alert:
     # it tells staff about our own fault and no customer sees it; and off in development and CI,

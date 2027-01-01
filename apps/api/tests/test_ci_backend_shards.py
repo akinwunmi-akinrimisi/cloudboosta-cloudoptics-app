@@ -701,6 +701,12 @@ TIMING_BY_HAND = {
             "(1 <= most_waiting), which depends on how the threads are scheduled"
         ),
     },
+    "test_session_factory.py": {
+        "test_3a_3_a_caller_that_waited_on_a_failed_renewal_gets_its_failure": (
+            "the second caller is given 0.2 s to reach its wait on the renewal in progress "
+            "before the renewal fails; on a busy runner it may arrive late and renew itself"
+        ),
+    },
 }
 
 

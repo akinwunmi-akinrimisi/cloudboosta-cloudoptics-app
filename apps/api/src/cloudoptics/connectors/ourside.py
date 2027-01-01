@@ -13,9 +13,10 @@ to perform this operation"; an explicit deny does not stop it), so whatever fail
 read, a wrong secret), or the network and AWS not answering. It touches no customer.
 
 No answer (``unanswered``): botocore's transport errors (unreachable, timed out, the connection
-closed), the session factory's ``TimeoutError`` (a renewal in progress), AWS "not now"
-(``aws.not_now``: throttled, a server error), at the broker role's renewal too, and IAM Roles
-Anywhere's own (``RolesAnywhereError.not_now``: 429, 5xx, the network).
+closed), the session factory's ``RenewalInProgress`` (another caller's renewal had not ended), AWS
+"not now" (``aws.not_now``: throttled, a server error), at the broker role's renewal too, and IAM
+Roles Anywhere's own (``RolesAnywhereError.not_now``: 429, 5xx, the network). A caller that waited
+on another's renewal gets what that renewal got: a refusal is a refusal for both (review S5).
 
 The connection checks record what they learnt about our access (``note``, ``source`` "check",
 with the check's job id): a refusal about our own credentials at the AssumeRole
@@ -24,29 +25,36 @@ role), any refused ``RolesAnywhereError``, and no answer at the AssumeRole (``cl
 Never a customer's answer: their role refusing us (AccessDenied, #236), or a later check made
 as their role in their account. A renewal of our credentials refused while the current ones
 still work (``SessionFactory.renewal_failures``, logged "broker credentials not renewed") is
-recorded too (``source`` "renewal"), minutes before the outage. No row holds a workspace,
-connection, account, ARN or AWS's message.
+recorded too (``source`` "renewal"), minutes before the outage; a sweep whose transaction fails
+gives them back, so the next one records them (review N8). One clock: the sweep takes the
+database's time (``now()``, as the checks' rows do), and a renewal's row is placed by its age
+(review N9). No row holds a workspace, connection, account, ARN or AWS's message.
 
 An incident opens (at most one open: a partial unique index) in one of two ways:
 
 - **Refused** (``PERSIST``): the sweep's own call refused, and refusals (the sweep's, the checks'
   or the renewals') going back at least 10 minutes, with no sweep between whose own call was not
   refused. With a sweep every 15 minutes that is two sweeps in a row refused, or one refused
-  sweep after 10 minutes of refused checks. A sweep that worked, or got no answer, starts the
-  count again, so two one-off refusals around a sweep with no answer are not an outage
-  (review N1). One refusal is not enough: a key rotation (RB-09), IAM's eventual consistency and
-  a clock skew (RequestExpired) each fail calls for a few minutes and then heal themselves, and
-  an email about something that has healed asks staff to do nothing (Google SRE book,
-  "Monitoring Distributed Systems": "Every page should be actionable"). The number of workspaces
-  does not enter it: no customer can cause these codes, so a second workspace adds no evidence.
+  sweep after 10 minutes of refused checks. A sweep that worked, or got no answer, starts this
+  count again, so two one-off refusals around a sweep with no answer are not an outage by
+  themselves (review N1); the next count takes them. One refusal is not enough: a key
+  rotation (RB-09), IAM's eventual consistency and a clock skew (RequestExpired) each fail
+  calls for a few minutes and then heal themselves, and an email about something that has
+  healed asks staff to do nothing (Google SRE book, "Monitoring Distributed Systems": "Every
+  page should be actionable"). The number of workspaces does not enter it: no customer can
+  cause these codes, so a second workspace adds no evidence.
   The cost: a failure that heals within about 10 to 25 minutes may send its two emails, and one
   that heals in under about 10 is never emailed (the log still has it).
-- **No answer** (``NO_ANSWER_SWEEPS``): four sweeps in a row whose own call got no answer (45
-  minutes from the first), with no sweep between that got one. Customers' data stops as surely
-  as when our credentials are refused, but short gaps (a network blip, an AWS event of a few
-  minutes) heal by themselves; four sweeps emails an outage within 45 to 60 minutes of its start
-  (75 with one sweep late or missed), inside the 90 minutes a customer's data may be late
-  before someone must know (review B2), and lets shorter gaps pass with a log line each sweep.
+- **Failing** (``FAILED_SWEEPS``): four sweeps in a row whose own call failed, refused or no
+  answer in any mix, restarted only by a sweep whose call worked (review S5: refusals and no
+  answers taking turns never met either count alone). The kind is the last sweep's: no answer,
+  or the refusal's. Customers' data stops as surely when AWS does not answer us as when it
+  refuses us, but short gaps (a network blip, an AWS event of a few minutes) heal by themselves.
+  Four sweeps are 45 minutes from the first, and the first comes 0 to 15 minutes into the
+  outage, so it is emailed at the 4th failing sweep: normally 45 to 60 minutes from its start,
+  from about 30 when a sweep runs late or a stalled one is queued again just before the next,
+  and 75 with one sweep missed. That is inside the 90 minutes a customer's data may be late
+  before someone must know (review B2, N11); shorter gaps pass with a log line each sweep.
 
 It ends only when the sweep's own call works; another failure, or no answer, ends nothing. Its
 emails go once to each staff address (``platform_admin_emails``), through the email-once rules
@@ -97,6 +105,8 @@ from cloudoptics.connectors.aws import (
     OUR_CREDENTIALS,
     STACK_REGION,
     BrokerRenewalError,
+    RenewalFailure,
+    RenewalInProgress,
     not_now,
 )
 from cloudoptics.connectors.rolesanywhere import RolesAnywhereError, load_certificates
@@ -120,8 +130,9 @@ Source = Literal["sweep", "check", "renewal"]
 
 #: Refusals must span this long, with no other sweep between, before staff are emailed.
 PERSIST = timedelta(minutes=10)
-#: Sweeps in a row with no answer before staff are emailed (45 minutes from the first).
-NO_ANSWER_SWEEPS = 4
+#: Sweeps in a row whose own call failed (refused or no answer, in any mix) before staff are
+#: emailed: 45 minutes from the first.
+FAILED_SWEEPS = 4
 #: The "working again" email is due for this long after the incident ended (a send Postmark
 #: certainly refused is tried again by each run meanwhile).
 WORKING_FOR = timedelta(days=1)
@@ -169,12 +180,13 @@ RUN = text(
     "COALESCE((SELECT max(at) FROM ourside_signal WHERE source = 'sweep' "
     "AND outcome <> 'refused' AND at <= :now), '-infinity')"
 )
-#: The sweeps in a row whose own call got no answer, and the first of them.
+#: The sweeps in a row whose own call failed (refused or no answer) since the last one whose
+#: call worked, and the first of them (review S5).
 STREAK = text(
     "SELECT count(*) AS n, min(at) AS first FROM ourside_signal "
-    "WHERE source = 'sweep' AND outcome = 'no_answer' AND at <= :now AND at > "
+    "WHERE source = 'sweep' AND outcome <> 'ok' AND at <= :now AND at > "
     "COALESCE((SELECT max(at) FROM ourside_signal WHERE source = 'sweep' "
-    "AND outcome <> 'no_answer' AND at <= :now), '-infinity')"
+    "AND outcome = 'ok' AND at <= :now), '-infinity')"
 )
 OPEN_INCIDENT = text(
     "INSERT INTO ourside_incident (id, started_at, opened_at, kind, hop, code, workspaces) "
@@ -186,9 +198,10 @@ DUE = text(
     "SELECT id, started_at, opened_at, ended_at, kind, hop, code, workspaces "
     "FROM ourside_incident WHERE ended_at IS NULL OR ended_at >= :since ORDER BY opened_at"
 )
+#: The calls that failed (refused or no answer) since the incident started, by code and call.
 CODES = text(
     "SELECT code, hop, count(*) AS n FROM ourside_signal "
-    "WHERE outcome = :outcome AND at >= :since AND at <= :until "
+    "WHERE outcome <> 'ok' AND at >= :since AND at <= :until "
     "GROUP BY code, hop ORDER BY n DESC, code, hop LIMIT 10"
 )
 #: Workspaces whose queued check was stopped on our side since ``since``: a count only, read
@@ -205,6 +218,8 @@ UNADDRESSED = text(
 SWEPT = text(
     "INSERT INTO ourside_sweep (id, probe, status, sent) VALUES (:id, :probe, :status, :sent)"
 )
+#: The database's time: the sweep's rows keep the clock the checks' rows keep (review N9).
+DB_NOW = text("SELECT now()")
 #: Claimed when new, or after a send Postmark certainly refused (``notifications.once``).
 CLAIM = text(
     "INSERT INTO staff_notification (id, dedupe_key, recipient, subject, status) "
@@ -257,10 +272,12 @@ def _named(exc: BaseException) -> str:
 def unanswered(exc: BaseException) -> bool:
     """AWS gave no answer about our access: botocore's transport errors (its
     ``ConnectionError``: unreachable, the connection timed out; ``HTTPClientError``: the read
-    timed out, the connection closed), the session factory's ``TimeoutError`` (a
-    renewal in progress), AWS "not now" (``aws.not_now``: throttled, a server error; at the
-    broker role's renewal too, review S1), or IAM Roles Anywhere's (``RolesAnywhereError``)."""
-    if isinstance(exc, (Unreachable, HTTPClientError, TimeoutError)):
+    timed out, the connection closed), the session factory's ``RenewalInProgress`` (another
+    caller's renewal had not ended), AWS "not now" (``aws.not_now``: throttled, a server error;
+    at the broker role's renewal too, review S1), or IAM Roles Anywhere's
+    (``RolesAnywhereError``). Not any other ``TimeoutError``: another cloud's check raises those
+    too, and they say nothing about our AWS access (review N12)."""
+    if isinstance(exc, (Unreachable, HTTPClientError, RenewalInProgress)):
         return True
     if isinstance(exc, ClientError):
         return not_now(exc)
@@ -272,7 +289,7 @@ def _where(exc: BaseException, hop: str) -> str:
         return SESSION_HOP
     if isinstance(exc, BrokerRenewalError):
         return BROKER_HOP
-    if isinstance(exc, TimeoutError):
+    if isinstance(exc, RenewalInProgress):
         return WAIT_HOP
     return hop
 
@@ -312,7 +329,10 @@ def _ours(exc: BaseException, hop: str) -> Fault:
 def probed(exc: BaseException) -> Fault:
     """The sweep's own call failed. GetCallerIdentity needs no permission, so everything but
     no answer is ours: NoCredentialsError (no key at all), the ValueError of a key that cannot
-    be read, SignatureDoesNotMatch (a wrong secret) and the rest (review B1)."""
+    be read, SignatureDoesNotMatch (a wrong secret) and the rest (review B1). Only our AWS call
+    runs there, so any timeout is no answer."""
+    if isinstance(exc, TimeoutError) and not isinstance(exc, RenewalInProgress):
+        return Fault("no_answer", None, IDENTITY_HOP, _clean_code(type(exc).__name__))
     return _ours(exc, IDENTITY_HOP)
 
 
@@ -372,23 +392,44 @@ async def probe() -> tuple[Probe, Fault | None]:
     return "ok", None
 
 
-def _renewals() -> list[tuple[datetime, Fault]]:
+@dataclass(frozen=True)
+class Renewals:
+    """What ``_renewals`` took from the session factory: the refusals, each with how long ago it
+    happened, and everything taken, to give back if the sweep cannot record them (review N8)."""
+
+    refused: list[tuple[timedelta, Fault]]
+    taken: list[RenewalFailure]
+
+
+def _renewals() -> Renewals:
     """The renewals of our credentials refused while the current ones still worked, since the
-    last sweep (``SessionFactory.renewal_failures``), each at the time it happened (review N7).
-    One that got no answer is left to the sweep's own call."""
+    last sweep (``SessionFactory.renewal_failures``), each with its age, so its row keeps the
+    time it happened (review N7, N9). One that got no answer is left to the sweep's own call."""
     from cloudoptics.connectors.service import get_session_factory
 
     try:
         failures = get_session_factory().renewal_failures()
     except Exception:
-        return []  # no session factory: the sweep's own call has just said why
-    out = []
-    for failure in failures:
+        return Renewals([], [])  # no session factory: the sweep's own call has just said why
+    refused = []
+    for failure, age in failures:
         hop = BROKER_HOP if failure.renewing == "broker_role" else SESSION_HOP
         fault = _ours(failure.error, hop)
         if fault.outcome == "refused":
-            out.append((failure.at, fault))
-    return out
+            refused.append((age, fault))
+    return Renewals(refused, [failure for failure, _ in failures])
+
+
+def _give_back(taken: list[RenewalFailure]) -> None:
+    """The sweep's transaction failed: the next sweep records these (review N8)."""
+    if not taken:
+        return
+    from cloudoptics.connectors.service import get_session_factory
+
+    try:
+        get_session_factory().give_back_renewal_failures(taken)
+    except Exception as exc:
+        log.warning("our own AWS access: renewal failures not given back: %s", type(exc).__name__)
 
 
 @dataclass(frozen=True)
@@ -465,11 +506,7 @@ def _failing(incident: Any, codes: Sequence[Any], credentials: str, environment:
         + what
         + ".",
         f"Since: {_utc(incident.started_at)}",
-        (
-            "Calls with no answer since then, by code and call:"
-            if no_answer
-            else "Refusals since then, by code and call:"
-        ),
+        "Calls that failed since then (refused or no answer), by code and call:",
         *(f"- {c.code} at {c.hop}: {c.n}" for c in codes),
         f"Workspaces whose connection check failed on our side since then: {incident.workspaces}",
         credentials,
@@ -568,7 +605,8 @@ async def _workspaces(session: Any, since: datetime) -> int:
 
 async def _decide(session: Any, now: datetime, probe: Probe, fault: Fault | None) -> None:
     """End the open incident when the sweep's own call worked, else count its workspaces again;
-    or open one when either threshold is met."""
+    or open one when either threshold is met: refusals for ``PERSIST`` (the sooner, for a
+    refusal), or ``FAILED_SWEEPS`` failing sweeps in a row."""
     open_row = (await session.execute(OPEN)).one_or_none()
     if open_row is not None:
         if probe == "ok":
@@ -579,16 +617,17 @@ async def _decide(session: Any, now: datetime, probe: Probe, fault: Fault | None
         return
     if fault is None:
         return
+    first = None
     if probe == "refused":
         first = (await session.execute(RUN, {"now": now})).scalar_one()
-        if first is None or now - first < PERSIST:
-            return
-        kind: str = fault.kind or "broker_credentials"
-    else:
+        if first is not None and now - first < PERSIST:
+            first = None
+    if first is None:
         streak = (await session.execute(STREAK, {"now": now})).one()
-        if streak.n < NO_ANSWER_SWEEPS:
+        if streak.n < FAILED_SWEEPS:
             return
-        first, kind = streak.first, "no_answer"
+        first = streak.first
+    kind = "no_answer" if probe == "no_answer" else fault.kind or "broker_credentials"
     await session.execute(
         OPEN_INCIDENT,
         {
@@ -652,8 +691,9 @@ async def _send(stage: Stage, to: list[str], deadline: float) -> tuple[int, int]
     return tried, sent
 
 
-async def run(now: datetime) -> Swept:
-    """One sweep at ``now``. Off (``ourside_alerts``): nothing read, called, sent or written."""
+async def run(now: datetime | None = None) -> Swept:
+    """One sweep, at the database's time (``now()``) unless ``now`` is given (tests). Off
+    (``ourside_alerts``): nothing read, called, sent or written."""
     settings = get_settings()
     if not settings.ourside_alerts:
         return Swept("off")
@@ -667,23 +707,29 @@ async def run(now: datetime) -> Swept:
     renewals = _renewals()
 
     maker = get_sessionmaker()
-    async with maker() as session, session.begin():
-        for happened, refused in renewals:
-            await session.execute(SIGNAL, _signal(happened, "renewal", refused))
-        await session.execute(SIGNAL, _signal(now, "sweep", fault))
-        await session.execute(PRUNE, {"before": now - KEEP})
-        await session.execute(PRUNE_SWEEPS, {"before": now - KEEP})
-        await session.execute(PRUNE_LINES, {"before": now - LINES_KEEP})
-        await _decide(session, now, probed_now, fault)
-        due = (await session.execute(DUE, {"since": now - WORKING_FOR})).all()
-        codes: dict[Any, Sequence[Any]] = {}
-        for incident in due:
-            if incident.ended_at is None:
-                outcome = "no_answer" if incident.kind == "no_answer" else "refused"
-                found = await session.execute(
-                    CODES, {"outcome": outcome, "since": incident.started_at, "until": now}
-                )
-                codes[incident.id] = found.all()
+    try:
+        async with maker() as session, session.begin():
+            if now is None:
+                now = (await session.execute(DB_NOW)).scalar_one()
+            for age, refused in renewals.refused:
+                await session.execute(SIGNAL, _signal(now - age, "renewal", refused))
+            await session.execute(SIGNAL, _signal(now, "sweep", fault))
+            await session.execute(PRUNE, {"before": now - KEEP})
+            await session.execute(PRUNE_SWEEPS, {"before": now - KEEP})
+            await session.execute(PRUNE_LINES, {"before": now - LINES_KEEP})
+            await _decide(session, now, probed_now, fault)
+            due = (await session.execute(DUE, {"since": now - WORKING_FOR})).all()
+            codes: dict[Any, Sequence[Any]] = {}
+            for incident in due:
+                if incident.ended_at is None:
+                    found = await session.execute(
+                        CODES, {"since": incident.started_at, "until": now}
+                    )
+                    codes[incident.id] = found.all()
+    except BaseException:
+        _give_back(renewals.taken)
+        raise
+    assert now is not None
 
     line = _credentials_line(certificate, roles_anywhere)
     #: Each email due, and the incident it is about (None: the certificate's).
@@ -767,4 +813,4 @@ async def run(now: datetime) -> Swept:
     lock="ourside.sweep",
 )
 async def sweep(timestamp: int) -> str:
-    return (await run(datetime.now(UTC))).status
+    return (await run()).status

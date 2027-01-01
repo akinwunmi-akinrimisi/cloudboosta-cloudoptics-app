@@ -8,8 +8,11 @@ what AWS would refuse; ``ourside.run`` is the 15-minute job's body, given the ti
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import threading
+import time
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
@@ -23,7 +26,12 @@ import yaml
 from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
-from botocore.exceptions import ClientError, EndpointConnectionError, NoCredentialsError
+from botocore.exceptions import (
+    ClientError,
+    EndpointConnectionError,
+    NoCredentialsError,
+    PartialCredentialsError,
+)
 from conftest import ADMIN_URL, API_DIR, _with_db
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -36,7 +44,7 @@ from test_session_factory import BROKER, NOW, FakeSession
 from test_settings_guard import deployed
 
 from cloudoptics.connectors import ourside, service
-from cloudoptics.connectors.aws import BrokerRenewalError, SessionFactory
+from cloudoptics.connectors.aws import BrokerRenewalError, RenewalInProgress, SessionFactory
 from cloudoptics.connectors.rolesanywhere import RolesAnywhereCredentials, RolesAnywhereError
 from cloudoptics.connectors.validation import CouldNotCheck
 from cloudoptics.notifications.email import Email, EmailError, set_mailer
@@ -356,6 +364,38 @@ async def test_3a_3_ourside_the_count_is_of_workspaces_stopped_on_our_side(  # t
     assert [i[3] for i in incidents(owner_sql)] == [1]
 
 
+async def test_3a_3_ourside_a_workspace_stopped_twice_is_counted_once(  # type: ignore[no-untyped-def]
+    owner_sql, outbox: Outbox, staff: Settings
+) -> None:
+    """Review N13: a workspace whose check was retried (the same job, twice) and whose second
+    connection was stopped too (another job) is one workspace in the count."""
+    tenant = str(uuid.uuid4())
+    job = (
+        "INSERT INTO procrastinate_jobs (queue_name, task_name, args, status) "
+        "VALUES ('connections', 'connectors:connection.check', %s, 'failed') RETURNING id"
+    )
+    jobs = [
+        owner_sql(job, json.dumps({"tenant_id": tenant, "connection_id": str(uuid.uuid4())}))[0][0]
+        for _ in range(2)
+    ]
+    for minutes, job_id in ((1, jobs[0]), (3, jobs[0]), (5, jobs[1])):
+        owner_sql(
+            "INSERT INTO ourside_signal (id, at, source, outcome, kind, hop, code, job_id) "
+            "VALUES (%s, %s, 'check', 'refused', 'broker_credentials', 'assume_role', "
+            "'ExpiredToken', %s)",
+            uuid.uuid4(),
+            at(minutes),
+            job_id,
+        )
+    use_broker("broker", EXPIRED)
+    await ourside.run(at(0))
+    assert (await ourside.run(at(15))).sent == 2
+    assert [i[3] for i in incidents(owner_sql)] == [1]
+    assert "Workspaces whose connection check failed on our side since then: 1" in (
+        outbox.sent[0].text
+    )
+
+
 async def test_3a_3_ourside_one_customers_access_denied_alerts_no_staff(  # type: ignore[no-untyped-def]
     client: AsyncClient, login, owner_sql, outbox: Outbox, staff: Settings, monkeypatch
 ) -> None:
@@ -466,6 +506,10 @@ async def test_3a_3_ourside_no_broker_credentials_at_all_is_ours(  # type: ignor
     before = owner_sql(STATE, connection)
     use_broker("process", NoCredentialsError())
     await run_checks((tenant, connection))
+    # The check saw it first, at the AssumeRole: refused too, as the sweep sees it (review N10).
+    assert owner_sql(
+        "SELECT DISTINCT outcome, kind, hop, code FROM ourside_signal WHERE source = 'check'"
+    ) == [("refused", "broker_credentials", "assume_role", "NoCredentialsError")]
     swept = [await ourside.run(at(m)) for m in (0, 15)]
     assert [s.probe for s in swept] == ["refused", "refused"]
     assert incidents(owner_sql) == [
@@ -563,8 +607,13 @@ PROBED: list[tuple[str, BaseException, tuple[str, str | None, str, str]]] = [
     ),
     (
         "renewal_in_progress",
-        TimeoutError("the broker's credentials are being renewed or could not be"),
-        ("no_answer", None, "broker_session", "TimeoutError"),
+        RenewalInProgress("the broker's credentials are being renewed"),
+        ("no_answer", None, "broker_session", "RenewalInProgress"),
+    ),
+    (
+        "a_timeout_of_our_own_call",
+        TimeoutError(),
+        ("no_answer", None, "get_caller_identity", "TimeoutError"),
     ),
     (
         "renewal_throttled",
@@ -596,7 +645,7 @@ async def test_3a_3_ourside_aws_not_answering_for_four_sweeps_is_an_incident(  #
     """Review R4: STS unreachable from our worker. Customers' data stops as surely as when our
     credentials are refused, so four sweeps in a row with no answer (45 minutes from the first)
     open an incident of its own; a 90-minute outage is emailed within an hour of its start."""
-    assert ourside.NO_ANSWER_SWEEPS == 4
+    assert ourside.FAILED_SWEEPS == 4
     use_broker("broker", unreachable())
     caplog.set_level(logging.WARNING, logger="cloudoptics.connectors.ourside")
     for minutes in (0, 15, 30):
@@ -632,31 +681,102 @@ async def test_3a_3_ourside_aws_not_answering_for_four_sweeps_is_an_incident(  #
     assert [i[4] for i in incidents(owner_sql)] == [True]
 
 
-async def test_3a_3_ourside_an_answer_starts_the_no_answer_count_again(  # type: ignore[no-untyped-def]
+async def test_3a_3_ourside_only_a_sweep_that_worked_starts_the_count_again(  # type: ignore[no-untyped-def]
     owner_sql, outbox: Outbox, staff: Settings
 ) -> None:
-    """Four sweeps in a row: one that got an answer (worked, or refused) between them starts
-    the count again."""
+    """Review S5: the count is of sweeps in a row whose own call failed, refused or with no
+    answer; only one that worked starts it again. Three sweeps with no answer and then a
+    refused one are four failing sweeps: an incident (before, the refusal started the count
+    again, and neither threshold was ever met)."""
     plan: list[tuple[int, BaseException | None]] = [
         (0, unreachable()),
         (15, unreachable()),
         (30, unreachable()),
-        (45, None),  # worked
+        (45, None),  # worked: the count starts again
         (60, unreachable()),
         (75, unreachable()),
         (90, unreachable()),
-        (105, sts_error("InvalidClientTokenId", 403)),  # refused: AWS answered
-        (120, unreachable()),
-        (135, unreachable()),
-        (150, unreachable()),
     ]
     for minutes, fault in plan:
         use_broker("broker", fault)
         assert (await ourside.run(at(minutes))).sent == 0, minutes
     assert incidents(owner_sql) == []
-    use_broker("broker", unreachable())
-    assert (await ourside.run(at(165))).sent == 2
-    assert [i[0] for i in incidents(owner_sql)] == ["no_answer"]
+    use_broker("broker", sts_error("InvalidClientTokenId", 403))
+    assert (await ourside.run(at(105))).sent == 2
+    assert incidents(owner_sql) == [
+        ("broker_credentials", "get_caller_identity", "InvalidClientTokenId", 0, False)
+    ]
+    assert owner_sql("SELECT started_at FROM ourside_incident") == [(at(60),)]
+
+
+async def test_3a_3_ourside_every_sweep_failing_opens_whatever_the_mix(  # type: ignore[no-untyped-def]
+    owner_sql, outbox: Outbox, staff: Settings
+) -> None:
+    """Review R10 (S5): every sweep's own call fails, refused and with no answer in turn (a
+    flaky way out while our key is refused). Neither threshold alone is met, but four failing
+    sweeps in a row are an incident, at the 4th; the email lists both kinds of failure. Three
+    hours of it is still one incident and one email per address."""
+    refused = sts_error("InvalidClientTokenId", 403)
+    for i, minutes in enumerate(range(0, 181, 15)):
+        use_broker("broker", refused if i % 2 == 0 else unreachable())
+        swept = await ourside.run(at(minutes))
+        assert swept.sent == (2 if minutes == 45 else 0), minutes
+    assert incidents(owner_sql) == [
+        ("no_answer", "get_caller_identity", "EndpointConnectionError", 0, False)
+    ]
+    assert owner_sql("SELECT started_at FROM ourside_incident") == [(at(0),)]
+    text = outbox.sent[0].text
+    assert "InvalidClientTokenId at get_caller_identity: 2" in text
+    assert "EndpointConnectionError at get_caller_identity: 2" in text
+
+
+class SlowRefusal(Broken):
+    """Our identity's AssumeRole of the broker role takes half a second, then ``Broken``'s
+    fault: another caller arrives while it is in flight."""
+
+    def client(self, service: str, region_name: str | None = None, config: Any = None) -> Any:
+        sts = super().client(service, region_name, config)
+        if self.key != "process":
+            return sts
+
+        class Slow:
+            def assume_role(self, **kw: Any) -> Any:
+                time.sleep(0.5)
+                return sts.assume_role(**kw)
+
+            def get_caller_identity(self) -> Any:
+                return sts.get_caller_identity()
+
+        return Slow()
+
+
+async def test_3a_3_ourside_a_refusal_seen_while_another_caller_renews_is_refused(  # type: ignore[no-untyped-def]
+    owner_sql, outbox: Outbox, staff: Settings
+) -> None:
+    """Review R11 (S5): our key refused and nothing usable held. Another job is renewing the
+    broker role when the sweep asks, so the sweep waits for that renewal; when it is refused,
+    the sweep gets the same refusal (before, a timeout, which read as no answer)."""
+    Broken.who, Broken.fault = "process", sts_error("InvalidClientTokenId", 403)
+    factory = SessionFactory(broker_role_arn=BROKER, make_session=SlowRefusal, clock=lambda: NOW)
+    service.set_session_factory(factory)
+    errors: list[BaseException] = []
+
+    def other_job() -> None:
+        try:
+            factory.broker_client("kms", "eu-west-2")
+        except BaseException as exc:  # the test reports it
+            errors.append(exc)
+
+    renewer = threading.Thread(target=other_job)
+    renewer.start()
+    await asyncio.sleep(0.1)
+    found = await ourside.probe()
+    renewer.join(5)
+    assert [type(e) for e in errors] == [BrokerRenewalError]
+    assert found[0] == "refused"
+    assert found[1] == ourside.Fault(
+        "refused", "broker_credentials", "broker_role", "InvalidClientTokenId"
+    )
 
 
 async def test_3a_3_ourside_checks_with_no_answer_are_not_sweeps(  # type: ignore[no-untyped-def]
@@ -908,6 +1028,20 @@ CLASSIFIED: list[tuple[str, BaseException, tuple[str, str | None, str, str] | No
     ("later_check_not_now", CouldNotCheck("cost_explorer", "Throttling"), None),
     ("later_check_unreachable", CouldNotCheck("cost_explorer", "EndpointConnectionError"), None),
     ("anything_else", RuntimeError("boom"), None),
+    # Review N12: a timeout of another provider's check (Azure, DigitalOcean, Google Cloud go
+    # through the same jobs) is not our AWS access: only the session factory's wait is.
+    ("another_providers_timeout", TimeoutError(), None),
+    (
+        "the_factorys_wait",
+        RenewalInProgress("renewing"),
+        ("no_answer", None, "broker_session", "RenewalInProgress"),
+    ),
+    # Review N10: no credentials of ours to sign the AssumeRole with.
+    (
+        "no_credentials_at_the_assume_role",
+        CouldNotCheck("assume_role", "NoCredentialsError", ours="assume_role"),
+        ("refused", "broker_credentials", "assume_role", "NoCredentialsError"),
+    ),
 ]
 
 
@@ -940,6 +1074,11 @@ def test_3a_3_ourside_validation_marks_only_our_hop_as_ours() -> None:
     assert getattr(raised(throttled), "ours", "") is None
     assert getattr(raised(sts_error("Throttling", 400)), "ours", "") is None
     assert raised(sts_error("AccessDenied", 403)) is None  # an answer: the customer's
+    # No credentials of ours at all to sign it with (review N10).
+    assert getattr(raised(NoCredentialsError()), "ours", "") == "assume_role"
+    assert getattr(raised(PartialCredentialsError(provider="env", cred_var="x")), "ours", "") == (
+        "assume_role"
+    )
     # Made as the customer's role, a code about the caller's credentials is theirs (#236 N1).
     assert raised(sts_error("OptInRequired", 403), "cost_explorer") is None
     assert raised(sts_error("SignatureDoesNotMatch", 403), "cost_explorer") is None
@@ -1008,16 +1147,68 @@ async def test_3a_3_ourside_a_renewal_refused_between_sweeps_keeps_its_own_time(
     Broken.who, Broken.fault = "broker", None
     factory = SessionFactory(broker_role_arn=BROKER, make_session=Broken, clock=lambda: clock[0])
     service.set_session_factory(factory)
-    assert (await ourside.run(NOW)).probe == "ok"
+    assert (await ourside.run(at(0))).probe == "ok"
     clock[0] = NOW + timedelta(minutes=56)
     Broken.who, Broken.fault = "process", sts_error("AccessDenied", 403)
     factory.broker_client("sts", "eu-west-2").get_caller_identity()  # a check, between sweeps
     clock[0] = NOW + timedelta(minutes=58)
     Broken.fault = None  # renewed by the next caller
-    assert (await ourside.run(clock[0])).probe == "ok"
+    # The worker's clock (NOW) is not the database's (START): the row is placed by its age,
+    # two minutes before this sweep, on the database's clock (review N9).
+    assert (await ourside.run(at(58))).probe == "ok"
     assert owner_sql("SELECT at, source, code FROM ourside_signal WHERE outcome = 'refused'") == [
-        (NOW + timedelta(minutes=56), "renewal", "AccessDenied")
+        (at(56), "renewal", "AccessDenied")
     ]
+
+
+async def test_3a_3_ourside_a_renewal_refusal_outlives_a_failed_sweep(  # type: ignore[no-untyped-def]
+    owner_sql, outbox: Outbox, staff: Settings, monkeypatch
+) -> None:
+    """Review N8: a sweep whose transaction fails gives the renewal refusals it took back to
+    the session factory, so the next sweep records them, at the time they happened."""
+    clock = [NOW]
+    Broken.who, Broken.fault = "broker", None
+    factory = SessionFactory(broker_role_arn=BROKER, make_session=Broken, clock=lambda: clock[0])
+    service.set_session_factory(factory)
+    assert (await ourside.run(at(0))).probe == "ok"
+    clock[0] = NOW + timedelta(minutes=56)
+    Broken.who, Broken.fault = "process", sts_error("AccessDenied", 403)
+    factory.broker_client("sts", "eu-west-2").get_caller_identity()  # a check, between sweeps
+    Broken.fault = None
+    clock[0] = NOW + timedelta(minutes=57)
+
+    async def broken(*_: Any) -> None:
+        raise RuntimeError("the sweep's transaction failed")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(ourside, "_decide", broken)
+        with pytest.raises(RuntimeError):
+            await ourside.run(at(57))
+    assert owner_sql("SELECT count(*) FROM ourside_signal WHERE source = 'renewal'") == [(0,)]
+    clock[0] = NOW + timedelta(minutes=58)
+    assert (await ourside.run(at(58))).probe == "ok"
+    assert owner_sql("SELECT at, source, code FROM ourside_signal WHERE outcome = 'refused'") == [
+        (at(56), "renewal", "AccessDenied")
+    ]
+
+
+async def test_3a_3_ourside_the_sweep_keeps_the_databases_time(  # type: ignore[no-untyped-def]
+    owner_sql, outbox: Outbox, staff: Settings, monkeypatch
+) -> None:
+    """Review N9: one clock. The job's sweep records its call at the database's time, as the
+    checks' rows are (``now()``), whatever the worker's own clock says (here 2030)."""
+
+    class Skewed(datetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> Any:
+            return datetime(2030, 1, 1, tzinfo=UTC)
+
+    monkeypatch.setattr(ourside, "datetime", Skewed)
+    use_broker()
+    assert await ourside.sweep(0) == "quiet"
+    assert owner_sql(
+        "SELECT source, at > now() - interval '5 minutes' AND at <= now() FROM ourside_signal"
+    ) == [("sweep", True)]
 
 
 # --- certificate expiry -------------------------------------------------------------------------
