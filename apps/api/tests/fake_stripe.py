@@ -152,6 +152,13 @@ class FakeStripe:
     #: Answer every call with this status (outage tests). A 500 to a POST with a key is saved
     #: under the key and replayed, as Stripe does; any other status is not saved.
     fail_with: int | None = None
+    #: ``fail_once[path]``: the next N POSTs to ``path`` under a new key are answered 500 and
+    #: do nothing; ``lose_answer[path]``: the next N are done but answered 500 (Stripe: "Treat
+    #: the outcome of a request that returns ``500`` as indeterminate: the operation might have
+    #: produced side effects", Advanced error handling, read 1 Jan 2027). Either 500 is saved
+    #: under its key and replayed to every retry with that key, as Stripe does.
+    fail_once: dict[str, int] = field(default_factory=dict)
+    lose_answer: dict[str, int] = field(default_factory=dict)
     #: Run once each, just after the next POST has been answered: a change someone else
     #: makes at Stripe (the Dashboard) between our call and our next read.
     after_post: list[Callable[[], None]] = field(default_factory=list)
@@ -210,7 +217,13 @@ class FakeStripe:
                         "parameters they were first used with.",
                     )
                 return httpx.Response(status, json=saved)
+            if self.fail_once.get(path):
+                self.fail_once[path] -= 1
+                return self._saved_500(key, path, form)
             answer = self._post(path, form)
+            if self.lose_answer.get(path):
+                self.lose_answer[path] -= 1
+                return self._saved_500(key, path, form)
             if answer.status_code == 200:
                 self.idempotency[key] = (path, form, 200, answer.json())
             while self.after_post:
@@ -231,6 +244,12 @@ class FakeStripe:
         if store is None or parts[-1] not in store:
             return self._error(404, "invalid_request_error", "resource_missing", "No such object")
         return httpx.Response(200, json=store[parts[-1]])
+
+    def _saved_500(self, key: str, path: str, form: dict[str, str]) -> httpx.Response:
+        """A 500 saved under ``key``: a retry with the key gets it again, not a new run."""
+        failed = self._error(500, "api_error", None, "Something went wrong")
+        self.idempotency[key] = (path, form, 500, failed.json())
+        return failed
 
     def _error(
         self, status: int, kind: str, code: str | None, message: str, param: str | None = None
