@@ -12,6 +12,7 @@ from __future__ import annotations
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from datetime import datetime
+from time import monotonic
 from typing import Literal, Protocol
 
 from cloudoptics.billing.catalogue import Currency, Interval, Price, ProviderName
@@ -53,6 +54,47 @@ class RefusedReadingError(ProviderError):
 
     def __init__(self, message: str) -> None:
         super().__init__(message, retry=False)
+
+
+class CheckoutTooLateError(ProviderError):
+    """A checkout reached the provider too late for the expiry its creation time fixes (Stripe
+    refuses an ``expires_at`` less than 30 minutes ahead). Nothing was sent. Its idempotency key
+    is never sent again, with these parameters or others: the caller starts a new checkout, with
+    a new id and so a new key (STRIPE-IDEM, 1 Jan 2027). ``late`` is how many seconds past the
+    last moment it could be sent (a number for the log line, never customer data)."""
+
+    def __init__(self, message: str, *, late: float) -> None:
+        super().__init__(message, retry=False, code="checkout_too_late")
+        self.late = late
+
+
+@dataclass(frozen=True)
+class RecordAge:
+    """How old a record is, on one clock. ``seconds`` is the database's
+    ``clock_timestamp() - created_at`` (the database's clock at both ends), read at ``read_at``
+    (``time.monotonic()``); from then on it ages by the monotonic clock. No wall clock of ours
+    enters it, so our host's clock running ahead of or behind the database's changes nothing
+    (STRIPE-IDEM review S1, 1 Jan 2027).
+
+    What it does not count: time the app's machine is suspended. On Linux ``time.monotonic()``
+    is ``CLOCK_MONOTONIC``, and only ``CLOCK_BOOTTIME`` "also includes any time that the system
+    is suspended" (Python 3.13 ``time``, read 1 Jan 2027). A pause of more than about 30 s
+    between the age read and the send could let a late checkout through; Stripe then refuses
+    its ``expires_at`` (400, before it runs, so nothing is saved under the key), the checkout is
+    closed as failed and the customer gets a 502. Nothing is sent twice and no wrong state is
+    kept (review round 1, R1-N2: a note, not a change)."""
+
+    seconds: float
+    read_at: float
+
+    @classmethod
+    def read(cls, seconds: float) -> RecordAge:
+        """The age the database just answered, as of now on the monotonic clock."""
+        return cls(seconds, monotonic())
+
+    def now(self) -> float:
+        """The record's age now, in seconds."""
+        return self.seconds + (monotonic() - self.read_at)
 
 
 @dataclass(frozen=True)
@@ -149,6 +191,14 @@ class CheckoutRequest:
     customer_ref: str | None
     success_url: str
     cancel_url: str
+    #: When our checkout record was created (its row's ``created_at``). A request sent under an
+    #: idempotency key must be the same on every retry, so whatever a provider derives from time
+    #: (Stripe's ``expires_at``) comes from this, never from the clock (STRIPE-IDEM). It is the
+    #: database's ``now()``: the start of the transaction that made the record. Time zone aware.
+    created_at: datetime
+    #: How old the record is, measured on the database's clock and then the monotonic one: what
+    #: decides whether the checkout can still be sent (Stripe's ``CheckoutTooLateError``).
+    age: RecordAge
 
 
 @dataclass(frozen=True)

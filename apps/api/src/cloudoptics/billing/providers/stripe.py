@@ -21,12 +21,23 @@
   ``DELETE /v1/subscriptions/{id}``: "The customer won't be charged again".
 - Checkout Sessions are created with ``subscription_data[billing_mode][type]=flexible`` (the
   recommended mode, set explicitly rather than left to the version's default) and an
-  ``expires_at`` 31 minutes out (Stripe's minimum is 30 minutes after creation); the session's
-  own ``expires_at`` is the checkout's local expiry, and a lapsed one is expired at Stripe
-  (``POST /v1/checkout/sessions/{id}/expire``).
+  ``expires_at`` 31 minutes after our checkout record was created (Stripe's minimum is 30
+  minutes after the session is created); the session's own ``expires_at`` is the checkout's
+  local expiry, and a lapsed one is expired at Stripe (``POST /v1/checkout/sessions/{id}/expire``).
 - Every POST carries an ``Idempotency-Key`` (docs.stripe.com/api/idempotent_requests): Stripe
   saves the first response for a key and replays it, so each user action has its own key (a
-  UUID); DELETE carries none ("Don't send idempotency keys in GET and DELETE requests").
+  UUID, or the id of the record the action made); DELETE carries none ("Don't send idempotency
+  keys in GET and DELETE requests"). Stripe "compares incoming parameters to those of the
+  original request and errors if they're not the same" (``idempotency_error``), so a request
+  sent under a key that a retry may send again takes every field from stored state, never from
+  the clock or chance (STRIPE-IDEM, 1 Jan 2027): the checkout's ``expires_at`` runs from the
+  checkout record's ``created_at``. A retry too late for that expiry is not sent at all
+  (``CheckoutTooLateError``): the caller starts a new checkout with a new key, because changing
+  the parameters under the old key is exactly what Stripe refuses. Whether it is too late is
+  measured on one clock, the database's, which stamped the record (``RecordAge``): our host's
+  wall clock never enters it. Had the first send been made at Stripe (its answer lost), that
+  session's page was never given to anyone and it lapses by itself at its own ``expires_at``,
+  at most 31 minutes after the record.
 - ``Stripe-Version`` is pinned, so the shapes read here are the ones documented for it.
 - The addresses webhooks come from are the setting ``billing_stripe_webhook_ips``.
 """
@@ -37,7 +48,7 @@ import json
 import re
 import uuid
 from collections.abc import Collection, Mapping
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import quote, urlsplit
 
@@ -48,6 +59,7 @@ from cloudoptics.billing.providers.base import (
     CheckoutRequest,
     CheckoutStarted,
     CheckoutStatus,
+    CheckoutTooLateError,
     Ended,
     InvoiceReading,
     InvoiceStatus,
@@ -66,9 +78,21 @@ API = "https://api.stripe.com"
 #: docs.stripe.com/api/versioning, read 25 Dec 2026: "The current version is 2026-12-16.endive".
 VERSION = "2026-12-16.endive"
 CHECKOUT_HOSTS = frozenset({"checkout.stripe.com"})
-#: Stripe's minimum ``expires_at`` is 30 minutes after the session is created: ask for one
-#: minute more, so the clock between here and Stripe cannot make it too soon.
+#: How long a Stripe checkout can be paid, from when our checkout record was created. Stripe's
+#: minimum ``expires_at`` is 30 minutes after the session is created: one minute more leaves
+#: room for the send and for the database's clock and Stripe's to differ.
 CHECKOUT_MINUTES = 31
+#: Stripe's shortest expiry: ``expires_at`` "can be anywhere from 30 minutes to 24 hours after
+#: Checkout Session creation" (Create a Checkout Session, read 1 Jan 2027).
+STRIPE_SHORTEST = timedelta(minutes=30)
+#: A checkout is sent only while its expiry is at least this much over Stripe's shortest, on
+#: the database's clock: so within 30 seconds of its record's ``created_at``, which is the
+#: start of the request's transaction; later it is too late (``CheckoutTooLateError``). Our
+#: host's clock does not enter (``RecordAge``); what is left is the database's clock against
+#: Stripe's. Stripe refuses a send only if the database's clock is more than 30 seconds behind
+#: Stripe's for the latest send (60 for the earliest); NTP-synced hosts are milliseconds apart
+#: (ADR-032 sections 2 and 3).
+CLOCK_MARGIN = timedelta(seconds=30)
 #: Subscriptions Stripe has stopped: nothing more is charged.
 _STOPPED = ("canceled", "incomplete_expired")
 
@@ -87,6 +111,15 @@ def _time(value: object) -> datetime | None:
     if not isinstance(value, int) or isinstance(value, bool):
         raise RefusedReadingError("Stripe answered an unexpected timestamp")
     return datetime.fromtimestamp(value, UTC)
+
+
+def checkout_expires_at(created_at: datetime) -> int:
+    """A checkout's ``expires_at`` (Unix seconds): fixed by when its record was created, so every
+    send of it is the same request (STRIPE-IDEM). A time without a time zone is refused:
+    ``timestamp()`` would read it as the host's local time."""
+    if created_at.utcoffset() is None:
+        raise ValueError("a checkout's creation time must carry its time zone")
+    return int(created_at.timestamp()) + CHECKOUT_MINUTES * 60
 
 
 def _test_mode(obj: Mapping[str, Any]) -> None:
@@ -312,7 +345,18 @@ class Stripe:
     # --- Checkout ---------------------------------------------------------------------------
 
     async def start(self, request: CheckoutRequest) -> CheckoutStarted:
-        expires = int(datetime.now(UTC).timestamp()) + CHECKOUT_MINUTES * 60
+        """Create the checkout's session, or, sent again under the same key (a retry), get
+        Stripe's saved answer for it: every field comes from the request, the clock from none.
+        Raises ``CheckoutTooLateError``, sending nothing, once the expiry the record fixes is
+        no longer ``STRIPE_SHORTEST`` plus ``CLOCK_MARGIN`` ahead. "Ahead" is on the database's
+        clock: the record's ``created_at`` plus its age (``RecordAge``), never our host's."""
+        expires = checkout_expires_at(request.created_at)
+        ahead = expires - (request.created_at.timestamp() + request.age.now())
+        needed = (STRIPE_SHORTEST + CLOCK_MARGIN).total_seconds()
+        if ahead < needed:
+            raise CheckoutTooLateError(
+                "the Stripe checkout is too old to send", late=needed - ahead
+            )
         form = {
             "mode": "subscription",
             "line_items[0][price]": request.price.provider_ref,
@@ -394,6 +438,9 @@ class Stripe:
             "subscription_details[proration_behavior]": "always_invoice",
             "subscription_details[proration_date]": str(at),
         }
+        # The one POST whose form holds the clock (``proration_date``): its key is new on every
+        # call, so no retry ever sends it again under a key (a preview creates nothing; asking
+        # again is a new preview at a new date, STRIPE-IDEM sweep).
         inv = await _post("/v1/invoices/create_preview", form, key=f"preview-{uuid.uuid4()}")
         if inv.get("object") != "invoice":
             raise RefusedReadingError("Stripe answered something other than an invoice")
