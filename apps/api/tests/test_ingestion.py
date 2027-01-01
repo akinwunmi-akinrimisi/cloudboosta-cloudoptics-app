@@ -504,6 +504,7 @@ async def test_cur_robust_a_load_cut_off_by_the_deadline_is_recorded_as_a_failed
     ]
 
 
+@pytest.mark.timing  # a wall-clock bound: runs alone in CI's timing shard
 async def test_cur_robust_recording_after_the_deadline_has_its_own_limit(
     client: AsyncClient, login, owner_sql, bucket, monkeypatch, caplog
 ) -> None:
