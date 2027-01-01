@@ -230,10 +230,13 @@ async def test_the_bucket_lets_nine_through_then_one_each_interval(  # type: ign
         await bucket.take()
         spans.append((before, time.monotonic()))
         got.append(waits[n] if len(waits) > n else 0.0)
-    assert got[:PACED_BURST] == [0.0] * PACED_BURST
+    # The numbers themselves, not the module's constants, so a bucket that drifts from a tenth
+    # under AWS's fails here (review #280 N1).
+    nine, per_s = 9, 4.5
+    assert got[:nine] == [0.0] * nine
     first = spans[0]
-    for k in range(PACED_BURST, 15):
-        due = (k - PACED_BURST + 1) / PACED_RATE  # the k-th call's slot, after the first
+    for k in range(nine, 15):
+        due = (k - nine + 1) / per_s  # the k-th call's slot, after the first
         low = max(0.0, due - (spans[k][1] - first[0])) - 0.005
         high = max(0.0, due - (spans[k][0] - first[1])) + 0.005
         assert low <= got[k] <= high, (k, got[k], low, high)
