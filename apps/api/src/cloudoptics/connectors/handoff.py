@@ -734,9 +734,10 @@ async def open_invite(body: InviteOpen, request: Request, session: Session) -> I
 async def read_session(request: Request, invited: Invited, session: Session) -> InviteView:
     """Who asked, the connect step's cloud, and the connection with its access check. Settled
     first, except for a HEAD."""
-    if is_head(request, changes_body=True):
-        return await _view(session, invited.invite)
-    return await _view(session, await settle(session, invited.invite.id))
+    row = invited.invite
+    if not is_head(request, changes_body=True):
+        row = await settle(session, row.id)
+    return await _view(session, row)
 
 
 @invite_router.post(

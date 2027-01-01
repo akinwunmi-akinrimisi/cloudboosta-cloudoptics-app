@@ -1,19 +1,19 @@
 """A HEAD request has no side effect (HEAD-AUDIT).
 
 FastAPI 0.170.0 (PR #17052, 28 Dec 2026) answers a HEAD request to any GET route by running
-the GET handler and sending no body; before, it answered 405. HEAD is "identical to GET except
-that the server MUST NOT send content", and it is a safe method: "the client does not request,
-and does not expect, any state change" (RFC 9110 §9.3.2, §9.2.1). So a HEAD:
+the GET handler and sending no body; before, it answered 405. A HEAD is "identical to GET except
+that the server MUST NOT send content" (RFC 9110 §9.3.2): it shows nothing, so nothing a person
+would see should follow from it. So a HEAD:
 
 - writes no "viewed" or "listed" audit row for staff reads, joins no workspace (``/v1/me``),
   settles no connect invite, queues no price fetch and makes no Google Cloud service account;
 - answers with the status and headers a GET would; when a skipped side effect would have changed
   the GET's body, without ``Content-Length`` (RFC 9110 §8.6: a HEAD response "MUST NOT" carry one
-  that differs from the GET's).
+  that differs from the GET's), and without it on the staff reads.
 
-What still happens on a HEAD, on purpose, is listed in ``platform/head.py``. The last test sends
-a HEAD to every GET route in the app and checks, from outside the app, that no table gained,
-lost or changed a row.
+What still happens on a HEAD, on purpose, is listed in ``platform/head.py``. The guard sends a
+HEAD to every GET route in the app, before any GET, and checks from outside the app that no
+table gained, lost or changed a row, no email went out and no call left the app.
 """
 
 from __future__ import annotations
@@ -24,10 +24,12 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Any
 
+import httpx
 import psycopg
 import pytest
+from botocore.client import BaseClient
 from conftest import ADMIN_URL, _with_db
-from fake_aws import healthy_clients
+from fake_aws import FakeSessionFactory, healthy_clients
 from fake_gcp import FakeGcp
 from fake_gcp import install as install_gcp
 from fake_gcp import uninstall as uninstall_gcp
@@ -57,6 +59,7 @@ from test_location import ACCOUNT, LOS, _cost, _queue, _reset_prices, clock, loc
 from test_location import workspace as location_workspace
 from test_profile_job import DAY1, clear, cw
 
+from cloudoptics.connectors import service as connectors
 from cloudoptics.costmap import arch_jobs
 from cloudoptics.costmap import jobs as costmap_jobs
 from cloudoptics.notifications.email import set_mailer
@@ -112,7 +115,7 @@ async def test_a_staff_head_writes_no_viewed_or_listed_row(  # type: ignore[no-u
     staff_email: str,  # noqa: F811
 ) -> None:
     """partner.viewed, costmap.review_viewed and costmap.build_request_viewed (and the three
-    lists' rows) mean a person opened the page: a HEAD opens nothing."""
+    lists' rows) mean a person opened the page: a HEAD opens nothing, and carries no length."""
     w, group, _, plan = await app_with_report(client, login, owner_sql, monkeypatch)
     try:
         r = await ask(client, w.headers, w.tenant, group, web_workload(plan), "ecs_fargate/x86_64")
@@ -138,13 +141,9 @@ async def test_a_staff_head_writes_no_viewed_or_listed_row(  # type: ignore[no-u
             assert get.status_code == 200, (url, get.text)
             # The GET still records the view, in the workspace's chain (and the platform's).
             assert audit_rows(owner_sql, action) >= 1, url
-            # The body is the same, so the HEAD keeps its length. The partner pages carry "as
-            # of" (the database's now()), whose length can differ by a digit between two reads.
-            if url.startswith(PARTNERS):
-                assert head.status_code == 200 and head.content == b"", url
-                assert int(head.headers["content-length"]) > 0, url
-            else:
-                like_get(head, get)
+            # No body length either: a staff HEAD shows whether the record exists, as the staff
+            # lists do, and not how big the customer's record is.
+            like_get(head, get, length=False)
     finally:
         clear(owner_sql, w)
 
@@ -368,6 +367,14 @@ def get_routes(app: Any) -> list[str]:
 #: HEAD runs the whole handler. The guard runs with the limits on and checks they counted.
 KEPT = "public.rate_limit_counter"
 
+#: The only routes whose HEAD may call out of the app, and why (``platform/head.py``).
+KEPT_CALLS: dict[str, str] = {
+    "/v1/tenants/{tenant_id}/integrations/jira/projects": (
+        "lists the Jira site's projects: the answer (200, 409 reconnect, 502) is Jira's"),
+    "/v1/tenants/{tenant_id}/integrations/jira/projects/{project_id}/issue-types": (
+        "lists a project's issue types, the same way"),
+}  # fmt: skip
+
 #: Routes the guard's world cannot take far, and why. Each still gets its HEAD, and must answer
 #: exactly this status (the test fails when one starts answering 2xx, so the entry goes).
 NOT_REACHED: dict[str, tuple[int, str]] = {
@@ -377,6 +384,72 @@ NOT_REACHED: dict[str, tuple[int, str]] = {
     "/v1/tenants/{tenant_id}/providers/azure/connections/{connection_id}": (
         404, "no Azure connection (as above); the same read"),
 }  # fmt: skip
+
+#: The GET routes that skip a change for a HEAD (``platform/head.py``).
+SKIPPING = (
+    REVIEWS,
+    f"{REVIEWS}/{{review_id}}",
+    BUILD_REQUESTS,
+    f"{BUILD_REQUESTS}/{{request_id}}",
+    PARTNERS,
+    f"{PARTNERS}/{{workspace_id}}",
+    "/v1/me",
+    "/v1/tenants/{tenant_id}/connect-invites",
+    f"{INVITE}/session",
+    f"{INVITE}/session/aws/link/{{intent_id}}",
+    f"{INVITE}/session/gcp",
+    "/v1/tenants/{tenant_id}/connections/gcp/{connection_id}",
+    "/v1/tenants/{tenant_id}/map/applications/{group_id}/architecture-moves",
+    "/v1/tenants/{tenant_id}/location/planner",
+)
+
+
+class Outside:
+    """Every call the app makes out of itself: HTTP through ``httpx`` (Jira, Google, Stripe,
+    Paystack, Postmark, WorkOS, DigitalOcean: every plug-in and every fake's transport goes
+    through ``send``), the AWS SDK in our own account, and a role assumed in a customer's
+    account (the session factory, which the AWS fakes stand in for)."""
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def http(self, request: httpx.Request) -> None:
+        if request.url.host != "test":  # the test client's own requests to the app
+            self.calls.append(f"{request.method} {request.url.host}{request.url.path}")
+
+    def watch(self, monkeypatch: pytest.MonkeyPatch, factory: Any) -> None:
+        """Count the roles ``factory`` assumes in customers' accounts."""
+        assume = factory.assume
+
+        def counted(role_arn: str, *args: Any, **kwargs: Any) -> Any:
+            self.calls.append(f"aws assume {role_arn}")
+            return assume(role_arn, *args, **kwargs)
+
+        monkeypatch.setattr(factory, "assume", counted)
+
+
+@pytest.fixture
+def outside(monkeypatch: pytest.MonkeyPatch) -> Outside:
+    seen = Outside()
+    send_async, send_sync = httpx.AsyncClient.send, httpx.Client.send
+    api_call = BaseClient._make_api_call
+
+    async def sending_async(client: Any, request: httpx.Request, *args: Any, **kw: Any) -> Any:
+        seen.http(request)
+        return await send_async(client, request, *args, **kw)
+
+    def sending_sync(client: Any, request: httpx.Request, *args: Any, **kw: Any) -> Any:
+        seen.http(request)
+        return send_sync(client, request, *args, **kw)
+
+    def calling_aws(client: Any, operation: str, params: Any) -> Any:
+        seen.calls.append(f"aws {client.meta.service_model.service_name} {operation}")
+        return api_call(client, operation, params)
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", sending_async)
+    monkeypatch.setattr(httpx.Client, "send", sending_sync)
+    monkeypatch.setattr(BaseClient, "_make_api_call", calling_aws)
+    return seen
 
 
 @dataclass
@@ -395,16 +468,22 @@ class World:
     #: on ``/v1/me`` someone invited to the workspace.
     sessions: dict[str, dict[str, str]]
 
-    def request(self, path: str) -> tuple[str, str, dict[str, str]]:
-        """The URL (path parameters filled), its query, and who asks."""
+    def url(self, path: str, **values: str) -> str:
+        """``path`` with its parameters filled (``values`` first)."""
         ids = dict(self.ids)
-        for prefix, values in self.overrides.items():
+        for prefix, found in self.overrides.items():
             if path.startswith(prefix):
-                ids.update(values)
+                ids.update(found)
+        ids.update(values)
         url = path
         for name, value in ids.items():
             url = url.replace("{" + name + "}", value)
         assert "{" not in url, f"no value for a path parameter of {path}"
+        return url
+
+    def request(self, path: str) -> tuple[str, str, dict[str, str]]:
+        """The URL, its query, and who asks."""
+        url = self.url(path)
         query = "&".join(f"{k}={v}" for k, v in self.query.get(path, {}).items())
         if path in self.sessions:
             return url, query, self.sessions[path]
@@ -458,12 +537,23 @@ async def world(  # type: ignore[no-untyped-def]
     r = await client.post(f"{INVITE}/session/aws/link", headers=session)
     assert r.status_code == 201, r.text
     invite_intent = r.json()["intent"]["id"]
+    # Its stack reported back, so the invite's own pages would mark it connected (audited,
+    # emailed once). The callback checks the new role through the AWS fakes.
+    acct, params = account(), link_params(r.json()["quickCreateUrl"])
+    aws = connectors.get_session_factory()
+    connectors.set_session_factory(FakeSessionFactory(healthy_clients(acct)))
+    try:
+        r = await client.post("/v1/cfn/callback", json=callback_body(params, acct))
+        assert r.status_code == 200, r.text
+        await costmap_jobs.settle()
+    finally:
+        connectors.set_session_factory(aws)
     sessions = {}
     for cloud in ("gcp", "digitalocean"):
         to = admin_email()
         assert (await send(client, w.tenant, w.headers, to, cloud)).status_code == 201
         sessions[cloud], _ = await opened(client, outbox, to)
-    # Three changes a read makes once, so a HEAD that makes one shows. The Google Cloud
+    # More changes a read makes once, so a HEAD that makes one shows. The Google Cloud
     # connection is made through its invite while Google Cloud is off here: its setup page
     # makes the service account.
     uninstall_gcp()
@@ -559,16 +649,20 @@ async def test_a_head_to_any_get_route_writes_nothing(  # type: ignore[no-untype
     quick_create,
     outbox: Outbox,
     tables: Tables,
+    outside: Outside,
     staff_email: str,  # noqa: F811
 ) -> None:
     """Every GET route in the app, sent a HEAD by someone allowed to read it: no table gains,
-    loses or changes a row, and the status is the one a GET then gets. Every route must answer
-    2xx in this world, except those in ``NOT_REACHED`` (with the status they answer)."""
+    loses or changes a row, no email goes and no call leaves the app, and the status is the one
+    a GET gets. Every HEAD goes first: a GET may use up a state the world holds (an expired
+    invite, an account not made yet), which would hide a later route's HEAD acting on it. Every
+    route must answer 2xx in this world, except those in ``NOT_REACHED``."""
     w, group, _, plan = await app_with_report(client, login, owner_sql, monkeypatch)
     try:
         wd = await world(
             client, login, owner_sql, monkeypatch, staff_email, outbox, jira, gcp, w, group, plan
         )
+        outside.watch(monkeypatch, connectors.get_session_factory())
         assert tables.count > 90
         paths = get_routes(app)
         # Every GET operation the API publishes is in the sweep (counted another way).
@@ -576,30 +670,94 @@ async def test_a_head_to_any_get_route_writes_nothing(  # type: ignore[no-untype
         assert len(published) > 100 and published <= set(paths)
         written: dict[str, Any] = {}
         counted: list[str] = []
-        answered: dict[str, tuple[int, int]] = {}
+        called: list[str] = []
+        heads: dict[str, int] = {}
         for path in paths:
             url, query, headers = wd.request(path)
-            mark, emails = tables.mark(), len(outbox.sent)
+            mark, emails, calls = tables.mark(), len(outbox.sent), len(outside.calls)
             head = await client.head(url, params=query, headers=headers)
             await costmap_jobs.settle()  # what the request left to run after its commit
+            heads[path] = head.status_code
             changed = tables.changed(mark)
             if changed.pop(KEPT, None):
                 counted.append(path)
             if len(outbox.sent) > emails:
                 changed["emails"] = [e.tag for e in outbox.sent[emails:]]
+            if made := outside.calls[calls:]:
+                if path in KEPT_CALLS:
+                    called.append(path)
+                else:
+                    changed["calls"] = made
             if changed:
                 written[path] = changed
+        # Then every GET, for the status each HEAD must have matched.
+        answered: dict[str, tuple[int, int]] = {}
+        for path in paths:
+            url, query, headers = wd.request(path)
             get = await client.get(url, params=query, headers=headers)
             await costmap_jobs.settle()
-            answered[path] = (head.status_code, get.status_code)
+            answered[path] = (heads[path], get.status_code)
     finally:
         clear(owner_sql, w)
     assert written == {}
-    # The rate limits were on, and counted the HEADs (the one write kept on purpose).
+    # The rate limits were on, and counted the HEADs (the one write kept on purpose); the Jira
+    # lists did call Jira (the calls kept on purpose), so neither allowance is stale.
     assert len(counted) > 90
-    # Every GET route was sent its HEAD, and got the status the GET got after it.
+    assert sorted(called) == sorted(KEPT_CALLS)
+    # Every GET route was sent its HEAD, and got the status its GET got.
     assert sorted(answered) == paths
     assert {p: s for p, s in answered.items() if s[0] != s[1]} == {}
     # Not a vacuous sweep: every route but the listed few answered 2xx, so its handler ran.
     short = {p: s[0] for p, s in answered.items() if not 200 <= s[0] < 300}
     assert short == {p: status for p, (status, _) in NOT_REACHED.items()}
+
+
+async def test_a_head_is_refused_as_a_get_is(  # type: ignore[no-untyped-def]
+    app,
+    client: AsyncClient,
+    login,
+    owner_sql,
+    monkeypatch,
+    cw,
+    gcp,
+    jira,
+    quick_create,
+    outbox: Outbox,
+    staff_email: str,  # noqa: F811
+) -> None:
+    """A route that skips a change for a HEAD still runs every check before it: for an id that
+    doesn't exist, and for someone who may not read the page, its HEAD gets the status its GET
+    gets (a HEAD that returned early would answer 200)."""
+    assert set(SKIPPING) <= set(get_routes(app))
+    w, group, _, plan = await app_with_report(client, login, owner_sql, monkeypatch)
+    try:
+        wd = await world(
+            client, login, owner_sql, monkeypatch, staff_email, outbox, jira, gcp, w, group, plan
+        )
+        stranger = await login(f"stranger-{uuid.uuid4().hex[:6]}@example.com")  # not staff
+        statuses: dict[str, tuple[int, int]] = {}
+        for path in SKIPPING:
+            url, query, _ = wd.request(path)
+            # Someone who may not read it: no sign-in for /v1/me, a made-up invite session on
+            # the invite's pages, else a signed-in person of no workspace and not staff.
+            if path == "/v1/me":
+                outsider: dict[str, str] = {}
+            elif path.startswith(INVITE):
+                outsider = {"Authorization": "ConnectInvite not-a-session"}
+            else:
+                outsider = stranger
+            tries = {f"outsider {path}": (url, outsider)}
+            # An id that doesn't exist, in the path's last parameter.
+            names = [part[1:-1] for part in path.split("/") if part.startswith("{")]
+            if names:
+                _, _, asker = wd.request(path)
+                unknown = wd.url(path, **{names[-1]: str(uuid.uuid4())})
+                tries[f"unknown {path}"] = (unknown, asker)
+            for label, (target, headers) in tries.items():
+                head = await client.head(target, params=query, headers=headers)
+                get = await client.get(target, params=query, headers=headers)
+                statuses[label] = (head.status_code, get.status_code)
+    finally:
+        clear(owner_sql, w)
+    assert len(statuses) == len(SKIPPING) + 8
+    assert {k: s for k, s in statuses.items() if s[0] != s[1] or s[0] < 400} == {}

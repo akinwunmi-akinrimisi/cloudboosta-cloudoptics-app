@@ -10,8 +10,8 @@ workload) are read in that workspace's own scope, and every read is audited in i
   option, needing review, under the review's ``decision_key`` (the decision route's own test).
   Others stay live but unlisted. Names are read once per workspace, in its scope, and each
   workspace listed gets ``costmap.reviews_listed``, written after every read so the audit
-  chains' locks are held briefly. A HEAD on any of these reads writes no audit row: it shows
-  nothing (``platform/head.py``).
+  chains' locks are held briefly. A HEAD on any of these reads writes no audit row and carries
+  no body length: it shows nothing (``platform/head.py``).
 - ``GET  /reviews/{id}``: the option as worked out, every number, the workload's profile, the
   gate, the customer pack's facts and the stored wording. ``costmap.review_viewed`` in the
   workspace's chain and the platform's.
@@ -668,7 +668,7 @@ async def review_queue(
             out[r.id] = ReviewRow(**_row(r, names[r.group_id]))
     # ...then the audit rows, in workspace id order: the chains' locks are held from here to
     # the commit only, and two requests take them in the same order, so they never deadlock.
-    if not is_head(request):
+    if not is_head(request, changes_body=True):  # no length either: platform/head.py
         await _audit_listed(
             session,
             staff,
@@ -767,7 +767,7 @@ async def review_detail(
         ).first()
         profile = dict(found.features) if found is not None and found.features else None
     pack = dict(report.pack or {}) if report is not None else {}
-    if not is_head(request):
+    if not is_head(request, changes_body=True):  # no length either: platform/head.py
         await _audit_both(
             session,
             staff,
@@ -1002,7 +1002,7 @@ async def build_request_list(
         emails = await _requesters(session, listed)
         for r in listed:
             out[r.id] = _build_row(r, names[r.group_id], emails)
-    if not is_head(request):
+    if not is_head(request, changes_body=True):  # no length either: platform/head.py
         await _audit_listed(
             session,
             staff,
@@ -1028,7 +1028,7 @@ async def build_request_detail(
         raise HTTPException(status.HTTP_404_NOT_FOUND, BUILD_REQUEST_NOT_FOUND)
     names = await _names(session, staff, r.tenant_id, r.group_id)
     emails = await _requesters(session, [r])
-    if not is_head(request):
+    if not is_head(request, changes_body=True):  # no length either: platform/head.py
         await _audit_both(
             session,
             staff,

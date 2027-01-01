@@ -2,14 +2,15 @@
 
 Since FastAPI 0.170.0 (PR #17052, 28 Dec 2026) a HEAD request to a GET route runs the GET
 handler and its dependencies and sends the headers without the body; before, it got 405.
-``request.method`` is still ``"HEAD"`` inside the handler. HEAD is a safe method: the client
-"does not request, and does not expect, any state change" (RFC 9110 §9.2.1), and the owner of
-a resource "MUST disable or disallow" an unsafe action reachable by one. So a GET handler whose
-read also changes something asks :func:`is_head` first and skips the change for a HEAD:
+``request.method`` is still ``"HEAD"`` inside the handler. A HEAD shows nothing: it gets the
+status and headers and never the content (RFC 9110 §9.3.2), and its client "does not expect"
+any state change (§9.2.1). So nothing a person would see should follow from it, and a GET
+handler whose read also changes something asks :func:`is_head` and skips that change for a HEAD:
 
 - staff reads of a customer's review, build request or design-partner record write no
-  "viewed" or "listed" audit row (``costmap/review_routes.py``, ``analytics/partners.py``):
-  a HEAD shows no content, and the audit log must not say someone looked when nobody did;
+  "viewed" or "listed" audit row (``costmap/review_routes.py``, ``analytics/partners.py``): the
+  audit log must not say someone looked when nobody did. A staff HEAD writes no viewed row; it
+  carries no body length, so it shows no more than the staff lists already do;
 - ``GET /v1/me`` accepts no workspace invite (``identity/routes.py``);
 - the connect-invite list and the invite's own pages settle no invite, so nothing is marked
   connected or expired and no email goes (``connectors/handoff.py``); the next GET or the
@@ -36,11 +37,18 @@ for, its example being an access log):
 - the per-process query cache (``platform/conditional.py``) keeps what the read computed; it
   costs no AWS or third-party call.
 
+Only the change is skipped. Every check that decides the status, the headers or who may see
+what still runs on a HEAD, so a HEAD answers the status a GET would: the handler guards the
+change itself and never returns early for a HEAD. A HEAD cannot foresee a failure of the change
+it skips, though: the Google Cloud setup page (Phase 7, off by default) may answer 200 to a HEAD
+where the GET answers 503 because Google refused to make the account.
+
 When a skipped change would have changed the GET's body too (a joined workspace, a settled
 invite, a made account, the planner's price status), the handler says so with
 ``changes_body=True`` and :class:`HeadLength` drops ``Content-Length`` from the HEAD response:
 a server "MUST NOT send Content-Length in such a response unless its field value equals" what
-the GET would send (RFC 9110 §8.6), and the header may be left out (§9.3.2).
+the GET would send (RFC 9110 §8.6), and the header may be left out (§9.3.2). The staff reads
+say so too, so their HEAD tells no one how big a customer's record is.
 """
 
 from __future__ import annotations
@@ -54,8 +62,10 @@ NO_LENGTH = "head_no_length"
 
 def is_head(request: Request, *, changes_body: bool = False) -> bool:
     """Whether ``request`` is a HEAD, so the GET handler skips what a read must not change.
-    ``changes_body``: the skipped change would have changed the GET's body too, so the HEAD
-    response goes without ``Content-Length`` (RFC 9110 §8.6)."""
+    Skip only the change: every check that decides the status, the headers or who may see what
+    still runs on a HEAD. Guard the change (``if not is_head(request): change()``); don't return
+    early. ``changes_body``: the skipped change would have changed the GET's body too (or the
+    body's length must not show), so the HEAD response goes without ``Content-Length``."""
     if request.method != "HEAD":
         return False
     if changes_body:
