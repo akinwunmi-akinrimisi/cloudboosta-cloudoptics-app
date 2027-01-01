@@ -473,3 +473,25 @@ async def test_the_wait_is_given_in_utc_whatever_the_session_zone(
     stated = lifts.replace(second=0, microsecond=0) + (timedelta(minutes=1) if up else timedelta())
     said = r.json()["title"]
     assert said == f"A reload of this connection is running. Try again after {stated:%H:%M} UTC."
+
+
+async def test_cur_continue_an_inline_reload_stopped_by_the_database_still_fails(
+    client: AsyncClient, login, owner_sql, bucket, ce, monkeypatch
+) -> None:
+    """The AWS plug-in hands back what stopped a reload (for the job's follow-ups); the inline
+    route raises it as before, never answering as if the reload had finished."""
+    from sqlalchemy.exc import DBAPIError
+
+    tenant, connection, headers = await connected(client, login, owner_sql)
+    write_export(generate(SEPT), bucket / "cloudoptics")
+    await ingest(client, tenant, connection, headers)
+    write_export(generate(SEPT, restate=True), bucket / "cloudoptics")
+    real = service._store
+
+    async def database_error(session, *args, **kwargs):  # type: ignore[no-untyped-def]
+        await session.execute(text("SELECT CAST(:v AS integer)"), {"v": "x"})
+        return await real(session, *args, **kwargs)
+
+    monkeypatch.setattr(service, "_store", database_error)
+    with pytest.raises(DBAPIError):
+        await client.post(f"/v1/tenants/{tenant}/connections/{connection}/reload", headers=headers)

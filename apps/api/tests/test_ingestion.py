@@ -848,3 +848,77 @@ async def test_cur_continue_n2_a_run_not_recorded_is_logged_without_any_message(
         "(DataError (InvalidDatetimeFormat, SQLSTATE 22007))"
     ]
     assert not any(EMAIL in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.parametrize(
+    ("step", "error"),
+    [("load_export", TimeoutError), ("_store", ConnectionResetError)],
+    ids=["a time limit while reading", "the connection to the database while storing"],
+)
+async def test_cur_continue_what_else_stops_the_run(
+    client: AsyncClient, login, owner_sql, bucket, monkeypatch, follow_ups, step, error
+) -> None:
+    """Besides the database's own errors, a time limit and a lost connection stop the run
+    too (the job's retry runs), after August's follow-ups are queued."""
+    tenant, connection, _ = await connected(client, login, owner_sql)
+    for period in (AUG, SEPT):
+        write_export(generate(period), bucket / "cloudoptics")
+    real = getattr(service, step)
+
+    if step == "load_export":
+
+        def failing(source, manifest, *args):  # type: ignore[no-untyped-def]
+            if manifest.billing_period == month(SEPT):
+                raise error(EMAIL)
+            return real(source, manifest, *args)
+
+    else:
+
+        async def failing(session, tenant_id, conn, loaded, **kwargs):  # type: ignore[no-untyped-def]
+            if loaded.manifest.billing_period == month(SEPT):
+                raise error(EMAIL)
+            return await real(session, tenant_id, conn, loaded, **kwargs)
+
+    monkeypatch.setattr(service, step, failing)
+    with pytest.raises(error):
+        await jobs.ingest(tenant, connection)
+    assert follow_ups == [[month(AUG)]]
+    assert [r[:3] for r in runs_of(owner_sql, connection)] == [
+        ("partial", "internal", f"2026-09@2026-09-v1: {error.__name__}")
+    ]
+
+
+@pytest.mark.timing  # a wall-clock bound: runs alone in CI's timing shard
+async def test_cur_continue_queuing_follow_ups_after_the_deadline_has_its_own_limit(
+    client: AsyncClient, login, owner_sql, bucket, monkeypatch, caplog
+) -> None:
+    """After the deadline, queuing the stored months' follow-ups has a limit of its own
+    (jobs.FOLLOW_UPS_S), like recording the run: a queue that does not answer does not hold
+    the job past its deadline. The warning names the error's type; the deadline still fails
+    the job."""
+    tenant, connection, _ = await connected(client, login, owner_sql)
+    for period in (AUG, SEPT):
+        write_export(generate(period), bucket / "cloudoptics")
+    real_store = service._store
+
+    async def september_forever(session, tenant_id, conn, loaded, **kwargs):  # type: ignore[no-untyped-def]
+        if loaded.manifest.billing_period == month(SEPT):
+            await asyncio.sleep(600)
+        return await real_store(session, tenant_id, conn, loaded, **kwargs)
+
+    async def queue_not_answering(*args, **kwargs):  # type: ignore[no-untyped-def]
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(service, "_store", september_forever)
+    monkeypatch.setattr(jobs, "_after_new_bills", queue_not_answering)
+    monkeypatch.setattr(jobs, "FOLLOW_UPS_S", 0.5)
+    monkeypatch.setitem(platform_jobs.TASK_TIMEOUTS, "ingestion:cur.ingest", 5)
+    started = time.monotonic()
+    with caplog.at_level(logging.WARNING), pytest.raises(TimeoutError, match="more than 5 s"):
+        await platform_jobs.deadline_middleware(
+            lambda: jobs.ingest(tenant, connection), CUR_INGEST, None
+        )
+    assert time.monotonic() - started < 15  # 5-s deadline + 0.5-s limit, not 30 s
+    assert [r.getMessage() for r in caplog.records if r.name == jobs.__name__] == [
+        f"cur.ingest: the follow-ups of {connection} were not queued (TimeoutError)"
+    ]
