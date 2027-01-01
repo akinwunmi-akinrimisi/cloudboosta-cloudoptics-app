@@ -178,6 +178,8 @@ items:
       - "apps/api/tests/test_rule_changes.py::test_a_run_stores_above_the_newest_run_whatever_the_workers_clock"
       - "apps/api/tests/test_rule_changes.py::test_the_daily_check_leaves_rows_of_unchanged_rules_to_the_run"
       - "apps/api/tests/test_rule_changes.py::test_a_worker_clock_behind_the_last_run_closes_nothing_the_next_run_found"
+      - "apps/api/tests/test_rule_changes.py::test_two_runs_of_one_workspace_at_once_store_one_after_the_other"
+      - "apps/api/tests/test_rule_changes.py::test_the_daily_check_waits_for_a_run_in_progress"
       - "apps/api/tests/test_rule_versions.py::test_a_rule_whose_logic_changed_has_a_new_version"
       - "apps/web/src/app/App.test.tsx::lists recommendations best first and walks one to done"
       - "apps/web/src/app/App.test.tsx::assigns, comments, acts on several at once"

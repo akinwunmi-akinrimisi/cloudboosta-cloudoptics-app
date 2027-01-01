@@ -1094,12 +1094,27 @@ Decision:
      and `NEWEST_RUN` + 1, read in its own transaction, so a later run always has the higher
      generation whatever the clock (this also lets that run's own check see the rows it did
      not find, which a lower generation hid); and the daily check uses the newest run only
-     where it is needed, the rows whose rule changed. One workspace's runs are one at a time:
-     the job's run lock (`analysis.jobs.defer_analysis`, shared with the daily check), and
-     staging and production run only queued jobs (`jobs_mode = "queue"`). In the inline mode
-     of local runs and tests two requests can still run at once, as before. After a clock
-     that ran ahead, the generation stays a step above the last one until the clock catches
-     up: it is an order, and nothing reads it as a time.
+     where it is needed, the rows whose rule changed. After a clock that ran ahead, the
+     generation stays a step above the last one until the clock catches up: it is an order,
+     and nothing reads it as a time.
+   - One workspace's runs and daily checks are one at a time, held in the database (review
+     round 3 re-verify: n-r3-1). The job's run lock (`analysis.jobs.defer_analysis`, shared
+     with the daily check) keeps them apart, except a stalled job: a job whose worker sent no
+     heartbeat for 120 seconds is queued again (`platform.jobs.recover_stalled_jobs`), and if
+     that worker still runs, two runs could read the newest run before either stored and
+     store the same generation. So `run_analysis` takes a transaction-level advisory lock on
+     the workspace (`verification.lock_workspace`:
+     `pg_advisory_xact_lock(hashtextextended('recommendations:<tenant>', 0))`, the key scheme
+     every advisory lock here uses, in a namespace no other lock uses) at the start of its
+     transaction, before it reads `NEWEST_RUN`; a second run waits for the first to commit and
+     stores above it. `verify` takes the same lock, so a daily check started during a run
+     waits for it: the daily check writes the statuses a run reads (the upsert reopens by
+     status; the run's own check moves rows). The lock is the first lock each transaction
+     takes, so a transaction waits for it holding nothing and it is in no deadlock; the run's
+     own `verify` takes it again in the same session at once; it ends with the transaction
+     (PostgreSQL 16 §13.3.5, read 1 Jan 2027). A run waiting for it is bounded by the job's
+     deadline (`platform.jobs`, 15 minutes by default). This also covers the inline mode of
+     local runs and tests, which has no run lock.
    - A row the run opens again forgets its earlier mark, check and saving (`done_at`, the
      baseline, `verification`, `verified_at`, the change date and the realised saving), as a
      reopen by hand does (`routes.SET_STATUS`; review round 2: S-r1-2). It kept them, so when
