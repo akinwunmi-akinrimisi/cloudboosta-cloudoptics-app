@@ -1883,6 +1883,7 @@ items:
       - "apps/api/tests/test_spike_warning.py::test_alr_ac2_a_partial_hour_is_never_judged"
       - "apps/api/tests/test_spike_warning.py::test_alr_ac2_a_spike_needs_the_dollar_floor_too"
       - "apps/api/tests/test_spike_warning.py::test_alr_ac2_a_missing_price_is_couldnt_estimate_never_zero"
+      - "apps/api/tests/test_spike_warning.py::test_alr_ac2_a_line_that_cant_be_priced_now_keeps_its_episode_open"
       - "apps/api/tests/test_spike_warning.py::test_alr_ac2_compute_is_priced_from_the_accounts_own_instances"
       - "apps/api/tests/test_spike_warning.py::test_alr_ac2_the_billed_figure_shows_once_the_days_bill_is_in"
       - "apps/api/tests/test_spike_warning.py::test_alr_ac2_the_newest_complete_hour_waits_for_late_points"

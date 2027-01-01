@@ -711,6 +711,22 @@ async def test_alr_ac2_a_missing_price_is_couldnt_estimate_never_zero(
     }
 
 
+async def test_alr_ac2_a_line_that_cant_be_priced_now_keeps_its_episode_open(
+    client: AsyncClient, login, owner_sql, cw: CloudWatch, clock: Clock, outbox: Outbox
+) -> None:
+    """An episode's line that can't be estimated any more is unknown, not back to usual: its
+    episode is neither extended nor ended by those hours."""
+    w = await workspace(client, login, owner_sql, cw)
+    spike_sonnet(cw, datetime(2027, 1, 12, 9, tzinfo=UTC))
+    await run(w, clock, NOW)
+    owner_sql("DELETE FROM aws_price_rate WHERE version = %s AND sku = 'GMB9AQ5DYNAGYZEC'", VERSION)
+    for h in (11, 12, 13):
+        await run(w, clock, datetime(2027, 1, 12, h, 25, tzinfo=UTC))
+    assert [(e[1], e[3]) for e in episodes(owner_sql, w)] == [(SONNET, None)]
+    assert check_row(owner_sql, w)[4] == datetime(2027, 1, 12, 12, tzinfo=UTC)
+    assert len(outbox.sent) == 1
+
+
 async def test_alr_ac2_compute_is_priced_from_the_accounts_own_instances(
     client: AsyncClient, login, owner_sql, cw: CloudWatch, clock: Clock, outbox: Outbox
 ) -> None:

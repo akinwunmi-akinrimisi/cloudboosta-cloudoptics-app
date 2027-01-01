@@ -292,7 +292,7 @@ done 0, gated 5, partial 0, todo 0, owner 0, phase7 0
 done 0, gated 4, partial 1, todo 0, owner 0, phase7 0
 
 - `ALR-AC1` gated (5 tests): Reads usage metrics read-only (for example request and token counts, instance counts) for the services that spike most, starting with AI model APIs, compute and data transfer.
-- `ALR-AC2` gated (9 tests): Estimates cost per hour from the metric and current prices, marked as an estimate until the bill confirms it.
+- `ALR-AC2` gated (10 tests): Estimates cost per hour from the metric and current prices, marked as an estimate until the bill confirms it.
 - `ALR-AC3` partial (5 tests): Sends to email, Slack, Microsoft Teams and WhatsApp, chosen per workspace.
 - `ALR-AC4` gated (2 tests): States plainly that bills arrive late and this is an early estimate.
 - `ALR-AC5` gated (4 tests): Quiet hours and a per-day cap on messages.
