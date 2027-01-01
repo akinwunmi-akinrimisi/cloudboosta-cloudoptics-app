@@ -41,6 +41,7 @@ from cloudoptics.audit.log import Actor
 from cloudoptics.fx import service
 from cloudoptics.notifications.email import Email, attempt
 from cloudoptics.platform.db import get_sessionmaker
+from cloudoptics.platform.logs import OwnWords
 from cloudoptics.platform.settings import get_settings
 
 log = logging.getLogger(__name__)
@@ -169,11 +170,12 @@ def stale_email(stale: list[RateAge], to: list[str], app_url: str) -> Email:
     )
 
 
-class StaleAlertNotSentError(Exception):
+class StaleAlertNotSentError(OwnWords, Exception):
     """The mailer took the alert for nobody, and certainly so (a refusal, or no connection made;
     ``email.attempt``): no audit row is written and the job tries again. An email whose outcome
     is unknown may have gone, so it never makes the job try again, nor does an address Postmark
-    refuses as inactive (406), which a try again cannot change (ADR-038 §8)."""
+    refuses as inactive (406), which a try again cannot change (ADR-038 §8). Its message (the
+    date and "sent to nobody") is logged with the type (docs/11g RB-27 quotes it)."""
 
 
 @dataclass(frozen=True)

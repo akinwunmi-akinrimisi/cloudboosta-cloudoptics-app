@@ -44,6 +44,7 @@ from cloudoptics.billing.signatures import SignatureError
 from cloudoptics.identity.deps import AdminAccess, Session
 from cloudoptics.platform import db
 from cloudoptics.platform.api import ApiModel, ApiProblem, client_ip, user_actor
+from cloudoptics.platform.logs import reason_text
 from cloudoptics.platform.settings import get_settings
 
 log = logging.getLogger(__name__)
@@ -852,7 +853,7 @@ async def webhook(provider: catalogue.ProviderName, request: Request) -> JSONRes
         event = plugin.webhooks.verify(headers, body, int(time.time()))
     except SignatureError as exc:
         # OWASP ASVS 5.0 16.3.3: a refused webhook is logged (the reason only, no secret).
-        log.warning("billing: %s webhook refused: %s", provider, exc)
+        log.warning("billing: %s webhook refused: %s", provider, reason_text(exc))
         refused = status.HTTP_400_BAD_REQUEST if provider == "stripe" else 401
         return JSONResponse({"detail": "Invalid signature"}, status_code=refused)
     handled = bool(event.object_ref) and event.event_type.startswith(HANDLED[provider])

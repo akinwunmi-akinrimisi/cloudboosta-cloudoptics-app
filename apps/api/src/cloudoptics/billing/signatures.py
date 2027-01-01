@@ -31,6 +31,8 @@ import hmac
 import re
 from typing import Literal
 
+from cloudoptics.platform.logs import OwnWords
+
 TOLERANCE_SECONDS = 300
 
 _HEX64 = re.compile(r"[0-9a-f]{64}")
@@ -41,8 +43,9 @@ _TIMESTAMP = re.compile(r"\d{1,12}")
 PaystackScheme = Literal["paystack-signature", "x-paystack-signature"]
 
 
-class SignatureError(Exception):
-    """The webhook is not from the vendor, or is too old: refused, nothing is stored."""
+class SignatureError(OwnWords, Exception):
+    """The webhook is not from the vendor, or is too old: refused, nothing is stored. Each
+    reason is fixed words (the raises below), logged as it is (docs/11g RB-26 quotes them)."""
 
 
 def _entries(header: str) -> list[tuple[str, str]]:

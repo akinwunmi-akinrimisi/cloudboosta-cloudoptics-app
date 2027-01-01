@@ -47,6 +47,7 @@ import jwt
 from fastapi import HTTPException, Request, status
 from starlette.concurrency import run_in_threadpool
 
+from cloudoptics.platform.logs import OwnWords
 from cloudoptics.platform.settings import Settings, get_settings
 
 DEV_ISSUER = "cloudoptics-dev"
@@ -64,8 +65,14 @@ AUTHKIT_ISSUER = re.compile(r"https://[a-z0-9-]+\.authkit\.app")
 log = logging.getLogger(__name__)
 
 
-class ProviderError(Exception):
-    """The identity provider could not be used (a server-side problem, not a bad token)."""
+class ProviderError(OwnWords, Exception):
+    """The identity provider could not be used (a server-side problem, not a bad token). Its
+    message is our words, an HTTP status and a type name: logged with its type."""
+
+
+class TokenRefusedError(OwnWords, jwt.InvalidTokenError):
+    """A token we refuse for one of our own fixed reasons (the raises below): the reason is
+    logged with the type, so each stays distinct from PyJWT's own refusals."""
 
 
 class ProviderCredentialError(ProviderError):
@@ -99,7 +106,7 @@ def amr_has_mfa(payload: dict[str, Any]) -> bool:
 def _claims(payload: dict[str, Any], *, verified: bool | None = None) -> Claims:
     email = payload.get("email")
     if not payload.get("sub") or not email:
-        raise jwt.InvalidTokenError("token must carry sub and email")
+        raise TokenRefusedError("token must carry sub and email")
     return Claims(
         subject=str(payload["sub"]),
         email=str(email),
@@ -208,13 +215,13 @@ class WorkOSVerifier:
             raise jwt.InvalidIssuerError(f"unexpected issuer {iss!r}")
         # Required: without the claim, any token from the same WorkOS environment would pass.
         if payload.get("client_id") != self.client_id:
-            raise jwt.InvalidTokenError("token was issued to another client")
+            raise TokenRefusedError("token was issued to another client")
         return payload
 
     async def _profile(self, user_id: str) -> tuple[str, str | None, bool]:
         if user_id not in self._profiles:
             if not self.api_key:
-                raise jwt.InvalidTokenError("token has no email and no WorkOS API key is set")
+                raise TokenRefusedError("token has no email and no WorkOS API key is set")
             client = self.http or httpx.AsyncClient(timeout=10)
             try:
                 res = await client.get(
@@ -225,7 +232,7 @@ class WorkOSVerifier:
                 if self.http is None:
                     await client.aclose()
             if res.status_code == 404:
-                raise jwt.InvalidTokenError("user not found in WorkOS")
+                raise TokenRefusedError("user not found in WorkOS")
             if res.status_code != 200:
                 # 401/403 here means the API key is wrong for this client's environment.
                 raise ProviderError(f"WorkOS user lookup returned {res.status_code}")

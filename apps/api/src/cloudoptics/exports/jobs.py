@@ -11,6 +11,7 @@ from sqlalchemy import text
 
 from cloudoptics.exports import service
 from cloudoptics.platform.db import get_sessionmaker, scheduler_scope, scope
+from cloudoptics.platform.logs import error_summary
 
 log = logging.getLogger(__name__)
 
@@ -86,8 +87,8 @@ async def generate(tenant_id: str, export_id: str) -> str:
         return "succeeded"
     except service.ExportError as exc:
         message = str(exc)
-    except Exception:  # the user sees a plain failure; the details go to the logs
-        log.exception("export %s failed", export_id)
+    except Exception as exc:  # the user sees a plain failure; the logs say what failed
+        log.error("export %s failed: %s", export_id, error_summary(exc))
         message = "The export failed. Try again, or contact support if it keeps failing."
     async with maker() as session, session.begin():
         await scope(session, tenant_id=tid)

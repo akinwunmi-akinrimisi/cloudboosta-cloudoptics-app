@@ -24,6 +24,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from cloudoptics.analysis.compute import size_factor, split_type
+from cloudoptics.platform import logs
 
 BASE = "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws"
 OFFERS = ("AmazonEC2", "AWSELB", "AmazonVPC", "AmazonRDS")
@@ -161,4 +162,5 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    logs.install()  # a console or CI log: ids and error types only (platform/logs.py)
     main()

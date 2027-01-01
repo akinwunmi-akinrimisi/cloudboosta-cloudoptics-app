@@ -97,7 +97,9 @@ PLACEHOLDER_FILE = Path(__file__).with_name("prices_placeholder.json")
 
 
 class CatalogueError(ValueError):
-    """The catalogue JSON is not usable (the API and worker refuse to start)."""
+    """The catalogue JSON is not usable (the API and worker refuse to start). Its message names
+    the price's position and the field, never a value: the refusal reaches the deploy log, and
+    a value in the wrong place could be a key pasted by mistake."""
 
 
 def higher(a: Plan, b: Plan) -> Plan:
@@ -114,16 +116,16 @@ def to_minor(amount: str, currency: str) -> int:
     """A decimal string in major units as minor units; refuses more digits than the currency's
     minor unit (nothing is rounded) and anything but a plain positive decimal."""
     if not re.fullmatch(r"\d{1,12}(\.\d{1,4})?", amount):
-        raise CatalogueError(f"amount {amount!r} is not a plain decimal string")
+        raise CatalogueError("amount is not a plain decimal string")
     try:
         value = Decimal(amount)
     except InvalidOperation as exc:  # pragma: no cover - the pattern above already refuses
-        raise CatalogueError(f"amount {amount!r} is not a decimal") from exc
+        raise CatalogueError("amount is not a decimal") from exc
     scaled = value.scaleb(minor_digits(currency))
     if scaled != scaled.to_integral_value():
-        raise CatalogueError(f"amount {amount} has more digits than {currency}'s minor unit")
+        raise CatalogueError(f"amount has more digits than {currency}'s minor unit")
     if scaled <= 0:
-        raise CatalogueError(f"amount {amount} must be above zero")
+        raise CatalogueError("amount must be above zero")
     return int(scaled)
 
 
@@ -189,10 +191,10 @@ class Catalogue:
         return dict(self.bands).get(plan)
 
 
-def _field(entry: dict[str, Any], name: str, allowed: tuple[str, ...]) -> str:
+def _field(entry: dict[str, Any], where: str, name: str, allowed: tuple[str, ...]) -> str:
     value = entry.get(name)
     if value not in allowed:
-        raise CatalogueError(f"{name} must be one of {', '.join(allowed)}: {value!r}")
+        raise CatalogueError(f"{where}.{name} must be one of {', '.join(allowed)}")
     return str(value)
 
 
@@ -227,9 +229,10 @@ def parse(raw: str) -> Catalogue:
     prices: list[Price] = []
     keys: set[tuple[str, str, str, bool]] = set()
     refs: set[str] = set()
-    for entry in entries:
+    for index, entry in enumerate(entries):
+        where = f"prices[{index}]"
         if not isinstance(entry, dict):
-            raise CatalogueError("each price must be a JSON object")
+            raise CatalogueError(f"{where} must be a JSON object")
         unknown = set(entry) - {
             "plan",
             "currency",
@@ -239,29 +242,33 @@ def parse(raw: str) -> Catalogue:
             "partner",
             "retired",
         }
-        if unknown:
-            raise CatalogueError(f"unknown price fields: {', '.join(sorted(unknown))}")
-        plan = _field(entry, "plan", PAID_PLANS)
-        currency = _field(entry, "currency", CURRENCIES)
-        interval = _field(entry, "interval", INTERVALS)
+        if unknown:  # their names are not shown either: any text can be a key
+            raise CatalogueError(f"{where} has unknown price fields ({len(unknown)})")
+        plan = _field(entry, where, "plan", PAID_PLANS)
+        currency = _field(entry, where, "currency", CURRENCIES)
+        interval = _field(entry, where, "interval", INTERVALS)
         partner = entry.get("partner", False)
         if not isinstance(partner, bool):
-            raise CatalogueError("partner must be true or false")
+            raise CatalogueError(f"{where}.partner must be true or false")
         retired = entry.get("retired", False)
         if not isinstance(retired, bool):
-            raise CatalogueError("retired must be true or false")
+            raise CatalogueError(f"{where}.retired must be true or false")
         amount = entry.get("amount")
         if not isinstance(amount, str):
-            raise CatalogueError("amount must be a decimal string")
+            raise CatalogueError(f"{where}.amount must be a decimal string")
+        try:
+            amount_minor = to_minor(amount, currency)
+        except CatalogueError as exc:
+            raise CatalogueError(f"{where}.{exc}") from exc
         ref = entry.get("provider_ref")
         provider = PROVIDER_FOR[currency]  # type: ignore[index]
         if not isinstance(ref, str) or not _REF_PATTERN[provider].fullmatch(ref):
-            raise CatalogueError(f"provider_ref {ref!r} is not a {provider} reference")
+            raise CatalogueError(f"{where}.provider_ref is not a {provider} reference")
         key = (plan, currency, interval, partner)
-        if not retired and key in keys:
+        if not retired and key in keys:  # checked values: a plan, a currency, an interval
             raise CatalogueError(f"two prices for {plan} {currency} {interval}")
         if ref in refs:
-            raise CatalogueError(f"provider_ref {ref} is used twice")
+            raise CatalogueError(f"{where}.provider_ref is used twice")
         if not retired:
             keys.add(key)
         refs.add(ref)
@@ -270,7 +277,7 @@ def parse(raw: str) -> Catalogue:
                 plan=plan,  # type: ignore[arg-type]
                 currency=currency,  # type: ignore[arg-type]
                 interval=interval,  # type: ignore[arg-type]
-                amount_minor=to_minor(amount, currency),
+                amount_minor=amount_minor,
                 provider_ref=ref,
                 partner=partner,
                 retired=retired,

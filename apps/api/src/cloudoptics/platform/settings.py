@@ -8,8 +8,17 @@ from functools import lru_cache
 from typing import Literal, Self
 from urllib.parse import urlsplit
 
-from pydantic import Field, SecretStr, ValidationInfo, field_validator, model_validator
+from pydantic import (
+    Field,
+    SecretStr,
+    ValidationError,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from cloudoptics.platform.logs import OwnWords
 
 DEV_AUTH_SECRET = "dev-only-secret-change-me-0123456789abcdef"  # noqa: S105 - refused outside dev
 DEV_DATA_KEY = "Y2xvdWRvcHRpY3MtbG9jYWwtZGV2LWtleS0zMmJ5dGU="  # dev only gitleaks:allow
@@ -38,6 +47,15 @@ STRIPE_WEBHOOK_IPS = (
     "35.157.207.129,3.69.109.8,3.120.168.93"
 )
 PAYSTACK_WEBHOOK_IPS = "52.31.139.75,52.49.173.169,52.214.14.220"
+
+
+class StartupRefusedError(OwnWords, RuntimeError):
+    """The API or the worker refuses to start: a setting is refused (``get_settings``), or the
+    AWS connection settings are not ours (staging and production). Its message is setting
+    names, the environment, our broker role's name and our validators' words (or pydantic's,
+    which never quote the input), never a setting's value; a refused billing catalogue names
+    the price's position and the field (``billing/catalogue.py``): logged with its type, so a
+    deploy that fails its health check says what to fix (docs/11g RB-18)."""
 
 
 def _addresses(value: str) -> frozenset[str]:
@@ -725,7 +743,9 @@ class Settings(BaseSettings):
                 )
         problems += self.roles_anywhere_problems()
         if problems:
-            raise RuntimeError(f"refusing to start in {self.environment}: " + "; ".join(problems))
+            raise StartupRefusedError(
+                f"refusing to start in {self.environment}: " + "; ".join(problems)
+            )
 
 
 def _is_template_url(url: str, name: str) -> bool:
@@ -741,6 +761,27 @@ def _is_template_url(url: str, name: str) -> bool:
     )
 
 
+def _refusals(error: ValidationError) -> list[str]:
+    """Each refused setting as a start-up refusal names it: its variable and our validator's
+    words, or pydantic's message (which never quotes the input); a check over several settings
+    names none (``_guard_production``)."""
+    out = []
+    for item in error.errors(include_url=False, include_input=False):
+        loc = item.get("loc") or ()
+        cause = (item.get("ctx") or {}).get("error")
+        own = item.get("type") == "value_error" and isinstance(cause, ValueError)
+        text = str(cause) if own else str(item.get("msg", ""))
+        out.append(
+            f"CLOUDOPTICS_{loc[0].upper()}: {text}" if loc and isinstance(loc[0], str) else text
+        )
+    return out
+
+
 @lru_cache
 def get_settings() -> Settings:
-    return Settings()
+    try:
+        return Settings()
+    except ValidationError as exc:
+        # The process ends here; the logs show a ValidationError as its type only, so the
+        # refusal says which setting to fix in words that quote no value (RB-18).
+        raise StartupRefusedError("settings refused: " + "; ".join(_refusals(exc))) from exc

@@ -44,6 +44,7 @@ from cloudoptics.connectors.crypto import get_encryptor
 from cloudoptics.connectors.service import get_connection, get_session_factory
 from cloudoptics.platform.db import get_sessionmaker, scope
 from cloudoptics.platform.ids import uuid7
+from cloudoptics.platform.logs import error_summary
 
 log = logging.getLogger(__name__)
 
@@ -672,8 +673,8 @@ async def _report_progress(tenant_id: uuid.UUID, run_id: uuid.UUID, progress: Sc
                     ),
                     {"id": run_id, "p": json.dumps(progress.snapshot())},
                 )
-        except Exception:  # progress is a nicety; the scan carries on without it
-            log.warning("could not record scan progress", exc_info=True)
+        except Exception as exc:  # progress is a nicety; the scan carries on without it
+            log.warning("could not record scan progress: %s", error_summary(exc))
 
 
 async def _record_failure(

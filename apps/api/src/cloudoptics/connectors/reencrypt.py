@@ -25,6 +25,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from cloudoptics.connectors.crypto import KmsEnvelopeEncryptor, get_encryptor
+from cloudoptics.platform import logs
 from cloudoptics.platform.db import get_sessionmaker, scheduler_scope, scope
 
 # Version 2 ciphertexts start with 0x02; everything else predates KMS.
@@ -108,4 +109,5 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
+    logs.install()  # a console or CI log: ids and error types only (platform/logs.py)
     sys.exit(main(sys.argv[1:]))

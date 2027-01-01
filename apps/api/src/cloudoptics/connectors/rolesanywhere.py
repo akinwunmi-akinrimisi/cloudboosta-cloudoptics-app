@@ -27,6 +27,8 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
 
+from cloudoptics.platform.logs import OwnWords
+
 log = structlog.get_logger(__name__)
 
 SERVICE = "rolesanywhere"
@@ -38,8 +40,9 @@ EXPIRY_WARNING = timedelta(days=7)
 PrivateKey = rsa.RSAPrivateKey | ec.EllipticCurvePrivateKey
 
 
-class RolesAnywhereError(RuntimeError):
-    """CreateSession failed. The message never holds credentials."""
+class RolesAnywhereError(OwnWords, RuntimeError):
+    """CreateSession failed. The message never holds credentials: our words, the HTTP status
+    and AWS's error message; it is logged with the type (docs/11g RB-20 and RB-34 quote it)."""
 
 
 def _pem_bytes(value: str) -> bytes:

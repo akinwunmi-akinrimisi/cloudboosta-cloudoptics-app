@@ -64,6 +64,7 @@ from cloudoptics.ingestion.aggregate import tag_hash
 from cloudoptics.ingestion.focus import MAPPING_VERSION, SERVICE_CATEGORY
 from cloudoptics.perf import workload
 from cloudoptics.perf.workload import Tier
+from cloudoptics.platform import logs
 from cloudoptics.platform.settings import get_settings
 
 #: Fixed namespace for the seed's ids (uuid5), so a seed always names the same workspaces.
@@ -1102,4 +1103,5 @@ def cli(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    logs.install()  # a console or CI log: ids and error types only (platform/logs.py)
     sys.exit(cli())
