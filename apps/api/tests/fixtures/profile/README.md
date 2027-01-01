@@ -12,6 +12,4 @@ fixture's `working` lines) and checked to 1e-9.
 - `diurnal_web.json`: an Auto Scaling group behind an ALB, 28 days. Weekdays 09:00-16:59 UTC
   100 requests an hour, every other hour 10. Minute tier: 1 a minute, ten minutes at 101.
 - `spiky_worker.json`: a Lambda function fed by an SQS queue, 28 days. 3,600 messages at
-  02:00-02:59 UTC each day, none otherwise; minute tier 60 a minute in that hour. The first
-  day's 00:00-01:59 come before the queue's first message and the function's first point,
-  so they are unknown, not zero (YEAR-DEMAND: a count is zero only from its own first point).
+  02:00-02:59 UTC each day, none otherwise; minute tier 60 a minute in that hour.
