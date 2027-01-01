@@ -18,7 +18,7 @@ from decimal import Decimal
 from typing import Annotated
 
 import structlog
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from starlette.concurrency import run_in_threadpool
 
 from cloudoptics.costmap import price_source
@@ -28,6 +28,7 @@ from cloudoptics.identity.deps import Session, ViewerAccess
 from cloudoptics.location import catalog, datamap, jobs, places, planner
 from cloudoptics.platform import db
 from cloudoptics.platform.api import ApiModel
+from cloudoptics.platform.head import is_head
 from cloudoptics.platform.jobs import JobQueueBusyError
 from cloudoptics.platform.settings import get_settings
 
@@ -375,12 +376,17 @@ def _services(lines: list[planner.Line]) -> list[ServiceOut]:
     return out
 
 
-async def _ask(wanted: set[jobs.Ref], cooling: set[tuple[str, str, str]]) -> jobs.Ask:
+async def _ask(
+    request: Request, wanted: set[jobs.Ref], cooling: set[tuple[str, str, str]]
+) -> jobs.Ask:
     """Queue the refs the cache lacks but those whose last fetch failed within the cooldown.
-    A busy job queue is a page that says so, never a 503 on a read (review #227 round 2 N4)."""
+    A busy job queue is a page that says so, never a 503 on a read (review #227 round 2 N4).
+    A HEAD queues nothing (``platform/head.py``): ``not_asked``."""
     to_ask = {ref for ref in wanted if jobs.key_of(ref) not in cooling}
     if not to_ask:
         return "cooling_down" if wanted else "none"
+    if is_head(request, changes_body=True):
+        return "not_asked"
     try:
         return await jobs.defer_prices(to_ask)
     except JobQueueBusyError:
@@ -389,7 +395,9 @@ async def _ask(wanted: set[jobs.Ref], cooling: set[tuple[str, str, str]]) -> job
 
 
 @router.get("/planner", response_model=PlannerOut)
-async def region_planner(access: ViewerAccess, session: Session, now: Now) -> PlannerOut:
+async def region_planner(
+    request: Request, access: ViewerAccess, session: Session, now: Now
+) -> PlannerOut:
     day = now.date()
     first, last, lines = await planner.usage_lines(session)
     regions = sorted(
@@ -429,7 +437,7 @@ async def region_planner(access: ViewerAccess, session: Session, now: Now) -> Pl
         )
         for i, ln in enumerate(got.lines)
     ]
-    asked = await _ask(got.wanted, cooling)
+    asked = await _ask(request, got.wanted, cooling)
     return PlannerOut(
         notice=NOTICE,
         basis=PLANNER_BASIS,

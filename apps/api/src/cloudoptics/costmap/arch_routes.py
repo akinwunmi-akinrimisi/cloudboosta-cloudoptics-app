@@ -35,7 +35,7 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -69,6 +69,7 @@ from cloudoptics.fx import view as fx_view
 from cloudoptics.fx.shown import ShownMoney, decimal_text
 from cloudoptics.identity.deps import Session, ViewerAccess
 from cloudoptics.platform.api import ApiModel
+from cloudoptics.platform.head import is_head
 from cloudoptics.platform.settings import get_settings
 
 
@@ -388,10 +389,11 @@ def _card(card: Card, nodes: dict[str, MapNodeRecord]) -> ArchCard:
 
 @router.get("/map/applications/{group_id}/architecture-moves", response_model=ArchMovesView)
 async def architecture_moves(
-    group_id: uuid.UUID, access: ViewerAccess, session: Session
+    group_id: uuid.UUID, request: Request, access: ViewerAccess, session: Session
 ) -> ArchMovesView:
     """The architecture moves of the application, in the conflict order, with what each saves
-    or adds and why (advice only: nothing here changes AWS)."""
+    or adds and why (advice only: nothing here changes AWS). A GET asks for the prices it is
+    missing; a HEAD does not (``platform/head.py``), and says the same."""
     t = access.tenant_id
     group = await group_routes._group(session, t, group_id)
     costed = await cost_routes._costed(session, group.connection_id)
@@ -432,7 +434,8 @@ async def architecture_moves(
             saves_high_usd=plan.saves_high,
             costs_more_usd=plan.costs_more,
         )
-        arch_jobs.prices_after_commit(session, t, plan.missing)
+        if not is_head(request):
+            arch_jobs.prices_after_commit(session, t, plan.missing)
     shower = await fx_view.reader_shower(session, t, access.user.id, [], datetime.now(UTC).date())
     dv.show_ranges(view, shower)
     _add_up(view)

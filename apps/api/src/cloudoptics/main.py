@@ -54,6 +54,7 @@ from cloudoptics.platform import logs
 from cloudoptics.platform.api import ApiProblem
 from cloudoptics.platform.conditional import NotModified
 from cloudoptics.platform.db import dispose_engines, get_probe_engine, too_many_connections
+from cloudoptics.platform.head import HeadLength
 from cloudoptics.platform.jobs import JobQueueBusyError, get_job_app
 from cloudoptics.platform.settings import get_settings
 from cloudoptics.privacy import routes as privacy_routes
@@ -170,6 +171,7 @@ def create_app() -> FastAPI:
         expose_headers=["etag", "retry-after", "ratelimit", "ratelimit-policy", "server-timing"],
     )
     app.add_middleware(ServerTiming)
+    app.add_middleware(HeadLength)  # platform/head.py (HEAD-AUDIT)
 
     @app.exception_handler(NotModified)
     async def not_modified(request: Request, exc: NotModified) -> Response:

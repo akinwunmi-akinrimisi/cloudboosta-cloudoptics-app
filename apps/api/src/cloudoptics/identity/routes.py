@@ -26,6 +26,7 @@ from cloudoptics.identity.deps import (
 from cloudoptics.identity.invites import accept_invites
 from cloudoptics.platform.api import ApiModel, ApiProblem, user_actor
 from cloudoptics.platform.db import scope
+from cloudoptics.platform.head import is_head
 from cloudoptics.platform.ids import uuid7
 from cloudoptics.platform.ratelimit import per_ip
 from cloudoptics.platform.settings import get_settings
@@ -275,7 +276,10 @@ async def auth_config() -> AuthConfig:
 
 @router.get("/me", response_model=Me, response_model_by_alias=True)
 async def get_me(request: Request, user: User, session: Session) -> Me:
-    await accept_invites(request, user, session)
+    """Who is signed in and their workspaces. A GET first accepts the invites waiting for their
+    email; a HEAD leaves them waiting for the next GET (``platform/head.py``)."""
+    if not is_head(request, changes_body=True):
+        await accept_invites(request, user, session)
     return await _me(user, session)
 
 

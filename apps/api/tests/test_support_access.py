@@ -347,32 +347,40 @@ def _fill(path: str) -> str:
 
 
 async def test_every_workspace_route_is_read_only_under_support_access(
-    app, client: AsyncClient, login, staff_email, outbox
+    app, client: AsyncClient, login, owner_sql, staff_email, outbox
 ) -> None:
     """Every GET under /v1/tenants/{id} either answers or refuses (never fails on the
-    read-only transaction); every other method is refused before it runs."""
+    read-only transaction), and so does its HEAD, the same way (FastAPI runs the GET handler
+    for a HEAD); every other method is refused before it runs. The access log has each HEAD as
+    a HEAD, with the GET's outcome."""
     tenant, _, _ = await workspace(client, login)
     staff = await login(staff_email, mfa=True)
-    await grant(client, staff, tenant)
+    g = await grant(client, staff, tenant)
     prefix = "/v1/tenants/{tenant_id}"
     routes = {p: ops for p, ops in app.openapi()["paths"].items() if p.startswith(prefix)}
     assert len(routes) > 40
     for route, ops in routes.items():
         path = prefix.replace("{tenant_id}", tenant) + _fill(route[len(prefix) :])
-        for method in (m.upper() for m in ops):
+        methods = [m.upper() for m in ops]
+        got = 0
+        for method in methods + (["HEAD"] if "GET" in methods else []):
             r = await client.request(method, path, headers=staff)
-            if method in ("GET", "HEAD"):
-                assert r.status_code in (200, 202, 204, 403, 404, 409, 410, 422), (
-                    method,
-                    route,
-                    r.status_code,
-                    r.text,
-                )
-                if r.status_code == 403:
+            if method == "GET":
+                got = r.status_code
+                assert got in (200, 202, 204, 403, 404, 409, 410, 422), (route, got, r.text)
+                if got == 403:
                     assert r.json()["code"] == "support_read_only", route
+            elif method == "HEAD":  # after the GET: no body, so its status must be the GET's
+                assert (r.status_code, r.content) == (got, b""), (route, r.status_code, got)
             else:
                 assert r.status_code == 403, (method, route, r.text)
                 assert r.json()["code"] == "support_read_only", route
+    logged = owner_sql(
+        "SELECT method, path, allowed FROM support_access_request WHERE grant_id = %s", g["id"]
+    )
+    gets = sorted((path, allowed) for method, path, allowed in logged if method == "GET")
+    heads = sorted((path, allowed) for method, path, allowed in logged if method == "HEAD")
+    assert len(gets) > 40 and heads == gets
 
 
 def test_the_grant_email_says_what_the_audit_log_shows() -> None:

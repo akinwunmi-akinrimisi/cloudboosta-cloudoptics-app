@@ -19,6 +19,7 @@ from cloudoptics.connectors.routes import Connection, _to_model
 from cloudoptics.connectors.service import ConnectionNotFoundError, get_connection
 from cloudoptics.identity.deps import AdminAccess, Session
 from cloudoptics.platform.api import ApiModel, user_actor
+from cloudoptics.platform.head import is_head
 from cloudoptics.platform.ids import uuid7
 from cloudoptics.providers.gcp import connect, identity
 from cloudoptics.providers.gcp.settings import get_gcp_settings
@@ -217,8 +218,9 @@ async def get_gcp_setup(
     connection_id: uuid.UUID, request: Request, access: AdminAccess, session: Session
 ) -> GcpSetup:
     row = await _connection(session, connection_id)
-    if row.status != "disconnected":
-        # Made while Google Cloud was switched off here: its account is made now.
+    if row.status != "disconnected" and not is_head(request, changes_body=True):
+        # Made while Google Cloud was switched off here: its account is made now (by a GET: a
+        # HEAD makes nothing, platform/head.py).
         await identity.ensure(
             session, access.tenant_id, connection_id, user_actor(request, access.user.id)
         )
