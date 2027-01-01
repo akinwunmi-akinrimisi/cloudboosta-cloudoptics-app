@@ -53,6 +53,14 @@ describe('what the verification saw, in the API words', () => {
     expect(shown(rec('not_verified', 'unchanged'))).toContain('72 hours later the scans still do not show the change')
   })
 
+  it('not verified under a changed rule: that it cannot be confirmed and when it ends (review of #269, round 1: S1)', () => {
+    const text = shown(rec('not_verified', 'rule_changed'))
+    expect(text).toBe(words.notVerified.rule_changed)
+    expect(text).toContain('10 days')
+    expect(text).not.toContain('verified as soon as a scan sees it')
+    expect(shown(rec('done', 'rule_changed'))).toContain(words.said.rule_changed)
+  })
+
   it('verified from the bill: the check words, not its code', () => {
     const text = shown(rec('verified', 'kinesis_stream_not_billed', 'implemented'))
     expect(text).toContain('The bill shows no hours for the stream on two full days.')

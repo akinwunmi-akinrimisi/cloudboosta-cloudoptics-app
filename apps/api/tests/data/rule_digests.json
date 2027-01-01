@@ -2,201 +2,206 @@
   "AZ1_unattached_disk": {
     "function": "cloudoptics.providers.azure.rules:unattached_disks",
     "version": 1,
-    "digest": "d4c650aa0d0cb36d"
+    "digest": "a677c5362a989d26"
   },
   "AZ2_idle_public_ip": {
     "function": "cloudoptics.providers.azure.rules:idle_public_ips",
     "version": 1,
-    "digest": "d91b58aaf7f90b6f"
+    "digest": "8409b1a8a1576780"
   },
   "AZ3_stopped_vm": {
     "function": "cloudoptics.providers.azure.rules:stopped_not_deallocated",
     "version": 1,
-    "digest": "0f9be34c70c8b38e"
+    "digest": "ae541079471fbc7d"
   },
   "AZ4_old_snapshot": {
     "function": "cloudoptics.providers.azure.rules:old_snapshots",
     "version": 1,
-    "digest": "1a266d93abbafb59"
+    "digest": "3cb07ed2c424d367"
   },
   "AZ5_underused_vm": {
     "function": "cloudoptics.providers.azure.rules:underused_vms",
     "version": 1,
-    "digest": "9929e175c5d00d01"
+    "digest": "bbc4e8d5c89e0628"
   },
   "DO1_unattached_volume": {
     "function": "cloudoptics.providers.digitalocean.rules:unattached_volumes",
     "version": 1,
-    "digest": "a2df4814a2901659"
+    "digest": "9744f5ec9d0a45c2"
   },
   "DO2_unassigned_reserved_ip": {
     "function": "cloudoptics.providers.digitalocean.rules:unassigned_reserved_ips",
     "version": 1,
-    "digest": "c10a17f32b0d02ee"
+    "digest": "f0ef571d43652ea2"
   },
   "DO3_old_snapshot": {
     "function": "cloudoptics.providers.digitalocean.rules:old_snapshots",
     "version": 1,
-    "digest": "60466a781fc983fd"
+    "digest": "5f2ea932f272ba37"
   },
   "DO4_idle_droplet": {
     "function": "cloudoptics.providers.digitalocean.rules:idle_droplets",
     "version": 1,
-    "digest": "93c54b5f42607911"
+    "digest": "e5026fefd7db4236"
   },
   "DO5_idle_load_balancer": {
     "function": "cloudoptics.providers.digitalocean.rules:idle_load_balancers",
     "version": 1,
-    "digest": "067b711178229383"
+    "digest": "9b5c11ead1f09e63"
   },
   "GCP1_idle_vm": {
     "function": "cloudoptics.providers.gcp.rules:idle_instances",
     "version": 1,
-    "digest": "709851290ff328c0"
+    "digest": "1aec1a5a4b61fcf5"
   },
   "GCP2_unattached_disk": {
     "function": "cloudoptics.providers.gcp.rules:unattached_disks",
     "version": 1,
-    "digest": "cffa9a7c68f82fd7"
+    "digest": "e17398e7d0e1c549"
   },
   "GCP3_unused_address": {
     "function": "cloudoptics.providers.gcp.rules:unused_addresses",
     "version": 1,
-    "digest": "949dcf4c2d2304f7"
+    "digest": "d26d97ec112350ef"
   },
   "GCP4_old_snapshot": {
     "function": "cloudoptics.providers.gcp.rules:old_snapshots",
     "version": 1,
-    "digest": "62843af417714800"
+    "digest": "fa8ed5157d870be8"
   },
   "GCP5_rightsize_vm": {
     "function": "cloudoptics.providers.gcp.rules:rightsize_instances",
     "version": 1,
-    "digest": "fd24f1890e209885"
+    "digest": "c889e778363a3230"
   },
   "GCP6_idle_cloudsql": {
     "function": "cloudoptics.providers.gcp.rules:idle_sql",
     "version": 1,
-    "digest": "7f57f9c929fcfa78"
+    "digest": "b041f25765db4a1e"
   },
   "GCP7_rightsize_cloudsql": {
     "function": "cloudoptics.providers.gcp.rules:rightsize_sql",
     "version": 1,
-    "digest": "eae2bb155d50083b"
+    "digest": "01f9f5c46a35efd7"
   },
   "R10_idle_nat": {
     "function": "cloudoptics.analysis.billing:idle_nat_gateways",
     "version": 3,
-    "digest": "61eeebc4eadecd19"
+    "digest": "012c0d3ec7ad2349"
   },
   "R14_s3_ia_reads, R14_s3_int_frequent": {
     "function": "cloudoptics.analysis.storage:s3_storage_classes",
     "version": 1,
-    "digest": "fc24e9c7eb1a3418"
+    "digest": "321ddf0b55c40177"
   },
   "R15_idle_vpc_endpoint": {
     "function": "cloudoptics.analysis.billing:idle_vpc_endpoints",
     "version": 1,
-    "digest": "2cedc3a75466b688"
+    "digest": "24eaa0b9565e101d"
   },
   "R16_lambda_provisioned_idle": {
     "function": "cloudoptics.analysis.services:idle_lambda_provisioned_concurrency",
     "version": 1,
-    "digest": "1474ebfe3d8c8a10"
+    "digest": "caf0a6a15f1db0f8"
   },
   "R17_dynamodb_standard_ia": {
     "function": "cloudoptics.analysis.services:dynamodb_standard_ia",
     "version": 1,
-    "digest": "979ee77b54a0241d"
+    "digest": "11d045c4e4a301a6"
   },
   "R19_idle_kinesis_stream": {
     "function": "cloudoptics.analysis.services:idle_kinesis_streams",
     "version": 1,
-    "digest": "ece5ea8342a55cc0"
+    "digest": "19c4376131f27bc1"
   },
   "R1_old_snapshot": {
     "function": "cloudoptics.analysis.rules:old_snapshots",
     "version": 1,
-    "digest": "61b797193291e790"
+    "digest": "38737aac197763b0"
   },
   "R1_unattached_ebs": {
     "function": "cloudoptics.analysis.rules:unattached_volumes",
     "version": 1,
-    "digest": "b1e420cf8e41571c"
+    "digest": "87364087ef5cccf7"
   },
   "R20_idle_client_vpn": {
     "function": "cloudoptics.analysis.services:idle_client_vpn",
     "version": 1,
-    "digest": "8492568964c69e34"
+    "digest": "860562b20e4ae3bc"
   },
   "R22_unused_capacity_reservation": {
     "function": "cloudoptics.analysis.services:unused_capacity_reservations",
     "version": 1,
-    "digest": "63e7a9b3feced21f"
+    "digest": "9d03bd68de640db1"
   },
   "R2_idle_eip": {
     "function": "cloudoptics.analysis.rules:idle_addresses",
     "version": 1,
-    "digest": "375a4bd2b829ce3c"
+    "digest": "1e9aeba1bb8b1927"
   },
   "R2_idle_lb": {
     "function": "cloudoptics.analysis.rules:idle_load_balancers",
     "version": 1,
-    "digest": "b795a07b50965fe1"
+    "digest": "3e66124d9632276c"
   },
   "R3_gp2_gp3": {
     "function": "cloudoptics.analysis.rules:gp2_to_gp3",
     "version": 1,
-    "digest": "e32f1e6f01389c2f"
+    "digest": "a854ac1a9b8d5443"
   },
   "R3b_rds_piops_gp3": {
     "function": "cloudoptics.analysis.storage:rds_piops_to_gp3",
     "version": 1,
-    "digest": "ff267fb136e90a6e"
+    "digest": "703f87f3d99d9224"
   },
   "R3c_ebs_io1_gp3": {
     "function": "cloudoptics.analysis.services:ebs_io1_to_gp3",
     "version": 1,
-    "digest": "fa59996e2bd69898"
+    "digest": "415c1e3c8db33136"
   },
   "R4_idle_ec2": {
     "function": "cloudoptics.analysis.compute:idle_instances",
     "version": 1,
-    "digest": "9486a55c26fc0685"
+    "digest": "b91c79c1858c0f5a"
   },
   "R4_idle_rds": {
     "function": "cloudoptics.analysis.compute:idle_databases",
     "version": 1,
-    "digest": "9ef1633924770c85"
+    "digest": "8b88117bbc09e2bf"
   },
   "R5_rightsize_ec2": {
     "function": "cloudoptics.analysis.compute:rightsizing",
     "version": 1,
-    "digest": "009feb39f2828df7"
+    "digest": "a217637edf6496d1"
   },
   "R6_newer_generation, R6_graviton": {
     "function": "cloudoptics.analysis.compute:previous_generation",
     "version": 1,
-    "digest": "ec6772b8f426efd7"
+    "digest": "e5a61547034aba55"
   },
   "R6b_extended_support": {
     "function": "cloudoptics.analysis.billing:extended_support",
     "version": 2,
-    "digest": "9761314a71e542d1"
+    "digest": "c62d716bc02f6a0a"
   },
   "R7_schedule_ec2": {
     "function": "cloudoptics.analysis.schedule:schedule_instances",
     "version": 1,
-    "digest": "a7a95f653bb9e407"
+    "digest": "73935e2b31166732"
   },
   "R7_schedule_rds": {
     "function": "cloudoptics.analysis.schedule:schedule_databases",
     "version": 1,
-    "digest": "7361c6b1416ff9a8"
+    "digest": "72ff57185d36b01d"
   },
   "R8_savings_plan": {
     "function": "cloudoptics.commitments.service:r8_candidates",
     "version": 2,
-    "digest": "8ee0ee2dc74fcb91"
+    "digest": "1c2f11366287d539"
+  },
+  "engine": {
+    "function": "cloudoptics.analysis.engine:run_analysis",
+    "version": "2026.10.1",
+    "digest": "e6197daa75a36186"
   }
 }

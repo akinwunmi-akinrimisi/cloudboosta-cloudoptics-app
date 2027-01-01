@@ -10,7 +10,13 @@ engine from the registry), and verification compares it with the rule's current 
   counted as done or as a saving, and reopened if the changed rule finds it again;
 - marked done, rule changed since: verified only from evidence (the resource is gone, the
   rule's own check sees the change, the bill shows the charge stopped), never from the rule
-  no longer finding it.
+  no longer finding it. A rule without a check of its own cannot confirm it: not verified
+  after 72 hours, saying so, and expired 10 days after it was marked done (review of #269,
+  round 1: S1).
+
+The shared engine path (which resources are read, how a finding is keyed) has a version of
+its own, ``ENGINE_VERSION``, stored on every row: a row stored by another engine version is
+read as found by a changed rule (review of #269, round 1: S2).
 """
 
 import types
@@ -37,8 +43,19 @@ from cloudoptics.recommendations.verification import BillDay, Check, Item
 
 DONE_AT = NOW - timedelta(hours=80)  # marked done more than 72 hours ago
 EXPIRED_NOTE = (
-    "Cloudoptics changed this rule after it found this, and the changed rule no longer finds "
-    "it. It is not counted as done or as a saving, and opens again if the rule finds it again."
+    "Cloudoptics has changed how it checks for this since it found it, and no longer finds it. "
+    "It was not counted as done or as a saving, and opens again if Cloudoptics finds it again."
+)
+# Marked done, and the changed rule cannot confirm it (review of #269, round 1: S1).
+NOT_VERIFIED_NOTE = (
+    "Marked done more than 72 hours ago. Cloudoptics has changed how it checks for this since "
+    "it found it, so the rule cannot confirm the change, and it is not counted as a saving. It "
+    "expires 10 days after it was marked done."
+)
+DONE_EXPIRED_NOTE = (
+    "Marked done, but Cloudoptics has changed how it checks for this since it found it, and "
+    "nothing confirmed the change within 10 days of it being marked done. It was not counted as "
+    "a saving, and opens again if Cloudoptics finds it again."
 )
 
 
@@ -87,6 +104,17 @@ def test_an_open_item_with_evidence_is_decided_from_the_evidence() -> None:
     stopped = changed(item("R4_idle_ec2", status="new", stale=True, state="stopped"))
     assert outcome(stopped) == ("verified", "instance_stopped")
     assert outcome(changed(item("R99_future", status="new"))) == (None, "unchanged")
+    # A server terminated but still listed: its rule's own check sees it gone, as with the
+    # rule unchanged (review of #269, round 1: N1). Resolved outside Cloudoptics, counted
+    # only if its bills show the cost drop; not expired.
+    for rule in ("R5_rightsize_ec2", "R6_newer_generation", "R6_graviton"):
+        for state in ("terminated", "shutting-down"):
+            ended = item(rule, status="new", stale=True, state=state)
+            assert outcome(ended) == ("resolved_externally", "resource_gone"), (rule, state)
+            assert outcome(changed(ended)) == ("resolved_externally", "resource_gone"), (
+                rule,
+                state,
+            )
 
 
 def _nat(billed: dict[str, float], status: str = "done") -> Item:
@@ -99,15 +127,18 @@ def _nat(billed: dict[str, float], status: str = "done") -> Item:
 def test_an_item_marked_done_whose_rule_changed_is_verified_only_from_evidence() -> None:
     """Marked done: the rule no longer finding it says nothing (``rule_no_longer_applies``
     is never the reason); the resource gone, the rule's own check or the bill decide."""
-    # Not found, nothing seen: not verified after 72 hours (the old rule: verified).
+    # Not found, nothing seen, no check of its own: not verified after 72 hours, saying the
+    # rule cannot confirm it (the old rule: verified). The daily check, which knows no run, the
+    # same.
     plain = item("R99_future", done_at=DONE_AT, stale=True)
     assert outcome(plain) == ("verified", "rule_no_longer_applies")
-    assert outcome(changed(plain)) == ("not_verified", "unchanged")
+    assert outcome(changed(plain)) == ("not_verified", "rule_changed")
+    assert outcome(changed(plain, stale=False)) == ("not_verified", "rule_changed")
     bill_only = replace(item("R6b_extended_support", done_at=DONE_AT, stale=True, missing=True),
                         bill_only=True)  # fmt: skip
     assert outcome(bill_only) == ("verified", "rule_no_longer_applies")
-    assert outcome(changed(bill_only)) == ("not_verified", "unchanged")
-    assert outcome(changed(plain, status="not_verified")) == (None, "unchanged")
+    assert outcome(changed(bill_only)) == ("not_verified", "rule_changed")
+    assert outcome(changed(plain, status="not_verified")) == (None, "rule_changed")
     # The resource is gone: verified.
     gone = changed(item("R99_future", done_at=DONE_AT, stale=True, deleted=True))
     assert outcome(gone) == ("verified", "resource_gone")
@@ -116,7 +147,8 @@ def test_an_item_marked_done_whose_rule_changed_is_verified_only_from_evidence()
     assert outcome(changed(gp3)) == ("verified", "volume_type_gp3")
     gp2 = item("R3_gp2_gp3", done_at=DONE_AT, stale=True, config={"volumeType": "gp2"})
     assert outcome(changed(gp2)) == ("not_verified", "unchanged")
-    # The bill shows the charge stopped on both complete days: verified; still billed: not.
+    # The bill shows the charge stopped on both complete days: verified; still billed: not
+    # (its check reads the bill whatever the rule finds, so later days can still verify it).
     assert outcome(_nat({})) == ("verified", "nat_gateway_not_billed")
     assert outcome(_nat({"NatGateway-Hours": 24.0})) == ("not_verified", "unchanged")
     # Open, and the bill shows the charge stopped: verified too (found done, not marked).
@@ -124,7 +156,51 @@ def test_an_item_marked_done_whose_rule_changed_is_verified_only_from_evidence()
     assert outcome(_nat({"NatGateway-Hours": 24.0}, status="new")) == ("expired", "rule_changed")
 
 
-def _row(rule_id: str, version: int) -> types.SimpleNamespace:
+def test_marked_done_and_the_changed_rule_cannot_confirm_it_it_expires_after_10_days() -> None:
+    """Review of #269, round 1: S1. R6b and R8 have no check of their own and no resource to
+    watch, so once their rule changed nothing can confirm a row marked done (R7 and the other
+    clouds' rules: only its removal). It was stuck in ``not_verified``, told "verified as soon
+    as a scan sees it". It now says the rule cannot confirm it, and expires 10 days after it was
+    marked done: never credited, reopened if the rule finds it again. A rule with a check of its
+    own (R3) or a bill check (R10) keeps waiting for it, as any unconfirmed fix."""
+    ends = verification.RULE_CHANGED_FOR
+    assert ends == timedelta(days=10)
+    cases = {
+        "R6b_extended_support": {"missing": True},
+        "R8_savings_plan": {"missing": True},
+        "R7_schedule_ec2": {},
+        "GCP1_idle_vm": {},
+    }
+    for rule, kwargs in cases.items():
+        for status in ("done", "not_verified"):
+            for stale in (True, False):  # after a run, or the daily check
+                i = changed(item(rule, status=status, done_at=NOW - ends, stale=stale, **kwargs),
+                            bill_only="missing" in kwargs)  # fmt: skip
+                assert outcome(i) == ("expired", "rule_changed"), (rule, status, stale)
+                before = "not_verified" if status == "done" else None
+                assert outcome(i, NOW - timedelta(seconds=1)) == (before, "rule_changed"), rule
+                assert verification._note(i, verification.RULE_CHANGED, "expired") == (
+                    DONE_EXPIRED_NOTE)  # fmt: skip
+        # Removed meanwhile (a resource it watches): verified from that.
+        if not kwargs:
+            gone = changed(item(rule, status="not_verified", done_at=NOW - ends, deleted=True))
+            assert outcome(gone) == ("verified", "resource_gone")
+    # Its own check, or the bill, can still see the change later: no end.
+    gp2 = changed(item("R3_gp2_gp3", status="not_verified", done_at=NOW - timedelta(days=30),
+                       stale=True, config={"volumeType": "gp2"}))  # fmt: skip
+    assert outcome(gp2) == (None, "unchanged")
+    nat = replace(_nat({"NatGateway-Hours": 24.0}, status="not_verified"),
+                  done_at=NOW - timedelta(days=30))  # fmt: skip
+    assert outcome(nat) == (None, "unchanged")
+    # The words: no promise a scan will verify it.
+    nv = changed(item("R8_savings_plan", done_at=DONE_AT, stale=True, missing=True),
+                 bill_only=True)  # fmt: skip
+    note = verification._note(nv, verification.RULE_CHANGED, "not_verified")
+    assert note == verification.NOT_VERIFIED_SAID["rule_changed"] == NOT_VERIFIED_NOTE
+    assert f"{ends.days} days" in note and "verified as soon as" not in note
+
+
+def _row(rule_id: str, version: int, engine_version: str | None = None) -> types.SimpleNamespace:
     seen = NOW - timedelta(hours=1)
     return types.SimpleNamespace(
         id=uuid.uuid4(), rule_id=rule_id, rule_version=version, status="new",
@@ -133,21 +209,26 @@ def _row(rule_id: str, version: int) -> types.SimpleNamespace:
         fix={}, baseline=None, done_at=None, generation_id=1, resource_ref=uuid.uuid4(),
         sid=uuid.uuid4(), resource_type="ec2_instance", state="running", config={}, tags={},
         arn=None, state_since=seen, last_seen_at=seen, deleted_at=None,
+        engine_version=engine_version or registry.ENGINE_VERSION,
     )  # fmt: skip
 
 
 def test_the_rule_changed_when_its_version_differs_or_it_was_retired() -> None:
     """Older (a fix since), newer (the code was rolled back) or no longer registered (the
-    rule was removed): the rule running now is not the one that found the row."""
+    rule was removed): the rule running now is not the one that found the row. Nor is it when
+    another version of the shared engine path stored the row (review of #269, round 1: S2)."""
     versions = {"R7_schedule_ec2": 2}
+    engine_now = registry.ENGINE_VERSION
 
-    def rule_changed(rule_id: str, version: int) -> bool:
-        return verification._item(_row(rule_id, version), 2, RuleSettings(), versions).rule_changed
+    def rule_changed(rule_id: str, version: int, engine_version: str = engine_now) -> bool:
+        row = _row(rule_id, version, engine_version)
+        return verification._item(row, 2, RuleSettings(), versions, engine_now).rule_changed
 
     assert not rule_changed("R7_schedule_ec2", 2)
     assert rule_changed("R7_schedule_ec2", 1)
     assert rule_changed("R7_schedule_ec2", 3)
     assert rule_changed("R9_retired", 1)
+    assert rule_changed("R7_schedule_ec2", 2, "2020.1.1")
 
 
 def test_every_check_code_has_its_words_and_rule_changed_says_why_it_expired() -> None:
@@ -155,6 +236,7 @@ def test_every_check_code_has_its_words_and_rule_changed_says_why_it_expired() -
     assert "rule_changed" in verification.SAID
     i = changed(item("R7_schedule_ec2", status="new", stale=True))
     assert verification._note(i, verification.RULE_CHANGED, "expired") == EXPIRED_NOTE
+    assert "rule_changed" in verification.NOT_VERIFIED_SAID
 
 
 # Against the database, on the job's own path (``engine.run_analysis`` and its verification).
@@ -308,7 +390,12 @@ async def test_marked_done_and_the_rule_changed_only_evidence_verifies_it(
     )
     monkeypatch.setattr(registry, "all_rules", next_version({"R7_schedule_ec2": {"i-eu-west-1-1"}}))
     await engine.run_analysis(tid, now=datetime.now(UTC))
-    assert row(owner_sql, r7["id"])[:3] == ("not_verified", "unchanged", None)
+    assert row(owner_sql, r7["id"])[:3] == ("not_verified", "rule_changed", None)
+    events = (await client.get(f"{base}/{r7['id']}/events", headers=headers)).json()
+    assert (events[-1]["toStatus"], events[-1]["body"]) == ("not_verified", NOT_VERIFIED_NOTE)
+    # The daily check keeps the reason (the page shows its words by it).
+    await verify_at(tid, datetime.now(UTC))
+    assert row(owner_sql, r7["id"])[:2] == ("not_verified", "rule_changed")
     await nothing_counted(client, tid, base, headers)
 
     owner_sql(
@@ -318,6 +405,74 @@ async def test_marked_done_and_the_rule_changed_only_evidence_verifies_it(
     )
     await verify_at(tid, datetime.now(UTC))
     assert row(owner_sql, r7["id"])[:2] == ("verified", "resource_gone")
+
+
+async def test_marked_done_and_the_changed_rule_cannot_confirm_it_it_expires(
+    client: AsyncClient,
+    login,
+    owner_sql,
+    world,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review of #269, round 1: S1. Marked done, and the fixed rule no longer finds it: not
+    verified, then expired 10 days after it was marked done, on the job's own path; nothing
+    counted at any point. The rule finds it again: open again, at the new version."""
+    tid, headers, base, r7 = await schedule_world(client, login, owner_sql, world)
+    await client.patch(f"{base}/{r7['id']}", json={"status": "done"}, headers=headers)
+    owner_sql(
+        "UPDATE recommendation SET done_at = now() - interval '4 days' WHERE id = %s", r7["id"]
+    )
+    monkeypatch.setattr(registry, "all_rules", next_version({"R7_schedule_ec2": {"i-eu-west-1-1"}}))
+    await engine.run_analysis(tid, now=datetime.now(UTC))
+    assert row(owner_sql, r7["id"])[:2] == ("not_verified", "rule_changed")
+    owner_sql(
+        "UPDATE recommendation SET done_at = now() - interval '10 days' WHERE id = %s", r7["id"]
+    )
+    result = await engine.run_analysis(tid, now=datetime.now(UTC))
+    assert result["expired"] == 1 and result["verified"] == 0
+    assert row(owner_sql, r7["id"]) == ("expired", "rule_changed", None, 1)
+    events = (await client.get(f"{base}/{r7['id']}/events", headers=headers)).json()
+    assert (events[-1]["fromStatus"], events[-1]["toStatus"], events[-1]["body"]) == (
+        "not_verified", "expired", DONE_EXPIRED_NOTE)  # fmt: skip
+    await nothing_counted(client, tid, base, headers)
+
+    monkeypatch.setattr(registry, "all_rules", next_version({"R7_schedule_ec2": set()}))
+    await engine.run_analysis(tid, now=datetime.now(UTC))
+    assert row(owner_sql, r7["id"])[:2] == ("new", "rule_changed")
+    assert row(owner_sql, r7["id"])[3] == 2
+
+
+async def test_an_engine_change_is_a_rule_change_for_every_rule(
+    client: AsyncClient,
+    login,
+    owner_sql,
+    world,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review of #269, round 1: S2. A change to the shared path (here the resources the engine
+    reads) under a new ``ENGINE_VERSION``: R7, which has no check of its own, no longer finds
+    the server. Before, the row was verified and credited its estimate at an unchanged rule
+    version. It expires now; rows still found carry the new engine version."""
+    tid, headers, base, r7 = await schedule_world(client, login, owner_sql, world)
+    assert owner_sql("SELECT engine_version FROM recommendation WHERE id = %s", r7["id"]) == [
+        (registry.ENGINE_VERSION,)
+    ]
+    real_load = engine._load
+
+    async def load(session: Any) -> list[Resource]:
+        return [r for r in await real_load(session) if r.resource_id != "i-eu-west-1-1"]
+
+    monkeypatch.setattr(engine, "_load", load)
+    monkeypatch.setattr(registry, "ENGINE_VERSION", "2999.1.1")
+    result = await engine.run_analysis(tid, now=datetime.now(UTC))
+    assert result["verified"] == 0
+    assert row(owner_sql, r7["id"]) == ("expired", "rule_changed", None, 1)
+    assert owner_sql(
+        "SELECT count(*) > 0 FROM recommendation WHERE engine_version = '2999.1.1' "
+        "AND tenant_id = %s",
+        str(tid),
+    ) == [(True,)]
+    await nothing_counted(client, tid, base, headers)
 
 
 async def test_marked_done_and_the_rule_changed_its_own_check_verifies_it(

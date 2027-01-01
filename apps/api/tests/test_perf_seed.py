@@ -19,6 +19,7 @@ from typing import Any
 import psycopg
 import pytest
 
+from cloudoptics.analysis import registry
 from cloudoptics.ingestion.aggregate import ACCOUNT_ID, tag_hash
 from cloudoptics.perf import seed as s
 from cloudoptics.perf import workload
@@ -664,6 +665,15 @@ def test_3a_2_seed_writes_13_months_into_the_ingestion_tables(
     assert checks == [(13,)]
     recs = _scoped(app_conn, t, "SELECT count(*) FROM recommendation")
     assert recs == [(w.tier.open_recommendations,)]
+    # Registered rules at their versions, by the engine as it is: verification reads them as
+    # found by the rule running now (review of #269, round 1: N6).
+    stamped = _scoped(
+        app_conn, t, "SELECT DISTINCT rule_id, rule_version, engine_version FROM recommendation"
+    )
+    versions = registry.rule_versions()
+    assert stamped and all(
+        (v, e) == (versions.get(r), registry.ENGINE_VERSION) for r, v, e in stamped
+    ), stamped
     assert _scoped(app_conn, t, "SELECT count(*) FROM credit_balance") == [(1,)]
     # No job ever calls AWS for the seeded connection, and no email goes out.
     conn = _scoped(app_conn, t, "SELECT status, cur_bucket FROM cloud_connection")

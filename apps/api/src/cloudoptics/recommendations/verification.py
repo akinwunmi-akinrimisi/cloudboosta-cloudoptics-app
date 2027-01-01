@@ -11,18 +11,25 @@ scan saw it:
   the resource gone, or the rule no longer finding it, as done, but only while the rule is
   the one that found it (next paragraph).
 - A rule changed since it found the row (``Item.rule_changed``: the row's stored
-  ``rule_version`` is not the rule's current one, ``registry.rule_versions``; or the rule is
-  no longer registered) is not evidence of anything: the changed rule no longer finding it
-  says the rule changed, not the resource. Only evidence decides such a row: the resource
-  gone, the rule's own check seeing the change, the bill showing the charge stopped
+  ``rule_version`` is not the rule's current one, ``registry.rule_versions``; the rule is no
+  longer registered; or another version of the shared engine path stored it,
+  ``registry.ENGINE_VERSION``) is not evidence of anything: the changed rule no longer
+  finding it says the rule changed, not the resource. Only evidence decides such a row: the
+  resource gone, the rule's own check seeing the change, the bill showing the charge stopped
   (``check_item`` runs the check as if the rule still found it). Open and no evidence:
   ``expired`` with check ``rule_changed``, never credited, reopened (stamped with the new
-  version) if the changed rule finds it again. Marked done and no evidence: ``not_verified``
-  after 72 hours, as any unconfirmed fix (RULE-FIX-VERIFY).
+  version) if the changed rule finds it again; open and its own check sees the resource gone
+  (a terminated server): ``resolved_externally``, as with the rule unchanged. Marked done,
+  with a check of its own or a bill check: ``not_verified`` after 72 hours as any
+  unconfirmed fix, which that check can still verify later. Marked done, without one
+  (R6b, R8, R7 and the other clouds' rules): the rule cannot confirm it, so ``not_verified``
+  after 72 hours with check ``rule_changed`` and words that say so, and ``expired`` (never
+  credited) 10 days after it was marked done unless the resource is removed first
+  (``RULE_CHANGED_FOR``; RULE-FIX-VERIFY, review of #269, round 1: S1).
 - Marked done and confirmed (or the resource is gone): ``verified``. Open and the change
   is seen (the fix was made without being marked done): ``verified`` too, and credited.
   Marked done but still unchanged on a scan 72 hours later: ``not_verified`` (a later scan
-  can still verify it).
+  can still verify it, except under a changed rule with no check of its own: above).
 - Open and the resource gone, or no longer found by the rule without the change being
   seen: ``resolved_externally`` (FR-REC-07). It counts as realised savings only if the
   resource's own bills show the cost drop.
@@ -70,6 +77,7 @@ from typing import Any, Literal
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from cloudoptics.analysis import registry
 from cloudoptics.analysis.billing import bare_usage_type, complete_day, newest_bill_days
 from cloudoptics.analysis.registry import rule_versions
 from cloudoptics.analysis.services import (
@@ -94,6 +102,13 @@ from cloudoptics.providers.naming import provider_label
 OPEN = ("new", "assigned", "in_progress")
 CHECKED = ("done", "not_verified")
 VERIFY_WITHIN = timedelta(hours=72)
+# Marked done, and the rule changed since it found the row, and the rule has no check of its
+# own: no later scan can confirm it, so it ends ``expired`` this long after it was marked done
+# instead of staying ``not_verified`` for good. The 72 hours and then 7 more days: the
+# longest this module waits for later evidence (``GROWTH_READ_FOR``: a late copy run or a gap
+# in bill delivery), so a removal the scans see late still verifies it (review of #269,
+# round 1: S1).
+RULE_CHANGED_FOR = timedelta(days=10)
 MIN_AFTER_DAYS = 7
 WINDOW_DAYS = 30
 # Measurements stop once the window after the change is full, or this long after it.
@@ -166,8 +181,9 @@ class Item:
     bill: tuple[BillDay, BillDay, BillDay] | None = None
     # The rule running now is not the one that found the row: its stored ``rule_version``
     # differs from the rule's current one (older: the rule was fixed since; newer: rolled
-    # back), or the rule is no longer registered. That the rule no longer finds it then
-    # says nothing about a fix (``check_item``; RULE-FIX-VERIFY).
+    # back), the rule is no longer registered, or another version of the engine path stored
+    # it (``engine_version``). That the rule no longer finds it then says nothing about a fix
+    # (``check_item``; RULE-FIX-VERIFY).
     rule_changed: bool = False
 
     @property
@@ -196,7 +212,8 @@ CheckFn = Callable[[Item], Check]
 CHECKS: dict[str, CheckFn] = {}
 
 UNCHANGED = Check("not_implemented", "unchanged")
-# Open, no longer found by a rule changed since it found it, and no evidence of a fix.
+# No evidence of a fix, and the rule changed since it found the row: open and no longer found,
+# or marked done and the rule has no check of its own, so nothing but a removal can confirm it.
 RULE_CHANGED = Check("not_implemented", "rule_changed")
 
 
@@ -230,12 +247,19 @@ def check_for(rule_id: str) -> CheckFn:
 def check_item(item: Item) -> Check:
     """The item's check. When its rule changed since it found the item, the check runs as if
     the rule still found it, so only evidence counts (the resource gone, the change seen,
-    the bill): never ``rule_no_longer_applies``. Open and no longer found without evidence:
-    ``RULE_CHANGED`` (``decide`` expires it)."""
+    the bill): never ``rule_no_longer_applies``. Without evidence, ``RULE_CHANGED`` when the
+    item is open and no longer found (``decide`` expires it), or marked done and its rule has
+    no check of its own, which nothing but a removal can then confirm (``decide`` ends it
+    after ``RULE_CHANGED_FOR``); after a run or in the daily check alike, so its words hold."""
+    check_fn = check_for(item.rule_id)
     if not item.rule_changed:
-        return check_for(item.rule_id)(item)
-    result = check_for(item.rule_id)(replace(item, stale=False))
-    if item.status in OPEN and item.stale and result.outcome == "not_implemented":
+        return check_fn(item)
+    result = check_fn(replace(item, stale=False))
+    if result.outcome != "not_implemented":
+        return result
+    if item.status in OPEN and item.stale:
+        return RULE_CHANGED
+    if item.status in CHECKED and check_fn is default_check:
         return RULE_CHANGED
     return result
 
@@ -581,24 +605,34 @@ SAID = {
     "function on two full days.",
     "kinesis_on_demand_advantage": _ADVANTAGE_SAID,
     "unchanged": "The latest scan shows no change yet.",
-    "rule_changed": "Cloudoptics changed the rule since it found this.",
+    "rule_changed": "Cloudoptics has changed how it checks for this since it found it, so the "
+    "rule cannot confirm the change.",
 }
 # The notes of a check code with a reason of its own, when the row expires or is not
 # verified ({region}: the row's Region). The web shows ``SAID`` and ``NOT_VERIFIED_SAID`` too
 # (apps/web/src/lib/check-words.json; review of #235, round 3: N-r3-1, the reviewer's words).
 EXPIRED_SAID = {
-    "rule_changed": "Cloudoptics changed this rule after it found this, and the changed rule "
-    "no longer finds it. It is not counted as done or as a saving, and opens again if the rule "
+    "rule_changed": "Cloudoptics has changed how it checks for this since it found it, and no "
+    "longer finds it. It was not counted as done or as a saving, and opens again if Cloudoptics "
     "finds it again.",
     "kinesis_on_demand_advantage": "The rule no longer finds this stream. "
     + _ADVANTAGE_SAID
     + " It is not counted as done, and opens again if the rule finds it again.",
 }
 NOT_VERIFIED_SAID = {
+    "rule_changed": "Marked done more than 72 hours ago. Cloudoptics has changed how it checks "
+    "for this since it found it, so the rule cannot confirm the change, and it is not counted "
+    f"as a saving. It expires {RULE_CHANGED_FOR.days} days after it was marked done.",
     "kinesis_on_demand_advantage": "Marked done more than 72 hours ago. "
     + _ADVANTAGE_SAID
     + " It is checked again after each scan, and verified once two full bill days without "
     "On-demand Advantage show no charge for the stream.",
+}
+# Marked done, and the changed rule could not confirm it within ``RULE_CHANGED_FOR`` (S1).
+DONE_EXPIRED_SAID = {
+    "rule_changed": "Marked done, but Cloudoptics has changed how it checks for this since it "
+    f"found it, and nothing confirmed the change within {RULE_CHANGED_FOR.days} days of it being "
+    "marked done. It was not counted as a saving, and opens again if Cloudoptics finds it again.",
 }
 
 
@@ -613,8 +647,9 @@ def decide(item: Item, result: Check, now: datetime) -> str | None:
         if not item.stale:
             return None
         # No longer found by a changed rule, without evidence: the rule changed, not the
-        # resource. Expired, reopened if found again (RULE-FIX-VERIFY).
-        if item.rule_changed:
+        # resource. Expired, reopened if found again (RULE-FIX-VERIFY). The rule's own check
+        # seeing the resource gone (a terminated server still listed) is evidence: as below.
+        if item.rule_changed and result.outcome != "gone":
             return "expired"
         # Found from the bill and the charge has not stopped: not fixed, just no longer
         # found (busier, newer than the window, more IOPS). Expired, reopened if found again.
@@ -626,12 +661,12 @@ def decide(item: Item, result: Check, now: datetime) -> str | None:
             item.resource is not None
             and (item.done_at is None or item.resource.last_seen_at > item.done_at)
         )
-        if (
-            item.status == "done"
-            and item.done_at is not None
-            and now - item.done_at >= VERIFY_WITHIN
-            and scanned
-        ):
+        if item.done_at is None or not scanned:
+            return None
+        # Nothing can confirm it under the changed rule: it ends, never credited (S1).
+        if result.code == RULE_CHANGED.code and now - item.done_at >= RULE_CHANGED_FOR:
+            return "expired"
+        if item.status == "done" and now - item.done_at >= VERIFY_WITHIN:
             return "not_verified"
     return None
 
@@ -651,6 +686,8 @@ def _note(item: Item, result: Check, to_status: str) -> str:
         )
     if item.gone:
         return "The resource was removed outside Cloudoptics."
+    if to_status == "expired" and item.status in CHECKED and result.code in DONE_EXPIRED_SAID:
+        return DONE_EXPIRED_SAID[result.code]
     if to_status == "expired":
         # Bill-checked rules expire (``decide``): the bill may be missing a day, the Region
         # may lag, or the charge may still be billed (review of #235, round 3: N-r3-1); and
@@ -673,7 +710,8 @@ def _changed_at(item: Item, result: Check, now: datetime) -> datetime:
 
 
 LOAD = text(
-    "SELECT r.id, r.rule_id, r.rule_version, r.status, r.provider_account_id AS account_id, "
+    "SELECT r.id, r.rule_id, r.rule_version, r.engine_version, r.status, "
+    "r.provider_account_id AS account_id, "
     "r.resource_id, r.provider, r.region_id, r.current_config, "
     "r.recommended_config, r.cost_now_usd_month, r.savings_usd_month, r.fix, r.baseline, "
     "r.done_at, r.generation_id, r.resource_ref, s.id AS sid, s.resource_type, s.state, "
@@ -684,9 +722,14 @@ LOAD = text(
 
 
 def _item(
-    row: Any, generation: int | None, settings: RuleSettings, versions: dict[str, int]
+    row: Any,
+    generation: int | None,
+    settings: RuleSettings,
+    versions: dict[str, int],
+    engine_version: str,
 ) -> Item:
-    """The row as the checks read it; ``versions`` is ``registry.rule_versions()``."""
+    """The row as the checks read it; ``versions`` is ``registry.rule_versions()`` and
+    ``engine_version`` ``registry.ENGINE_VERSION``."""
     baseline = row.baseline or {}
     resource = None
     if row.sid is not None:
@@ -722,7 +765,8 @@ def _item(
         bill_only=row.resource_ref is None,
         provider=getattr(row, "provider", None) or "aws",
         region_id=getattr(row, "region_id", None) or "",
-        rule_changed=versions.get(row.rule_id) != row.rule_version,
+        rule_changed=versions.get(row.rule_id) != row.rule_version
+        or row.engine_version != engine_version,
     )
 
 
@@ -1183,7 +1227,7 @@ async def verify(
     newest: dict[str, dict[str, date]] = {} if bill_ends is None else {"aws": bill_ends}
     versions = rule_versions()
     for row in rows:
-        item = _item(row, generation, settings, versions)
+        item = _item(row, generation, settings, versions, registry.ENGINE_VERSION)
         if item.rule_id in BILLED_RULES:
             item = await _with_bill(session, item, newest)
         result = check_item(item)

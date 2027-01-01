@@ -22,6 +22,14 @@ if TYPE_CHECKING:
 
 RuleFn = Callable[["Context", list["Resource"]], Iterator["Candidate"]]
 
+# The version of the shared path every finding goes through (``analysis/engine.py``: the
+# resources read and those the workspace ignores, the rules run, the fingerprint that keys a
+# row, the upsert, which row is primary), stored on every recommendation (``engine_version``).
+# Like a rule's version: a change to that path must bump it (``apps/api/tests/
+# test_rule_versions.py`` fails otherwise), and verification reads a row another engine version
+# stored as found by a changed rule (RULE-FIX-VERIFY; review of #269, round 1: S2).
+ENGINE_VERSION = "2026.10.1"
+
 
 @dataclass(frozen=True)
 class RuleSpec:

@@ -28,6 +28,7 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from cloudoptics.analysis import registry
 from cloudoptics.analysis.billing import load_billing, newest_bill_days
 from cloudoptics.analysis.pricing import load_price_book
 from cloudoptics.analysis.registry import engine_rules, rule_versions
@@ -47,7 +48,6 @@ from cloudoptics.platform.ids import uuid7
 from cloudoptics.platform.settings import get_settings
 from cloudoptics.recommendations.verification import verify
 
-ENGINE_VERSION = "2026.10.1"
 CONFIDENCE_WEIGHT = {"high": 1.0, "medium": 0.7, "low": 0.4}
 RISK_WEIGHT = {"low": 1.0, "medium": 0.6, "high": 0.3}
 EFFORT_WEIGHT = {"S": 1.0, "M": 0.8, "L": 0.6}
@@ -252,7 +252,7 @@ async def store(
             **_row(s, generation, versions),
             "id": uuid7(),
             "t": tenant_id,
-            "engine": ENGINE_VERSION,
+            "engine": registry.ENGINE_VERSION,
         }
         ids[s.fingerprint] = (await session.execute(UPSERT, params)).scalar_one()
 
