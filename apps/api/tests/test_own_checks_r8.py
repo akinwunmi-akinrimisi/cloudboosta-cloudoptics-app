@@ -21,7 +21,7 @@ from httpx import AsyncClient
 from test_commitments import ACCOUNT, FakeEc2, healthy_workspace, world  # noqa: F401 - fixture
 from test_commitments import eligible as bill_day
 from test_rule_changes import nothing_counted, outcome
-from test_verification import NOW, item
+from test_verification import NOW, item, verify_at
 
 from cloudoptics.analysis.engine import run_analysis
 from cloudoptics.recommendations import verification
@@ -136,13 +136,15 @@ async def test_r8_the_offer_gone_is_not_a_purchase(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The bills stop (late, or the payer moved): the advisory offers nothing, and the run no
-    longer finds R8. Nothing read the commitments since the row opened: it cannot tell, and
-    the row expires with words that say so. Read in full, with only the plan held from before
-    (started 315 days ago): no purchase, expired. Before, verified and credited."""
+    longer finds R8. The refresh since the row opened missed a Region (partial): it cannot
+    tell, and the row expires with words that say so. Read in full, with only the plan held
+    from before (started 315 days ago): no purchase, expired. Before, verified and
+    credited."""
     tenant, admin, _ = await advised(client, login, owner_sql)
     tid = tenant["id"]
     owner_sql("DELETE FROM cost_daily WHERE tenant_id = %s", tid)
-    await run_analysis(uuid.UUID(tid))
+    r = await client.post(f"/v1/tenants/{tid}/commitments/refresh", headers=admin)
+    assert r.json()["status"] == "partial", r.text
     _, status, check, *_ = r8_row(owner_sql, tid)
     assert (status, check) == ("expired", "commitments_not_read")
     base = f"/v1/tenants/{tid}/recommendations"
@@ -179,3 +181,28 @@ async def test_r8_a_plan_bought_after_the_row_opened_is_verified(
     _, status, check, estimate, savings, hourly = r8_row(owner_sql, tid)
     assert (status, check) == ("verified", "commitment_bought")
     assert float(estimate) == pytest.approx(float(savings) * min(1, 0.25 / float(hourly)), abs=0.01)
+
+
+async def test_r8_a_plan_the_newest_read_no_longer_lists_is_not_held(
+    client: AsyncClient,
+    login: Any,
+    owner_sql: Any,
+    world: Any,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A plan that started after the row opened, last listed before the newest read (returned
+    since, say): not held, so not the fix. Listed again by a read: verified."""
+    tenant, admin, _ = await advised(client, login, owner_sql)
+    tid = uuid.UUID(tenant["id"])
+    complete_reads(monkeypatch)
+    r = await client.post(f"/v1/tenants/{tid}/commitments/refresh", headers=admin)
+    assert r.json()["status"] == "succeeded", r.text
+    assert r8_row(owner_sql, str(tid))[1:3] == ("new", None)  # still advised: no purchase yet
+    owner_sql("UPDATE commitment SET starts_at = now(), last_seen_at = now() - interval '1 hour' "
+              "WHERE tenant_id = %s AND kind = 'savings_plan'", str(tid))  # fmt: skip
+    await verify_at(tid, datetime.now(UTC))
+    assert r8_row(owner_sql, str(tid))[1] == "new"
+    owner_sql("UPDATE commitment SET last_seen_at = now() WHERE tenant_id = %s "
+              "AND kind = 'savings_plan'", str(tid))  # fmt: skip
+    await verify_at(tid, datetime.now(UTC))
+    assert r8_row(owner_sql, str(tid))[1:3] == ("verified", "commitment_bought")
