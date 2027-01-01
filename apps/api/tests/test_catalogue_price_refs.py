@@ -611,17 +611,16 @@ def test_the_report_job_counts_an_rds_bill_under_the_engine_read(
     ]
     joined = {"workload.kind": "rds", "node.db_engine": engine}
     full = _rds_card("eu-west-2")
-    one = replace(
-        full, rows=[r for r in full.rows if r.attrs.get("databaseEngine") not in OTHER_ENGINES]
-    )
+    one = replace(full, rows=[r for r in full.rows if r.attrs.get("databaseEngine") in ONE_ENGINE])
     for card in (full, one):
         facts = _bill(w, CouldntCheck("x", "x"), static(), joined, {}, lines, card, CATALOGUE, 30)
         assert facts["read"] is read
         assert ("qty:instance_hours" in facts) is read
 
 
-#: The open-source engines other than PostgreSQL (a card where PostgreSQL alone lists a class).
-OTHER_ENGINES = ("MySQL", "MariaDB")
+#: A card where PostgreSQL alone lists the class: its rows and the rows of no engine (the
+#: other engines' rows and the Outpost decoys left out).
+ONE_ENGINE = (None, "PostgreSQL")
 
 
 def test_every_price_reason_has_words() -> None:
