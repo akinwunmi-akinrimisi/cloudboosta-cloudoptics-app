@@ -902,32 +902,56 @@ def _posted_keys(stripe: fake_stripe.FakeStripe) -> list[str]:
     return [r.headers["idempotency-key"] for r in stripe.requests if r.method == "POST"]
 
 
+def _checkout_rows(owner_sql: Any, tenant: str) -> list[tuple[Any, ...]]:
+    return owner_sql(
+        "SELECT id, status FROM billing_checkout WHERE tenant_id = %s ORDER BY created_at",
+        tenant,
+    )
+
+
+def _lines(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [r.getMessage() for r in caplog.records if r.name.startswith("cloudoptics")]
+
+
 async def test_a_checkout_too_late_for_its_expiry_is_replaced_by_a_new_one(
     client: AsyncClient,
     login: Any,
     owner_sql: Any,
     billing: Any,
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """STRIPE-IDEM: the checkout reaches Stripe two minutes after its record was created (a slow
-    request). The expiry its record fixes is then under Stripe's 30 minutes, so it is not sent:
-    it is closed as failed, and one new checkout, with a new id and so a new idempotency key,
-    is started and sent in its place. The old checkout's key never reaches Stripe."""
+    request, on the clock the record's age is kept on). The expiry its record fixes is then under
+    Stripe's 30 minutes, so it is not sent: it is closed as failed, a warning names it and how
+    late it was (ids and numbers only, review S1), and one new checkout, with a new id and so a
+    new idempotency key, is started and sent in its place; its audit row says which one it
+    replaces (review N4). The old checkout's key never reaches Stripe."""
     stripe, _ = billing
     tenant, headers = await workspace(client, login, "Late Ltd")
-    fake_stripe.our_clock(monkeypatch, datetime.now(UTC) + timedelta(minutes=2), None)
-    started = await checkout(client, tenant, headers)
-    rows = owner_sql(
-        "SELECT id, status FROM billing_checkout WHERE tenant_id = %s ORDER BY created_at",
-        tenant,
-    )
+    fake_stripe.our_monotonic(monkeypatch, 0, 120, 0)  # read, late send; read, send
+    with caplog.at_level(logging.INFO, logger="cloudoptics"):
+        started = await checkout(client, tenant, headers)
+    rows = _checkout_rows(owner_sql, tenant)
     assert [status for _, status in rows] == ["failed", "open"]
     (late, _), (fresh, _) = rows
     assert started["checkoutId"] == str(fresh)
     assert late != fresh and _posted_keys(stripe) == [f"checkout-{fresh}"]
     (session,) = stripe.sessions.values()
     assert session["client_reference_id"] == str(fresh)
-    assert audit_actions(owner_sql, tenant).count("billing.checkout_started") == 2
+    details = owner_sql(
+        "SELECT target_id, after FROM audit_log WHERE tenant_id = %s "
+        "AND action = 'billing.checkout_started' ORDER BY id",
+        tenant,
+    )
+    assert [(target, "replaces" in after) for target, after in details] == [
+        (str(late), False),
+        (str(fresh), True),
+    ]
+    assert details[1][1]["replaces"] == str(late)
+    (warning,) = [line for line in _lines(caplog) if "not sent" in line]
+    assert warning.startswith(f"billing: checkout {late} not sent, 9")  # 90 s and a little
+    assert "Late Ltd" not in warning and "@" not in warning
     assert await checkout(client, tenant, headers) == started  # a second click: the same one
 
 
@@ -943,7 +967,7 @@ async def test_a_checkout_too_late_twice_answers_unavailable_and_frees_the_works
     next click starts afresh."""
     stripe, _ = billing
     tenant, headers = await workspace(client, login, "Later Ltd")
-    clock = fake_stripe.our_clock(monkeypatch, datetime.now(UTC) + timedelta(minutes=2))
+    clock = fake_stripe.our_monotonic(monkeypatch, 0, 120, 0, 120)
     r = await client.post(
         f"{base(tenant)}/checkout", json={"plan": "starter", "currency": "USD"}, headers=headers
     )
@@ -951,9 +975,178 @@ async def test_a_checkout_too_late_twice_answers_unavailable_and_frees_the_works
     statuses = owner_sql("SELECT status FROM billing_checkout WHERE tenant_id = %s", tenant)
     assert statuses == [("failed",), ("failed",)]
     assert _posted_keys(stripe) == []
-    clock[:] = [None]
+    clock[:] = [0.0]
     await checkout(client, tenant, headers)
     assert len(_posted_keys(stripe)) == 1
+
+
+def _our_host_clock(monkeypatch: pytest.MonkeyPatch, ahead: int) -> None:
+    """Our host's wall clock ``ahead`` seconds ahead of the database's (and Stripe's): the
+    routes' and the Stripe plug-in's ``datetime.now``."""
+    from cloudoptics.billing import routes
+
+    class Ahead(datetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> Any:
+            return datetime.now(tz) + timedelta(seconds=ahead)
+
+    monkeypatch.setattr(routes, "datetime", Ahead)
+    fake_stripe.our_clock(monkeypatch, datetime.now(UTC) + timedelta(seconds=ahead))
+
+
+@pytest.mark.parametrize("ahead", [30, 45, 60])
+async def test_the_database_clock_behind_ours_does_not_fail_checkout(
+    client: AsyncClient,
+    login: Any,
+    owner_sql: Any,
+    billing: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    ahead: int,
+) -> None:
+    """Review S1 (probe P2): the record is stamped by the database's clock and its age is
+    measured on it, so a database clock 30-60 seconds behind our host's changes nothing: the
+    checkout is sent at once, no record is failed, nothing is logged as late. (Measured against
+    our clock, every click was too late twice: 502, two failed records, no log line.)"""
+    stripe, _ = billing
+    tenant, headers = await workspace(client, login, "Skew Ltd")
+    _our_host_clock(monkeypatch, ahead)
+    with caplog.at_level(logging.INFO, logger="cloudoptics"):
+        started = await checkout(client, tenant, headers)
+    assert [status for _, status in _checkout_rows(owner_sql, tenant)] == ["open"]
+    assert _posted_keys(stripe) == [f"checkout-{started['checkoutId']}"]
+    assert not [line for line in _lines(caplog) if "not sent" in line]
+
+
+async def test_a_refused_replacement_leaves_the_late_checkout_closed(
+    client: AsyncClient,
+    login: Any,
+    owner_sql: Any,
+    billing: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review S2 (probe P3): the first send is too late and the new checkout's checks then
+    refuse (here a deletion scheduled in between: 409). The late checkout's close was committed
+    before the new one started, so it is ``failed``, not left ``starting`` to hold the
+    workspace for 30 minutes: the next click starts a checkout."""
+    stripe, _ = billing
+    tenant, headers = await workspace(client, login, "Block Ltd")
+    clock = fake_stripe.our_monotonic(monkeypatch, 0, 120, 0)
+    real = service.deletion_scheduled
+    calls: list[int] = []
+
+    async def second_refused(session: Any, tenant_id: Any) -> bool:
+        calls.append(1)
+        return len(calls) == 2
+
+    monkeypatch.setattr(service, "deletion_scheduled", second_refused)
+    r = await client.post(
+        f"{base(tenant)}/checkout", json={"plan": "starter", "currency": "USD"}, headers=headers
+    )
+    assert (r.status_code, r.json()["code"]) == (409, "deletion_scheduled")
+    assert [status for _, status in _checkout_rows(owner_sql, tenant)] == ["failed"]
+    assert _posted_keys(stripe) == []
+    monkeypatch.setattr(service, "deletion_scheduled", real)
+    clock[:] = [0.0]
+    started = await checkout(client, tenant, headers)
+    assert _posted_keys(stripe) == [f"checkout-{started['checkoutId']}"]
+
+
+async def test_slow_queued_calls_run_after_the_send_and_cannot_make_it_late(
+    client: AsyncClient,
+    login: Any,
+    owner_sql: Any,
+    billing: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review N6 (probe P1): the queued calls (inline, each a Stripe call) take a minute here,
+    on the clock the record's age is kept on. They run after the send, so the first record is
+    sent and stays the only one; run before it, the checkout would be too late."""
+    from cloudoptics.billing import outbox
+
+    stripe, _ = billing
+    tenant, headers = await workspace(client, login, "Kick Ltd")
+    clock = fake_stripe.our_monotonic(monkeypatch, 0.0)
+    real_kick = outbox.kick
+
+    async def slow_kick(task_ids: list[Any]) -> None:
+        clock[:] = [60.0]
+        await real_kick(task_ids)
+
+    monkeypatch.setattr(outbox, "kick", slow_kick)
+    started = await checkout(client, tenant, headers)
+    assert [status for _, status in _checkout_rows(owner_sql, tenant)] == ["open"]
+    assert _posted_keys(stripe) == [f"checkout-{started['checkoutId']}"]
+
+
+async def test_the_session_expiry_is_the_records_own_time(
+    client: AsyncClient, login: Any, owner_sql: Any, billing: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review N6 (probe P6): the session's ``expires_at`` is the database record's
+    ``created_at`` (to the second) plus 31 minutes, whatever our host's clock says (10 s ahead
+    here)."""
+    from cloudoptics.billing import routes
+
+    stripe, _ = billing
+    tenant, headers = await workspace(client, login, "Own Time Ltd")
+
+    class Ahead(datetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> Any:
+            return datetime.now(tz) + timedelta(seconds=10)
+
+    monkeypatch.setattr(routes, "datetime", Ahead)
+    started = await checkout(client, tenant, headers)
+    ((created,),) = owner_sql(
+        "SELECT floor(extract(epoch FROM created_at))::bigint FROM billing_checkout WHERE id = %s",
+        started["checkoutId"],
+    )
+    (session,) = stripe.sessions.values()
+    assert session["expires_at"] == int(created) + 31 * 60
+
+
+async def test_a_failure_of_the_queued_calls_never_fails_a_sent_checkout(
+    client: AsyncClient,
+    login: Any,
+    owner_sql: Any,
+    billing: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Review N3, jobs inline: the checkout is sent, then the queued call (expiring a lapsed
+    checkout's session at Stripe) raises. The answer is still the new checkout, its record is
+    open, the call's row stays pending for the 5-minute sweep, and the log line names the
+    error's class only, never its text."""
+    from cloudoptics.billing import outbox
+
+    assert get_settings().jobs_mode == "inline"
+    tenant, headers = await workspace(client, login, "Kick Fails Ltd")
+    lapsed = await checkout(client, tenant, headers)
+    owner_sql(
+        "UPDATE billing_checkout SET expires_at = now() - interval '1 second' WHERE id = %s",
+        lapsed["checkoutId"],
+    )
+
+    async def broken(task_id: Any, now: Any) -> str:
+        raise RuntimeError("private words")
+
+    monkeypatch.setattr(outbox, "run_task", broken)
+    with caplog.at_level(logging.INFO, logger="cloudoptics"):
+        started = await checkout(client, tenant, headers, plan="growth")
+    assert started["checkoutId"] != lapsed["checkoutId"]
+    rows = owner_sql(
+        "SELECT id::text, status, session_ref IS NOT NULL FROM billing_checkout "
+        "WHERE tenant_id = %s ORDER BY created_at",
+        tenant,
+    )
+    assert rows == [(lapsed["checkoutId"], "expired", True), (started["checkoutId"], "open", True)]
+    assert owner_sql("SELECT kind, status FROM billing_task") == [("expire_checkout", "pending")]
+    (line,) = [line for line in _lines(caplog) if "queued calls" in line]
+    assert (
+        line
+        == f"billing: queued calls not run after checkout {started['checkoutId']} (RuntimeError)"
+    )
+    assert not [line for line in _lines(caplog) if "private words" in line]
 
 
 async def test_a_workspace_with_a_paid_plan_cannot_be_scheduled_for_deletion(

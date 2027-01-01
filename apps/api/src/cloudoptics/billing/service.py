@@ -104,6 +104,12 @@ CHECKOUT = text(
     "partner, status, session_ref, checkout_url, customer_ref, subscription_ref, starts_at, "
     "expires_at, created_at FROM billing_checkout WHERE id = :id"
 )
+#: A checkout's age in seconds on the database's clock alone: ``clock_timestamp()`` is the time
+#: now (``now()`` would be the transaction's start, which ``created_at`` already is).
+CHECKOUT_AGE = text(
+    "SELECT extract(epoch FROM clock_timestamp() - created_at)::float8 "
+    "FROM billing_checkout WHERE id = :id"
+)
 CHECKOUTS_OF_SUBSCRIPTION = text(
     "SELECT id, kind, provider, currency, billing_interval, plan, price_ref, amount_minor, "
     "partner, status, session_ref, checkout_url, customer_ref, subscription_ref, starts_at, "
@@ -532,6 +538,12 @@ async def scheduled_change(session: AsyncSession) -> CheckoutRow | None:
 
 async def get_checkout(session: AsyncSession, checkout_id: uuid.UUID) -> CheckoutRow | None:
     return _checkout((await session.execute(CHECKOUT, {"id": checkout_id})).one_or_none())
+
+
+async def checkout_age(session: AsyncSession, checkout_id: uuid.UUID) -> float:
+    """How many seconds ago the checkout was made, read on the database's clock, which stamped
+    it (STRIPE-IDEM review S1): never against our host's clock."""
+    return float((await session.execute(CHECKOUT_AGE, {"id": checkout_id})).scalar_one())
 
 
 async def insert_checkout(

@@ -3,11 +3,12 @@ section 2): what is sent, what is read, and what is refused. No database."""
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import time
 import uuid
 from collections.abc import Iterator
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from urllib.parse import parse_qs
 
 import httpx
@@ -15,11 +16,14 @@ import pytest
 from pydantic import SecretStr
 
 from cloudoptics.billing import catalogue
+from cloudoptics.billing.providers import base as provider_base
 from cloudoptics.billing.providers import http, registry
+from cloudoptics.billing.providers import stripe as stripe_plugin
 from cloudoptics.billing.providers.base import (
     CheckoutRequest,
     CheckoutTooLateError,
     ProviderError,
+    RecordAge,
     RefusedReadingError,
 )
 from cloudoptics.billing.signatures import SignatureError
@@ -64,8 +68,12 @@ def paystack() -> Iterator[fake_paystack.FakePaystack]:
 
 
 def request_for(
-    price: catalogue.Price, email: str | None = None, created_at: datetime | None = None
+    price: catalogue.Price,
+    email: str | None = None,
+    created_at: datetime | None = None,
+    age: float = 0.0,
 ) -> CheckoutRequest:
+    """A checkout request whose record is ``age`` seconds old now (on the database's clock)."""
     return CheckoutRequest(
         checkout_id=str(uuid.uuid4()),
         tenant_id=str(uuid.uuid4()),
@@ -75,6 +83,7 @@ def request_for(
         success_url="https://app.example/settings/billing?checkout=done",
         cancel_url="https://app.example/settings/billing",
         created_at=created_at or datetime.now(UTC),
+        age=RecordAge.read(age),
     )
 
 
@@ -112,9 +121,11 @@ async def test_stripe_the_same_checkout_twice_is_the_same_session(
     """A retried start (after a timeout, or a second click) sends the same parameters under
     the same key, whatever second it is sent in, so Stripe replays the first session instead
     of refusing the retry with ``idempotency_error`` (STRIPE-IDEM: the CI flake of 1 Jan 2027
-    was two calls either side of a second)."""
+    was two calls either side of a second). Both our clocks move: the wall clock and the one
+    the record's age is kept on."""
     provider = registry.get("stripe")
     made = datetime.now(UTC)
+    fake_stripe.our_monotonic(monkeypatch, 0, 0, 1, 20)  # read, then the three sends
     req = request_for(STARTER_USD, created_at=made)
     fake_stripe.our_clock(
         monkeypatch, made, made + timedelta(seconds=1), made + timedelta(seconds=20)
@@ -135,9 +146,10 @@ async def test_stripe_checkout_expiry_is_fixed_by_the_record_not_the_clock(
     made = datetime(2027, 1, 1, 4, 30, 0, 999_999, tzinfo=UTC)
     stripe.now = int(made.timestamp())
     req = request_for(STARTER_USD, created_at=made)
-    for sent_after in (0.0, 0.5, 29.0):
+    for sent_after in (0.0, 0.5, 28.5):  # the record has 0.999999 s past its second
         fake_stripe.our_clock(monkeypatch, made + timedelta(seconds=sent_after))
-        await registry.get("stripe").checkout.start(req)
+        aged = dataclasses.replace(req, age=RecordAge.read(sent_after))
+        await registry.get("stripe").checkout.start(aged)
         form = {k: v[0] for k, v in parse_qs(stripe.requests[-1].content.decode()).items()}
         assert form["expires_at"] == str(int(made.timestamp()) + 31 * 60)
     assert len(stripe.sessions) == 1
@@ -154,11 +166,11 @@ async def test_stripe_a_checkout_too_old_for_its_expiry_is_never_sent(
     minutes and 30 seconds ahead: within the clocks' margin of Stripe's minimum (30 minutes),
     and past it from 60 seconds (the fake then refuses it, as Stripe does). Nothing is sent and
     ``CheckoutTooLateError`` says to start a new checkout: the key is never sent with other
-    parameters (STRIPE-IDEM)."""
+    parameters (STRIPE-IDEM). It says how late it was, for the log line."""
+    monkeypatch.setattr(provider_base, "monotonic", lambda: 0.0)  # stopped: the exact boundary
     made = datetime.now(UTC).replace(microsecond=0)
-    stripe.now = int(made.timestamp()) + age  # Stripe's clock agrees with ours
-    fake_stripe.our_clock(monkeypatch, made + timedelta(seconds=age))
-    req = request_for(STARTER_USD, created_at=made)
+    stripe.now = int(made.timestamp()) + age  # Stripe's clock agrees with the database's
+    req = request_for(STARTER_USD, created_at=made, age=age)
     if sent:
         await registry.get("stripe").checkout.start(req)
         assert len(stripe.sessions) == 1
@@ -166,7 +178,104 @@ async def test_stripe_a_checkout_too_old_for_its_expiry_is_never_sent(
     with pytest.raises(CheckoutTooLateError) as caught:
         await registry.get("stripe").checkout.start(req)
     assert (caught.value.code, caught.value.retry) == ("checkout_too_late", False)
+    assert caught.value.late == age - 30  # seconds past the last moment to send
     assert stripe.requests == [] and stripe.sessions == {}
+
+
+@pytest.mark.parametrize("ours_ahead", [-3600, -60, 30, 45, 60, 3600])
+async def test_stripe_our_wall_clock_never_decides_whether_a_checkout_is_too_late(
+    stripe: fake_stripe.FakeStripe, monkeypatch: pytest.MonkeyPatch, ours_ahead: int
+) -> None:
+    """Review S1: the record is stamped by the database's clock, so its age is measured on that
+    clock (``RecordAge``), never against our host's. With our wall clock an hour, a minute or
+    30-60 seconds away from the database's, a new record is sent and a 31-second-old one is
+    not."""
+    fake_stripe.our_clock(monkeypatch, datetime.now(UTC) + timedelta(seconds=ours_ahead))
+    made = datetime.now(UTC)
+    await registry.get("stripe").checkout.start(request_for(STARTER_USD, created_at=made))
+    assert len(stripe.sessions) == 1
+    with pytest.raises(CheckoutTooLateError):
+        await registry.get("stripe").checkout.start(
+            request_for(STARTER_USD, created_at=made, age=31)
+        )
+    assert len(stripe.sessions) == 1
+
+
+def test_a_checkout_time_without_a_time_zone_is_refused() -> None:
+    """Review N1: ``timestamp()`` reads a naive time as the host's local time, which would move
+    the expiry by the host's offset. It is refused, and an aware time in any zone is the same
+    instant."""
+    made = datetime(2027, 1, 1, 4, 30, tzinfo=UTC)
+    with pytest.raises(ValueError, match="time zone"):
+        stripe_plugin.checkout_expires_at(made.replace(tzinfo=None))
+    lagos = made.astimezone(timezone(timedelta(hours=1)))
+    assert stripe_plugin.checkout_expires_at(lagos) == stripe_plugin.checkout_expires_at(made)
+
+
+async def test_stripe_a_checkout_with_a_naive_time_is_never_sent(
+    stripe: fake_stripe.FakeStripe,
+) -> None:
+    req = request_for(STARTER_USD, created_at=datetime.now(UTC).replace(tzinfo=None))
+    with pytest.raises(ValueError, match="time zone"):
+        await registry.get("stripe").checkout.start(req)
+    assert stripe.requests == []
+
+
+def _post_form(
+    stripe: fake_stripe.FakeStripe, path: str, form: dict[str, str], key: str
+) -> httpx.Response:
+    return stripe.handle(
+        httpx.Request(
+            "POST",
+            f"https://api.stripe.com{path}",
+            headers={
+                "Authorization": f"Bearer {fake_stripe.SECRET_KEY}",
+                "Idempotency-Key": key,
+                "Content-Type": "application/x-www-form-urlencoded",
+            },
+            content="&".join(f"{k}={v}" for k, v in form.items()).encode(),
+        )
+    )
+
+
+def test_fake_stripe_measures_an_expiry_from_when_the_request_arrives(
+    stripe: fake_stripe.FakeStripe,
+) -> None:
+    """Review N2: Stripe measures "30 minutes to 24 hours after Checkout Session creation" from
+    when the request arrives, not from when the fake was made. An hour after the fake was made
+    (its ``now`` unchanged), an expiry 30 minutes after that ``now`` is in the past."""
+    form = {
+        "mode": "subscription",
+        "line_items[0][price]": STARTER_USD.provider_ref,
+        "line_items[0][quantity]": "1",
+        "expires_at": str(stripe.now + 30 * 60),
+    }
+    stripe._now_set_at -= 3600  # an hour of real time since ``now`` was set
+    answer = _post_form(stripe, "/v1/checkout/sessions", form, "k")
+    assert answer.status_code == 400 and answer.json()["error"]["param"] == "expires_at"
+    form["expires_at"] = str(stripe.now + 3600 + 30 * 60)
+    assert _post_form(stripe, "/v1/checkout/sessions", form, "k").status_code == 200
+    (session,) = stripe.sessions.values()
+    assert session["created"] == stripe.now + 3600
+
+
+def test_fake_stripe_replays_a_saved_500_under_its_key(stripe: fake_stripe.FakeStripe) -> None:
+    """Review N2: "Stripe caches ``500`` responses from ``POST`` requests that use an
+    idempotency key. Retrying with the same key returns the cached response" (Advanced error
+    handling, read 1 Jan 2027). Another status (a 503 here) is not saved; the same key with
+    other parameters is still an ``idempotency_error``; a new key runs."""
+    path = "/v1/checkout/sessions/cs_test_x/expire"
+    stripe.fail_with = 500
+    assert _post_form(stripe, path, {}, "expire-cs_test_x").status_code == 500
+    stripe.fail_with = None
+    replayed = _post_form(stripe, path, {}, "expire-cs_test_x")
+    assert replayed.status_code == 500 and replayed.json()["error"]["type"] == "api_error"
+    other = _post_form(stripe, path, {"x": "1"}, "expire-cs_test_x")
+    assert other.json()["error"]["type"] == "idempotency_error"
+    stripe.fail_with = 503
+    assert _post_form(stripe, path, {}, "expire-again").status_code == 503
+    stripe.fail_with = None
+    assert _post_form(stripe, path, {}, "expire-again").status_code == 404  # it ran: no such
 
 
 async def test_fake_stripe_refuses_an_expiry_outside_30_minutes_to_24_hours(

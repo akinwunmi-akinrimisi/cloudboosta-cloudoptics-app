@@ -18,13 +18,17 @@ endpoints the plug-in calls exist:
 
 Idempotency as documented (docs.stripe.com/api/idempotent_requests, read again 1 Jan 2027):
 every POST needs a key (stricter than Stripe, which only recommends one, so a call without one
-fails here); the first response for a key is saved and replayed, and the same key on another
-endpoint or with other parameters is an ``idempotency_error`` ("compares incoming parameters to
-those of the original request and errors if they're not the same"); a request refused before it
-runs (invalid parameters) saves nothing; DELETE takes no key. A Checkout Session's
-``expires_at`` must be 30 minutes to 24 hours after the session is created, ``now`` here
-(Create a Checkout Session: "It can be anywhere from 30 minutes to 24 hours after Checkout
-Session creation"); any other is refused as an ``invalid_request_error`` on ``expires_at``.
+fails here); the first response for a key is saved and replayed, a ``500`` included ("Retries
+with the same key return the saved response, including ``500`` errors"; Advanced error
+handling, docs.stripe.com/error-low-level, read 1 Jan 2027: "Stripe caches ``500`` responses
+from ``POST`` requests that use an idempotency key"), and the same key on another endpoint or
+with other parameters is an ``idempotency_error`` ("compares incoming parameters to those of
+the original request and errors if they're not the same"); a request refused before it runs
+(invalid parameters) saves nothing; DELETE takes no key. A Checkout Session's ``expires_at``
+must be 30 minutes to 24 hours after the session is created, which is when its request
+arrives (``arrival()``) (Create a Checkout Session: "It can be anywhere from 30 minutes to 24
+hours after Checkout Session creation"); any other is refused as an ``invalid_request_error``
+on ``expires_at``.
 Prorations are to the second: ``prorated(amount, item, at)`` is an amount's share of the item's
 period left at ``at``.
 
@@ -51,6 +55,7 @@ import httpx
 import pytest
 
 from cloudoptics.billing import catalogue
+from cloudoptics.billing.providers import base as provider_base
 from cloudoptics.billing.providers import stripe as stripe_plugin
 
 SECRET_KEY = "sk_test_" + "f" * 24
@@ -76,6 +81,22 @@ def our_clock(monkeypatch: pytest.MonkeyPatch, *times: datetime | None) -> list[
             return cls.fromtimestamp(real.timestamp(), tz)
 
     monkeypatch.setattr(stripe_plugin, "datetime", Clock)
+    return queue
+
+
+def our_monotonic(monkeypatch: pytest.MonkeyPatch, *offsets: float) -> list[float]:
+    """Move the monotonic clock a checkout's age is kept on (``RecordAge``: read when the route
+    reads the record's age, and again when Stripe's plug-in decides whether it can send): each
+    read answers the real ``time.monotonic()`` plus the next of ``offsets`` (seconds) and then
+    keeps answering the last. Returns the queue, which a test may change. Only that clock
+    moves; asyncio's own is untouched."""
+    queue = list(offsets) or [0.0]
+
+    def monotonic() -> float:
+        offset = queue.pop(0) if len(queue) > 1 else queue[0]
+        return time.monotonic() + offset
+
+    monkeypatch.setattr(provider_base, "monotonic", monotonic)
     return queue
 
 
@@ -121,19 +142,40 @@ class FakeStripe:
     invoices: dict[str, dict[str, Any]] = field(default_factory=dict)
     events: dict[str, dict[str, Any]] = field(default_factory=dict)
     prices: dict[str, dict[str, Any]] = field(default_factory=dict)
-    idempotency: dict[str, tuple[str, dict[str, str], dict[str, Any]]] = field(default_factory=dict)
+    #: Saved answers by idempotency key: the first request's path and form, and its status and
+    #: body (a 200, or a 500: "Stripe caches ``500`` responses from ``POST`` requests that use
+    #: an idempotency key", Advanced error handling, read 1 Jan 2027).
+    idempotency: dict[str, tuple[str, dict[str, str], int, dict[str, Any]]] = field(
+        default_factory=dict
+    )
     requests: list[httpx.Request] = field(default_factory=list)
-    #: Answer every call with this status (outage tests).
+    #: Answer every call with this status (outage tests). A 500 to a POST with a key is saved
+    #: under the key and replayed, as Stripe does; any other status is not saved.
     fail_with: int | None = None
     #: Run once each, just after the next POST has been answered: a change someone else
     #: makes at Stripe (the Dashboard) between our call and our next read.
     after_post: list[Callable[[], None]] = field(default_factory=list)
+    #: When ``now`` was last set (the real ``time.monotonic()``): set with it, below.
+    _now_set_at: float = field(default=0.0, init=False, repr=False, compare=False)
+    #: Stripe's clock as a test sets it (Unix seconds): when the fake was made, or the time a
+    #: test gave (``fake.now = t``). The objects' timestamps read it as it is; a request's own
+    #: time (``arrival``) is it run on by the real time since it was set.
     now: int = field(default_factory=lambda: int(time.time()))
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        super().__setattr__(name, value)
+        if name == "now":
+            super().__setattr__("_now_set_at", time.monotonic())
 
     def __post_init__(self) -> None:
         for price in catalogue.load().prices:
             if price.provider == "stripe":
                 self.prices[price.provider_ref] = price_object(price)
+
+    def arrival(self) -> int:
+        """The time at Stripe as this request arrives: ``now`` run on by the real time since it
+        was set, so a long test is measured as Stripe would measure it (review N2)."""
+        return self.now + int(time.monotonic() - self._now_set_at)
 
     # --- Transport --------------------------------------------------------------------------
 
@@ -146,16 +188,19 @@ class FakeStripe:
             return httpx.Response(404)
         if request.headers.get("authorization") != f"Bearer {SECRET_KEY}":
             return self._error(401, "invalid_request_error", None, "Invalid API Key provided")
-        if self.fail_with is not None:
-            return self._error(self.fail_with, "api_error", None, "Something went wrong")
         path = request.url.path
         form = {k: v[0] for k, v in parse_qs(request.content.decode()).items()}
+        key = request.headers.get("idempotency-key") if request.method == "POST" else None
+        if self.fail_with is not None:
+            failed = self._error(self.fail_with, "api_error", None, "Something went wrong")
+            if self.fail_with == 500 and key and key not in self.idempotency:
+                self.idempotency[key] = (path, form, 500, failed.json())
+            return failed
         if request.method == "POST":
-            key = request.headers.get("idempotency-key")
             if not key:
                 return self._error(400, "invalid_request_error", "missing_key", "no key")
             if key in self.idempotency:
-                first_path, first_form, saved = self.idempotency[key]
+                first_path, first_form, status, saved = self.idempotency[key]
                 if (first_path, first_form) != (path, form):
                     return self._error(
                         400,
@@ -164,10 +209,10 @@ class FakeStripe:
                         "Keys for idempotent requests can only be used with the same "
                         "parameters they were first used with.",
                     )
-                return httpx.Response(200, json=saved)
+                return httpx.Response(status, json=saved)
             answer = self._post(path, form)
             if answer.status_code == 200:
-                self.idempotency[key] = (path, form, answer.json())
+                self.idempotency[key] = (path, form, 200, answer.json())
             while self.after_post:
                 self.after_post.pop(0)()
             return answer
@@ -236,8 +281,9 @@ class FakeStripe:
         mode = form.get("subscription_data[billing_mode][type]", "flexible")
         if mode not in ("classic", "flexible"):
             return self._error(400, "invalid_request_error", "parameter_invalid_empty", "mode")
-        expires_at = int(form.get("expires_at", self.now + 24 * 3600))
-        if not self.now + 30 * 60 <= expires_at <= self.now + 24 * 3600:
+        created = self.arrival()
+        expires_at = int(form.get("expires_at", created + 24 * 3600))
+        if not created + 30 * 60 <= expires_at <= created + 24 * 3600:
             return self._error(
                 400,
                 "invalid_request_error",
@@ -259,7 +305,7 @@ class FakeStripe:
             "collected_information": None,
             "consent": None,
             "consent_collection": None,
-            "created": self.now,
+            "created": created,
             "currency": price["currency"],
             "custom_fields": [],
             "custom_text": {"shipping_address": None, "submit": None},
