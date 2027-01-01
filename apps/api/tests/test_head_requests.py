@@ -18,6 +18,8 @@ table gained, lost or changed a row, no email went out and no call left the app.
 
 from __future__ import annotations
 
+import asyncio
+import socket
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -38,6 +40,7 @@ from fake_jira import FakeAtlassian
 from fastapi.routing import iter_route_contexts
 from httpx import AsyncClient, Response
 from psycopg import sql
+from sqlalchemy.engine import make_url
 from test_access_connect import account, callback_body, link_params
 from test_analytics import staff_email  # noqa: F401 - pytest fixture
 from test_arch_routes import QUIET, on, recommend, tier_bill
@@ -363,11 +366,28 @@ def get_routes(app: Any) -> list[str]:
     return sorted({str(r.path) for r in routes if "GET" in (r.methods or ())})
 
 
+#: GET routes kept out of the published API, and why: the guard counts them in by name.
+UNPUBLISHED: dict[str, str] = {
+    "/v1/azure/consent": "where Microsoft sends an admin back after consenting: a page, not API",
+}
+
+
+def every_get(app: Any) -> list[str]:
+    """Every GET route counted apart from the router: the GET operations the API publishes,
+    FastAPI's own pages and ``UNPUBLISHED``. The sweep walks ``get_routes`` and must reach
+    each of these."""
+    published = {p for p, ops in app.openapi()["paths"].items() if "get" in ops}
+    docs = (app.openapi_url, app.docs_url, app.redoc_url, app.swagger_ui_oauth2_redirect_url)
+    return sorted(published | {str(u) for u in docs if u} | set(UNPUBLISHED))
+
+
 #: The one table a HEAD writes on purpose (``platform/head.py``): the rate limits count it, as a
 #: HEAD runs the whole handler. The guard runs with the limits on and checks they counted.
 KEPT = "public.rate_limit_counter"
 
-#: The only routes whose HEAD may call out of the app, and why (``platform/head.py``).
+#: The only routes whose HEAD may call out of the app, and why (``platform/head.py``): to Jira
+#: (``JIRA_HOSTS``) through ``httpx``, and nowhere else.
+JIRA_HOSTS = ("api.atlassian.com", "auth.atlassian.com")
 KEPT_CALLS: dict[str, str] = {
     "/v1/tenants/{tenant_id}/integrations/jira/projects": (
         "lists the Jira site's projects: the answer (200, 409 reconnect, 502) is Jira's"),
@@ -405,10 +425,12 @@ SKIPPING = (
 
 
 class Outside:
-    """Every call the app makes out of itself: HTTP through ``httpx`` (Jira, Google, Stripe,
-    Paystack, Postmark, WorkOS, DigitalOcean: every plug-in and every fake's transport goes
-    through ``send``), the AWS SDK in our own account, and a role assumed in a customer's
-    account (the session factory, which the AWS fakes stand in for)."""
+    """Every call the app makes out of itself. Named by what made it: HTTP through ``httpx``
+    (Jira, Google, Stripe, Paystack, Postmark, WorkOS, DigitalOcean: every plug-in and every
+    fake's transport goes through ``send``), the AWS SDK in our own account, and a role assumed
+    in a customer's account (the session factory, which the AWS fakes stand in for). And under
+    them, once ``watch`` starts, every connection a socket opens, whatever opens it (``urllib``,
+    ``smtplib``, another SDK), except to the test database."""
 
     def __init__(self) -> None:
         self.calls: list[str] = []
@@ -417,8 +439,9 @@ class Outside:
         if request.url.host != "test":  # the test client's own requests to the app
             self.calls.append(f"{request.method} {request.url.host}{request.url.path}")
 
-    def watch(self, monkeypatch: pytest.MonkeyPatch, factory: Any) -> None:
-        """Count the roles ``factory`` assumes in customers' accounts."""
+    def watch(self, monkeypatch: pytest.MonkeyPatch, factory: Any, database: str) -> None:
+        """From now on, count the roles ``factory`` assumes in customers' accounts, and every
+        socket connection but those to ``database``'s host and port."""
         assume = factory.assume
 
         def counted(role_arn: str, *args: Any, **kwargs: Any) -> Any:
@@ -426,6 +449,31 @@ class Outside:
             return assume(role_arn, *args, **kwargs)
 
         monkeypatch.setattr(factory, "assume", counted)
+        db = make_url(database)
+        host, port = db.host or "localhost", db.port or 5432
+        allowed = {(host, port)} | {(a[4][0], port) for a in socket.getaddrinfo(host, port)}
+
+        def seen(address: Any) -> None:
+            where = tuple(address[:2]) if isinstance(address, tuple) else address
+            if where not in allowed:
+                shown = f"{where[0]}:{where[1]}" if isinstance(where, tuple) else where
+                self.calls.append(f"connect {shown}")
+
+        connect, connect_ex = socket.socket.connect, socket.socket.connect_ex
+
+        def connecting(sock: socket.socket, address: Any) -> None:
+            seen(address)
+            connect(sock, address)
+
+        def connecting_ex(sock: socket.socket, address: Any) -> int:
+            seen(address)
+            return connect_ex(sock, address)
+
+        monkeypatch.setattr(socket.socket, "connect", connecting)
+        monkeypatch.setattr(socket.socket, "connect_ex", connecting_ex)
+        # asyncio's connections too: a selector loop (psycopg's async driver needs one) opens
+        # them with ``socket.connect``. Another loop (Windows' proactor) would go unseen.
+        assert isinstance(asyncio.get_running_loop(), asyncio.SelectorEventLoop)
 
 
 @pytest.fixture
@@ -650,6 +698,7 @@ async def test_a_head_to_any_get_route_writes_nothing(  # type: ignore[no-untype
     outbox: Outbox,
     tables: Tables,
     outside: Outside,
+    database: dict[str, str],
     staff_email: str,  # noqa: F811
 ) -> None:
     """Every GET route in the app, sent a HEAD by someone allowed to read it: no table gains,
@@ -662,12 +711,11 @@ async def test_a_head_to_any_get_route_writes_nothing(  # type: ignore[no-untype
         wd = await world(
             client, login, owner_sql, monkeypatch, staff_email, outbox, jira, gcp, w, group, plan
         )
-        outside.watch(monkeypatch, connectors.get_session_factory())
+        outside.watch(monkeypatch, connectors.get_session_factory(), database["app"])
         assert tables.count > 90
         paths = get_routes(app)
-        # Every GET operation the API publishes is in the sweep (counted another way).
-        published = {p for p, ops in app.openapi()["paths"].items() if "get" in ops}
-        assert len(published) > 100 and published <= set(paths)
+        every = every_get(app)  # the same routes, counted another way
+        assert len(every) > 100 and set(every) <= set(paths)
         written: dict[str, Any] = {}
         counted: list[str] = []
         called: list[str] = []
@@ -684,13 +732,14 @@ async def test_a_head_to_any_get_route_writes_nothing(  # type: ignore[no-untype
             if len(outbox.sent) > emails:
                 changed["emails"] = [e.tag for e in outbox.sent[emails:]]
             if made := outside.calls[calls:]:
-                if path in KEPT_CALLS:
+                if path in KEPT_CALLS:  # Jira only: any other call still counts
                     called.append(path)
-                else:
+                    made = [c for c in made if c.split()[1].split("/")[0] not in JIRA_HOSTS]
+                if made:
                     changed["calls"] = made
             if changed:
                 written[path] = changed
-        assert sorted(heads) == paths  # every GET route was sent its HEAD
+        assert sorted(heads) == every  # every GET route was sent its HEAD
         # Then every GET, for the status each HEAD must have matched.
         answered: dict[str, tuple[int, int]] = {}
         for path in paths:
@@ -706,7 +755,7 @@ async def test_a_head_to_any_get_route_writes_nothing(  # type: ignore[no-untype
     assert len(counted) > 90
     assert sorted(called) == sorted(KEPT_CALLS)
     # Every GET route got the status its HEAD got.
-    assert sorted(answered) == paths
+    assert sorted(answered) == every
     assert {p: s for p, s in answered.items() if s[0] != s[1]} == {}
     # Not a vacuous sweep: every route but the listed few answered 2xx, so its handler ran.
     short = {p: s[0] for p, s in answered.items() if not 200 <= s[0] < 300}
@@ -727,8 +776,9 @@ async def test_a_head_is_refused_as_a_get_is(  # type: ignore[no-untyped-def]
     staff_email: str,  # noqa: F811
 ) -> None:
     """A route that skips a change for a HEAD still runs every check before it: for an id that
-    doesn't exist, and for someone who may not read the page, its HEAD gets the status its GET
-    gets (a HEAD that returned early would answer 200)."""
+    doesn't exist, for an id that exists but is someone else's or another route's, and for
+    someone who may not read the page, its HEAD gets the status its GET gets (a HEAD that
+    returned early would answer 200)."""
     assert set(SKIPPING) <= set(get_routes(app))
     w, group, _, plan = await app_with_report(client, login, owner_sql, monkeypatch)
     try:
@@ -758,7 +808,28 @@ async def test_a_head_is_refused_as_a_get_is(  # type: ignore[no-untyped-def]
                 head = await client.head(target, params=query, headers=headers)
                 get = await client.get(target, params=query, headers=headers)
                 statuses[label] = (head.status_code, get.status_code)
+        # An id that exists but is not this asker's or this route's: the checks these handlers
+        # make themselves, after their dependencies (which run for a HEAD whatever it does).
+        link = f"{INVITE}/session/aws/link/{{intent_id}}"
+        google = "/v1/tenants/{tenant_id}/connections/gcp/{connection_id}"
+        others = {
+            # The workspace's own AWS link, not the one this invite made.
+            f"someone else's {link}": (
+                wd.url(link, intent_id=wd.ids["intent_id"]), wd.invite, 404),
+            # Another cloud's invite, on the AWS link and on the Google Cloud page.
+            f"other cloud {link}": (wd.url(link), wd.sessions[f"{INVITE}/session/gcp"], 403),
+            f"other cloud {INVITE}/session/gcp": (
+                wd.url(f"{INVITE}/session/gcp"), wd.invite, 403),
+            # The workspace's AWS connection, on the Google Cloud page.
+            f"other kind {google}": (
+                wd.url(google, connection_id=wd.ids["connection_id"]), wd.member, 404),
+        }  # fmt: skip
+        for label, (target, headers, _) in others.items():
+            head = await client.head(target, headers=headers)
+            get = await client.get(target, headers=headers)
+            statuses[label] = (head.status_code, get.status_code)
     finally:
         clear(owner_sql, w)
-    assert len(statuses) == len(SKIPPING) + 8
+    assert len(statuses) == len(SKIPPING) + 8 + len(others)
     assert {k: s for k, s in statuses.items() if s[0] != s[1] or s[0] < 400} == {}
+    assert {k: statuses[k] for k in others} == {k: (s, s) for k, (_, _, s) in others.items()}
