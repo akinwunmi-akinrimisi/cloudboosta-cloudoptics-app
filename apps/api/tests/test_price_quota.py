@@ -4,7 +4,9 @@ AWS throttles ``GetProducts`` "by using a token bucket scheme": a bucket of 10, 
 second, and "These quotas are per AWS account on a per Region basis" (AWS Billing and Cost
 Management quotas, read 1 Jan 2027). Every call goes to us-east-1, so every process that calls
 it (the API, each worker, a deploy's old and new worker side by side) shares one bucket, kept
-in PostgreSQL (``aws_price_quota``, migration 0095; ``price_source.SharedBucket``).
+in PostgreSQL (``aws_price_quota``, migration 0095; ``price_source.SharedBucket``). The app
+paces itself a tenth under AWS's bucket (9, refilled at 4.5 a second; review #280 N1), so calls
+that leave on time but reach AWS bunched still fit.
 
 The fake stands in for botocore's pricing client: ``get_products`` answers the documented
 response shape (``FormatVersion``, ``PriceList``, no ``NextToken``: one page; GetProducts API
@@ -34,6 +36,8 @@ from cloudoptics.costmap.options.schema import PriceRef
 
 RATE = price_source.GET_PRODUCTS_RATE
 BURST = price_source.GET_PRODUCTS_BURST
+PACED_RATE = price_source.PACED_RATE
+PACED_BURST = price_source.PACED_BURST
 #: The calls a test measures reach the fake on a thread (``asyncio.to_thread``), a little after
 #: the bucket let them go: two calls' worth of slack (0.4 s at 5 a second), far below the ten
 #: extra a second bucket would let through at once.
@@ -48,6 +52,10 @@ def test_the_shared_bucket_is_aws_s_quota() -> None:
     assert (BURST, RATE) == (10, 5.0)
     assert price_source.PRICING_REGION == "us-east-1"
     assert price_source.GET_PRODUCTS_QUOTA == "pricing:GetProducts:us-east-1"
+    # A tenth under AWS's bucket (review #280 N1), and the shared bucket paces at that.
+    assert (PACED_BURST, PACED_RATE) == (9, 4.5)
+    bucket = price_source.SharedBucket()
+    assert (bucket.burst, bucket.rate) == (PACED_BURST, PACED_RATE)
 
 
 def over_quota(times: list[float]) -> list[tuple[int, float]]:
@@ -109,8 +117,8 @@ async def test_two_jobs_fetching_at_once_stay_inside_the_accounts_bucket(  # typ
     assert len(calls) == 30
     assert over_quota(calls) == [], (over_quota(calls)[:5], most_in_a_second(calls))
     assert most_in_a_second(calls) <= BURST + RATE + JITTER_S * RATE
-    # Not vacuous: the 20 calls past the burst were paced, about 4 s in all.
-    assert max(calls) - min(calls) >= (30 - BURST) / RATE - JITTER_S
+    # Not vacuous: the 21 calls past the burst were paced, about 4.7 s in all.
+    assert max(calls) - min(calls) >= (30 - PACED_BURST) / PACED_RATE - JITTER_S
 
 
 #: One process that fetches ``n`` times through ``default_fetch`` with the fake client: it
@@ -191,9 +199,9 @@ def test_the_limit_holds_across_two_processes(app) -> None:  # type: ignore[no-u
     assert [len(o) for o in outs] == [12, 12]
     calls = [t for o in outs for t in o]
     assert over_quota(calls) == [], (over_quota(calls)[:5], most_in_a_second(calls))
-    # Not vacuous: the two processes' calls overlapped, and the 14 past the burst were paced.
+    # Not vacuous: the two processes' calls overlapped, and the 15 past the burst were paced.
     assert min(outs[0]) < max(outs[1]) and min(outs[1]) < max(outs[0])
-    assert max(calls) - min(calls) >= (24 - BURST) / RATE - JITTER_S
+    assert max(calls) - min(calls) >= (24 - PACED_BURST) / PACED_RATE - JITTER_S
 
 
 def _reset_quota(owner_sql: Any) -> None:
@@ -201,11 +209,11 @@ def _reset_quota(owner_sql: Any) -> None:
 
 
 @pytest.mark.timing
-async def test_the_bucket_lets_ten_through_then_one_each_fifth_of_a_second(  # type: ignore[no-untyped-def]
+async def test_the_bucket_lets_nine_through_then_one_each_interval(  # type: ignore[no-untyped-def]
     app, owner_sql
 ) -> None:
-    """A full bucket lets 10 calls go at once; each call after them waits for its own fifth of
-    a second after the one before it. The wait the database hands back is measured on its
+    """A full bucket lets 9 calls go at once; each call after them waits for its own interval
+    (1 / 4.5 s) after the one before it. The wait the database hands back is measured on its
     clock alone (one clock for every process), so each bound below is what 15 reservations
     allow given how long the round trips took."""
     _reset_quota(owner_sql)
@@ -222,10 +230,10 @@ async def test_the_bucket_lets_ten_through_then_one_each_fifth_of_a_second(  # t
         await bucket.take()
         spans.append((before, time.monotonic()))
         got.append(waits[n] if len(waits) > n else 0.0)
-    assert got[:BURST] == [0.0] * BURST
+    assert got[:PACED_BURST] == [0.0] * PACED_BURST
     first = spans[0]
-    for k in range(BURST, 15):
-        due = (k - BURST + 1) / RATE  # the k-th call's slot, after the first
+    for k in range(PACED_BURST, 15):
+        due = (k - PACED_BURST + 1) / PACED_RATE  # the k-th call's slot, after the first
         low = max(0.0, due - (spans[k][1] - first[0])) - 0.005
         high = max(0.0, due - (spans[k][0] - first[1])) + 0.005
         assert low <= got[k] <= high, (k, got[k], low, high)
@@ -251,11 +259,13 @@ async def test_a_reservation_far_ahead_is_a_clock_that_moved_back(app, owner_sql
     [(ahead,)] = owner_sql(
         "SELECT extract(epoch FROM next_at - clock_timestamp())::float8 FROM aws_price_quota"
     )
-    assert 0 < float(ahead) <= 1 / RATE  # type: ignore[arg-type]
-    # Within ``QUOTA_AHEAD_S`` the reservation stands: the next call waits for it.
+    assert 0 < float(ahead) <= 1 / PACED_RATE  # type: ignore[arg-type]
+    # Within ``QUOTA_AHEAD_S`` the reservation stands: the next call waits for it, 5 s on plus
+    # its own interval, less the window a full bucket allows (9 / 4.5 = 2 s).
     owner_sql("UPDATE aws_price_quota SET next_at = clock_timestamp() + interval '5 seconds'")
     await bucket.take()
-    assert len(waits) == 1 and 2.9 < waits[0] <= 3.2, waits
+    want = 5 + 1 / PACED_RATE - PACED_BURST / PACED_RATE
+    assert len(waits) == 1 and want - 0.3 < waits[0] <= want + 0.001, waits
 
 
 def test_the_app_role_may_take_from_the_bucket_but_not_empty_it(app, database) -> None:  # type: ignore[no-untyped-def]
@@ -323,10 +333,10 @@ def test_0095_round_trip_as_a_plain_owner() -> None:
 
 @pytest.mark.timing
 async def test_without_the_database_a_job_paces_itself_and_says_so(app) -> None:  # type: ignore[no-untyped-def]
-    """The database unreachable (or the table missing): the job paces itself as before this
-    change (10 at once, then 5 a second) and logs once, with the error's summary only
-    (``error_summary``, #270), that its calls are not shared with other jobs. It does not try
-    the database again for every call (each try could take the connect timeout)."""
+    """The database unreachable (or the table missing): the job paces itself (9 at once, then
+    4.5 a second) and logs once, with the error's summary only (``error_summary``, #270), that
+    its calls are not shared with other jobs. It does not try the database again for every
+    call (each try could take the connect timeout)."""
     from sqlalchemy.ext.asyncio import create_async_engine
 
     dead = create_async_engine(
@@ -341,7 +351,7 @@ async def test_without_the_database_a_job_paces_itself_and_says_so(app) -> None:
     bucket = price_source.SharedBucket(engine=dead, sleep=sleep)
     try:
         with capture_logs() as logs:
-            for _ in range(BURST + 1):
+            for _ in range(PACED_BURST + 1):
                 await bucket.take()
     finally:
         await dead.dispose()
@@ -349,7 +359,175 @@ async def test_without_the_database_a_job_paces_itself_and_says_so(app) -> None:
     assert len(unshared) == 1, logs
     assert unshared[0]["error"].startswith("OperationalError"), unshared
     assert "nobody" not in json.dumps(logs, default=str)
-    assert len(waits) == 1 and waits[0] == pytest.approx(1 / RATE, abs=0.05)
+    assert len(waits) == 1 and waits[0] == pytest.approx(1 / PACED_RATE, abs=0.05)
+
+
+class _Engine:
+    """An engine whose bookings fail with ``error`` or, with none, hand back ``wait``; it
+    counts the bookings tried."""
+
+    def __init__(self, error: BaseException | None) -> None:
+        self.error, self.wait, self.tries = error, 0.0, 0
+
+    def begin(self) -> _Begin:
+        return _Begin(self)
+
+
+class _Begin:
+    def __init__(self, engine: _Engine) -> None:
+        self.engine = engine
+
+    async def __aenter__(self) -> _Begin:
+        self.engine.tries += 1
+        if self.engine.error is not None:
+            raise self.engine.error
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        return None
+
+    async def execute(self, statement: Any, params: Any = None) -> _Begin:
+        return self
+
+    def scalar_one(self) -> float:
+        return self.engine.wait
+
+
+async def test_after_a_failed_booking_the_job_tries_the_shared_row_again_after_a_pause() -> None:
+    """Review #280 N3 and N4: one failed booking (a pool timeout, a reconnect, a held row, a
+    connection reset) makes the job pace alone for ``QUOTA_RETRY_S`` only, then it tries the
+    shared row again, and stays shared once that works. It says so once each time it starts
+    pacing alone, not at every try. An ``OSError`` (here a reset connection) counts like a
+    database error."""
+    engine = _Engine(ConnectionResetError())
+    now = [0.0]
+    waits: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        waits.append(seconds)
+        now[0] += seconds
+
+    bucket = price_source.SharedBucket(engine, sleep=sleep, clock=lambda: now[0])  # type: ignore[arg-type]
+    pause = price_source.QUOTA_RETRY_S
+    with capture_logs() as logs:
+        await bucket.take()
+        assert engine.tries == 1
+        now[0] += pause - 1
+        await bucket.take()  # within the pause: paced alone, the row not asked
+        assert engine.tries == 1
+        now[0] += 1
+        await bucket.take()  # the pause is over: asked again, fails again (the same spell)
+        assert engine.tries == 2
+        engine.error, engine.wait = None, 0.5
+        now[0] += pause
+        await bucket.take()  # shared again: it waits for the turn the row gave it
+        assert engine.tries == 3 and waits == [0.5]
+        await bucket.take()
+        assert engine.tries == 4
+        engine.error = ConnectionResetError()
+        await bucket.take()  # a new spell alone: said again
+        assert engine.tries == 5
+    unshared = [e for e in logs if e["event"] == "costmap.prices.quota_unshared"]
+    assert [e["error"] for e in unshared] == ["ConnectionResetError"] * 2, logs
+
+
+@pytest.mark.timing
+async def test_a_held_quota_row_costs_one_booking_its_lock_timeout_not_the_job(  # type: ignore[no-untyped-def]
+    app, database, owner_sql
+) -> None:
+    """Review #280 S2 (probe PQ2): another session holds the quota row's lock (an operator's
+    open transaction, a stalled booking). A booking waits at most ``QUOTA_LOCK_TIMEOUT_S`` for
+    it ("Abort any statement that waits longer than the specified amount of time while
+    attempting to acquire a lock", PostgreSQL 16, lock_timeout), gives its connection back,
+    paces alone and says so once; the next call within the pause does not ask the row."""
+    import psycopg
+    from conftest import ADMIN_URL, _with_db
+
+    from cloudoptics.platform.db import get_engine
+
+    _reset_quota(owner_sql)
+    owner_sql(
+        "INSERT INTO aws_price_quota VALUES (%s, clock_timestamp())",
+        price_source.GET_PRODUCTS_QUOTA,
+    )
+    holder = psycopg.connect(_with_db(ADMIN_URL, database["name"]))
+    holder.execute("SELECT 1 FROM aws_price_quota FOR UPDATE")
+
+    async def sleep(seconds: float) -> None:
+        return None
+
+    bucket = price_source.SharedBucket(sleep=sleep)
+    try:
+        with capture_logs() as logs:
+            start = time.monotonic()
+            await asyncio.wait_for(bucket.take(), 10)
+            took = time.monotonic() - start
+            checked_out = get_engine().pool.checkedout()  # type: ignore[attr-defined]
+            await bucket.take()
+            second = time.monotonic() - start - took
+    finally:
+        holder.rollback()
+        holder.close()
+    limit = price_source.QUOTA_LOCK_TIMEOUT_S
+    assert limit - 0.1 <= took < limit + 1.5, took
+    assert second < 0.5, second
+    assert checked_out == 0
+    unshared = [e for e in logs if e["event"] == "costmap.prices.quota_unshared"]
+    assert len(unshared) == 1, logs
+    assert "LockNotAvailable" in unshared[0]["error"], unshared
+
+
+async def test_the_wait_holds_no_connection_and_no_row_lock(  # type: ignore[no-untyped-def]
+    app, database, owner_sql
+) -> None:
+    """Review #280 S3 (probe PQ5): while ``take`` waits for its turn, another session can lock
+    the quota row at once, and the main pool has no connection checked out: the booking's
+    transaction ended before the wait. A wait inside it would hold a connection and the row
+    for the whole wait, and every process would queue on that lock (mutant QM11)."""
+    import psycopg
+    from conftest import ADMIN_URL, _with_db
+
+    from cloudoptics.platform.db import get_engine
+
+    _reset_quota(owner_sql)
+    seen: list[tuple[float, int]] = []
+
+    async def sleep(seconds: float) -> None:
+        other = psycopg.connect(_with_db(ADMIN_URL, database["name"]))
+        try:
+            other.execute("SET lock_timeout = '100ms'")
+            other.execute("SELECT 1 FROM aws_price_quota FOR UPDATE")  # LockNotAvailable if held
+            seen.append((seconds, get_engine().pool.checkedout()))  # type: ignore[attr-defined]
+        finally:
+            other.rollback()
+            other.close()
+
+    bucket = price_source.SharedBucket(sleep=sleep)
+    for _ in range(PACED_BURST + 10):  # the burst at once, then waits (each check takes time)
+        await bucket.take()
+        if len(seen) == 2:
+            break
+    assert len(seen) == 2, seen
+    assert all(n == 0 for _, n in seen), seen
+
+
+async def test_the_lock_timeout_ends_with_the_booking(app, database) -> None:  # type: ignore[no-untyped-def]
+    """The lock timeout is the booking's own: "The effects of SET LOCAL last only till the end
+    of the current transaction" (PostgreSQL 16, SET). The connection goes back to the pool with
+    none, so no other query of the app gives up on a lock."""
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    one = create_async_engine(database["app"], pool_size=1, max_overflow=0)
+
+    async def sleep(seconds: float) -> None:
+        return None
+
+    try:
+        await price_source.SharedBucket(one, sleep=sleep).take()
+        async with one.connect() as conn:
+            assert (await conn.exec_driver_sql("SHOW lock_timeout")).scalar_one() == "0"
+    finally:
+        await one.dispose()
 
 
 # --- A throttle that outlasts botocore's retries ----------------------------------------------

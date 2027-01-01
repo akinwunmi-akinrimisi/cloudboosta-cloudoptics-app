@@ -46,11 +46,15 @@ This module turns what the report job read into the ones nothing else writes:
   names (``gate.billed_quantities``), absent when a line can't be told apart (fail closed);
 - ``bill.extended_support_hours`` (EKS), ``bill.aurora_io_optimized`` and ``bill.aurora_mixed``
   (Aurora) from those drivers;
-- ``bill.io_share`` (Aurora Standard): the I/O lines' list cost over the list cost of every
-  AmazonRDS line of the cluster and its instances (backup, Backtrack, replicated write I/O and
-  Extended Support included, review #262 RN4), as AWS's 25% is of "total Aurora database
-  spending" (Amazon Aurora storage, read 1 Jan 2027); unknown when one of them has no list
-  cost.
+- ``bill.io_share`` (Aurora Standard): the I/O lines' list cost over the list cost of the lines
+  the storage switch reprices (instance hours and ACU capacity, storage, I/O); unknown when one
+  of them has no list cost. Not over the cluster's whole Aurora bill (review #280 S1): backup,
+  Backtrack, replicated write I/O, snapshot export and Extended Support have one price under
+  both configurations (AmazonRDS bulk offer, eu-west-2, 20261218175724), so they cannot change
+  the saving and would only hide it behind M23's 25% screen, which chooses what to price
+  (ADR-024, "screening only"). AWS: "To find out whether it lowers costs for your workload,
+  compare your instance, storage, and I/O costs under both configurations" (Amazon Aurora
+  storage, read 1 Jan 2027).
 
 **History** (``history_of``): the hours the Monte Carlo draws pick whole local days from, with
 their local hour and weekday, and the UTC hour of the week of the drawn month's hour 0 (local
@@ -104,9 +108,6 @@ BILL_OPTION: Mapping[str, str] = {
     "rds": "rds_instance",
     "eks_nodegroup": "eks_control_plane",
 }
-#: The CUR product code (and Price List service code) of Aurora's lines: instances, storage,
-#: I/O, backup, Backtrack, replicated write I/O, Extended Support.
-AURORA_SERVICE = "AmazonRDS"
 #: The Aurora options' variants (aurora_provisioned.yaml): engine x storage configuration.
 AURORA_ENGINES: Mapping[str, str] = {"aurora-mysql": "mysql", "aurora-postgresql": "postgresql"}
 AURORA_STORAGE: Mapping[str, str] = {
@@ -402,16 +403,10 @@ def bill_facts(
         elif storage == {"standard"}:
             out["aurora_io_optimized"] = False
             out["aurora_mixed"] = mixed
-            # AURORA-IO-SHARE (review #262 RN4): the share is of the cluster's whole Aurora
-            # bill, every AmazonRDS line of its cluster and instances, not only the lines the
-            # switch reprices: AWS's 25% is of "total Aurora database spending" (backup,
-            # Backtrack, replicated write I/O and Extended Support too). A line without its
-            # list cost leaves the whole, and the share, unknown (X9).
-            costs = [
-                x.list_cost_usd if x.list_complete else None
-                for x in lines
-                if x.service_code == AURORA_SERVICE
-            ]
+            # The share is of the lines the switch reprices (module doc; review #280 S1). A
+            # line without its whole list cost is None here (``gate.billed_quantities``), so
+            # the share is unknown, never worked out on part of them (X9).
+            costs = [*billed.list_usd.values(), *repriced.values()]
             io = billed.list_usd.get("io_requests", Decimal(0))
             if io is not None and all(c is not None for c in costs):
                 whole = sum((c for c in costs if c is not None), Decimal(0))

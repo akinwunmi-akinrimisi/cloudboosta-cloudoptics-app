@@ -492,11 +492,8 @@ def test_architecture_schema_rules(
 #: PRICES-2 (31 Dec 2026): each price ref names one SKU per variant (API Gateway cache sizes,
 #: Aurora engine and storage, RDS engine and deployment, RDS Proxy, CloudFront by edge
 #: location) moved it from o85a3bd551aef; review #262 (the RDS refs' engines, the Aurora
-#: ``aurora_mixed`` fact) to o2eb9b435fe0b; moves unchanged. AURORA-IO-SHARE (1 Jan 2027,
-#: review #262 RN4): ``io_share``'s source in facts.yaml now names the whole cluster's Aurora
-#: bill as the denominator, with AWS's words and their date, and moved it to its value here;
-#: moves unchanged (m23.yaml is not edited).
-MAIN_OPTIONS_VERSION = "o75af775807ea"
+#: ``aurora_mixed`` fact) to its value here; moves unchanged.
+MAIN_OPTIONS_VERSION = "o2eb9b435fe0b"
 MAIN_MOVES_VERSION = "mbbce0d44b974"
 
 

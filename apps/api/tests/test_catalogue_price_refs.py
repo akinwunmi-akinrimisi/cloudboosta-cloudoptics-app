@@ -860,23 +860,29 @@ def test_m23_couldnt_check_has_words() -> None:
     assert "runs more than one" not in words
 
 
-# --- AURORA-IO-SHARE (review #262 RN4, 1 Jan 2027): the I/O share counts the whole Aurora bill --
+# --- AURORA-IO-SHARE (review #280 S1, 1 Jan 2027): the I/O share is of the lines the switch prices
 
 #: A one-class Standard Aurora MySQL cluster, eu-west-2 (real rates: 0.304 an instance-hour,
-#: 0.10 a GB-month, 0.0000002 an I/O): I/O is 400 of 857.76 a month, 46.6%, on the lines M23
-#: reprices alone (the share before this change).
+#: 0.10 a GB-month, 0.0000002 an I/O): I/O is 400 of the 857.76 the switch reprices, 46.6%.
 IO_CORE = [
     _line("EUW2-InstanceUsage:db.r6g.large", "1440", "437.76"),
     _line("EUW2-Aurora:StorageUsage", "200", "20"),
     _line("EUW2-Aurora:StorageIOUsage", "2000000000", "400"),
 ]
 #: Lines of the same cluster the switch does not reprice, with the usage types the AmazonRDS
-#: bulk offer lists for eu-west-2 (20261218175724, in the review of #262, round 1): backup
+#: bulk offer lists for eu-west-2 (20261218175724, in the reviews of #262 and #280): backup
 #: storage beyond the free allowance, Backtrack's change records, Global Database's replicated
-#: write I/O, and RDS Extended Support. Their amounts are the bill's list costs.
+#: write I/O, snapshot export and RDS Extended Support. Each has one price, the same under
+#: Standard and I/O-Optimized. Their amounts are the bill's list costs.
 BACKUP = _line("EUW2-Aurora:BackupUsage", "22727", "500")
 BACKTRACK = _line("EUW2-Aurora:BacktrackUsage", "25000000000", "300")
-OTHER_AURORA = ("Aurora:BackupUsage", "Aurora:BacktrackUsage", "Aurora:ReplicatedWriteIO")
+OTHER_AURORA = (
+    "Aurora:BackupUsage",
+    "Aurora:BacktrackUsage",
+    "Aurora:ReplicatedWriteIO",
+    "Aurora:SnapshotExportToS3",
+    "ExtendedSupport:Yr1-Yr2:AuroraMySQL2",
+)
 
 
 def _m23_saving(bill: dict[str, Any]) -> Decimal:
@@ -888,66 +894,85 @@ def _m23_saving(bill: dict[str, Any]) -> Decimal:
     return ios * Decimal("0.0000002") - hours * Decimal("0.091") - gb * Decimal("0.125")
 
 
-def test_m23_counts_the_clusters_whole_aurora_bill_in_the_io_share() -> None:
-    """AWS: "Aurora I/O-Optimized can reduce your costs when your I/O spending is 25% or more of
-    your total Aurora database spending" (Amazon Aurora storage, read 1 Jan 2027). A cluster that
-    keeps large backups and a Backtrack window spends 1,657.76 a month on Aurora, 400 of it on
-    I/O: 24.1%, under 25%, so M23 does not propose I/O-Optimized. Counted on the repriced lines
-    only, the share read 46.6% and M23 proposed it. A line of another service billed to the
-    cluster (data transfer) is not Aurora spend."""
+def test_m23_lines_the_switch_does_not_reprice_never_screen_it_out() -> None:
+    """Review #280 S1 (probe PQ3): the cluster's backup and Backtrack lines cost the same under
+    both storage configurations, so they cannot change the switch's saving, and the 25% screen
+    only chooses what M23 prices (ADR-024: "screening only"). AWS: "To find out whether it lowers
+    costs for your workload, compare your instance, storage, and I/O costs under both
+    configurations" (Amazon Aurora storage, read 1 Jan 2027). With 800 a month of backup and
+    Backtrack, the switch is still priced and proposed at the same saving (247.35 a month), and
+    a line of another service (data transfer) changes nothing either."""
     transfer = PricedLine(
         "db-1", "EUW2-DataTransfer-Out-Bytes", Decimal(5000), Decimal(450), True, "AWSDataTransfer"
     )
     bill, got = _m23([*IO_CORE, BACKUP, BACKTRACK, transfer])
     assert bill["aurora_mixed"] is False and bill["aurora_io_optimized"] is False
-    assert bill["io_share"] == _q(Decimal(400) / Decimal("1657.76"))
-    assert bill["io_share"] < Decimal("0.25")
-    assert got is None, got
-    # The same cluster without those lines: the share and the proposal M23 made before.
-    bill, got = _m23(IO_CORE)
     assert bill["io_share"] == _q(Decimal(400) / Decimal("857.76"))
     assert got is not None and got.status == "recommended", got
-
-
-def test_m23_at_a_quarter_of_the_whole_bill_keeps_its_saving_from_the_quantities() -> None:
-    """At exactly 25% of the whole Aurora bill M23 is proposed ("25% or more"), and its saving is
-    worked out from the quantities as before: the backup and Backtrack lines change whether it
-    is proposed, never the amount."""
-    backup = _line("EUW2-Aurora:BackupUsage", "20102", "442.24")
-    bill, got = _m23([*IO_CORE, backup, BACKTRACK])
-    assert bill["io_share"] == Decimal("0.25")  # 400 of 1,600
-    assert got is not None and got.status == "recommended", got
     want = _m23_saving(bill)
+    assert want > Decimal(200)
     assert abs(Decimal(str(got.saving.p50)) - want) < Decimal("0.00001"), (got.saving, want)
     _, alone = _m23(IO_CORE)
     assert alone is not None and alone.saving.p50 == got.saving.p50
 
 
-@pytest.mark.parametrize(
-    "usage", [*OTHER_AURORA, "ExtendedSupport:Yr1-Yr2:AuroraMySQL2"], ids=lambda u: u
-)
-def test_every_aurora_line_of_the_cluster_counts_in_the_share(usage: str) -> None:
-    """Review #262 RN4: backup, Backtrack, replicated write I/O and Extended Support are Aurora
-    spend (Amazon Aurora pricing, "Additional features and costs", read 1 Jan 2027), so each
-    counts in the share's whole, though the switch reprices none of them."""
-    lines = [*IO_CORE, _line(f"EUW2-{usage}", "1000", "100")]
-    bill, _ = _m23(lines)
-    assert bill["io_share"] == _q(Decimal(400) / Decimal("957.76"))
+@pytest.mark.parametrize("usage", OTHER_AURORA, ids=lambda u: u)
+def test_no_line_the_switch_prices_the_same_counts_in_the_share(usage: str) -> None:
+    """Backup, Backtrack, replicated write I/O, snapshot export and Extended Support are priced
+    the same under both configurations (AmazonRDS bulk offer, eu-west-2, 20261218175724; Amazon
+    Aurora pricing, read 1 Jan 2027): none of them is in the share's denominator."""
+    bill, _ = _m23([*IO_CORE, _line(f"EUW2-{usage}", "1000", "100")])
+    assert bill["io_share"] == _q(Decimal(400) / Decimal("857.76"))
+
+
+#: A cluster whose I/O is exactly a quarter of what the switch reprices (real rates as above):
+#: 1,500 instance-hours (456), 90 GB-months (9), 775 million I/Os (155): 155 of 620.
+QUARTER = [
+    _line("EUW2-InstanceUsage:db.r6g.large", "1500", "456"),
+    _line("EUW2-Aurora:StorageUsage", "90", "9"),
+    _line("EUW2-Aurora:StorageIOUsage", "775000000", "155"),
+]
+
+
+def test_m23_at_a_quarter_of_the_repriced_lines_is_priced() -> None:
+    """At exactly 25% M23 is priced ("25% or more", Amazon Aurora storage), its saving worked out
+    from the quantities; one I/O line a fifth lower and it is not (the screen)."""
+    bill, got = _m23(QUARTER)
+    assert bill["io_share"] == Decimal("0.25")
+    assert got is not None, bill
+    want = _m23_saving(bill)
+    assert abs(Decimal(str(got.saving.p50)) - want) < Decimal("0.00001"), (got.saving, want)
+    below = [*QUARTER[:2], _line("EUW2-Aurora:StorageIOUsage", "774000000", "154.8")]
+    bill, got = _m23(below)
+    assert bill["io_share"] < Decimal("0.25")
+    assert got is None, got
 
 
 @pytest.mark.parametrize("partial", [None, Decimal(1)])
-def test_an_aurora_line_without_its_list_cost_leaves_the_share_unknown(
-    partial: Decimal | None,
+@pytest.mark.parametrize("which", [0, 1, 2], ids=["instance", "storage", "io"])
+def test_a_repriced_line_without_its_list_cost_leaves_the_share_unknown(
+    which: int, partial: Decimal | None
 ) -> None:
-    """An Aurora line whose list cost is missing, or only partly there (the report job sums
-    the list cost of the lines that have one, with ``list_complete`` false when any lacks it),
-    leaves the whole unknown, so the share is unknown (never worked out on part of the bill,
-    which would read high) and M23 is not proposed."""
-    usage = "EUW2-Aurora:BackupUsage"
-    backup = PricedLine("db-1", usage, Decimal(22727), partial, False, "AmazonRDS")
-    bill, got = _m23([*IO_CORE, backup])
+    """A line the switch reprices whose list cost is missing, or only partly there (the report
+    job sums the list cost of the lines that have one, with ``list_complete`` false when any
+    lacks it), leaves the share unknown: never worked out on part of the base, which would
+    read high or low. M23 is then not proposed."""
+    lines = list(IO_CORE)
+    x = lines[which]
+    lines[which] = PricedLine(
+        x.node_id, x.usage_type, x.usage_quantity, partial, False, x.service_code
+    )
+    bill, got = _m23(lines)
     assert "io_share" not in bill
     assert got is None or got.status != "recommended", got
+
+
+def test_a_line_the_switch_does_not_reprice_never_makes_the_share_unknown() -> None:
+    """A backup line without its list cost is not in the share's base, so the share stands."""
+    backup = PricedLine("db-1", "EUW2-Aurora:BackupUsage", Decimal(22727), None, False, "AmazonRDS")
+    bill, got = _m23([*IO_CORE, backup])
+    assert bill["io_share"] == _q(Decimal(400) / Decimal("857.76"))
+    assert got is not None and got.status == "recommended", got
 
 
 def test_an_rds_bill_says_nothing_of_aurora_storage() -> None:

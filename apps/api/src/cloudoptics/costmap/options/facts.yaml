@@ -134,7 +134,7 @@ facts:
     amplify_ssr_usage: {type: number, source: "bill usage type"}
     cloudfront_in_app: {type: bool, source: "bill / graph"}
     lambda_compute_cost_share: {type: number, source: "GB-s cost / function cost"}
-    io_share: {type: number, source: "Aurora I/O list cost / the list cost of every AmazonRDS line of the cluster and its instances (backup, Backtrack, replicated write I/O and Extended Support included), 30 days; unknown when a line has no list cost (deploy/joined.py, review #262 RN4). AWS: 'Aurora I/O-Optimized can reduce your costs when your I/O spending is 25% or more of your total Aurora database spending.' (Amazon Aurora storage, Aurora.Overview.StorageReliability.html, read 1 Jan 2027; DC30)"}
+    io_share: {type: number, source: "Aurora I/O cost / Aurora spend, 30 days (DC30)"}
     extended_support_hours: {type: number, source: "EKS extended-support usage type (T19)"}
     provisioned_gb_s: {type: number, source: "Lambda provisioned concurrency GB-s"}
     aurora_io_optimized: {type: bool, source: "Aurora I/O-Optimized usage type on the bill (move M23)"}
