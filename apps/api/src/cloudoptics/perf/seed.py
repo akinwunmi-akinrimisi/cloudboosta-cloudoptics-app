@@ -59,6 +59,7 @@ from itertools import islice
 from pathlib import Path
 from typing import Any
 
+from cloudoptics.analysis import registry
 from cloudoptics.connectors.crypto import get_encryptor
 from cloudoptics.ingestion.aggregate import tag_hash
 from cloudoptics.ingestion.focus import MAPPING_VERSION, SERVICE_CATEGORY
@@ -658,18 +659,27 @@ SELECT %(t)s, %(c)s, %(p)s, %(v)s, %(last)s, 'ok', sum(billed_cost_usd),
        round(sum(billed_cost_usd) * 1.001, 2), 0.1, '[]'
 FROM cost_daily WHERE connection_id = %(c)s AND billing_period = %(p)s
 """
+# One registered rule of each of R1 to R8, stored at its version by the engine as it is, as the
+# engine would store them: verification reads other rule IDs or versions as found by a changed
+# rule (RULE-FIX-VERIFY; review of #269, round 1: N6).
+SEEDED_RULES = (
+    "R1_unattached_ebs", "R2_idle_eip", "R3_gp2_gp3", "R4_idle_ec2", "R5_rightsize_ec2",
+    "R6_newer_generation", "R7_schedule_ec2", "R8_savings_plan",
+)  # fmt: skip
 INSERT_RECOMMENDATIONS = """
 INSERT INTO recommendation (id, tenant_id, fingerprint, type, rule_id, rule_version,
     rule_config, generation_id, provider_account_id, region_id, resource_id, title,
     cost_now_usd_month, cost_after_usd_month, savings_basis, effort,
     reversibility, risk_score, risk_level, confidence, priority_score, status, engine_version)
 SELECT CAST(md5(%(t)s || ':rec:' || n) AS uuid), CAST(%(t)s AS uuid),
-       'aws:R' || (n %% 8 + 1) || ':seed:' || n,
-       'rightsize', 'R' || (n %% 8 + 1), 1, '{}', 1, %(acct)s, 'eu-west-2',
+       'aws:' || (CAST(%(rules)s AS text[]))[n %% 8 + 1] || ':seed:' || n,
+       'rightsize', (CAST(%(rules)s AS text[]))[n %% 8 + 1],
+       (CAST(%(versions)s AS int[]))[n %% 8 + 1], '{}', 1, %(acct)s, 'eu-west-2',
        'i-' || substr(md5(%(t)s || ':' || n), 1, 17), 'Seeded recommendation ' || n,
        30 + n %% 200, 20 + n %% 100, 'effective_rate', 'S', 'reversible',
        20, 'low', 'high', 100 - n %% 100,
-       (ARRAY['new', 'new', 'assigned', 'in_progress', 'done', 'verified'])[n %% 6 + 1], 'seed'
+       (ARRAY['new', 'new', 'assigned', 'in_progress', 'done', 'verified'])[n %% 6 + 1],
+       %(engine)s
 FROM generate_series(1, %(n)s) n
 """
 INSERT_CREDIT_BALANCE = (
@@ -770,10 +780,13 @@ def _seed_header(
         for tags in sorted({ln.tags for ln in all_lines if ln.tags}):
             h, pairs = tag_hash(list(tags))
             cur.execute(INSERT_TAG_SET, {"t": t, "h": h, "tags": json.dumps(pairs)})
+        versions = registry.rule_versions()
         cur.execute(
             INSERT_RECOMMENDATIONS,
-            {"t": t, "acct": accounts[0], "n": ws.tier.open_recommendations},
-        )
+            {"t": t, "acct": accounts[0], "n": ws.tier.open_recommendations,
+             "rules": list(SEEDED_RULES), "versions": [versions[r] for r in SEEDED_RULES],
+             "engine": registry.ENGINE_VERSION},
+        )  # fmt: skip
         if ws.credits:
             monthly_credit = sum(-ln.base_usd for ln in all_lines if ln.charge_category == "Credit")
             cur.execute(

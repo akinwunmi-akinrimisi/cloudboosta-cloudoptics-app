@@ -28,9 +28,10 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from cloudoptics.analysis import registry
 from cloudoptics.analysis.billing import load_billing, newest_bill_days
 from cloudoptics.analysis.pricing import load_price_book
-from cloudoptics.analysis.registry import engine_rules
+from cloudoptics.analysis.registry import engine_rules, rule_versions
 from cloudoptics.analysis.rules import (
     Candidate,
     Context,
@@ -45,9 +46,8 @@ from cloudoptics.metrics.puller import load_usage
 from cloudoptics.platform.db import get_sessionmaker, scope
 from cloudoptics.platform.ids import uuid7
 from cloudoptics.platform.settings import get_settings
-from cloudoptics.recommendations.verification import verify
+from cloudoptics.recommendations.verification import NEWEST_RUN, lock_workspace, verify
 
-ENGINE_VERSION = "2026.10.1"
 CONFIDENCE_WEIGHT = {"high": 1.0, "medium": 0.7, "low": 0.4}
 RISK_WEIGHT = {"low": 1.0, "medium": 0.6, "high": 0.3}
 EFFORT_WEIGHT = {"S": 1.0, "M": 0.8, "L": 0.6}
@@ -161,13 +161,22 @@ def _fix(c: Candidate) -> dict[str, Any]:
     return {**c.fix, "console": {"url": url, "steps": c.console_steps}}
 
 
-def _row(s: Scored, generation: int) -> dict[str, Any]:
+class UnregisteredRuleError(LookupError):
+    """A candidate carries a rule ID the registry does not know: it has no version."""
+
+
+def _row(s: Scored, generation: int, versions: dict[str, int] | None = None) -> dict[str, Any]:
+    """The stored row; its ``rule_version`` is the registry's, the version of the rule that
+    found it this run (verification reads it: ``recommendations.verification``)."""
     c = s.candidate
+    versions = rule_versions() if versions is None else versions
+    if c.rule_id not in versions:
+        raise UnregisteredRuleError(c.rule_id)
     return {
         "fingerprint": s.fingerprint,
         "type": c.type,
         "rule_id": c.rule_id,
-        "rule_version": c.rule_version,
+        "rule_version": versions[c.rule_id],
         "rule_config": json.dumps(c.rule_config),
         "generation": generation,
         "resource_ref": (
@@ -197,6 +206,10 @@ def _row(s: Scored, generation: int) -> dict[str, Any]:
     }
 
 
+# A row found again after it expired or was resolved opens again, and forgets its earlier
+# mark, check and saving, as a reopen by hand does (``recommendations.routes.SET_STATUS``,
+# the same columns: ``test_rule_changes``): a later close is dated, and its saving measured,
+# from its own days (review of #269, round 2: S-r1-2).
 UPSERT = text(
     "INSERT INTO recommendation (id, tenant_id, fingerprint, type, rule_id, rule_version, "
     "rule_config, generation_id, resource_ref, provider, provider_account_id, region_id, "
@@ -225,10 +238,22 @@ UPSERT = text(
     "evidence = EXCLUDED.evidence, fix = EXCLUDED.fix, engine_version = EXCLUDED.engine_version, "
     "last_evaluated_at = now(), status = CASE WHEN recommendation.status IN "
     "('resolved_externally', 'expired') THEN 'new' ELSE recommendation.status END, "
+    "done_at = CASE WHEN recommendation.status IN ('resolved_externally', 'expired') "
+    "THEN NULL ELSE recommendation.done_at END, "
+    "baseline = CASE WHEN recommendation.status IN ('resolved_externally', 'expired') "
+    "THEN NULL ELSE recommendation.baseline END, "
+    "verification = CASE WHEN recommendation.status IN ('resolved_externally', 'expired') "
+    "THEN NULL ELSE recommendation.verification END, "
+    "verified_at = CASE WHEN recommendation.status IN ('resolved_externally', 'expired') "
+    "THEN NULL ELSE recommendation.verified_at END, "
     "changed_at = CASE WHEN recommendation.status IN ('resolved_externally', 'expired') "
     "THEN NULL ELSE recommendation.changed_at END, "
     "realised_savings_usd_month = CASE WHEN recommendation.status IN ('resolved_externally', "
-    "'expired') THEN NULL ELSE recommendation.realised_savings_usd_month END "
+    "'expired') THEN NULL ELSE recommendation.realised_savings_usd_month END, "
+    "realised_basis = CASE WHEN recommendation.status IN ('resolved_externally', 'expired') "
+    "THEN NULL ELSE recommendation.realised_basis END, "
+    "realised_at = CASE WHEN recommendation.status IN ('resolved_externally', 'expired') "
+    "THEN NULL ELSE recommendation.realised_at END "
     "RETURNING id"
 )
 
@@ -237,8 +262,14 @@ async def store(
     session: AsyncSession, tenant_id: uuid.UUID, scored: list[Scored], generation: int
 ) -> dict[str, int]:
     ids: dict[str, uuid.UUID] = {}
+    versions = rule_versions()
     for s in scored:
-        params = {**_row(s, generation), "id": uuid7(), "t": tenant_id, "engine": ENGINE_VERSION}
+        params = {
+            **_row(s, generation, versions),
+            "id": uuid7(),
+            "t": tenant_id,
+            "engine": registry.ENGINE_VERSION,
+        }
         ids[s.fingerprint] = (await session.execute(UPSERT, params)).scalar_one()
 
     by_resource: dict[uuid.UUID, list[Scored]] = defaultdict(list)
@@ -267,6 +298,10 @@ async def run_analysis(
     """Evaluate every rule for one tenant and store the results."""
     async with get_sessionmaker()() as session, session.begin():
         await scope(session, tenant_id=tenant_id)
+        # First, before any other lock: one run or verification of this workspace at a time,
+        # even a stalled job queued again while its worker still runs (review of #269, round 3
+        # re-verify: n-r3-1). The newest run read below is then the last one committed.
+        await lock_workspace(session, tenant_id)
         resources = await _load(session)
         tz = await session.execute(
             text("SELECT time_zone FROM tenant WHERE id = :t"), {"t": tenant_id}
@@ -298,7 +333,12 @@ async def run_analysis(
 
         if R8_RULE not in ctx.settings.disabled_rules:
             scored += [score(c) for c in await r8_candidates(session, ctx.now)]
-        generation = int(time.time() * 1000)
+        # Above the newest run stored, whatever this worker's clock says: a later run always
+        # has the higher generation, which the daily check relies on (review of #269, round 3:
+        # S-r2-1). Read under the workspace's lock (above), so no other run of this workspace
+        # has read it and not yet committed.
+        newest = (await session.execute(NEWEST_RUN, {"t": tenant_id})).scalar()
+        generation = max(int(time.time() * 1000), (newest or 0) + 1)
         result = await store(session, tenant_id, scored, generation)
         # Rows this run did not produce are checked: fixed, gone or changed elsewhere.
         checked = await verify(

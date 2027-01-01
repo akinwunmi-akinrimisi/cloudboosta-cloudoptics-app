@@ -13,7 +13,9 @@ R8 = RuleSpec(
     provider="aws",
     rule_ids=("R8_savings_plan",),
     resource_types=frozenset({"savings_plan_scope"}),
-    version=1,
+    # 2: the open R16 savings are netted too (#235), which can shrink the plan below the
+    # minimum (RULE-FIX-VERIFY: a rule change bumps the version).
+    version=2,
 )
 
 AWS_RULES: tuple[RuleSpec, ...] = check_unique(

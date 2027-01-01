@@ -552,7 +552,6 @@ def extended_support(ctx: Context, resources: list[Resource]) -> Iterator[Candid
         title_version = f" {version}" if version else ""
         yield Candidate(
             rule_id="R6b_extended_support",
-            rule_version=1,
             type="upgrade_extended_support",
             resource=r,
             title=f"Upgrade {label} {r.resource_id} off {what}{title_version} Extended Support",
@@ -823,7 +822,6 @@ def idle_nat_gateways(ctx: Context, resources: list[Resource]) -> Iterator[Candi
                 )
         yield Candidate(
             rule_id="R10_idle_nat",
-            rule_version=3,
             type="delete_idle_nat_gateway",
             resource=r,
             title=f"Delete idle NAT gateway {gateway} (no traffic in {WINDOW_DAYS} days)",
@@ -906,7 +904,6 @@ def idle_vpc_endpoints(ctx: Context, resources: list[Resource]) -> Iterator[Cand
         export = f"{endpoint}.json"
         yield Candidate(
             rule_id="R15_idle_vpc_endpoint",
-            rule_version=1,
             type="delete_idle_vpc_endpoint",
             resource=r,
             title=f"Delete unused VPC endpoint {endpoint} (no data in {WINDOW_DAYS} days)",
@@ -966,7 +963,9 @@ RULE_SPECS: tuple[RuleSpec, ...] = (
         provider="aws",
         rule_ids=("R6b_extended_support",),
         resource_types=frozenset({"eks_cluster", "rds_cluster", "rds_instance"}),
-        version=1,
+        # 2: each account's window ends on its own newest bill day (#224), which can stop
+        # finding a cluster (RULE-FIX-VERIFY: a rule change bumps the version).
+        version=2,
         evaluate=extended_support,
     ),
     RuleSpec(

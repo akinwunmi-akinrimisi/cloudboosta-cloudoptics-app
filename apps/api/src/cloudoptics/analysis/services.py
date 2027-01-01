@@ -174,7 +174,6 @@ def ebs_io1_to_gp3(ctx: Context, resources: list[Resource]) -> Iterator[Candidat
         region = _region_args(r)
         yield Candidate(
             rule_id="R3c_ebs_io1_gp3",
-            rule_version=1,
             type="modify_volume_io1_gp3",
             resource=r,
             title=f"Change volume {vol} from io1 to gp3 with the same {iops:,} IOPS",
@@ -359,7 +358,6 @@ def dynamodb_standard_ia(ctx: Context, resources: list[Resource]) -> Iterator[Ca
         region = _region_args(r)
         yield Candidate(
             rule_id="R17_dynamodb_standard_ia",
-            rule_version=1,
             type="dynamodb_table_class_ia",
             resource=r,
             title=f"Change table {name} to DynamoDB Standard-IA: storage is most of its cost",
@@ -544,7 +542,6 @@ def idle_kinesis_streams(ctx: Context, resources: list[Resource]) -> Iterator[Ca
             size = [{"kind": "shards", "value": shards}]
         yield Candidate(
             rule_id="R19_idle_kinesis_stream",
-            rule_version=1,
             type="delete_idle_kinesis_stream",
             resource=r,
             title=f"Delete unused Kinesis data stream {name} (nothing written in "
@@ -646,7 +643,6 @@ def idle_client_vpn(ctx: Context, resources: list[Resource]) -> Iterator[Candida
         export = f"{endpoint}.json"
         yield Candidate(
             rule_id="R20_idle_client_vpn",
-            rule_version=1,
             type="disassociate_idle_client_vpn",
             resource=r,
             title=f"Remove the subnets from unused Client VPN endpoint {endpoint} (no "
@@ -802,7 +798,6 @@ def unused_capacity_reservations(ctx: Context, resources: list[Resource]) -> Ite
         export = f"{cr}.json"
         yield Candidate(
             rule_id="R22_unused_capacity_reservation",
-            rule_version=1,
             type="cancel_unused_capacity_reservation",
             resource=r,
             title=f"Cancel unused capacity reservation {cr} ({count} x {instance_type}, "
@@ -979,7 +974,6 @@ def idle_lambda_provisioned_concurrency(
         export = f"{name}-provisioned-concurrency.json"
         yield Candidate(
             rule_id="R16_lambda_provisioned_idle",
-            rule_version=1,
             type="remove_idle_provisioned_concurrency",
             resource=r,
             title=f"Remove provisioned concurrency from Lambda function {target}: it served no "

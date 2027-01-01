@@ -105,8 +105,9 @@ class Context:
 
 @dataclass
 class Candidate:
+    # The rule's version is not set here: the engine stamps each stored row with the
+    # registry's (``registry.rule_versions``), the one place a rule's version lives.
     rule_id: str
-    rule_version: int
     type: str
     resource: Resource
     title: str
@@ -260,7 +261,6 @@ def unattached_volumes(ctx: Context, resources: list[Resource]) -> Iterator[Cand
         zone = str(r.config.get("availabilityZone") or f"{r.region_id}a")
         yield Candidate(
             rule_id="R1_unattached_ebs",
-            rule_version=1,
             type="delete_unattached_volume",
             console_steps=[
                 "Open the volume in the AWS console.",
@@ -347,7 +347,6 @@ def old_snapshots(ctx: Context, resources: list[Resource]) -> Iterator[Candidate
         region = _region_args(r)
         yield Candidate(
             rule_id="R1_old_snapshot",
-            rule_version=1,
             type="delete_old_snapshot",
             console_steps=[
                 "Open the snapshot in the AWS console.",
@@ -430,7 +429,6 @@ def idle_addresses(ctx: Context, resources: list[Resource]) -> Iterator[Candidat
         region = _region_args(r)
         yield Candidate(
             rule_id="R2_idle_eip",
-            rule_version=1,
             type="release_idle_ip",
             console_steps=[
                 "Open the Elastic IP in the AWS console.",
@@ -497,7 +495,6 @@ def idle_load_balancers(ctx: Context, resources: list[Resource]) -> Iterator[Can
             )
         yield Candidate(
             rule_id="R2_idle_lb",
-            rule_version=1,
             type="delete_idle_load_balancer",
             console_steps=[
                 "Open the load balancer in the AWS console.",
@@ -569,7 +566,6 @@ def gp2_to_gp3(ctx: Context, resources: list[Resource]) -> Iterator[Candidate]:
         region = _region_args(r)
         yield Candidate(
             rule_id="R3_gp2_gp3",
-            rule_version=1,
             type="modify_volume_gp3",
             console_steps=[
                 "Open the volume in the AWS console.",

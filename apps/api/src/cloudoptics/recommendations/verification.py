@@ -8,11 +8,28 @@ scan saw it:
   snapshot is gone (R1), the address released or the load balancer deleted (R2), the volume
   is gp3 (R3), the server or database stopped or removed (R4), the server has the
   recommended type (R5/R6). Rules without a check of their own (``default_check``) count
-  the resource gone, or the rule no longer finding it, as done.
+  the resource gone, or the rule no longer finding it, as done, but only while the rule is
+  the one that found it (next paragraph).
+- A rule changed since it found the row (``Item.rule_changed``: the row's stored
+  ``rule_version`` is not the rule's current one, ``registry.rule_versions``; the rule is no
+  longer registered; or another version of the shared engine path stored it,
+  ``registry.ENGINE_VERSION``) is not evidence of anything: the changed rule no longer
+  finding it says the rule changed, not the resource. Only evidence decides such a row: the
+  resource gone, the rule's own check seeing the change, the bill showing the charge stopped
+  (``check_item`` runs the check as if the rule still found it). Open and no evidence:
+  ``expired`` with check ``rule_changed``, never credited, reopened (stamped with the new
+  version) if the changed rule finds it again; open and its own check sees the resource gone
+  (a terminated server): ``resolved_externally``, as with the rule unchanged. Marked done,
+  with a check of its own or a bill check: ``not_verified`` after 72 hours as any
+  unconfirmed fix, which that check can still verify later. Marked done, without one
+  (R6b, R8, R7 and the other clouds' rules): the rule cannot confirm it, so ``not_verified``
+  after 72 hours with check ``rule_changed`` and words that say so, and ``expired`` (never
+  credited) 10 days after it was marked done unless the resource is removed first
+  (``RULE_CHANGED_FOR``; RULE-FIX-VERIFY, review of #269, round 1: S1).
 - Marked done and confirmed (or the resource is gone): ``verified``. Open and the change
   is seen (the fix was made without being marked done): ``verified`` too, and credited.
   Marked done but still unchanged on a scan 72 hours later: ``not_verified`` (a later scan
-  can still verify it).
+  can still verify it, except under a changed rule with no check of its own: above).
 - Open and the resource gone, or no longer found by the rule without the change being
   seen: ``resolved_externally`` (FR-REC-07). It counts as realised savings only if the
   resource's own bills show the cost drop.
@@ -60,7 +77,9 @@ from typing import Any, Literal
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from cloudoptics.analysis import registry
 from cloudoptics.analysis.billing import bare_usage_type, complete_day, newest_bill_days
+from cloudoptics.analysis.registry import rule_versions
 from cloudoptics.analysis.services import (
     _CVPN_HOURS,
     _DDB_STORAGE,
@@ -83,6 +102,13 @@ from cloudoptics.providers.naming import provider_label
 OPEN = ("new", "assigned", "in_progress")
 CHECKED = ("done", "not_verified")
 VERIFY_WITHIN = timedelta(hours=72)
+# Marked done, and the rule changed since it found the row, and the rule has no check of its
+# own: no later scan can confirm it, so it ends ``expired`` this long after it was marked done
+# instead of staying ``not_verified`` for good. The 72 hours and then 7 more days: the
+# longest this module waits for later evidence (``GROWTH_READ_FOR``: a late copy run or a gap
+# in bill delivery), so a removal the scans see late still verifies it (review of #269,
+# round 1: S1).
+RULE_CHANGED_FOR = timedelta(days=10)
 MIN_AFTER_DAYS = 7
 WINDOW_DAYS = 30
 # Measurements stop once the window after the change is full, or this long after it.
@@ -136,7 +162,8 @@ class Item:
     estimate_usd_month: float
     fix: dict[str, Any]
     done_at: datetime | None
-    # The rule no longer finds it (only known straight after an analysis run).
+    # The rule no longer finds it: read straight after an analysis run, and by the daily check
+    # for a row whose rule changed only (``verify``).
     stale: bool
     # The rule is off or the resource is tagged to be ignored: that it is no longer found
     # says nothing about a fix.
@@ -153,6 +180,12 @@ class Item:
     # account and on its newest day, still filling, oldest first. None when the account has
     # no bill.
     bill: tuple[BillDay, BillDay, BillDay] | None = None
+    # The rule running now is not the one that found the row: its stored ``rule_version``
+    # differs from the rule's current one (older: the rule was fixed since; newer: rolled
+    # back), the rule is no longer registered, or another version of the engine path stored
+    # it (``engine_version``). That the rule no longer finds it then says nothing about a fix
+    # (``check_item``; RULE-FIX-VERIFY).
+    rule_changed: bool = False
 
     @property
     def gone(self) -> bool:
@@ -180,6 +213,9 @@ CheckFn = Callable[[Item], Check]
 CHECKS: dict[str, CheckFn] = {}
 
 UNCHANGED = Check("not_implemented", "unchanged")
+# No evidence of a fix, and the rule changed since it found the row: open and no longer found,
+# or marked done and the rule has no check of its own, so nothing but a removal can confirm it.
+RULE_CHANGED = Check("not_implemented", "rule_changed")
 
 
 def check(*rule_ids: str) -> Callable[[CheckFn], CheckFn]:
@@ -207,6 +243,29 @@ def default_check(item: Item) -> Check:
 
 def check_for(rule_id: str) -> CheckFn:
     return CHECKS.get(rule_id, default_check)
+
+
+def check_item(item: Item) -> Check:
+    """The item's check. When its rule changed since it found the item, the check runs as if
+    the rule still found it, so only evidence counts (the resource gone, the change seen,
+    the bill): never ``rule_no_longer_applies``. Without evidence, ``RULE_CHANGED`` once the
+    latest run no longer found the item (``stale``): open (``decide`` expires it), or marked
+    done and its rule has no check of its own, which nothing but a removal can then confirm
+    (``decide`` ends it after ``RULE_CHANGED_FOR``). After that run and in the daily check
+    alike, so its words hold. A row the latest run still found was found by the old version,
+    which shows nothing about the new one: it waits for a run under the new version (review
+    of #269, round 2: S-r1-1)."""
+    check_fn = check_for(item.rule_id)
+    if not item.rule_changed:
+        return check_fn(item)
+    result = check_fn(replace(item, stale=False))
+    if result.outcome != "not_implemented":
+        return result
+    if item.status in OPEN and item.stale:
+        return RULE_CHANGED
+    if item.status in CHECKED and item.stale and check_fn is default_check:
+        return RULE_CHANGED
+    return result
 
 
 # --- Checks from the bill ----------------------------------------------------------------
@@ -550,20 +609,36 @@ SAID = {
     "function on two full days.",
     "kinesis_on_demand_advantage": _ADVANTAGE_SAID,
     "unchanged": "The latest scan shows no change yet.",
+    "rule_changed": "Cloudoptics has changed how it checks for this since it found it, so the "
+    "rule cannot confirm the change.",
 }
 # The notes of a check code with a reason of its own, when the row expires or is not
 # verified ({region}: the row's Region). The web shows ``SAID`` and ``NOT_VERIFIED_SAID`` too
 # (apps/web/src/lib/check-words.json; review of #235, round 3: N-r3-1, the reviewer's words).
 EXPIRED_SAID = {
+    "rule_changed": "Cloudoptics has changed how it checks for this since it found it, and no "
+    "longer finds it. It was not counted as done or as a saving, and opens again if Cloudoptics "
+    "finds it again.",
     "kinesis_on_demand_advantage": "The rule no longer finds this stream. "
     + _ADVANTAGE_SAID
     + " It is not counted as done, and opens again if the rule finds it again.",
 }
 NOT_VERIFIED_SAID = {
+    "rule_changed": "Marked done more than 72 hours ago. Cloudoptics has changed how it checks "
+    "for this since it found it, so the rule cannot confirm the change, and it is not counted "
+    f"as a saving. It expires {RULE_CHANGED_FOR.days} days after it was marked done.",
     "kinesis_on_demand_advantage": "Marked done more than 72 hours ago. "
     + _ADVANTAGE_SAID
     + " It is checked again after each scan, and verified once two full bill days without "
     "On-demand Advantage show no charge for the stream.",
+}
+# Marked done, and the changed rule could not confirm it within ``RULE_CHANGED_FOR`` (S1).
+# Plainly: not confirmed after our rule changed, not counted, and never credited later: an
+# expired row is not checked again (review of #269, round 2: n-r1-3).
+DONE_EXPIRED_SAID = {
+    "rule_changed": "Marked done, but Cloudoptics changed how it checks for this and could not "
+    f"confirm the change within {RULE_CHANGED_FOR.days} days. It is not counted in your savings "
+    "and will not be credited later. It opens again if Cloudoptics finds it again.",
 }
 
 
@@ -577,6 +652,11 @@ def decide(item: Item, result: Check, now: datetime) -> str | None:
             return "verified"
         if not item.stale:
             return None
+        # No longer found by a changed rule, without evidence: the rule changed, not the
+        # resource. Expired, reopened if found again (RULE-FIX-VERIFY). The rule's own check
+        # seeing the resource gone (a terminated server still listed) is evidence: as below.
+        if item.rule_changed and result.outcome != "gone":
+            return "expired"
         # Found from the bill and the charge has not stopped: not fixed, just no longer
         # found (busier, newer than the window, more IOPS). Expired, reopened if found again.
         return "expired" if item.rule_id in BILLED_RULES else "resolved_externally"
@@ -587,12 +667,12 @@ def decide(item: Item, result: Check, now: datetime) -> str | None:
             item.resource is not None
             and (item.done_at is None or item.resource.last_seen_at > item.done_at)
         )
-        if (
-            item.status == "done"
-            and item.done_at is not None
-            and now - item.done_at >= VERIFY_WITHIN
-            and scanned
-        ):
+        if item.done_at is None or not scanned:
+            return None
+        # Nothing can confirm it under the changed rule: it ends, never credited (S1).
+        if result.code == RULE_CHANGED.code and now - item.done_at >= RULE_CHANGED_FOR:
+            return "expired"
+        if item.status == "done" and now - item.done_at >= VERIFY_WITHIN:
             return "not_verified"
     return None
 
@@ -612,9 +692,12 @@ def _note(item: Item, result: Check, to_status: str) -> str:
         )
     if item.gone:
         return "The resource was removed outside Cloudoptics."
+    if to_status == "expired" and item.status in CHECKED and result.code in DONE_EXPIRED_SAID:
+        return DONE_EXPIRED_SAID[result.code]
     if to_status == "expired":
-        # Only bill-checked rules expire (``decide``): the bill may be missing a day, the
-        # Region may lag, or the charge may still be billed (review of #235, round 3: N-r3-1).
+        # Bill-checked rules expire (``decide``): the bill may be missing a day, the Region
+        # may lag, or the charge may still be billed (review of #235, round 3: N-r3-1); and
+        # any rule changed since it found the row (``rule_changed``).
         if result.code in EXPIRED_SAID:
             return EXPIRED_SAID[result.code].format(region=item.region_id)
         return (
@@ -633,17 +716,51 @@ def _changed_at(item: Item, result: Check, now: datetime) -> datetime:
 
 
 LOAD = text(
-    "SELECT r.id, r.rule_id, r.status, r.provider_account_id AS account_id, r.resource_id, "
-    "r.provider, r.region_id, r.current_config, "
+    "SELECT r.id, r.rule_id, r.rule_version, r.engine_version, r.status, "
+    "r.provider_account_id AS account_id, "
+    "r.resource_id, r.provider, r.region_id, r.current_config, "
     "r.recommended_config, r.cost_now_usd_month, r.savings_usd_month, r.fix, r.baseline, "
     "r.done_at, r.generation_id, r.resource_ref, s.id AS sid, s.resource_type, s.state, "
     "s.config, s.tags, s.arn, s.state_since, s.last_seen_at, s.deleted_at FROM recommendation r "
     "LEFT JOIN resource s ON s.id = r.resource_ref WHERE r.status = ANY(:statuses) "
     "ORDER BY r.id"
 )
+# The workspace's newest analysis run stored: each run stamps every row it finds, whatever
+# its status, with its generation. A run that found nothing leaves an older one, so its rows
+# read as found, as they did before this was read (review of #269, round 2: S-r1-1).
+# Assumes a later run has the higher generation, whatever the worker's clock: a run reads
+# this and stores above it (``analysis.engine.run_analysis``, round 3: S-r2-1) holding the
+# workspace's lock (``lock_workspace``), so no second run reads it before the first commits,
+# not even a stalled job queued again while its worker still runs (round 3 re-verify:
+# n-r3-1). The daily check reads it, under the same lock, for rows whose rule changed only.
+NEWEST_RUN = text("SELECT max(generation_id) FROM recommendation WHERE tenant_id = :t")
+# PostgreSQL 16 §13.3.5 and §9.27.10 (read 1 Jan 2027): a transaction-level advisory lock is
+# "automatically released at the end of the transaction", and a session holding it gets it
+# again at once. The key is hashed from a namespaced text, as every advisory lock here is
+# (``audit:``, ``billing-limit:``, ``reload:``...).
+WORKSPACE_LOCK = text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))")
 
 
-def _item(row: Any, generation: int | None, settings: RuleSettings) -> Item:
+async def lock_workspace(session: AsyncSession, tenant_id: uuid.UUID) -> None:
+    """Hold the workspace's recommendations lock until the transaction ends: one analysis run
+    or verification of a workspace at a time, whatever queued it. The job's run lock
+    (``recommendations:<tenant>``, Procrastinate) already keeps them apart, except a stalled
+    job queued again while its worker still runs (``platform.jobs.recover_stalled_jobs``).
+    Take it first in the transaction, before any row or other advisory lock: a transaction
+    waits for it holding nothing, so it is in no deadlock (PostgreSQL 16 §13.3.4: "acquire
+    locks on multiple objects in a consistent order")."""
+    await session.execute(WORKSPACE_LOCK, {"k": f"recommendations:{tenant_id}"})
+
+
+def _item(
+    row: Any,
+    generation: int | None,
+    settings: RuleSettings,
+    versions: dict[str, int],
+    engine_version: str,
+) -> Item:
+    """The row as the checks read it; ``versions`` is ``registry.rule_versions()`` and
+    ``engine_version`` ``registry.ENGINE_VERSION``."""
     baseline = row.baseline or {}
     resource = None
     if row.sid is not None:
@@ -679,6 +796,8 @@ def _item(row: Any, generation: int | None, settings: RuleSettings) -> Item:
         bill_only=row.resource_ref is None,
         provider=getattr(row, "provider", None) or "aws",
         region_id=getattr(row, "region_id", None) or "",
+        rule_changed=versions.get(row.rule_id) != row.rule_version
+        or row.engine_version != engine_version,
     )
 
 
@@ -1128,20 +1247,34 @@ async def verify(
 ) -> dict[str, int]:
     """Check every open, done and not verified recommendation, then measure realised
     savings. ``generation`` is the analysis run just stored, when called after one: rows
-    from older runs are no longer found by their rule; ``bill_ends`` is that run's
+    from older runs are no longer found by their rule. Without one (the daily check), the
+    workspace's newest run stored is read for the rows whose rule changed only, so one the
+    latest run did not find reads so here too (review of #269, round 2: S-r1-1); any other row
+    the latest run did not find was closed by that run's own check (round 3: S-r2-1).
+    ``bill_ends`` is that run's
     ``newest_bill_days`` (AWS), so the bill is read on the rules' own days and the newest
     days are read once per analysis (review of #224, round 4: S-r4-2). Inside a
-    tenant-scoped transaction."""
+    tenant-scoped transaction, holding the workspace's lock (``lock_workspace``, taken here
+    if the transaction does not hold it yet): call it before the transaction takes any other
+    lock."""
+    await lock_workspace(session, tenant_id)
     now = now or datetime.now(UTC)
+    daily = generation is None
+    if generation is None:
+        generation = (await session.execute(NEWEST_RUN, {"t": tenant_id})).scalar()
     settings = settings or await load_rule_settings(session)
     rows = (await session.execute(LOAD, {"statuses": [*OPEN, *CHECKED]})).all()
     counts = {"verified": 0, "not_verified": 0, "resolved": 0, "expired": 0}
     newest: dict[str, dict[str, date]] = {} if bill_ends is None else {"aws": bill_ends}
+    versions = rule_versions()
     for row in rows:
-        item = _item(row, generation, settings)
+        item = _item(row, generation, settings, versions, registry.ENGINE_VERSION)
+        if daily and not item.rule_changed:
+            # The run that no longer found it checked it then: nothing here to add.
+            item = replace(item, stale=False)
         if item.rule_id in BILLED_RULES:
             item = await _with_bill(session, item, newest)
-        result = check_for(item.rule_id)(item)
+        result = check_item(item)
         to_status = decide(item, result, now)
         if to_status is None:
             if item.status in CHECKED:

@@ -103,7 +103,6 @@ def unattached_disks(ctx: Context, resources: list[Resource]) -> Iterator[Candid
         backup = f"{(r.name or 'disk')[:60]}-cloudoptics-backup"
         yield Candidate(
             rule_id="AZ1_unattached_disk",
-            rule_version=1,
             type="delete_unattached_volume",
             resource=r,
             title=f"Delete unattached disk {r.name or r.resource_id} ({size:g} GiB {sku})",
@@ -156,7 +155,6 @@ def idle_public_ips(ctx: Context, resources: list[Resource]) -> Iterator[Candida
         group = str(r.config.get("resourceGroup") or "<resource-group>")
         yield Candidate(
             rule_id="AZ2_idle_public_ip",
-            rule_version=1,
             type="release_idle_ip",
             resource=r,
             title=f"Delete unused public IP {r.name or r.resource_id}",
@@ -198,7 +196,6 @@ def stopped_not_deallocated(ctx: Context, resources: list[Resource]) -> Iterator
         since = (ctx.now - r.state_since) / timedelta(days=1)
         yield Candidate(
             rule_id="AZ3_stopped_vm",
-            rule_version=1,
             type="deallocate_stopped_vm",
             resource=r,
             title=f"Deallocate stopped VM {r.name or r.resource_id}: it is still billed",
@@ -245,7 +242,6 @@ def old_snapshots(ctx: Context, resources: list[Resource]) -> Iterator[Candidate
             continue
         yield Candidate(
             rule_id="AZ4_old_snapshot",
-            rule_version=1,
             type="delete_old_snapshot",
             resource=r,
             title=f"Delete {age:.0f}-day-old snapshot {r.name or r.resource_id}",
@@ -329,7 +325,6 @@ def underused_vms(ctx: Context, resources: list[Resource]) -> Iterator[Candidate
             )  # fmt: skip
         yield Candidate(
             rule_id="AZ5_underused_vm",
-            rule_version=1,
             type=kind,
             resource=r,
             title=title,

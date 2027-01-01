@@ -837,6 +837,7 @@ CONSTANTS = {
     "costmap/graph.py": {"GRAPH_VERSION"},
     "costmap/costs.py": {"COST_VERSION"},
     "recommendations/verification.py": {"CHECKS"},
+    "analysis/registry.py": {"ENGINE_VERSION"},
 }
 SNIPPET_NAMES = {"TASK", "LOCK", "TENANTS"}
 
@@ -1168,6 +1169,19 @@ MESSAGES = [
         "\"We couldn't check this connection just now. Nothing about it has changed; try again "
         'in a few minutes."',
     ),
+    # RB-32: a rule change expires what the changed rule no longer finds (RULE-FIX-VERIFY).
+    ("the check `rule_changed`", "recommendations/verification.py", "rule_changed"),
+    (
+        'CI fails with "bump the rule version"',
+        "apps/api/tests/rule_digests.py",
+        "bump the rule version",
+    ),
+    # RB-32: the shared engine path has a version of its own (review of #269, round 1: S2).
+    (
+        'CI fails with "bump the engine version"',
+        "apps/api/tests/rule_digests.py",
+        "bump the engine version",
+    ),
 ]
 
 
@@ -1315,6 +1329,7 @@ def thresholds() -> list[tuple[str, str]]:
     from cloudoptics.ingestion import explorer
     from cloudoptics.inventory import jobs as inventory_jobs
     from cloudoptics.notifications import email
+    from cloudoptics.recommendations import verification
 
     carry = fx_service.MAX_CARRY_FORWARD.days
     days = rates.STALE_AFTER_DAYS
@@ -1336,7 +1351,13 @@ def thresholds() -> list[tuple[str, str]]:
     week, day = ourside.WARN_DAYS
     gap = int(sweep[2:])
     working_for = {timedelta(days=1): "a day"}[ourside.WORKING_FOR]
+    verify_within = _span(verification.VERIFY_WITHIN)
     return [
+        ("RB-32", f"`not_verified` after {verify_within} without it"),
+        (
+            "RB-32",
+            f"ends `expired` {verification.RULE_CHANGED_FOR.days} days after it was marked done",
+        ),
         ("RB-27", f"`fx:fx.stale_alert` runs {_when(stale, stale.stale_alert)} (queue"),
         ("RB-27", f"`fx:fx.fetch`, {_when(feed, feed.fetch)}, only with"),
         ("RB-27", f"the job is tried {tries} more, {retry.wait // 60} minutes apart"),

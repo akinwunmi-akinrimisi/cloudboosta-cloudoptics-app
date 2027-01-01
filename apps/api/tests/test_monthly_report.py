@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from httpx import AsyncClient
 from test_anomalies import cost
@@ -176,7 +177,9 @@ async def test_cur_ac4_ac5_the_report_is_made_once_emailed_and_kept(
     assert august["stored"] is False and august["report"]["spend"]["changePercent"] is None
     assert (await client.get(f"{base}/2026-07", headers=viewer)).status_code == 404
     assert (await client.get(f"{base}/2026-13", headers=viewer)).status_code == 422
-    this_month = f"{datetime.now(UTC):%Y-%m}"
+    # The workspace's own month (Africa/Lagos, above): the last hour of a month in UTC is
+    # already the next month there, and the report of an ended month is not refused.
+    this_month = f"{datetime.now(ZoneInfo('Africa/Lagos')):%Y-%m}"
     assert (await client.get(f"{base}/{this_month}", headers=viewer)).status_code == 422
 
     # An admin makes it again from today's data and sends it to everyone.

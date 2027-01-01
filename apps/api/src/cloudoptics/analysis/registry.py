@@ -22,6 +22,14 @@ if TYPE_CHECKING:
 
 RuleFn = Callable[["Context", list["Resource"]], Iterator["Candidate"]]
 
+# The version of the shared path every finding goes through (``analysis/engine.py``: the
+# resources read and those the workspace ignores, the rules run, the fingerprint that keys a
+# row, the upsert, which row is primary), stored on every recommendation (``engine_version``).
+# Like a rule's version: a change to that path must bump it (``apps/api/tests/
+# test_rule_versions.py`` fails otherwise), and verification reads a row another engine version
+# stored as found by a changed rule (RULE-FIX-VERIFY; review of #269, round 1: S2).
+ENGINE_VERSION = "2026.10.1"
+
 
 @dataclass(frozen=True)
 class RuleSpec:
@@ -71,3 +79,12 @@ def rules_for(provider: str) -> tuple[RuleSpec, ...]:
 def spec_for(rule_id: str) -> RuleSpec | None:
     """The rule a stored ``rule_id`` came from (None for a retired rule)."""
     return next((s for s in all_rules() if rule_id in s.rule_ids), None)
+
+
+def rule_versions() -> dict[str, int]:
+    """Every registered rule ID and its rule's current version (``RuleSpec.version``), the
+    one place a rule's version is set. The engine stamps each stored recommendation with it;
+    verification compares a stored row's version with it, so a row a changed rule no longer
+    finds is not taken for the customer's fix (RULE-FIX-VERIFY). A change to what a rule
+    finds must bump it: ``apps/api/tests/test_rule_versions.py`` fails otherwise."""
+    return {rule_id: spec.version for spec in all_rules() for rule_id in spec.rule_ids}

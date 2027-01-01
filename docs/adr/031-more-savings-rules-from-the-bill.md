@@ -1017,6 +1017,222 @@ before building.
   - AWSCloudTrail 20261210175351;
   - AWSLambda 20261210235912.
 
+## Rule changes are not the customer's fix (RULE-FIX-VERIFY, 31 Dec 2026)
+
+Verification read "the rule no longer finds it" as the fix: an open recommendation of a rule
+without a check of its own (R6b, R7, R8, and the GCP, Azure and DigitalOcean rules) went to
+`verified` and was credited its estimate; the others went to `resolved_externally`. When we
+change a rule (a threshold, a filter, the bill window), the rows the changed rule withdraws
+were never touched by the customer, yet they would count as realised savings and as "fixed"
+lines in the monthly report. The FinOps Framework asks that the "actual impact of completed
+optimization activities" be measured "against initial estimates"; a change on our side is
+not a completed activity of the customer's. AWS Trusted Advisor likewise keeps "resolved" for
+a step the customer takes and records why a recommendation stops applying apart from that.
+
+Decision:
+
+1. One version per rule, set in one place: `RuleSpec.version` in the registry
+   (`registry.rule_versions()`). `Candidate` has no version field; the engine stamps the
+   registry's version on every stored row (`engine._row`), and a candidate with a rule ID the
+   registry does not know fails the run (`UnregisteredRuleError`). A test reads every
+   `Candidate(...)` in the source and checks its rule ID is registered and that no emit site
+   sets a version.
+2. A row's rule changed when its stored `rule_version` is not its rule's current version
+   (older: the rule was fixed since; newer: the code was rolled back), the rule is no longer
+   registered, or the row was stored by another version of the shared engine path
+   (`engine_version`, stored on every row since migration 0009, against
+   `registry.ENGINE_VERSION`; review of #269, round 1: S2) (`Item.rule_changed`).
+3. Open, rule changed, no longer found: the evidence decides, as for any row. The resource
+   gone, or seen gone by the rule's own check (a server terminated but still listed):
+   `resolved_externally`, as with the rule unchanged (review round 1: N1). The rule's own
+   check sees the change (gp3, stopped, new type)
+   or the bill shows the charge stopped on two full days: `verified`. Nothing of that:
+   `expired` with check `rule_changed`. It is not done, not a saving and not a "fixed" line,
+   and the analysis run reopens it, stamped with the new version, if the changed rule finds it
+   again, forgetting its old check as a reopen by hand does (decision 4). The brief asked for
+   "never verified"; a fix the scan or the bill shows is real
+   whoever changed the rule, so only the rule's silence is ignored.
+4. Marked done, rule changed: the check runs as if the rule still found it, so
+   `rule_no_longer_applies` can never be the reason. Verified only from the resource gone, the
+   rule's own check or the bill. A rule with a check of its own or a bill check: otherwise
+   `not_verified` after 72 hours, as any fix the scans do not show, and a later scan or bill
+   day can still verify it. A rule without one (R6b, R7, R8 and the GCP, Azure and
+   DigitalOcean rules) cannot confirm the fix at all: R6b and R8 have no resource to watch,
+   the others only a removal. As first built, such a row stayed `not_verified` for good and
+   told the customer "it is verified as soon as a scan sees it" (review of #269, round 1: S1).
+   Now, once the latest run no longer finds it, it is `not_verified` after 72 hours with the
+   check `rule_changed` and its own words ("the rule cannot confirm the change, and it is not
+   counted as a saving. It expires 10 days after it was marked done."), and `expired` 10 days
+   after it was marked done (`RULE_CHANGED_FOR`, the 72 hours and the 7 days
+   `GROWTH_READ_FOR` already waits for late evidence), unless the resource is removed first.
+   The expired note says it plainly: "Cloudoptics changed how it checks for this and could
+   not confirm the change within 10 days. It is not counted in your savings and will not be
+   credited later." (review round 2: n-r1-3). Never credited; the analysis reopens it if the
+   changed rule finds it again.
+   - Only a row the latest run did not find moves on `rule_changed` (`Item.stale`; review
+     round 2: S-r1-1). The daily check (`jobs.run`, 06:23 UTC) has no run of its own, so for
+     the rows whose rule changed it reads the workspace's newest run stored (`NEWEST_RUN`: the
+     highest `generation_id`, as each run stamps every row it finds). A row that run still
+     found was found by the old version, which shows nothing about the new one, so it waits
+     for a run under the new version. As built in round 1, the daily check read every row of a bumped rule as no
+     longer found. So after a deploy and before the next run, or for good in a workspace
+     whose connection failed (it gets daily checks but no runs), a done row 10 days old
+     ended `expired` while the rule still found it, and the next run opened it again. A run
+     that finds nothing leaves an older newest run, so its rows read as still found: never
+     an early end, though a done row's check can then read `unchanged` in the daily check
+     and `rule_changed` after a run, until a run finds something again (no table records a
+     workspace's runs; one would need a migration).
+   - The daily check leaves the rows of unchanged rules to the runs, as before round 2: the
+     run that no longer finds one closes it by its own check (review round 3: S-r2-1). Round
+     2 read the newest run for every row, and a run took its generation from the worker's
+     clock (`time.time()`), so a run stored by a worker whose clock ran ahead stayed the
+     newest run after later ones. The daily check then read every row the later run found as
+     no longer found: in the reviewer's probe (one run 60 seconds ahead, a resource deleted,
+     the next run on a right clock) it verified an R7 row that run had just found, crediting
+     $5.10 a month (a verified row is never opened again), and closed 10 others as resolved
+     outside Cloudoptics. Two changes, both made: a run now stores at the greater of the clock
+     and `NEWEST_RUN` + 1, read in its own transaction, so a later run always has the higher
+     generation whatever the clock (this also lets that run's own check see the rows it did
+     not find, which a lower generation hid); and the daily check uses the newest run only
+     where it is needed, the rows whose rule changed. After a clock that ran ahead, the
+     generation stays a step above the last one until the clock catches up: it is an order,
+     and nothing reads it as a time.
+   - One workspace's runs and daily checks are one at a time, held in the database (review
+     round 3 re-verify: n-r3-1). The job's run lock (`analysis.jobs.defer_analysis`, shared
+     with the daily check) keeps them apart, except a stalled job: a job whose worker sent no
+     heartbeat for 120 seconds is queued again (`platform.jobs.recover_stalled_jobs`), and if
+     that worker still runs, two runs could read the newest run before either stored and
+     store the same generation. So `run_analysis` takes a transaction-level advisory lock on
+     the workspace (`verification.lock_workspace`:
+     `pg_advisory_xact_lock(hashtextextended('recommendations:<tenant>', 0))`, the key scheme
+     every advisory lock here uses, in a namespace no other lock uses) at the start of its
+     transaction, before it reads `NEWEST_RUN`; a second run waits for the first to commit and
+     stores above it. `verify` takes the same lock, so a daily check started during a run
+     waits for it: the daily check writes the statuses a run reads (the upsert reopens by
+     status; the run's own check moves rows). The lock is the first lock each transaction
+     takes, so a transaction waits for it holding nothing and it is in no deadlock; the run's
+     own `verify` takes it again in the same session at once; it ends with the transaction
+     (PostgreSQL 16 §13.3.5, read 1 Jan 2027). A run waiting for it is bounded by the job's
+     deadline (`platform.jobs`, 15 minutes by default). This also covers the inline mode of
+     local runs and tests, which has no run lock.
+   - A row the run opens again forgets its earlier mark, check and saving (`done_at`, the
+     baseline, `verification`, `verified_at`, the change date and the realised saving), as a
+     reopen by hand does (`routes.SET_STATUS`; review round 2: S-r1-2). It kept them, so when
+     it later closed, the close was dated from the old mark and the realised saving read
+     bill days when the resource still ran.
+
+   An end after a time was chosen over an end when the
+   customer marks it done again: a second click carries no evidence, so it either credits the
+   claim alone (the credit this change removes) or does nothing, and a customer who never
+   clicks would leave the row stuck (defect shape 9, a stay rule with no exit). Own evidence
+   for these rules is a follow-up (OWN-CHECKS: a bill check for R6b, the schedule tag for R7,
+   a purchased plan for R8), after which a bump no longer strands a real fix.
+5. A CI guard (`apps/api/tests/test_rule_versions.py`) fails with "bump the rule version" when
+   the code that decides what a rule finds changes under the same version.
+   `apps/api/tests/data/rule_digests.json` keeps each rule's version and a digest of that
+   code (`apps/api/tests/rule_digests.py`): the rule function and every function, class,
+   method and constant of `cloudoptics` it reaches, the settings it reads (with their
+   defaults), the `PriceBook` methods it calls and the loader behind each context input it
+   reads. Wording does not count: docstrings, comments, annotations, the emitted candidate's
+   fields other than `rule_id` and `resource`, and the locals only those fields read. A digest
+   of the rule function alone was rejected: it fails on every title or fix-step edit, and it
+   misses the helpers, loaders and setting defaults that decide most findings (the R6b change
+   of #224 is in `_window` and `newest_days`, not in `extended_support`). A version computed
+   at run time from the digest was rejected too: every refactor of a shared helper would
+   expire real fixes without anyone deciding it. A false alarm costs a bump, or
+   `--same-version "<rule>" --reason "<why>"`, which writes the reason into the recorded file
+   so the diff carries a claim a reviewer can reject (review round 1: N3). A function's
+   parameters and locals are read by where they are bound, not by name, so a rename is not a
+   change (the reviewer's GM8 and GM12 no longer fire). Two more entries, from review round 1:
+   - `engine` (S2): the shared path, from `engine.run_analysis`: the resources read
+     (`_load`), those the workspace ignores and the rules it runs (`evaluate`), the
+     fingerprint that keys a row (`Scored.fingerprint`), the upsert, and which row is primary
+     (`score`, `store`). A change there withdraws rows of every rule at unchanged rule
+     versions (a fingerprint change re-keys every row), so it must bump
+     `registry.ENGINE_VERSION`: CI fails with "bump the engine version" otherwise, and
+     decision 2 then reads every row the next run does not find as `rule_changed`. Not in it:
+     the rules (each has its own entry), verification, and the loaders the rules' entries
+     already cover (`ENGINE_LEAVES` in `rule_digests.py` gives the reason for each). Rounds 2
+     and 3 recorded it at the same version, with the reason in the file: the upsert's reopen
+     forgets more columns (decision 4, S-r1-2), and a run's generation is above the newest
+     stored (decision 4, S-r2-1). Neither changes a finding, key or status.
+   - R8 (S3): it sizes the plan from the bill less the savings of the open R4-R7 and R16
+     recommendations (`commitments.service.netted_savings`, primaries only), so how those
+     rules size a saving decides what R8 finds. AWS Cost Optimization Hub does the same ("stopping an
+     idle EC2 instance reduces the amount you can save through purchasing Savings Plans").
+     R8's entry also follows the rules `NETTED_RULES` names, keeping the candidate fields
+     that set a saving and which row is primary (costs, confidence, effort, risk factors).
+     That is smaller than an R8 check for a purchased plan (a new commitments read), which
+     OWN-CHECKS would add.
+
+   Limit (N5): the settings, the price book and the context are followed by the name they are
+   read through (`settings.X`, `prices.X`, `ctx.X`), not by type. A test keeps every
+   parameter and class field of those types named so (`rule_digests.misnamed`); a local alias
+   (`s = ctx.settings`) is not followed and no test finds it.
+6. Versions bumped here, from the history of each rule's code since migration 0009 (which
+   added `rule_version`): R6b to 2 (#224: each account's window ends on its own newest bill
+   day, which can stop finding a cluster) and R8 to 2 (#235: open R16 savings are netted,
+   which can shrink the plan below the minimum). R10 was already bumped in #75 and #224. R1 and
+   R2 changed in #41 only to find more (flagged from the first scan; the load balancer age
+   skip removed), which withdraws nothing, so they keep version 1. R3 to R7, R3b, R3c, R14 to
+   R22 and the GCP, Azure and DigitalOcean rules have not changed what they find since they
+   were added (the R7 pattern moved to the `regex` engine with a timeout in #83: the same
+   matches, except a pattern that times out). The digest itself, computed at older main
+   commits by the reviewer of round 1 (N2), also changed without a bump at #235 (8499aa79)
+   for R10, R14, R15 and R3b (`load_billing` reads more services and the `covered` column)
+   and at #242 for R8 (`fx.service._LATEST`, which money view a quote is shown in). Checked:
+   none changes what those rules find (the extra lines are other usage types, each account's
+   end day comes from `bill_ends`, and the FX view changes the displayed currency only), so
+   they keep their versions.
+7. What a bump costs: in the first analysis run after the deploy, a row of that rule the
+   customer did fix, whose resource still exists and whose fix neither the rule's own check
+   nor the bill can see, expires instead of being verified. That under-counts savings; the
+   old behaviour over-counted them. A row of such a rule marked done before the deploy and
+   fixed in that window ends `expired` 10 days after it was marked done, once a run under the
+   new version no longer finds it (decision 4). An `ENGINE_VERSION` bump costs the same for
+   every rule. Rows the new version still finds cost nothing: the first run stamps them. Staging ran #224 and #235 before
+   this change, so rows R6b and R8 withdrew there were already credited; this change does
+   not go back over them.
+8. Not covered: a rule that stops finding a row at an unchanged version, for a reason other
+   than a fix. A rule without a check of its own (R6b, R7_schedule_ec2/rds, R8, GCP1-7,
+   AZ1-5, DO1-5) is still `verified` and credited its estimate then; R1 to R6 go
+   `resolved_externally`, credited only from the bills (review round 1, "outside this PR").
+   The causes seen: a metrics gap (`schedule.running_share` is None when a day was not
+   pulled, so R7 stops finding), R4 taking the server over (`schedule._idle`), R8's advice not
+   `ok` (bill lag), and the workspace's own setting change. `suppressed` covers a rule turned
+   off and the ignore tag only; a changed idle threshold, idle days, non-production pattern or
+   tag keys, or schedule hours withdraws rows the same way. Follow-ups: OWN-CHECKS (evidence
+   of its own for each of those rules, so silence is never credited) and SETTINGS-VERSION
+   (docs/11b §3.5 plans a settings version stored with each recommendation; it is not built;
+   a settings fingerprint per row, compared as the rule version is, would close it).
+
+Sources for this section, all read 31 Dec 2026:
+
+- FinOps Foundation, Workload Optimization ("measure the actual impact of completed
+  optimization activities against initial estimates"; "analysis of actual versus estimated
+  impact performed regularly"):
+  https://www.finops.org/framework/capabilities/workload-optimization/
+- FinOps Foundation, FinOps Terminology & Definitions ("Savings", "Cost Avoidance"):
+  https://www.finops.org/resource/terminology/
+- AWS Cost Optimization Hub FAQs ("estimated monthly savings is a quick approximation of
+  future savings potential"; "The actual savings you will realize is dependent on your AWS
+  usage patterns"): https://aws.amazon.com/aws-cost-management/cost-optimization-hub/faqs/
+- AWS Cost Optimization Hub, cost efficiency (a remaining-potential metric refreshed daily,
+  not a measure of savings made):
+  https://docs.aws.amazon.com/cost-management/latest/userguide/coh-cost-efficiency.html
+- AWS Trusted Advisor Priority (a recommendation is resolved by the customer's action;
+  dismissed when acknowledged but not addressed):
+  https://docs.aws.amazon.com/awssupport/latest/user/trusted-advisor-priority.html
+- AWS Trusted Advisor API, UpdateRecommendationLifecycle (lifecycle stages `pending_response`,
+  `in_progress`, `dismissed`, `resolved`, with a reason code such as `not_applicable`; read
+  again 1 Jan 2027: the same values, and no stage for a recommendation the service itself
+  stopped making): https://docs.aws.amazon.com/trustedadvisor/latest/APIReference/API_UpdateRecommendationLifecycle.html
+- AWS Cost Optimization Hub, cost efficiency, read 1 Jan 2027 (review round 1: S3): "stopping
+  an idle EC2 instance reduces the amount you can save through purchasing Savings Plans. Cost
+  Optimization Hub proportionally reduces the estimated savings for Savings Plans
+  recommendations based on the costs of idle EC2 instances that can be stopped":
+  https://docs.aws.amazon.com/cost-management/latest/userguide/coh-cost-efficiency.html
+
 ## Consequences
 
 - Ten new rule ids (four in 4c-1, six in 4c-2), switchable in Settings (`RULE_IDS`), with
