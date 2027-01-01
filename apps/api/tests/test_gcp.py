@@ -813,7 +813,9 @@ async def test_client_pages_and_caps_rows(gcp: FakeGcp) -> None:
     sa = gcp.add_account()
     gcp.customer_setup(sa)
     api = client.GcpApi(service_account=sa)
-    period = max(gcp.rows)
+    # The month with the most rows: early in a month this month has only a few days of rows, so
+    # last month (always whole) is the one that spans more than one fake page.
+    period = max(gcp.rows, key=lambda p: len(gcp.rows[p]))
     gs = settings_row(EXPORT_PROJECT, sa)
     sql = billing.daily_sql(gs, set(FOCUS_FIELDS))
     result = await api.query(EXPORT_PROJECT, sql, [client.param("period", "STRING", period)])

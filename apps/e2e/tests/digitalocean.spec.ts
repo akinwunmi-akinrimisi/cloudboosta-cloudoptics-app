@@ -60,7 +60,8 @@ test('an admin connects DigitalOcean with a read-only token and sees its costs',
     const tile = page.getByText('Month-to-date spend', { exact: true }).locator('xpath=following-sibling::p[1]')
     await expect(tile).toHaveText(/^\$[\d,]+\.\d{2}/)
     const amount = Number((await tile.innerText()).split(' · ')[0].replace(/[$,]/g, ''))
-    expect(amount).toBeGreaterThan(0)
+    // Month to date counts whole days: on the 1st (UTC) there is none yet, so $0.00 is right.
+    expect(amount).toBeGreaterThanOrEqual(new Date().getUTCDate() === 1 ? 0 : 0.01)
   })
 
   await test.step('last month is the invoice, by service', async () => {
@@ -122,7 +123,8 @@ test('an admin connects DigitalOcean by signing in and sees its costs', async ({
     const tile = page.getByText('Month-to-date spend', { exact: true }).locator('xpath=following-sibling::p[1]')
     await expect(tile).toHaveText(/^\$[\d,]+\.\d{2}/)
     const amount = Number((await tile.innerText()).split(' · ')[0].replace(/[$,]/g, ''))
-    expect(amount).toBeGreaterThan(0)
+    // Month to date counts whole days: on the 1st (UTC) there is none yet, so $0.00 is right.
+    expect(amount).toBeGreaterThanOrEqual(new Date().getUTCDate() === 1 ? 0 : 0.01)
   })
 
   await test.step('the Connections page offers Reconnect, not Replace token', async () => {
