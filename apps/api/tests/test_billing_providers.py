@@ -4,7 +4,9 @@ section 2): what is sent, what is read, and what is refused. No database."""
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
+import logging
 import time
 import uuid
 from collections.abc import Iterator
@@ -693,7 +695,7 @@ async def test_stripe_expires_an_open_checkout_and_reports_a_paid_one(
 ) -> None:
     checkout = registry.get("stripe").checkout
     started = await checkout.start(request_for(STARTER_USD))
-    assert await checkout.expire(started.session_ref) == "expired"
+    assert await checkout.expire(started.session_ref, attempt=1) == "expired"
     sent = stripe.requests[-1]
     assert (sent.method, sent.url.path) == (
         "POST",
@@ -701,10 +703,328 @@ async def test_stripe_expires_an_open_checkout_and_reports_a_paid_one(
     )
     session = stripe.sessions[started.session_ref]
     assert (session["status"], session["url"]) == ("expired", None)
-    assert await checkout.expire(started.session_ref) == "expired"  # already: no error
+    assert await checkout.expire(started.session_ref, attempt=1) == "expired"  # already
     paid = await checkout.start(request_for(STARTER_USD))
     stripe.pay(paid.session_ref)
-    assert await checkout.expire(paid.session_ref) == "complete"
+    assert await checkout.expire(paid.session_ref, attempt=1) == "complete"
+    assert stripe.sessions[paid.session_ref]["status"] == "complete"
+
+
+def _expire_path(session_ref: str) -> str:
+    return f"/v1/checkout/sessions/{session_ref}/expire"
+
+
+def _sent(stripe: fake_stripe.FakeStripe, since: int) -> list[tuple[str, str, str | None]]:
+    """Each request since ``since``: its method, path and idempotency key."""
+    return [
+        (r.method, r.url.path, r.headers.get("idempotency-key")) for r in stripe.requests[since:]
+    ]
+
+
+async def test_stripe_an_expire_after_a_stripe_500_is_tried_again_for_real(
+    stripe: fake_stripe.FakeStripe,
+) -> None:
+    """STRIPE-EXPIRE-5XX. Stripe saves a 500 under its key and answers every retry with that
+    key the same 500 ("Retries with the same key return the saved response, including ``500``
+    errors", Idempotent requests, read 1 Jan 2027). So a retry first reads the session (the
+    500's outcome is "indeterminate": "Retrieve the relevant object", Advanced error handling)
+    and, still open, expires it under a key of its own attempt: attempt 3 expires a session
+    attempts 1 and 2 could not. Each key comes from the attempt's number, never the clock."""
+    checkout = registry.get("stripe").checkout
+    sid = (await checkout.start(request_for(STARTER_USD))).session_ref
+    stripe.fail_once[_expire_path(sid)] = 2
+    since = len(stripe.requests)
+    with pytest.raises(ValueError, match="counted from 1"):
+        await checkout.expire(sid, attempt=0)  # no attempt 0: nothing sent
+    for attempt in (1, 2):
+        with pytest.raises(ProviderError) as caught:
+            await checkout.expire(sid, attempt=attempt)
+        assert (caught.value.status, caught.value.retry) == (500, True)
+    assert await checkout.expire(sid, attempt=3) == "expired"
+    read = ("GET", f"/v1/checkout/sessions/{sid}", None)
+    assert _sent(stripe, since) == [
+        ("POST", _expire_path(sid), f"expire-{sid}-1"),
+        read,
+        ("POST", _expire_path(sid), f"expire-{sid}-2"),
+        read,
+        ("POST", _expire_path(sid), f"expire-{sid}-3"),
+    ]
+    assert stripe.idempotency[f"expire-{sid}-1"][2] == 500  # still saved at Stripe
+    assert (stripe.sessions[sid]["status"], stripe.sessions[sid]["url"]) == ("expired", None)
+
+
+async def test_stripe_a_500_whose_expire_was_done_is_found_expired_and_not_sent_again(
+    stripe: fake_stripe.FakeStripe,
+) -> None:
+    """A 500 may come from an expire Stripe did make ("the operation might have produced side
+    effects"): the retry reads the session, finds it expired and sends nothing more."""
+    checkout = registry.get("stripe").checkout
+    sid = (await checkout.start(request_for(STARTER_USD))).session_ref
+    stripe.lose_answer[_expire_path(sid)] = 1
+    with pytest.raises(ProviderError):
+        await checkout.expire(sid, attempt=1)
+    assert stripe.sessions[sid]["status"] == "expired"
+    since = len(stripe.requests)
+    assert await checkout.expire(sid, attempt=2) == "expired"
+    assert _sent(stripe, since) == [("GET", f"/v1/checkout/sessions/{sid}", None)]
+
+
+async def test_stripe_a_session_paid_after_a_500_stays_complete(
+    stripe: fake_stripe.FakeStripe,
+) -> None:
+    """The customer pays between the failed attempt and the retry: the retry reads
+    ``complete`` and returns it without asking Stripe to expire anything, so a paid session is
+    never touched (Stripe would refuse anyway: only an ``open`` session can be expired)."""
+    checkout = registry.get("stripe").checkout
+    sid = (await checkout.start(request_for(STARTER_USD))).session_ref
+    stripe.fail_once[_expire_path(sid)] = 1
+    with pytest.raises(ProviderError):
+        await checkout.expire(sid, attempt=1)
+    stripe.pay(sid)
+    since = len(stripe.requests)
+    assert await checkout.expire(sid, attempt=2) == "complete"
+    assert _sent(stripe, since) == [("GET", f"/v1/checkout/sessions/{sid}", None)]
+    assert stripe.sessions[sid]["status"] == "complete"
+
+
+@pytest.mark.parametrize("status", [403, 400, 200])
+async def test_stripe_an_expire_that_leaves_the_session_open_is_a_failure(
+    stripe: fake_stripe.FakeStripe, status: int
+) -> None:
+    """Review of PR #278, N3. Stripe refuses the expire with a status not worth retrying (403:
+    "The API key doesn't have permissions to perform the request", Errors, read 1 Jan 2027; 400:
+    a request it will not take), or answers with the session still ``open``: it can still be
+    paid, so the expire is a failure (``retry`` false: the outbox closes the task failed and
+    staff are told, ``task_failed``), never a finished expire."""
+    checkout = registry.get("stripe").checkout
+    sid = (await checkout.start(request_for(STARTER_USD))).session_ref
+    read = ("GET", f"/v1/checkout/sessions/{sid}", None)
+    expire = ("POST", _expire_path(sid), f"expire-{sid}-1")
+    if status == 200:
+
+        def answered_open(request: httpx.Request) -> httpx.Response:
+            if request.url.path != _expire_path(sid):
+                return stripe.handle(request)
+            stripe.requests.append(request)
+            return httpx.Response(200, json=stripe.sessions[sid])
+
+        http.set_transport(httpx.MockTransport(answered_open))
+        sent = [expire]
+    else:
+        stripe.refuse[_expire_path(sid)] = status
+        sent = [expire, read]
+    since = len(stripe.requests)
+    with pytest.raises(ProviderError, match="still open") as caught:
+        await checkout.expire(sid, attempt=1)
+    assert caught.value.retry is False
+    assert _sent(stripe, since) == sent
+    assert stripe.sessions[sid]["status"] == "open"
+
+
+@pytest.mark.parametrize("attempt", [1, 2])
+@pytest.mark.parametrize("change", ["another session", "live mode"])
+async def test_stripe_an_expire_reading_a_session_not_ours_is_refused(
+    stripe: fake_stripe.FakeStripe, change: str, attempt: int
+) -> None:
+    """Review of PR #278, N6. The session an expire reads first (attempt 2 on) or is answered
+    with must be the one asked about, in test mode: another session's id, or a live-mode
+    session, is refused, and after a read nothing more is sent."""
+    checkout = registry.get("stripe").checkout
+    sid = (await checkout.start(request_for(STARTER_USD))).session_ref
+    if change == "another session":
+        other = (await checkout.start(request_for(STARTER_USD))).session_ref
+        stripe.sessions[sid]["id"] = other
+    else:
+        stripe.sessions[sid]["livemode"] = True
+    since = len(stripe.requests)
+    with pytest.raises(RefusedReadingError):
+        await checkout.expire(sid, attempt=attempt)
+    assert _sent(stripe, since) == [
+        ("GET", f"/v1/checkout/sessions/{sid}", None)
+        if attempt == 2
+        else ("POST", _expire_path(sid), f"expire-{sid}-1")
+    ]
+
+
+def test_stripe_an_expire_key_stays_within_stripes_255_characters() -> None:
+    """Review of PR #278, N2. "Idempotency keys are up to 255 characters long" (Idempotent
+    requests, read 1 Jan 2027). A key that fits names the session; one that would not names the
+    SHA-256 of the session's id instead: one key per id and attempt, the same each time."""
+    fits = "cs_" + "a" * 243  # "expire-<id>-9" is 255 characters
+    assert stripe_plugin.expire_key(fits, 9) == f"expire-{fits}-9"
+    assert len(stripe_plugin.expire_key(fits, 9)) == 255
+    fits_digest = hashlib.sha256(fits.encode()).hexdigest()
+    assert stripe_plugin.expire_key(fits, 10) == f"expire-{fits_digest}-10"  # 256 as it was
+    long = "cs_" + "b" * 297
+    assert len(long) == 300
+    digest = hashlib.sha256(long.encode()).hexdigest()
+    made = [stripe_plugin.expire_key(long, n) for n in range(1, 9)]
+    assert made == [f"expire-{digest}-{n}" for n in range(1, 9)]
+    assert max(len(key) for key in made) <= 255
+    assert stripe_plugin.expire_key(long[:-1] + "c", 8) != made[-1]
+
+
+async def test_stripe_expires_a_session_with_the_longest_id_we_take(
+    stripe: fake_stripe.FakeStripe,
+) -> None:
+    """The longest id ``_ref`` takes (253 characters; Stripe's are about 66 today) is expired
+    with a key Stripe takes: the fake refuses a key over 255 characters, as Stripe says."""
+    checkout = registry.get("stripe").checkout
+    sid = (await checkout.start(request_for(STARTER_USD))).session_ref
+    longest = "cs_" + "a" * 250
+    assert stripe_plugin._ref(longest, "cs_") == longest
+    stripe.sessions[longest] = {**stripe.sessions.pop(sid), "id": longest}
+    since = len(stripe.requests)
+    assert await checkout.expire(longest, attempt=1) == "expired"
+    digest = hashlib.sha256(longest.encode()).hexdigest()
+    assert _sent(stripe, since) == [("POST", _expire_path(longest), f"expire-{digest}-1")]
+
+
+#: A planted address: fixed, so test ids are the same in every process (CI shards).
+EMAIL = "leak-stripe-param@planted.example"
+
+
+def _refusing(error: dict[str, object], status: int = 400) -> None:
+    """Every provider request is answered ``status`` with this Stripe error object."""
+    http.set_transport(httpx.MockTransport(lambda _: httpx.Response(status, json={"error": error})))
+
+
+async def _refused(caplog: pytest.LogCaptureFixture) -> tuple[ProviderError, str]:
+    """A Stripe POST refused: the error raised, and the log lines ``http.call`` wrote."""
+    caplog.clear()
+    try:
+        with (
+            caplog.at_level(logging.WARNING, logger=http.log.name),
+            pytest.raises(ProviderError) as caught,
+        ):
+            await http.call(
+                "stripe",
+                "POST",
+                "https://api.stripe.com/v1/checkout/sessions",
+                secret=fake_stripe.SECRET_KEY,
+                form={"expires_at": "1"},
+            )
+    finally:
+        http.set_transport(None)
+    return caught.value, "\n".join(r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.parametrize(
+    ("code", "param", "said"),
+    [
+        (None, "expires_at", "stripe POST answered 400 invalid_request_error param expires_at"),
+        (
+            "parameter_invalid_integer",
+            "line_items[0][quantity]",
+            "stripe POST answered 400 parameter_invalid_integer param line_items[0][quantity]",
+        ),
+        ("resource_missing", None, "stripe POST answered 400 resource_missing"),
+    ],
+)
+async def test_a_refused_stripe_request_names_the_field_never_the_message(
+    caplog: pytest.LogCaptureFixture, code: str | None, param: str | None, said: str
+) -> None:
+    """STRIPE-ERROR-PARAM. A refused request's log line and error name Stripe's ``code`` (else
+    its ``type``) and ``param``, "the parameter related to the error" (Errors, read 1 Jan 2027),
+    so a database clock far behind Stripe's shows as a refused ``expires_at``. Never the
+    ``message``, the ``doc_url`` or any other text: each here carries a planted email."""
+    _refusing(
+        {
+            "type": "invalid_request_error",
+            "code": code,
+            "param": param,
+            "message": f"Invalid value for {param}: {EMAIL}",
+            "doc_url": f"https://docs.stripe.com/error-codes/x?who={EMAIL}",
+            "request_log_url": f"https://dashboard.stripe.com/test/logs/req_1?q={EMAIL}",
+        }
+    )
+    error, logged = await _refused(caplog)
+    assert logged == said
+    assert str(error) == said.replace(" POST", "")
+    assert (error.code, error.param, error.retry) == (
+        code or "invalid_request_error",
+        param or "",
+        False,
+    )
+    assert EMAIL not in logged + str(error) + repr(vars(error))
+
+
+@pytest.mark.parametrize(
+    "param",
+    [
+        EMAIL,
+        "Expires_At",
+        "expires at",
+        "expires_at\n",
+        "expires-at",
+        "x" * 65,
+        "",
+        42,
+        ["expires_at"],
+        "4242424242424242",  # a card number
+        "07700900123",  # a phone number
+        "123456",  # a one-time code
+        "john.smith",  # a person's name
+        "1expires_at",
+        "_expires_at",
+    ],
+)
+async def test_a_param_not_shaped_like_a_name_is_dropped(
+    caplog: pytest.LogCaptureFixture, param: object
+) -> None:
+    """Only a name's shape (``[a-z][a-z0-9_\\[\\]]{0,63}``: a letter first, no dot) is added:
+    anything else Stripe put in ``param`` is left out whole, never cut down to a shape (review
+    of PR #278, N1: digits alone are a card or phone number or a code, a dotted word a name)."""
+    _refusing({"type": "invalid_request_error", "param": param, "message": EMAIL})
+    error, logged = await _refused(caplog)
+    assert logged == "stripe POST answered 400 invalid_request_error"
+    assert error.param == "" and str(error) == "stripe answered 400 invalid_request_error"
+
+
+@pytest.mark.parametrize(
+    "code", [EMAIL, "Resource_Missing", "x" * 65, "résumé", 7, "4242424242424242", "card.number"]
+)
+async def test_a_code_not_shaped_like_a_name_falls_back_to_the_type(
+    caplog: pytest.LogCaptureFixture, code: object
+) -> None:
+    """``code`` is held to the same shape; without one the ``type`` is named, and a ``type``
+    not shaped like a name is left out too."""
+    _refusing({"type": "api_error", "code": code, "param": "expires_at"}, status=500)
+    error, logged = await _refused(caplog)
+    assert logged == "stripe POST answered 500 api_error param expires_at"
+    assert (error.code, error.retry) == ("api_error", True)
+    _refusing({"type": EMAIL, "code": code}, status=500)
+    error, logged = await _refused(caplog)
+    assert logged == "stripe POST answered 500" and error.code == ""
+
+
+async def test_stripe_refusing_expires_at_names_it_in_the_log(
+    stripe: fake_stripe.FakeStripe, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The refusal the brief is about, as the fake gives it (its documented range): a checkout
+    whose ``expires_at`` Stripe finds too near is logged with ``param expires_at``."""
+    form = {
+        "mode": "subscription",
+        "line_items[0][price]": STARTER_USD.provider_ref,
+        "line_items[0][quantity]": "1",
+        "expires_at": str(stripe.now + 60),
+    }
+    with (
+        caplog.at_level(logging.WARNING, logger=http.log.name),
+        pytest.raises(ProviderError) as caught,
+    ):
+        await http.call(
+            "stripe",
+            "POST",
+            "https://api.stripe.com/v1/checkout/sessions",
+            secret=fake_stripe.SECRET_KEY,
+            headers={"Idempotency-Key": "k"},
+            form=form,
+        )
+    assert caught.value.param == "expires_at"
+    assert [r.getMessage() for r in caplog.records] == [
+        "stripe POST answered 400 invalid_request_error param expires_at"
+    ]
 
 
 async def test_stripe_ends_a_subscription_now_with_no_idempotency_key(

@@ -23,8 +23,11 @@ CheckoutStatus = Literal["open", "paid", "complete", "expired", "failed"]
 
 
 class ProviderError(Exception):
-    """A provider call failed. The message holds the HTTP status and the provider's error code
-    or type only: never a key, a request body or personal data."""
+    """A provider call failed. The message holds our words, the HTTP status, the provider's
+    error code or type and the name of the parameter the error is about, each of those two only
+    with a name's shape (``http.NAME``): never a key, a request body, a provider's message or
+    personal data. It is not ``OwnWords``: a log line names it by its class
+    (``platform/logs.py``); ``http.call`` logs the status, code and parameter itself."""
 
     def __init__(
         self,
@@ -33,6 +36,7 @@ class ProviderError(Exception):
         status: int | None = None,
         retry: bool = True,
         code: str = "",
+        param: str = "",
         undone: bool | None = None,
     ) -> None:
         super().__init__(message)
@@ -41,6 +45,10 @@ class ProviderError(Exception):
         self.retry = retry
         #: The provider's error code or type (Stripe ``error.code``), when it gave one.
         self.code = code
+        #: The parameter the error is about (Stripe ``error.param``, "If the error is
+        #: parameter-specific, the parameter related to the error"), when it gave one: a name
+        #: such as ``expires_at``, never a value (STRIPE-ERROR-PARAM, 1 Jan 2027).
+        self.param = param
         #: A Paystack plan change that failed after disabling the old subscription: whether the
         #: old one was enabled again (``None``: no enable was tried, which does not say whether
         #: the old one was disabled: the caller reads it again, PR #228 review round 2, R2).
@@ -253,8 +261,10 @@ class Checkout(Protocol):
 
     async def read(self, session_ref: str, checkout_id: str) -> Reading: ...
 
-    async def expire(self, session_ref: str) -> CheckoutStatus:
-        """Stop the provider taking payment for a checkout; its status after."""
+    async def expire(self, session_ref: str, *, attempt: int) -> CheckoutStatus:
+        """Stop the provider taking payment for a checkout; its status after. ``attempt`` is
+        the outbox's count of tries at this call (1 for the first): a retry must never get back
+        an answer the provider saved for an earlier try (STRIPE-EXPIRE-5XX)."""
         ...
 
 

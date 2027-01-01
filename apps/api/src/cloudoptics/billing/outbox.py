@@ -264,7 +264,8 @@ async def _perform(row: Any, final: bool) -> tuple[str, str]:
     if row.kind == "end_subscription":
         return "done", await provider.subscriptions.end(row.ref)
     if row.kind == "expire_checkout":
-        return "done", await provider.checkout.expire(row.ref)
+        # The attempt's number gives each try its own key at Stripe (STRIPE-EXPIRE-5XX).
+        return "done", await provider.checkout.expire(row.ref, attempt=row.attempts)
     if row.kind == "change_plan":
         from cloudoptics.billing import changes
 

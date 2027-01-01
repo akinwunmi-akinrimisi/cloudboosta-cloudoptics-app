@@ -497,7 +497,10 @@ class Paystack:
             raise RefusedReadingError("not this checkout's reference")
         return await self._read_transaction(session_ref)
 
-    async def expire(self, session_ref: str) -> CheckoutStatus:
+    async def expire(self, session_ref: str, *, attempt: int) -> CheckoutStatus:
+        """Paystack's Transaction API has no call that expires or cancels an initialized
+        transaction (docs-v2, read 1 Jan 2027), so nothing is sent and nothing is retried
+        (``retry=False``). No path queues it: only a Stripe checkout's expiry is queued."""
         raise ProviderError("a Paystack transaction cannot be expired", retry=False)
 
     # --- Subscriptions ----------------------------------------------------------------------
@@ -574,7 +577,12 @@ class Paystack:
             except ProviderError:
                 undone = False
             raise ProviderError(
-                str(exc), status=exc.status, retry=exc.retry, code=exc.code, undone=undone
+                str(exc),
+                status=exc.status,
+                retry=exc.retry,
+                code=exc.code,
+                param=exc.param,
+                undone=undone,
             ) from None
         if not isinstance(created, dict):
             raise RefusedReadingError("Paystack answered no subscription")
@@ -708,8 +716,8 @@ class _CheckoutCapability:
     async def read(self, session_ref: str, checkout_id: str) -> Reading:
         return await self._impl.read_checkout(session_ref, checkout_id)
 
-    async def expire(self, session_ref: str) -> CheckoutStatus:
-        return await self._impl.expire(session_ref)
+    async def expire(self, session_ref: str, *, attempt: int) -> CheckoutStatus:
+        return await self._impl.expire(session_ref, attempt=attempt)
 
 
 def build() -> PaymentProvider:
