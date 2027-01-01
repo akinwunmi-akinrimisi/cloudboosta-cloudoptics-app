@@ -270,6 +270,7 @@ def test_profile_and_calibration_read_the_stand_in_hours() -> None:
 
 SENT = _key("AWS/SQS", "NumberOfMessagesSent", "QueueName=jobs", "Sum")
 DEPTH = _key("AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName=jobs", "Maximum")
+DURATION = _key("AWS/Lambda", "Duration", "FunctionName=worker", "Average")
 #: The old queue was deleted 30 days ago; one of the same name was created 20 days ago, at
 #: 10:25 (so its first whole hour is 11:00).
 GONE = N - 30 * 24
@@ -299,6 +300,25 @@ def test_recreated_queue_reads_unknown_before_it_was_created() -> None:
     [sent] = [p for p in parsed(_recreated(), 3600, known) if p.key.metric.startswith("Number")]
     assert sent.known_from == START + timedelta(hours=BORN)
     assert sent.series.start == START + timedelta(hours=BORN)
+
+
+def test_recreated_queue_is_quiet_from_its_creation() -> None:
+    """The creation time is when the queue is known to exist, not its first point: a queue made
+    20 days ago whose first message and first depth point come 5 days later had those 5 days
+    with nothing sent (zero), and nothing before its creation (unknown). The function it feeds
+    reports its duration all 60 days, so the workload is seen from then."""
+    late = BORN + 5 * 24
+    quiet = {
+        sk: Series(
+            s.start, s.period_s, tuple(None if i < late else v for i, v in enumerate(s.values))
+        )
+        for sk, s in _recreated().items()
+    }
+    quiet[(DURATION, 3600)] = Series(START, 3600, (120.0,) * N)
+    known = Known(born={SENT: CREATED, DEPTH: CREATED})
+    got = demand(None, quiet, now=NOW, known=known)
+    assert got is not None and got.start == START + timedelta(hours=BORN)
+    assert set(got.values[: 5 * 24]) == {0.0} and 50.0 in got.values[5 * 24 :]
 
 
 def test_recreated_queue_profile_has_no_zero_gap() -> None:
