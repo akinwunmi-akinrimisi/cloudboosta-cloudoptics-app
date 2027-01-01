@@ -808,6 +808,12 @@ async def test_alr_ac3_an_unclear_outcome_is_never_sent_again(
     outbox.hang = False
     await run(w, clock, NOW + HOUR)
     assert outbox.sent == [] and len(outbox.tried) == 1
+    # A later spike of another line goes on its own: the stuck one is neither sent again nor
+    # holding it back.
+    cw.spike(NAT, "BytesInFromSource", datetime(2027, 1, 12, 11, tzinfo=UTC), 400.0 * GIB)
+    await run(w, clock, NOW + 2 * HOUR)
+    [email] = outbox.sent
+    assert NAT in email.text and SONNET not in email.text
 
 
 async def test_alr_ac3_a_refused_email_is_tried_again(
@@ -1111,25 +1117,25 @@ def test_alr_ac4_the_email_says_estimate_not_charge_and_why_bills_come_later() -
 # --- The poll --------------------------------------------------------------------------------
 
 
-async def test_alr_the_hourly_poll_queues_one_check_per_accepted_aws_workspace(
+async def test_alr_the_hourly_poll_queues_one_check_per_workspace_that_turned_it_on(
     client: AsyncClient, login, owner_sql, cw: CloudWatch, clock: Clock
 ) -> None:
     from cloudoptics.platform import jobs
     from cloudoptics.spikes import jobs as spike_jobs
 
     w = await workspace(client, login, owner_sql, cw)
+    off = await workspace(client, login, owner_sql, cw, enable=False)  # accepted, not turned on
     app = jobs.get_job_app()
     async with app.open_async():
         queued = await spike_jobs.poll_run()
         assert queued >= 1
         await spike_jobs.poll_run()  # folded into the one waiting
-    rows = owner_sql(
+    count = (
         "SELECT count(*) FROM procrastinate_jobs WHERE task_name = %s AND status = 'todo' "
-        "AND args->>'tenant_id' = %s",
-        TASKS[0],
-        w.tenant,
+        "AND args->>'tenant_id' = %s"
     )
-    assert rows == [(1,)]
+    assert owner_sql(count, TASKS[0], w.tenant) == [(1,)]
+    assert owner_sql(count, TASKS[0], off.tenant) == [(0,)]
     # The switch off: nothing is queued.
     clear(owner_sql)
     get_settings().spike_warning = False

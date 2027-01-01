@@ -47,8 +47,10 @@ that is denied them anyway (an organization policy) gives "couldn't check" with 
 
 The job `spikes.check` runs per workspace (queue `analysis`; queueing lock and run lock
 `spikes:<workspace>`, the job deadline 10 minutes, two retries), queued by `spikes.poll` at 25
-minutes past each hour for every workspace with an AWS connection whose admin accepted the
-CloudWatch charge (`cloud_connection.cw_accepted_at`, the deployment-advice opt-in, ADR-024 §9).
+minutes past each hour for every workspace that turned the warning on and has an AWS connection
+whose admin accepted the CloudWatch charge (`cloud_connection.cw_accepted_at`, the
+deployment-advice opt-in, ADR-024 §9). The poll reads `spike_setting.enabled` across workspaces
+through a read-only `scheduler_read` policy, as the map's build sweep reads `map_setting`.
 
 Per connection, per account with the read-only resource role, only the Regions and services in
 use: the last 14 days of the bill (`cost_daily`: Bedrock or token usage types, `BoxUsage`,

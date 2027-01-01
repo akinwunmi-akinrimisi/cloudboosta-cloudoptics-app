@@ -17,6 +17,9 @@ Expand only: three new tenant tables; nothing existing changes.
 
 All three: RLS ENABLE + FORCE with the tenant policy, like every tenant table. Episodes and
 checks go with their connection (ON DELETE CASCADE), the setting with its workspace.
+``spike_setting`` also gets ``scheduler_read``: the hourly ``spikes.poll`` lists the workspaces
+that turned the warning on, across workspaces and read-only, so it queues a check for those
+only.
 
 Revision ID: 0099
 Revises: 0097
@@ -90,6 +93,7 @@ CREATE POLICY tenant_isolation ON spike_setting
   USING (tenant_id = app_current_tenant())
   WITH CHECK (tenant_id = app_current_tenant());
 GRANT SELECT, INSERT, UPDATE, DELETE ON spike_setting TO {APP_ROLE};
+CREATE POLICY scheduler_read ON spike_setting FOR SELECT USING (app_scheduler());
 
 ALTER TABLE spike_episode ENABLE ROW LEVEL SECURITY;
 ALTER TABLE spike_episode FORCE ROW LEVEL SECURITY;

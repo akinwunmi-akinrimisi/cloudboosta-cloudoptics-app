@@ -891,7 +891,7 @@ items:
       - "apps/api/tests/test_spike_warning.py::test_alr_ac5_quiet_hours_hold_then_one_summary"
       - "apps/api/tests/test_spike_warning.py::test_alr_needs_growth_when_billing_is_on"
       - "apps/api/tests/test_spike_warning.py::test_alr_switch_is_off_by_default_and_carried_by_both_setups"
-      - "apps/api/tests/test_spike_warning.py::test_alr_the_hourly_poll_queues_one_check_per_accepted_aws_workspace"
+      - "apps/api/tests/test_spike_warning.py::test_alr_the_hourly_poll_queues_one_check_per_workspace_that_turned_it_on"
     note: "Hourly Amazon Bedrock tokens, EC2 On-Demand vCPUs and NAT gateway bytes, estimated from stored list prices and emailed once per episode (ADR-039). Email only; Slack, Teams and WhatsApp are 4b-2. Built but off (ADR-039): CLOUDOPTICS_SPIKE_WARNING is off by default and no deployment spec sets it; turning it on is an owner decision per deployment (the GitHub variable SPIKE_WARNING, in production PRODUCTION_SPIKE_WARNING, then that environment's setup run), and each workspace's admin then turns it on (Growth plan while billing is on)."
   - id: 4b-2
     text: "Slack, Microsoft Teams, WhatsApp delivery (ALR)"

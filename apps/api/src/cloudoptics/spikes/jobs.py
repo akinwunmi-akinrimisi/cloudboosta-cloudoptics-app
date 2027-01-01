@@ -15,11 +15,14 @@ from cloudoptics.spikes import service
 blueprint = procrastinate.Blueprint()
 
 CHECK_TASK = "spikes:spikes.check"
-# The workspaces with an AWS connection whose CloudWatch charge an admin accepted: the check
-# reads its own setting (spike_setting is never read across workspaces).
+# The workspaces whose admin turned the warning on, with an AWS connection whose CloudWatch
+# charge an admin accepted (spike_setting's scheduler_read policy, 0099). The check reads the
+# rest of its setting in its own workspace.
 ACCEPTED = text(
-    "SELECT DISTINCT tenant_id FROM cloud_connection WHERE provider = 'aws' "
-    "AND status <> 'disconnected' AND cw_accepted_at IS NOT NULL ORDER BY tenant_id"
+    "SELECT DISTINCT c.tenant_id FROM cloud_connection c "
+    "JOIN spike_setting s ON s.tenant_id = c.tenant_id AND s.enabled "
+    "WHERE c.provider = 'aws' AND c.status <> 'disconnected' AND c.cw_accepted_at IS NOT NULL "
+    "ORDER BY c.tenant_id"
 )
 
 
