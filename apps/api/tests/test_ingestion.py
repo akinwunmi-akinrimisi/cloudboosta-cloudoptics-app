@@ -4,15 +4,19 @@ import asyncio
 import json
 import logging
 import secrets
+import threading
 import time
 import uuid
 from dataclasses import replace
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from httpx import AsyncClient
+from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 
 from cloudoptics.ingestion import jobs, service
 from cloudoptics.ingestion.aggregate import DailyAggregator
@@ -558,3 +562,282 @@ async def test_cur_robust_a_run_that_cannot_be_recorded_raises_the_original_erro
         f"cur.ingest: the failed run of {connection} was not recorded (ConnectionRefusedError)"
     ]
     assert runs_of(owner_sql, connection) == []
+
+
+# --- CUR-CONTINUE --------------------------------------------------------------------------
+
+#: Planted in each error below: no recorded detail and no log line may carry it.
+EMAIL = "ops.lead@example.com"
+
+
+@pytest.fixture
+def follow_ups(monkeypatch):  # type: ignore[no-untyped-def]
+    """The months each ``cur.ingest`` job queued the follow-ups of (reconciliation, budgets,
+    anomalies, the map's costs), recorded instead of queued."""
+    calls: list[list[date]] = []
+
+    async def record(tenant_id, connection_id, periods, *, analysis=False):  # type: ignore[no-untyped-def]
+        calls.append(sorted(periods))
+
+    monkeypatch.setattr(jobs, "_after_new_bills", record)
+    return calls
+
+
+def database_error_on(period: BillingPeriod, real):  # type: ignore[no-untyped-def]
+    """``_store`` that meets a real database error on ``period`` (PostgreSQL's message quotes
+    the value, an email: ``invalid input syntax for type integer: "..."``)."""
+
+    async def store(session, tenant_id, conn, loaded, **kwargs):  # type: ignore[no-untyped-def]
+        if loaded.manifest.billing_period == period.start.date():
+            await session.execute(text("SELECT CAST(:v AS integer)"), {"v": EMAIL})
+        return await real(session, tenant_id, conn, loaded, **kwargs)
+
+    return store
+
+
+def month(period: BillingPeriod) -> date:
+    return period.start.date()
+
+
+async def test_cur_continue_p5_months_stored_before_a_database_error_get_their_follow_ups(
+    client: AsyncClient, login, owner_sql, bucket, monkeypatch, follow_ups
+) -> None:
+    """P5 of review #273: August stores, then September meets a database error. The job still
+    fails (its retry must run), but it queues August's follow-ups first: the retry skips
+    August, which is loaded, so they would never be queued. The run's detail names the
+    database error by its class and SQLSTATE, never its message (N2)."""
+    tenant, connection, _ = await connected(client, login, owner_sql)
+    for period in (AUG, SEPT):
+        write_export(generate(period), bucket / "cloudoptics")
+    real_store = service._store
+    monkeypatch.setattr(service, "_store", database_error_on(SEPT, real_store))
+
+    with pytest.raises(DBAPIError) as raised:
+        await jobs.ingest(tenant, connection)
+    assert raised.value.orig.sqlstate == "22P02"  # type: ignore[union-attr]
+    assert follow_ups == [[month(AUG)]]
+    [run] = runs_of(owner_sql, connection)
+    assert run == (
+        "partial",
+        "internal",
+        "2026-09@2026-09-v1: DataError (InvalidTextRepresentation, SQLSTATE 22P02)",
+        generate(AUG).table.num_rows,
+        {"loaded": ["2026-08@2026-08-v1"], "rejected": []},
+    )
+    assert EMAIL not in run[2]
+
+    # The job's retry loads September; August's follow-ups were queued once, by the first try.
+    monkeypatch.setattr(service, "_store", real_store)
+    assert await jobs.ingest(tenant, connection) == "succeeded"
+    assert follow_ups == [[month(AUG)], [month(SEPT)]]
+
+
+async def test_cur_continue_p5_months_stored_before_the_deadline_get_their_follow_ups(
+    client: AsyncClient, login, owner_sql, bucket, monkeypatch, follow_ups
+) -> None:
+    """The same through the worker's own deadline (cut to 5 s): cut off while storing
+    September, the job queues August's follow-ups and still fails with the deadline."""
+    tenant, connection, _ = await connected(client, login, owner_sql)
+    for period in (AUG, SEPT):
+        write_export(generate(period), bucket / "cloudoptics")
+    real_store = service._store
+    storing = asyncio.Event()
+
+    async def september_forever(session, tenant_id, conn, loaded, **kwargs):  # type: ignore[no-untyped-def]
+        if loaded.manifest.billing_period == month(SEPT):
+            storing.set()
+            await asyncio.sleep(600)
+        return await real_store(session, tenant_id, conn, loaded, **kwargs)
+
+    monkeypatch.setattr(service, "_store", september_forever)
+    monkeypatch.setitem(platform_jobs.TASK_TIMEOUTS, "ingestion:cur.ingest", 5)
+    with pytest.raises(TimeoutError, match="ran for more than 5 s"):
+        await platform_jobs.deadline_middleware(
+            lambda: jobs.ingest(tenant, connection), CUR_INGEST, None
+        )
+    assert storing.is_set()
+    assert follow_ups == [[month(AUG)]]
+    assert runs_of(owner_sql, connection) == [
+        (
+            "partial",
+            "internal",
+            "2026-09@2026-09-v1: CancelledError",
+            generate(AUG).table.num_rows,
+            {"loaded": ["2026-08@2026-08-v1"], "rejected": []},
+        )
+    ]
+
+
+async def test_cur_continue_p6_a_version_our_code_cannot_read_no_longer_stops_newer_months(
+    client: AsyncClient, login, owner_sql, bucket, monkeypatch, follow_ups, caplog
+) -> None:
+    """P6 of review #273: an error in our own computation on an older month (here August,
+    every time) no longer stops every newer month. August is recorded (internal, its type
+    only) and skipped, September loads and gets its follow-ups, and the job does not fail:
+    a retry would meet the same error. August is not stored, so each poll tries it again,
+    and once our code is fixed it loads."""
+    tenant, connection, _ = await connected(client, login, owner_sql)
+    for period in (AUG, SEPT):
+        write_export(generate(period), bucket / "cloudoptics")
+    load_export = service.load_export
+
+    def august_fails(source, manifest, *args):  # type: ignore[no-untyped-def]
+        if manifest.billing_period == month(AUG):
+            raise ValueError(f"a bill line of {EMAIL} we cannot read")
+        return load_export(source, manifest, *args)
+
+    monkeypatch.setattr(service, "load_export", august_fails)
+    with caplog.at_level(logging.WARNING):
+        assert await jobs.ingest(tenant, connection) == "partial"
+    assert follow_ups == [[month(SEPT)]]
+    stored = "SELECT billing_period::text, status FROM ingest_batch WHERE connection_id = %s"
+    assert owner_sql(stored, connection) == [("2026-09-01", "succeeded")]
+    assert runs_of(owner_sql, connection) == [
+        (
+            "partial",
+            "internal",
+            "2026-08@2026-08-v1: ValueError",
+            generate(SEPT).table.num_rows,
+            {"loaded": ["2026-09@2026-09-v1"], "rejected": []},
+        )
+    ]
+    lines = [r.getMessage() for r in caplog.records if r.name == service.__name__]
+    assert lines == [f"cur.ingest: 2026-08 of {connection} was skipped (ValueError)"]
+    assert not any(EMAIL in r.getMessage() for r in caplog.records)
+
+    # The next poll tries August again: nothing new is stored or queued, and the job ends.
+    assert await jobs.ingest(tenant, connection) == "failed"
+    assert follow_ups == [[month(SEPT)]]
+    assert runs_of(owner_sql, connection)[-1] == (
+        "failed",
+        "internal",
+        "2026-08@2026-08-v1: ValueError",
+        0,
+        {"loaded": [], "rejected": []},
+    )
+
+    # Our code fixed, the next poll loads August.
+    monkeypatch.setattr(service, "load_export", load_export)
+    assert await jobs.ingest(tenant, connection) == "succeeded"
+    assert follow_ups == [[month(SEPT)], [month(AUG)]]
+    assert sorted(owner_sql(stored, connection)) == [
+        ("2026-08-01", "succeeded"),
+        ("2026-09-01", "succeeded"),
+    ]
+
+
+async def test_cur_continue_p6_a_version_our_code_cannot_store_is_skipped_too(
+    client: AsyncClient, login, owner_sql, bucket, monkeypatch, follow_ups
+) -> None:
+    """An error in our code while storing an older month (not the database's) is that
+    version's: its transaction is rolled back, it is recorded and skipped, and September
+    loads."""
+    tenant, connection, _ = await connected(client, login, owner_sql)
+    for period in (AUG, SEPT):
+        write_export(generate(period), bucket / "cloudoptics")
+    real_store = service._store
+
+    async def august_breaks(session, tenant_id, conn, loaded, **kwargs):  # type: ignore[no-untyped-def]
+        await real_store(session, tenant_id, conn, loaded, **kwargs)
+        if loaded.manifest.billing_period == month(AUG):
+            raise TypeError(f"'<' not supported for {EMAIL}")
+
+    monkeypatch.setattr(service, "_store", august_breaks)
+    assert await jobs.ingest(tenant, connection) == "partial"
+    assert follow_ups == [[month(SEPT)]]
+    assert owner_sql(
+        "SELECT billing_period::text FROM ingest_batch WHERE connection_id = %s", connection
+    ) == [("2026-09-01",)]  # August's rows were rolled back with its transaction
+    assert owner_sql(
+        "SELECT DISTINCT billing_period::text FROM cost_daily WHERE connection_id = %s",
+        connection,
+    ) == [("2026-09-01",)]
+    assert [r[:3] for r in runs_of(owner_sql, connection)] == [
+        ("partial", "internal", "2026-08@2026-08-v1: TypeError")
+    ]
+
+
+async def test_cur_continue_p6_a_manifest_our_code_cannot_read_is_skipped(
+    client: AsyncClient, login, owner_sql, bucket, follow_ups
+) -> None:
+    """A manifest our parser trips over (here JSON that is a list, not an object) is that
+    month's failure alone: the other months load."""
+    tenant, connection, _ = await connected(client, login, owner_sql)
+    august = write_export(generate(AUG), bucket / "cloudoptics")
+    write_export(generate(SEPT), bucket / "cloudoptics")
+    august.write_text(json.dumps([EMAIL]))
+
+    assert await jobs.ingest(tenant, connection) == "partial"
+    assert follow_ups == [[month(SEPT)]]
+    [(status, code, detail, _, scope)] = runs_of(owner_sql, connection)
+    assert (status, code, scope["loaded"]) == ("partial", "internal", ["2026-09@2026-09-v1"])
+    assert detail.endswith("BILLING_PERIOD=2026-08/cloudoptics-cur2-Manifest.json: AttributeError")
+    assert EMAIL not in detail
+
+
+async def test_cur_continue_the_deadline_while_reading_a_month_still_stops_the_job(
+    client: AsyncClient, login, owner_sql, bucket, monkeypatch, follow_ups
+) -> None:
+    """Cancellation is never a version's error: the deadline cutting off the read of August
+    (in its worker thread) stops the run, records it, and fails the job."""
+    tenant, connection, _ = await connected(client, login, owner_sql)
+    for period in (AUG, SEPT):
+        write_export(generate(period), bucket / "cloudoptics")
+    release = threading.Event()
+    load_export = service.load_export
+
+    def august_slow(source, manifest, *args):  # type: ignore[no-untyped-def]
+        if manifest.billing_period == month(AUG):
+            release.wait(60)
+        return load_export(source, manifest, *args)
+
+    monkeypatch.setattr(service, "load_export", august_slow)
+    monkeypatch.setitem(platform_jobs.TASK_TIMEOUTS, "ingestion:cur.ingest", 3)
+    try:
+        with pytest.raises(TimeoutError, match="ran for more than 3 s"):
+            await platform_jobs.deadline_middleware(
+                lambda: jobs.ingest(tenant, connection), CUR_INGEST, None
+            )
+    finally:
+        release.set()
+    assert follow_ups == []
+    assert runs_of(owner_sql, connection) == [
+        (
+            "failed",
+            "internal",
+            "2026-08@2026-08-v1: CancelledError",
+            0,
+            {"loaded": [], "rejected": []},
+        )
+    ]
+    assert owner_sql("SELECT count(*) FROM ingest_batch WHERE connection_id = %s", connection) == [
+        (0,)
+    ]
+
+
+async def test_cur_continue_n2_a_run_not_recorded_is_logged_without_any_message(
+    client: AsyncClient, login, owner_sql, bucket, monkeypatch, follow_ups, caplog
+) -> None:
+    """N2 of review #273: when recording the stopped run fails too, the warning names the
+    recording's database error by its class and SQLSTATE (``error_summary``), never its
+    message; the job reports the original error."""
+    from cloudoptics.platform.db import get_sessionmaker
+
+    tenant, connection, _ = await connected(client, login, owner_sql)
+    write_export(generate(SEPT), bucket / "cloudoptics")
+    monkeypatch.setattr(service, "_store", database_error_on(SEPT, service._store))
+
+    async def record_fails(*args, **kwargs):  # type: ignore[no-untyped-def]
+        async with get_sessionmaker()() as session, session.begin():
+            await session.execute(text("SELECT CAST(:v AS date)"), {"v": EMAIL})
+
+    monkeypatch.setattr(service, "_record_run", record_fails)
+    with caplog.at_level(logging.WARNING), pytest.raises(DBAPIError) as raised:
+        await jobs.ingest(tenant, connection)
+    assert raised.value.orig.sqlstate == "22P02"  # type: ignore[union-attr]
+    lines = [r.getMessage() for r in caplog.records if r.name == service.__name__]
+    assert lines == [
+        f"cur.ingest: the failed run of {connection} was not recorded "
+        "(DataError (InvalidDatetimeFormat, SQLSTATE 22007))"
+    ]
+    assert not any(EMAIL in r.getMessage() for r in caplog.records)
