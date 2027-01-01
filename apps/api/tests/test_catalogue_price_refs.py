@@ -935,11 +935,16 @@ def test_every_aurora_line_of_the_cluster_counts_in_the_share(usage: str) -> Non
     assert bill["io_share"] == _q(Decimal(400) / Decimal("957.76"))
 
 
-def test_an_aurora_line_without_its_list_cost_leaves_the_share_unknown() -> None:
-    """An Aurora line whose list cost is missing leaves the whole unknown, so the share is
-    unknown (never worked out on part of the bill, which would read high) and M23 is not
-    proposed."""
-    backup = PricedLine("db-1", "EUW2-Aurora:BackupUsage", Decimal(22727), None, False, "AmazonRDS")
+@pytest.mark.parametrize("partial", [None, Decimal(1)])
+def test_an_aurora_line_without_its_list_cost_leaves_the_share_unknown(
+    partial: Decimal | None,
+) -> None:
+    """An Aurora line whose list cost is missing, or only partly there (the report job sums
+    the list cost of the lines that have one, with ``list_complete`` false when any lacks it),
+    leaves the whole unknown, so the share is unknown (never worked out on part of the bill,
+    which would read high) and M23 is not proposed."""
+    usage = "EUW2-Aurora:BackupUsage"
+    backup = PricedLine("db-1", usage, Decimal(22727), partial, False, "AmazonRDS")
     bill, got = _m23([*IO_CORE, backup])
     assert "io_share" not in bill
     assert got is None or got.status != "recommended", got
