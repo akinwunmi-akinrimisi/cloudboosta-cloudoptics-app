@@ -238,7 +238,11 @@ def _of_resource(count: Key, other: Key) -> bool:
     group's series carry its load balancer's dimension too, so they show the load balancer
     existed; the load balancer's own series do not show that a target group did (it can be
     newer). Another namespace is another resource (``AWS/ECS`` CPU is read before Container
-    Insights is on)."""
+    Insights is on).
+
+    A count with no dimensions names no resource, so only its own series shows when it began."""
+    if not count.dimensions:
+        return other == count
     return (other.account_id, other.region, other.namespace) == (
         count.account_id,
         count.region,
