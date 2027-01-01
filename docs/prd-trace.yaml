@@ -170,6 +170,8 @@ items:
       - "apps/api/tests/test_verification.py::test_realised_savings_from_the_bills"
       - "apps/api/tests/test_rule_changes.py::test_a_rule_fix_expires_the_open_items_it_no_longer_finds"
       - "apps/api/tests/test_rule_changes.py::test_marked_done_and_the_rule_changed_only_evidence_verifies_it"
+      - "apps/api/tests/test_rule_changes.py::test_marked_done_and_the_changed_rule_cannot_confirm_it_it_expires"
+      - "apps/api/tests/test_rule_changes.py::test_an_engine_change_is_a_rule_change_for_every_rule"
       - "apps/api/tests/test_rule_versions.py::test_a_rule_whose_logic_changed_has_a_new_version"
       - "apps/web/src/app/App.test.tsx::lists recommendations best first and walks one to done"
       - "apps/web/src/app/App.test.tsx::assigns, comments, acts on several at once"

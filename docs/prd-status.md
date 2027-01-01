@@ -47,7 +47,7 @@ done 4, gated 0, partial 1, todo 0, owner 0, phase7 0
 done 3, gated 0, partial 0, todo 0, owner 1, phase7 0
 
 - `1b-1` done (8 tests, sample): Savings rules R1 to R8, R6b, R10 with risk scores
-- `1b-2` done (9 tests): Assign, track and verify savings
+- `1b-2` done (11 tests): Assign, track and verify savings
 - `1b-3` done (5 tests, sample): Budgets, anomalies, credits runway, weekly digest, monthly report
 - `1b-gate` owner (0 tests): All PRD v1 Increment 2 stories accepted.
 

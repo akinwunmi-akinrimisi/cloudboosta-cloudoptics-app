@@ -235,7 +235,7 @@ class Engine(Protocol):
 - **Priority** = savings × confidence factor × risk factor × effort factor (PRD FR-REC-04).
 - **De-duplication:** group candidates by resource; the primary is the highest priority; others are linked as alternatives; totals count only primaries.
 - **Stability:** a recommendation's savings are updated only if they change > 10% (avoids churn); `last_evaluated_at` always updated.
-- **Expiry:** if the condition no longer holds (e.g., volume attached again) → status `expired` (not counted as savings). Also when the rule changed since it found the recommendation (its stored `rule_version` is not the rule's current version in the registry) and nothing shows a fix: check `rule_changed`; it reopens if the changed rule finds it again (§3.6).
+- **Expiry:** if the condition no longer holds (e.g., volume attached again) → status `expired` (not counted as savings). Also when the rule changed since it found the recommendation (its stored `rule_version` is not the rule's current version in the registry, or its `engine_version` is not the engine's) and nothing shows a fix: check `rule_changed`; it reopens if the changed rule finds it again (§3.6).
 
 ### 3.5 Configurable rules/policies per tenant
 - **Settings:** idle thresholds (bounded ranges), lookback days (14–30), non-prod patterns, ignore tag, excluded accounts/regions, anomaly minimums, default schedule hours, risk appetite (e.g., hide High risk by default).
@@ -248,7 +248,7 @@ class Engine(Protocol):
   - Detects state change (resource deleted / type changed / schedule observed via stopped-hours pattern) → `verified` (change detected).
   - After ≥ 7 days of post-change CUR → computes `realised_usd_month`.
   - Implemented without the user marking done → auto-verified and credited (`resolved_externally` if no prior status).
-  - Rule changed since it found the item (its stored `rule_version` differs from the rule's current version, or the rule is gone): the rule no longer finding it is not evidence. Only the resource gone, the change seen by the rule's own check, or the bill showing the charge stopped counts. Open with none of these → `expired` (check `rule_changed`); marked done with none → `not_verified` after 72 hours. A CI test fails when the code that decides what a rule finds changes without a new version ("bump the rule version").
+  - Rule changed since it found the item (its stored `rule_version` differs from the rule's current version, the rule is gone, or another `ENGINE_VERSION` stored it): the rule no longer finding it is not evidence. Only the resource gone, the change seen by the rule's own check, or the bill showing the charge stopped counts. Open with none of these → `expired` (check `rule_changed`). Marked done with none → `not_verified` after 72 hours; for a rule without a check of its own (R6b, R7, R8, the other clouds' rules), with the check `rule_changed` and words saying the rule cannot confirm it, then `expired` 10 days after it was marked done. A CI test fails when the code that decides what a rule finds changes without a new version ("bump the rule version"), or the shared engine path without a new `ENGINE_VERSION` ("bump the engine version").
 
 ### 3.7 Interfaces
 - **Consumes:** `cost.updated`, `inventory.refreshed`, `metrics.refreshed`, `settings.changed`.
