@@ -479,6 +479,42 @@ async def test_shown_cards_add_up_to_the_shown_total(  # type: ignore[no-untyped
     assert totals["costsMoreShown"]["amount"] == "0.00"
 
 
+def test_an_up_to_card_adds_nothing_to_the_low_total_shown() -> None:
+    """PR #279 review n-r1-5: a card "up to" its high end (``lowUsd`` null, no ``lowShown``)
+    adds nothing to the low total shown, so the other cards still add up to it: two cards of
+    0.01 USD shown as 0.02 each make 0.04, never the total's own rounding (0.03)."""
+    from cloudoptics.fx.shown import ShownMoney
+
+    def shown(amount: str) -> ShownMoney:
+        return ShownMoney.model_construct(amount=amount, currency="XTS")
+
+    def card(low: str | None, high: str) -> arch_routes.ArchCard:
+        money = arch_routes.ArchMoney(
+            direction="saves",
+            low_usd=None if low is None else Decimal(low),
+            low_shown=None if low is None else shown("0.02"),
+            high_usd=Decimal(high),
+            high_shown=shown("0.02") if low is not None else shown("29.00"),
+            basis="price_list",
+        )
+        return arch_routes.ArchCard.model_construct(counted=True, money=money)
+
+    totals = arch_routes.ArchTotals(
+        saves_low_usd=Decimal("0.02"),
+        saves_low_shown=shown("0.03"),
+        saves_high_usd=Decimal("19.34"),
+        saves_high_shown=shown("29.03"),
+        costs_more_usd=Decimal(0),
+    )
+    view = arch_routes.ArchMovesView.model_construct(
+        cards=[card(None, "19.32"), card("0.01", "0.01"), card("0.01", "0.01")], totals=totals
+    )
+    arch_routes._add_up(view)
+    assert view.totals.saves_low_shown is not None and view.totals.saves_high_shown is not None
+    assert view.totals.saves_low_shown.amount == "0.04"
+    assert view.totals.saves_high_shown.amount == "29.04"
+
+
 async def test_a_cut_member_list_says_so(  # type: ignore[no-untyped-def]
     client: AsyncClient, login, owner_sql, monkeypatch
 ) -> None:

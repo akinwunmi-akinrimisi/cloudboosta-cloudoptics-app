@@ -18,7 +18,7 @@ const MONEY: Shape = {
     'null',
     {
       direction: { oneOf: ['saves', 'costs_more'] },
-      lowUsd: 'string',
+      lowUsd: 'string|null',
       lowShown: SHOWN_OR_NULL,
       highUsd: 'string',
       highShown: SHOWN_OR_NULL,

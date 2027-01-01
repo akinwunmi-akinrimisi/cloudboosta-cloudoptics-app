@@ -19,11 +19,12 @@ the payload's queueing lock while it waits, so reading the page meanwhile queues
 Price List is not asked again on every read.
 
 **M9's capacity units and requests** (5b-MOVES PR A2; ``arch.lcus``). The route reads each
-ALB's hourly ``ConsumedLCUs`` and ``RequestCount`` (the latter bounds the rule evaluations a merge
-adds, PR #279 review S1) from the series the workload profile already stores
-(``map_metric_series``). When a move still wants one that isn't stored fresh (after the moves
-kept before: an ALB M10 removes is never asked for) it queues ``costmap.arch_lcus`` (per
-application; one run per connection at a time), which reads only the missing series, with the
+ALB's hourly ``ConsumedLCUs``, and its request metrics where a merge adds paid rule evaluations
+(PR #279 reviews S1 and n-r1-1), from the series the workload profile already stores
+(``map_metric_series``). When a card shown waits for a series not stored fresh
+(``ArchPlan.reads``, after the moves kept before: an ALB M10 removes is never asked for) it
+queues ``costmap.arch_lcus`` (per application; one run per connection at a time). The job makes
+the same plan (``arch_routes.planned``) and reads only those series (review n-r1-7), with the
 customer's resource role and through ``cw_reader``: every call is reserved first against the
 connection's accepted monthly CloudWatch read limit and the workspace's daily metrics budget,
 and counted in the month's spend. The job:
@@ -34,21 +35,27 @@ and counted in the month's spend. The job:
 - never creates or raises a limit: a new month starts from the last accepted one, as the
   profile's does; with none it reads nothing (``no_limit``);
 - on a refusal of the month's limit pauses the month, as the profile does (``paused``); on a
-  refusal of the daily budget waits for the next UTC day (``deferred``);
-- on a failed call logs the error's class and AWS's code only (``logs.error_summary``) and is
-  queued again (``BACKOFF``); after the last retry fails it is tried once more ``FAILED_WAIT``
-  later, held meanwhile under the application's queueing lock, then left.
+  refusal of the daily budget waits for the next UTC day with the same try (``deferred``: a wait
+  is no try, review n-r1-6);
+- on any error but cancellation (review n-r1-4: an AWS error, our broker's renewal in progress,
+  a database error, or running past ``READ_DEADLINE_S``, a minute inside the worker's deadline)
+  logs the error's class and AWS's code only (``logs.error_summary``) and backs off
+  (``BACKOFF``); after the last retry fails it is tried once more ``FAILED_WAIT`` later; after
+  that one fails too, the next round starts ``REST`` later.
 
-What the route says (``lcu_state``, PR #279 review S2) comes from the connection's state, today's
-metrics against the daily budget (``aws_api_usage``) and the application's job waiting or
-running (``procrastinate_jobs``, by its locks): being read now, read after 00:05 UTC tomorrow,
-tried again at about a time, or failed on every try and tried once more a day later. While a job
-waits or runs, a view queues nothing (the queueing lock holds one waiting job only; a running
-one is looked for too, N7).
+Each job says why it waits (its ``wait`` argument: the day's budget, a back-off, the held try or
+the week's rest; review n-r1-3), and the route says so (``lcu_state``): being read now, read
+after 00:05 UTC tomorrow, tried again at about a time, failed on every try so far and tried once
+more, or failed on every try and tried again in a week. While a job waits or runs, a view queues
+nothing (the queueing lock holds one waiting job only; a running one is looked for too, N7).
+During the week's rest a view starts the read at once only when the customer changed what the
+code can see since: this month's limit raised or the stack updated (the rest job records the
+limit and the stack version it saw; the charge is accepted once, before any read).
 """
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import re
@@ -58,11 +65,10 @@ from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, time, timedelta
 from decimal import Decimal
-from typing import Literal
+from typing import Any, Literal
 
 import procrastinate
 import structlog
-from botocore.exceptions import BotoCoreError, ClientError
 from pydantic import ValidationError
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -74,7 +80,7 @@ from cloudoptics.connectors.service import (
     get_connection,
     get_session_factory,
 )
-from cloudoptics.costmap import build, costs, cw_reader, price_source, profile_jobs
+from cloudoptics.costmap import cw_reader, price_source, profile_jobs
 from cloudoptics.costmap.arch import detect, lcus
 from cloudoptics.costmap.arch.prices import UNCACHED
 from cloudoptics.costmap.jobs import _after_commit_run
@@ -240,33 +246,40 @@ SESSION_JOB = "map-moves"
 #: The most ALBs of one application read in a run, the first by node id of its M9 groups (one
 #: ``GetMetricData`` call holds 500 metrics); the route names the others "not read".
 MAX_ALBS = 200
-#: The most ALB members of one application the job groups (the route's ``MAX_NODES``).
-MAX_MEMBERS = 5000
-#: After every try failed, the read is tried once more this much later (PR #279 review S2), by a
-#: job held under the application's queueing lock, so views meanwhile start nothing; if that
-#: try fails too it is left, and the next view starts again.
+#: After the last back-off retry failed, the read is tried once more this much later (PR #279
+#: review S2), by a job held under the application's queueing lock, so views meanwhile start
+#: nothing.
 FAILED_WAIT = timedelta(days=1)
 #: The held try's attempt: one past the last retry.
 HELD = len(BACKOFF) + 1
+#: The tries of a round: the first, the back-off retries and the held one.
+TRIES = HELD + 1
+#: After the held try failed too, the next round starts this much later (review n-r1-6), by a
+#: job held under the queueing lock; a view starts it at once only when the customer changed
+#: what the code can see since (``_changed``).
+REST = timedelta(days=7)
+#: The read stops itself this long after it starts, a minute inside the worker's deadline
+#: (``platform.jobs.TASK_TIMEOUTS``: 5 minutes), so a read that runs out of time backs off like
+#: any other failure (review n-r1-4).
+READ_DEADLINE_S = 4 * 60
 
 LcuStatus = Literal["off", "skipped", "fresh", "no_limit", "read", "paused", "deferred", "failed"]
+#: Why a job of the read waits (its ``wait`` argument, review n-r1-3): "" queued by a view to run
+#: now, the day's budget, a back-off after a failed try, the held try, or the week's rest.
+Wait = Literal["", "day", "retry", "held", "rest"]
 
-ALB_MEMBERS = text(
-    "SELECT n.node_id, n.kind, n.arn, n.native_id, n.account_id, n.region, n.az, n.vpc_id, "
-    "n.subnet_id, n.name, n.tags, n.cfn_stack, n.attrs FROM map_membership m "
-    "JOIN map_node n ON n.snapshot_id = m.snapshot_id AND n.node_id = m.node_id "
-    "WHERE m.snapshot_id = :s AND m.group_id = :g AND m.share > 0 AND n.kind = 'alb' "
-    "ORDER BY n.node_id LIMIT :limit"
-)
 GROUP_CONNECTION = text("SELECT connection_id FROM map_group WHERE id = :g")
 # What the route says when an ALB has no fresh series: the connection's CloudWatch state and
-# this month's limit (a paused month, or one used up).
+# this month's limit (a paused month, or one used up), and what the customer may have changed
+# since a round of tries failed (review n-r1-6): the limit and the stack's version.
 CW_STATE = text(
     "SELECT c.status, c.provider = 'aws' AND c.map_access = 'on' AS mapped, "
-    "c.cw_accepted_at IS NOT NULL AS accepted, "
+    "c.cw_accepted_at IS NOT NULL AS accepted, c.stack_version AS stack, "
     "EXISTS (SELECT 1 FROM map_cw_budget b WHERE b.connection_id = c.id) AS limited, "
     "coalesce((SELECT b.paused_at IS NOT NULL OR b.used_metrics >= b.cap_metrics "
-    "FROM map_cw_budget b WHERE b.connection_id = c.id AND b.month = :m), false) AS full "
+    "FROM map_cw_budget b WHERE b.connection_id = c.id AND b.month = :m), false) AS full, "
+    "(SELECT b.cap_metrics FROM map_cw_budget b WHERE b.connection_id = c.id "
+    "AND b.month = :m) AS cap "
     "FROM cloud_connection c WHERE c.id = :c"
 )
 # The application's read waiting or running (PR #279 review S2, N7): one job at most waits under
@@ -274,7 +287,9 @@ CW_STATE = text(
 # found too, so a view never queues a second beside it. Filtered on the run lock (the
 # connection's), which Procrastinate indexes for todo and doing jobs.
 LCU_JOB = text(
-    "SELECT status, scheduled_at, args ->> 'attempt' AS attempt FROM procrastinate_jobs "
+    "SELECT id, status, scheduled_at, args ->> 'attempt' AS attempt, args ->> 'wait' AS wait, "
+    "args ->> 'since' AS since, args ->> 'cap' AS cap, args ->> 'stack' AS stack "
+    "FROM procrastinate_jobs "
     "WHERE lock = :run AND status IN ('todo', 'doing') AND queueing_lock = :q "
     "AND args ->> 'tenant_id' = :t ORDER BY id DESC LIMIT 1"
 )
@@ -282,6 +297,15 @@ LCU_JOB = text(
 USED_TODAY = text(
     "SELECT coalesce((SELECT units FROM aws_api_usage WHERE tenant_id = :t AND day = :d "
     "AND api = :api), 0)"
+)
+# Drops the week's rest job when the customer changed something since (the route, before it
+# queues the read now): Procrastinate's own cancel, deleting a job still waiting ("todo") only.
+DROP_JOB = text("SELECT procrastinate_cancel_job_v1(:id, false, true)")
+# What the rest job records, for a view to compare (``_changed``).
+REST_SIGNALS = text(
+    "SELECT c.stack_version AS stack, (SELECT b.cap_metrics FROM map_cw_budget b "
+    "WHERE b.connection_id = c.id AND b.month = :m) AS cap "
+    "FROM cloud_connection c WHERE c.id = :c"
 )
 
 
@@ -294,7 +318,7 @@ def m9_albs(nodes: Iterable[MapNodeRecord]) -> list[MapNodeRecord]:
 async def stored_lcus(
     db: AsyncSession, connection_id: uuid.UUID, albs: Iterable[MapNodeRecord]
 ) -> dict[str, Series]:
-    """Series key -> the stored hourly ``ConsumedLCUs`` and ``RequestCount`` series (the
+    """Series key -> each stored hourly series M9 may read of these ALBs (``lcus.METRICS``: the
     profile's or this job's)."""
     keys = sorted({lcus.key(x, m) for x in albs for m in lcus.METRICS})
     if not keys:
@@ -303,15 +327,25 @@ async def stored_lcus(
     return {key: series for (key, period), series in got.items() if period == lcus.PERIOD}
 
 
-def unread(
-    albs: Iterable[MapNodeRecord], stored: Mapping[str, Series], now: datetime
+def wanted(
+    reads: Iterable[tuple[str, str]],
+    albs: Iterable[MapNodeRecord],
+    stored: Mapping[str, Series],
+    now: datetime,
 ) -> list[tuple[MapNodeRecord, str]]:
-    """(ALB, metric) for each series not stored fresh: what the job reads."""
+    """(ALB, metric) for each series a card shown waits for (``ArchPlan.reads``) and not stored
+    fresh: what the job reads, by ALB id and then in ``lcus.METRICS`` order."""
+    by_id = {x.node_id: x for x in albs}
+    kinds: dict[str, set[str]] = defaultdict(set)
+    for i, kind in reads:
+        if i in by_id:
+            kinds[i].add(kind)
     return [
-        (x, m)
-        for x in albs
+        (by_id[i], m)
+        for i in sorted(kinds)
         for m in lcus.METRICS
-        if lcus.read(stored.get(lcus.key(x, m)), now) is None
+        if any(m in lcus.SERIES[k] for k in kinds[i])
+        and lcus.read(stored.get(lcus.key(by_id[i], m)), now) is None
     ]
 
 
@@ -320,21 +354,66 @@ def _when(at: datetime) -> str:
     return f"{at:%H:%M} UTC on {at.day} {at:%b %Y}"
 
 
+def _day(at: datetime) -> str:
+    at = at.astimezone(UTC)
+    return f"{at.day} {at:%b %Y}"
+
+
 def next_day(at: datetime) -> datetime:
     """00:05 UTC the next day: the daily budget is a UTC day's."""
     return datetime.combine(at.astimezone(UTC).date() + timedelta(days=1), time(0, 5), UTC)
 
 
+def _since(value: str | None) -> datetime | None:
+    try:
+        return datetime.fromisoformat(value) if value else None
+    except ValueError:
+        return None
+
+
 @dataclass(frozen=True)
 class LcuState:
-    """What the route says of the ALBs without a fresh series, by node id, and whether (and
-    from when: None is now) it queues the read once the request commits. ``readable``: the
-    ALBs the job would read, so the route queues only for ALBs a move still wants."""
+    """What the route says of the ALBs without their series, by node id, and whether (and from
+    when: None is now) it queues the read once the request commits; ``drop``: the week's rest
+    job it drops first (the customer changed something since)."""
 
     reasons: dict[str, str] = field(default_factory=dict)
     queue: bool = False
     at: datetime | None = None
-    readable: frozenset[str] = frozenset()
+    drop: int | None = None
+
+
+def _changed(job: Any, state: Any) -> bool:
+    """Whether the customer changed what the code can see since every try failed (review
+    n-r1-6; no new signal): this month's limit above the one the rest job saw, or the stack's
+    version other than the one it saw (a signal it could not read is not compared). The charge's
+    acceptance can't change meanwhile: the read runs only once it is accepted, and it is
+    accepted once (``deploy_routes``)."""
+    if str(job.cap or "").isdigit() and state.cap is not None and state.cap > int(job.cap):
+        return True
+    return job.stack is not None and (state.stack or "") != job.stack
+
+
+def _waiting(job: Any, state: Any, now: datetime) -> str | None:
+    """What the card says of the application's job, from why it waits (review n-r1-3), never
+    from today's budget; None: the week's rest after the customer changed something (the route
+    drops it and queues the read now)."""
+    due = job.scheduled_at
+    if job.status == "doing" or due is None or due <= now:
+        return detect.LCU_READING
+    wait = job.wait or ""
+    if wait == "day":
+        return detect.LCU_WAIT_DAY.format(when=_when(due))
+    if wait == "held":
+        tries = int(job.attempt) if str(job.attempt).isdigit() else HELD
+        return detect.LCU_FAILED.format(tries=tries, when=_when(due))
+    if wait == "rest":
+        if _changed(job, state):
+            return None
+        since = _since(job.since)
+        day = _day(since) if since is not None else _day(due - REST)
+        return detect.LCU_GAVE_UP.format(tries=TRIES, day=day, when=_when(due))
+    return detect.LCU_RETRY.format(when=_when(due))
 
 
 async def lcu_state(
@@ -346,13 +425,12 @@ async def lcu_state(
     past_limit: Collection[str],
     now: datetime,
 ) -> LcuState:
-    """Why the ``missing`` series aren't there, by ALB, and whether the job should read them.
-    Never while the connection can't be read, its admin hasn't accepted the CloudWatch charge or
-    this month's limit is reached; never for an ALB past the job's ``MAX_ALBS`` or in an account
-    without the resource role. Otherwise, from the application's job and today's budget: being
-    read now (a job running or due), waiting for tomorrow (the daily budget), tried again later
-    (a back-off) or failed on every try (tried once more ``FAILED_WAIT`` later); with no job
-    waiting or running, queued."""
+    """Why the ``missing`` series (those a card shown waits for, ``Planned.wanted``) aren't
+    there, by ALB, and whether the job should read them. Never while the connection can't be
+    read, its admin hasn't accepted the CloudWatch charge or this month's limit is reached; never
+    for an ALB past the job's ``MAX_ALBS`` or in an account without the resource role. Otherwise
+    from the application's job (``_waiting``); with none, queued now, or for 00:05 UTC tomorrow
+    when today's budget can't cover the series."""
     albs = {x.node_id: x for x, _ in missing}
     if not albs:
         return LcuState()
@@ -380,13 +458,6 @@ async def lcu_state(
             readable.append(i)
     if not readable:
         return LcuState(reasons)
-    needed = sum(1 for x, _ in missing if x.node_id in readable)
-    used = (
-        await db.execute(
-            USED_TODAY, {"t": tenant_id, "d": now.astimezone(UTC).date(), "api": BUDGET_API}
-        )
-    ).scalar_one()
-    short = get_settings().metrics_daily_budget - int(used) < needed
     job = (
         await db.execute(
             LCU_JOB,
@@ -397,25 +468,21 @@ async def lcu_state(
             },
         )
     ).first()
-    queue, at = False, None
-    if job is not None:
-        attempt = int(job.attempt) if str(job.attempt).isdigit() else 0
-        due = job.scheduled_at
-        if job.status == "doing" or due is None or due <= now:
-            why = detect.LCU_READING
-        elif attempt >= HELD:
-            why = detect.LCU_FAILED.format(tries=len(BACKOFF) + 1, when=_when(due))
-        elif short:
-            why = detect.LCU_WAIT_DAY.format(when=_when(max(due, next_day(now))))
-        else:
-            why = detect.LCU_RETRY.format(when=_when(due))
-    elif short:
-        queue, at = True, next_day(now)
+    why = None if job is None else _waiting(job, state, now)
+    if why is not None:
+        return LcuState({**reasons, **dict.fromkeys(readable, why)})
+    needed = sum(1 for x, _ in missing if x.node_id in readable)
+    used = (
+        await db.execute(
+            USED_TODAY, {"t": tenant_id, "d": now.astimezone(UTC).date(), "api": BUDGET_API}
+        )
+    ).scalar_one()
+    drop = None if job is None else int(job.id)
+    if get_settings().metrics_daily_budget - int(used) < needed:
+        at = next_day(now)
         why = detect.LCU_WAIT_DAY.format(when=_when(at))
-    else:
-        queue, why = True, detect.LCU_READING
-    reasons.update(dict.fromkeys(readable, why))
-    return LcuState(reasons, queue, at, frozenset(readable))
+        return LcuState({**reasons, **dict.fromkeys(readable, why)}, True, at, drop)
+    return LcuState({**reasons, **dict.fromkeys(readable, detect.LCU_READING)}, True, None, drop)
 
 
 async def defer_lcus(
@@ -425,11 +492,13 @@ async def defer_lcus(
     *,
     attempt: int = 0,
     at: datetime | None = None,
+    wait: Wait = "",
+    **recorded: str,
 ) -> bool:
     """Queue the read once per application (its queueing lock), one run per connection at a
-    time. A job for later (``at``: a retry, a wait for tomorrow, the hold after every try
-    failed) waits as a ``mutex`` job, holding the queueing lock, so reading the page meanwhile
-    queues nothing. False when one was waiting already."""
+    time, saying why it waits (``wait``; the rest job also records what ``_changed`` compares).
+    A job for later waits as a ``mutex`` job, holding the queueing lock, so reading the page
+    meanwhile queues nothing. False when one was waiting already."""
     from cloudoptics.platform import jobs
 
     app, lock = jobs.get_job_app(), f"{LCU_LOCK}:{group_id}"
@@ -444,6 +513,8 @@ async def defer_lcus(
         connection_id=str(connection_id),
         group_id=str(group_id),
         attempt=str(attempt),
+        wait=wait,
+        **recorded,
     )
 
 
@@ -462,7 +533,9 @@ def lcus_after_commit(
 
     async def queue() -> None:
         try:
-            await defer_lcus(tenant_id, connection_id, group_id, at=at)
+            await defer_lcus(
+                tenant_id, connection_id, group_id, at=at, wait="" if at is None else "day"
+            )
         except Exception as exc:  # nobody awaits this task: the type only (public CI logs)
             log.warning("costmap.arch_lcus.not_queued", error=error_summary(exc))
 
@@ -512,7 +585,7 @@ async def _read_lcus(
     rates: Mapping[str, Decimal],
 ) -> LcuStatus:
     """Read and store each call, account by account; an account without the resource role is
-    left unread (the route says so)."""
+    left unread (the route says so). Any error but a budget refusal is the caller's."""
     external_id, stack = role
     factory = get_session_factory()
     by_account: dict[str, list[tuple[MapNodeRecord, str]]] = defaultdict(list)
@@ -544,14 +617,71 @@ async def _read_lcus(
                 month = profile_jobs.month_of(at.date())
                 await db.execute(profile_jobs.PAUSE, {"c": connection_id, "m": month})
             return "paused"
-        except (ClientError, BotoCoreError, cw_reader.PlanError) as exc:
-            log.warning(
-                "costmap.arch_lcus.read_failed",
-                connection_id=str(connection_id),
-                error=error_summary(exc),
-            )
-            return "failed"
     return "read"
+
+
+async def _lcus(
+    tenant_id: uuid.UUID, connection_id: uuid.UUID, group_id: uuid.UUID, at: datetime
+) -> tuple[LcuStatus, list[tuple[MapNodeRecord, str]]]:
+    """The series a card waits for, read; and which they were."""
+    # The route's plan (``planned``): imported here, as those modules import this one.
+    from cloudoptics.costmap import arch_routes, cost_routes, group_routes
+
+    month = profile_jobs.month_of(at.date())
+    async with get_sessionmaker()() as db:
+        async with db.begin():
+            await scope(db, tenant_id=tenant_id)
+            try:
+                conn = await get_connection(db, connection_id)
+            except ConnectionNotFoundError:
+                return "skipped", []
+            state = (await db.execute(profile_jobs.CONNECTION_STATE, {"c": connection_id})).one()
+            owner = (await db.execute(GROUP_CONNECTION, {"g": group_id})).scalar_one_or_none()
+            if (
+                conn.status not in USABLE
+                or not state.mapped
+                or state.cw_accepted_at is None
+                or owner != connection_id
+            ):
+                return "skipped", []
+            costed = await cost_routes._costed(db, connection_id)
+            if costed is None or costed.start is None:
+                return "skipped", []
+            group = await group_routes._group(db, tenant_id, group_id)
+            got = await arch_routes.planned(db, tenant_id, group, costed, at)
+            first = {x.node_id for x in got.albs[:MAX_ALBS]}
+            todo = [(x, m) for x, m in got.wanted(at) if x.node_id in first]
+            if not todo:
+                return "fresh", []
+            budget = (
+                await db.execute(profile_jobs.BUDGET, {"c": connection_id, "m": month})
+            ).first()
+            if budget is None:
+                # A new month starts from the last accepted limit; none is never made up here.
+                cap = (
+                    await db.execute(profile_jobs.LATEST_CAP, {"c": connection_id})
+                ).scalar_one_or_none()
+                if cap is None:
+                    return "no_limit", todo
+                await db.execute(
+                    profile_jobs.ENSURE_BUDGET,
+                    {"t": tenant_id, "c": connection_id, "m": month, "cap": cap},
+                )
+                budget = (
+                    await db.execute(profile_jobs.BUDGET, {"c": connection_id, "m": month})
+                ).one()
+            if budget.paused_at is not None:
+                return "paused", todo
+            access = {
+                str(r.provider_account_id).strip(): bool(r.resource_access)
+                for r in await db.execute(profile_jobs.ACCESS, {"c": connection_id})
+            }
+            role = (
+                get_encryptor().decrypt(bytes(conn.external_id_enc), tenant_id),
+                conn.stack_name,
+            )
+            rates = await _cw_rates(db, sorted({str(x.region) for x, _ in todo}), at)
+        return await _read_lcus(db, tenant_id, connection_id, todo, access, role, at, rates), todo
 
 
 async def arch_lcus_run(
@@ -562,66 +692,23 @@ async def arch_lcus_run(
     now: datetime | None = None,
     attempt: int = 0,
 ) -> LcuStatus:
-    """Read the ``ConsumedLCUs`` and ``RequestCount`` of the application's M9 ALBs with no fresh
-    series (see the module docstring). Returns what happened."""
+    """Read the series the application's M9 cards wait for (see the module docstring). Any
+    error but cancellation is a failed try and backs off (review n-r1-4). Returns what
+    happened."""
     if not get_settings().moves_enabled(tenant_id):
         return "off"
     at = now or datetime.now(UTC)
-    month = profile_jobs.month_of(at.date())
-    async with get_sessionmaker()() as db:
-        async with db.begin():
-            await scope(db, tenant_id=tenant_id)
-            try:
-                conn = await get_connection(db, connection_id)
-            except ConnectionNotFoundError:
-                return "skipped"
-            state = (await db.execute(profile_jobs.CONNECTION_STATE, {"c": connection_id})).one()
-            owner = (await db.execute(GROUP_CONNECTION, {"g": group_id})).scalar_one_or_none()
-            snapshot = await costs.newest_costed_snapshot(db, connection_id)
-            if (
-                conn.status not in USABLE
-                or not state.mapped
-                or state.cw_accepted_at is None
-                or owner != connection_id
-                or snapshot is None
-            ):
-                return "skipped"
-            rows = await db.execute(
-                ALB_MEMBERS, {"s": snapshot, "g": group_id, "limit": MAX_MEMBERS}
-            )
-            albs = m9_albs(build._record(r) for r in rows)[:MAX_ALBS]
-            todo = unread(albs, await stored_lcus(db, connection_id, albs), at)
-            if not todo:
-                return "fresh"
-            budget = (
-                await db.execute(profile_jobs.BUDGET, {"c": connection_id, "m": month})
-            ).first()
-            if budget is None:
-                # A new month starts from the last accepted limit; none is never made up here.
-                cap = (
-                    await db.execute(profile_jobs.LATEST_CAP, {"c": connection_id})
-                ).scalar_one_or_none()
-                if cap is None:
-                    return "no_limit"
-                await db.execute(
-                    profile_jobs.ENSURE_BUDGET,
-                    {"t": tenant_id, "c": connection_id, "m": month, "cap": cap},
-                )
-                budget = (
-                    await db.execute(profile_jobs.BUDGET, {"c": connection_id, "m": month})
-                ).one()
-            if budget.paused_at is not None:
-                return "paused"
-            access = {
-                str(r.provider_account_id).strip(): bool(r.resource_access)
-                for r in await db.execute(profile_jobs.ACCESS, {"c": connection_id})
-            }
-            role = (
-                get_encryptor().decrypt(bytes(conn.external_id_enc), tenant_id),
-                conn.stack_name,
-            )
-            rates = await _cw_rates(db, sorted({str(x.region) for x, _ in todo}), at)
-        status = await _read_lcus(db, tenant_id, connection_id, todo, access, role, at, rates)
+    todo: list[tuple[MapNodeRecord, str]] = []
+    try:
+        async with asyncio.timeout(READ_DEADLINE_S):
+            status, todo = await _lcus(tenant_id, connection_id, group_id, at)
+    except Exception as exc:  # the class and AWS's code only (public CI logs)
+        log.warning(
+            "costmap.arch_lcus.read_failed",
+            connection_id=str(connection_id),
+            error=error_summary(exc),
+        )
+        status = "failed"
     log.info(
         "costmap.arch_lcus.done",
         connection_id=str(connection_id),
@@ -635,6 +722,25 @@ async def arch_lcus_run(
     return status
 
 
+async def _recorded(tenant_id: uuid.UUID, connection_id: uuid.UUID, at: datetime) -> dict[str, str]:
+    """What the week's rest job records for ``_changed``: when the round failed, and this
+    month's limit and the stack's version then (a signal it can't read is left out)."""
+    out = {"since": at.isoformat()}
+    try:
+        async with get_sessionmaker()() as db, db.begin():
+            await scope(db, tenant_id=tenant_id)
+            month = profile_jobs.month_of(at.date())
+            row = (await db.execute(REST_SIGNALS, {"c": connection_id, "m": month})).first()
+    except Exception as exc:
+        log.warning("costmap.arch_lcus.signals_unread", error=error_summary(exc))
+        return out
+    if row is not None:
+        out["stack"] = row.stack or ""
+        if row.cap is not None:
+            out["cap"] = str(row.cap)
+    return out
+
+
 async def _again(
     tenant_id: uuid.UUID,
     connection_id: uuid.UUID,
@@ -643,18 +749,25 @@ async def _again(
     attempt: int,
     at: datetime,
 ) -> None:
-    """The daily budget refused: the next UTC day. A call failed: after ``BACKOFF``. After the
-    last retry failed: once more ``FAILED_WAIT`` later (``HELD``; the route says so), then left.
-    A wait the queueing lock drops (a job queued meanwhile) is logged: that job reads instead,
-    from its own attempt (PR #279 review N7)."""
-    if attempt < len(BACKOFF):
-        nxt, when = attempt + 1, next_day(at) if status == "deferred" else at + BACKOFF[attempt]
-    elif status == "failed" and attempt == len(BACKOFF):
-        nxt, when = HELD, at + FAILED_WAIT
+    """The daily budget refused: the same try at 00:05 UTC tomorrow (a wait is no try, review
+    n-r1-6). A try failed: the next after ``BACKOFF``; after the last retry, the held try
+    ``FAILED_WAIT`` later; after that, a new round ``REST`` later. A job the queueing lock drops
+    (one queued meanwhile) is logged: that one reads instead, from its own attempt (N7)."""
+    recorded: dict[str, str] = {}
+    wait: Wait
+    if status == "deferred":
+        nxt, wait, when = attempt, "day", next_day(at)
+    elif attempt < len(BACKOFF):
+        nxt, wait, when = attempt + 1, "retry", at + BACKOFF[attempt]
+    elif attempt < HELD:
+        nxt, wait, when = HELD, "held", at + FAILED_WAIT
     else:
-        return
+        nxt, wait, when = 0, "rest", at + REST
+        recorded = await _recorded(tenant_id, connection_id, at)
     try:
-        queued = await defer_lcus(tenant_id, connection_id, group_id, attempt=nxt, at=when)
+        queued = await defer_lcus(
+            tenant_id, connection_id, group_id, attempt=nxt, at=when, wait=wait, **recorded
+        )
     except Exception as exc:
         log.warning("costmap.arch_lcus.not_queued", error=error_summary(exc))
         return
@@ -670,7 +783,17 @@ def _uuid(value: str) -> uuid.UUID | None:
 
 
 @blueprint.task(name="costmap.arch_lcus", queue=QUEUE, retry=0)
-async def arch_lcus(tenant_id: str, connection_id: str, group_id: str, attempt: str = "0") -> str:
+async def arch_lcus(
+    tenant_id: str,
+    connection_id: str,
+    group_id: str,
+    attempt: str = "0",
+    wait: str = "",
+    since: str = "",
+    cap: str = "",
+    stack: str = "",
+) -> str:
+    """``wait``, ``since``, ``cap`` and ``stack`` are for the route to read (``lcu_state``)."""
     ids = [_uuid(tenant_id), _uuid(connection_id), _uuid(group_id)]
     if any(i is None for i in ids):
         return "skipped"

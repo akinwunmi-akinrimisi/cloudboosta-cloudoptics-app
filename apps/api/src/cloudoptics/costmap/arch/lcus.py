@@ -1,4 +1,5 @@
-"""Each ALB's ``ConsumedLCUs`` for M9, consolidate ALBs (ADR-023 §6; 5b-MOVES PR A2). Pure.
+"""Each ALB's ``ConsumedLCUs`` and requests for M9, consolidate ALBs (ADR-023 §6; 5b-MOVES
+PR A2). Pure.
 
 **What is read.** ``AWS/ApplicationELB`` ``ConsumedLCUs``, dimension ``LoadBalancer``
 (``app/<name>/<id>``), statistic ``Sum``, one-hour periods, the last ``DAYS`` days: the same
@@ -22,16 +23,29 @@ A series must reach within ``FRESH`` of now (the profile refreshes the last 48 h
 hold at least ``MIN_HOURS`` hours with a point, else the move says so rather than call an ALB
 low on a few hours.
 
-**Requests** (PR #279 review S1). Where a merge puts more than 10 rules on one listener, the
-rule evaluations it adds are bounded from each ALB's busiest hour of ``RequestCount`` (Sum,
-one-hour periods, the same window; the profile stores it under the same key shape). It is
-"Reported if there are registered targets", so an hour without a point had no request sent to
-a target: a fresh series with no point at all is a peak of 0, and no number of hours is asked.
+**Requests** (PR #279 reviews S1 and n-r1-1). Where a merge puts more than 10 rules on a
+listener two ALBs share, the rule evaluations it adds are bounded from each ALB's requests at
+their busiest hours, read only for those ALBs (review n-r1-7). Every request is counted at least
+once, from the ALB metrics page (read 1 Jan 2027): one sent to a target in ``RequestCount``
+("only incremented for requests where the load balancer node was able to choose a target");
+one the load balancer answers itself in ``HTTP_Fixed_Response_Count`` ("fixed-response actions
+that were successful"), ``HTTP_Redirect_Count`` ("redirect actions that were successful") or a
+code that originates from the load balancer (``HTTPCode_ELB_3XX_Count``, ``_4XX``, ``_5XX``:
+a sign-in redirect of an authenticate action, or a 503 from a target group with no target).
+Some requests are in two of them (a redirect is in ``HTTP_Redirect_Count`` and
+``HTTPCode_ELB_3XX_Count``), so the bound may be higher than it need be, never lower. The page:
+"If there are no requests flowing through the load balancer or no data for a metric, the metric
+is not reported"; the load balancer's five are reported when "There is a nonzero value" and
+``RequestCount`` "if there are registered targets" (with none, no request is sent to a target).
+So a fresh series with no point in an hour had none that hour, for each of the six: zero is
+what the docs say, not a guess. A series not stored fresh is not read as zero: the move says
+the saving couldn't be checked.
 
 **Grouping.** Same account, Region, VPC, scheme and IP address type (``IpAddressType``:
 ``ipv4``, ``dualstack`` or ``dualstack-without-public-ipv4``; a dualstack ALB merged into an
-ipv4 one would drop its IPv6 clients, review S3). An ALB whose type wasn't read (a snapshot
-collected before it was kept) is not a candidate until the next map build.
+ipv4 one would drop its IPv6 clients, review S3). ALBs whose type wasn't read (a snapshot
+collected before it was kept) are grouped apart, with an empty type, and M9 says the map must
+be built again to check them (review n-r1-9).
 """
 
 from __future__ import annotations
@@ -47,8 +61,22 @@ from cloudoptics.costmap.profile.series import Series
 
 METRIC = "ConsumedLCUs"
 REQUESTS = "RequestCount"
-#: The metrics M9 reads of each ALB, in the order the job asks for them.
-METRICS = (METRIC, REQUESTS)
+#: Every request at least once (see **Requests**): to a target, or answered by the load
+#: balancer itself.
+REQUEST_METRICS = (
+    REQUESTS,
+    "HTTP_Fixed_Response_Count",
+    "HTTP_Redirect_Count",
+    "HTTPCode_ELB_3XX_Count",
+    "HTTPCode_ELB_4XX_Count",
+    "HTTPCode_ELB_5XX_Count",
+)
+#: What a card waits for (``Candidate.reads``) -> the metrics read for it.
+CAPACITY = "capacity"
+LOAD = "requests"
+SERIES = {CAPACITY: (METRIC,), LOAD: REQUEST_METRICS}
+#: Every metric M9 may read of an ALB, in the order the job asks for them.
+METRICS = (METRIC, *REQUEST_METRICS)
 STAT = "Sum"
 PERIOD = 3600
 DAYS = 14
@@ -76,8 +104,8 @@ def key(node: MapNodeRecord, metric: str = METRIC) -> str:
 
 def group_key(node: MapNodeRecord) -> GroupKey | None:
     """ALBs that may share one load balancer: same account, Region, VPC, scheme (an internal
-    and an internet-facing ALB never merge) and IP address type; None for a node that is not a
-    serving ALB or whose VPC, scheme or IP address type wasn't read."""
+    and an internet-facing ALB never merge) and IP address type ("" when it wasn't read: M9
+    says so); None for a node that is not a serving ALB or whose VPC or scheme wasn't read."""
     scheme, ip = node.attrs.get("Scheme"), node.attrs.get("IpAddressType")
     if (
         node.kind != "alb"
@@ -85,10 +113,9 @@ def group_key(node: MapNodeRecord) -> GroupKey | None:
         or not node.vpc_id
         or not node.region
         or not isinstance(scheme, str)
-        or not isinstance(ip, str)
     ):
         return None
-    return (node.account_id, node.region, node.vpc_id, scheme, ip)
+    return (node.account_id, node.region, node.vpc_id, scheme, ip if isinstance(ip, str) else "")
 
 
 def groups(nodes: Iterable[MapNodeRecord]) -> dict[GroupKey, list[MapNodeRecord]]:
@@ -141,4 +168,16 @@ def reads(
         got = read(stored.get(key(x, metric)), now)
         if got is not None:
             out[x.node_id] = got
+    return out
+
+
+def request_reads(
+    albs: Iterable[MapNodeRecord], stored: Mapping[str, Series], now: datetime
+) -> dict[str, dict[str, LcuRead]]:
+    """Node id -> request metric -> read, for each of ``REQUEST_METRICS`` stored fresh (an ALB
+    with none is left out)."""
+    out: dict[str, dict[str, LcuRead]] = {}
+    for m in REQUEST_METRICS:
+        for i, got in reads(albs, stored, now, m).items():
+            out.setdefault(i, {})[m] = got
     return out

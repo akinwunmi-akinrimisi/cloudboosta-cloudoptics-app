@@ -18,9 +18,10 @@ guess), and keeps a recommendation's change in the world for the moves after it.
   payment or health data.
 
 M9 (consolidate ALBs, PR A2) is the one move that reads CloudWatch: each ALB's stored
-``ConsumedLCUs`` and ``RequestCount`` (``arch.lcus``), read by ``costmap.arch_lcus`` through
-``cw_reader`` within the connection's ``map_cw_budget`` when the workload profile doesn't hold
-them already; ``ArchPlan.reads`` names the ALBs a card shown waits for.
+``ConsumedLCUs``, and its request metrics where a merge adds paid rule evaluations
+(``arch.lcus``), read by ``costmap.arch_lcus`` through ``cw_reader`` within the connection's
+``map_cw_budget`` when the workload profile doesn't hold them already; ``ArchPlan.reads`` names
+the series a card shown waits for, and the job reads those only.
 
 Deterministic: the same input gives the same bytes (``plan_bytes``), whatever its order.
 """
@@ -75,9 +76,10 @@ class ArchPlan:
     order: tuple[str, ...]
     #: The architecture moves' own version (``MoveCatalogue.arch_version``), never S5b's.
     arch_version: str
-    #: The ALBs whose CloudWatch series a card shown waits for (M9, after the moves kept
-    #: before): the route queues their read, never one for an ALB no move still wants.
-    reads: tuple[str, ...] = ()
+    #: (ALB node id, ``lcus.SERIES`` kind) for each CloudWatch series a card shown waits for
+    #: (M9, after the moves kept before): the route queues their read and the job reads only
+    #: those, never one for an ALB no move still wants (PR #279 review n-r1-7).
+    reads: tuple[tuple[str, str], ...] = ()
 
 
 def _score(move: Move, pillar: str) -> int:
@@ -143,7 +145,7 @@ def make_plan(
     out: list[Card] = []
     shown: list[tuple[str, frozenset[str]]] = []
     counted_recs: set[str] = set()
-    reads: set[str] = set()
+    reads: set[tuple[str, str]] = set()
     for move_id in ORDER:
         move = catalogue.moves[move_id]
         verdict = gate(move, inp.answers)
@@ -212,7 +214,7 @@ def make_plan(
     missing = sorted(ctx.pricer.missing.items())
     return ArchPlan(
         cards=tuple(out),
-        saves_low=sum((m.low for m in saves), zero),
+        saves_low=sum((m.low or zero for m in saves), zero),
         saves_high=sum((m.high for m in saves), zero),
         costs_more=sum((m.high for m in more), zero),
         missing=tuple(v for _, v in missing),

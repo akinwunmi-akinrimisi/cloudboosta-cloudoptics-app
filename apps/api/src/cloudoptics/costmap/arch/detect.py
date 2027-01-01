@@ -74,40 +74,45 @@ LB_OTHERS_UNANSWERED = (
     "Other applications on these load balancers haven't answered whether they're live and how "
     "long they can be down."
 )
-LCU_UNREAD = "Each load balancer's capacity units (ConsumedLCUs) weren't read from CloudWatch."
+LCU_UNREAD = "These load balancers' CloudWatch metrics weren't read."
 #: Why they weren't, by load balancer (the route's ``arch_jobs.lcu_state``, from the
-#: connection's CloudWatch state, the workspace's daily budget and the read's queued job).
+#: connection's CloudWatch state, the workspace's daily budget and why the read's job waits).
 LCU_READING = (
-    "Each load balancer's capacity units (ConsumedLCUs) and requests (RequestCount) are being "
-    "read from CloudWatch now; this page shows the move once they are."
+    "These load balancers' CloudWatch metrics are being read now; this page shows the move "
+    "once they are."
 )
 LCU_WAIT_DAY = (
-    "Today's CloudWatch read budget for this workspace is used up, so capacity units "
-    "(ConsumedLCUs) are read after {when}."
+    "Today's CloudWatch read budget for this workspace is used up, so these load balancers' "
+    "metrics are read after {when}."
 )
 LCU_RETRY = (
-    "The last read of capacity units (ConsumedLCUs) from CloudWatch failed; it is tried again "
-    "at about {when}."
+    "The last read of these load balancers' CloudWatch metrics failed; it is tried again at "
+    "about {when}."
 )
 LCU_FAILED = (
-    "Reading capacity units (ConsumedLCUs) from CloudWatch failed on every try ({tries} "
+    "Reading these load balancers' CloudWatch metrics failed on every try so far ({tries} "
     "tries); it is tried once more at about {when}."
 )
+LCU_GAVE_UP = (
+    "Reading these load balancers' CloudWatch metrics failed on every try ({tries} tries, the "
+    "last on {day}). It is tried again automatically at about {when}, or on the next visit "
+    "after this connection's CloudWatch limit is raised or its stack is updated."
+)
 LCU_TOO_MANY = (
-    "Capacity units (ConsumedLCUs) are read for an application's first {limit} load balancers; "
-    "one of these is past them, so it wasn't read."
+    "CloudWatch metrics are read for an application's first {limit} load balancers; one of "
+    "these is past them, so it wasn't read."
 )
 LCU_NOT_ACCEPTED = (
-    "Capacity units (ConsumedLCUs) are read from CloudWatch only after an admin accepts the "
+    "These load balancers' metrics are read from CloudWatch only after an admin accepts the "
     "CloudWatch charge for this connection."
 )
 LCU_MONTH_LIMIT = (
-    "This month's CloudWatch read limit for this connection is reached, so capacity units "
-    "(ConsumedLCUs) weren't read."
+    "This month's CloudWatch read limit for this connection is reached, so these load "
+    "balancers' metrics weren't read."
 )
 LCU_NO_ROLE = (
-    "Capacity units (ConsumedLCUs) are read with the resource role, which isn't set up in "
-    "these load balancers' account."
+    "These load balancers' metrics are read with the resource role, which isn't set up in "
+    "their account."
 )
 LCU_SHORT = (
     "CloudWatch holds fewer than 7 days of capacity units (ConsumedLCUs) for one of these load "
@@ -115,7 +120,12 @@ LCU_SHORT = (
 )
 REQUESTS_UNREAD = (
     "More than 10 rules would share one listener, so the rule evaluations the merge adds are "
-    "bounded from each load balancer's requests (RequestCount), which weren't read."
+    "bounded from each load balancer's requests (RequestCount, fixed responses, redirects and "
+    "the load balancer's own 3XX, 4XX and 5XX answers), which weren't all read."
+)
+IP_TYPE_UNREAD = (
+    "The map was built before it kept each load balancer's IP address type (ipv4 or "
+    "dualstack), and only load balancers of one type can merge: rebuild the map to check this."
 )
 PARTS_UNREAD = (
     "The listeners, rules or target groups of these load balancers weren't all read, so the "
@@ -126,8 +136,9 @@ TARGETS_UNREAD = (
     "the quota of 1,000 targets a load balancer couldn't be checked."
 )
 RULES_FREE = (
-    "No listener ends up with more than 10 rules, so rule evaluations add nothing: the first "
-    "10 processed rules are free, and with 10 or fewer the dimension is ignored."
+    "No listener that two load balancers share ends up with more than 10 rules, so rule "
+    "evaluations add nothing: a listener moved to a port the kept one lacks keeps its own "
+    "rules and requests, and the first 10 rules a request processes are free."
 )
 RULES_PAID = (
     "Up to {rules} rules share one listener. A listener evaluates rules in priority order, the "
@@ -135,8 +146,10 @@ RULES_PAID = (
     "the first 10, 1,000 a second to a capacity unit. With every rule processed for the "
     "requests of the load balancers' busiest hours together ({requests} an hour), that is at "
     "most {units} capacity units an hour more, {usd} a month at the Price List's capacity unit "
-    "price, taken off the low end. RequestCount counts requests sent to a target only, so "
-    "redirects and fixed responses aren't in it."
+    "price, taken off the low end. The requests are each load balancer's busiest hour of "
+    "requests sent to a target, fixed responses, redirects and the 3XX, 4XX and 5XX answers "
+    "of the load balancer itself, added up; a request in two of them counts twice, so this is "
+    "the most the merge can add."
 )
 NOT_COMPARED = (
     "Not compared: the web ACL (AWS WAF; a load balancer has one, so the moved hosts come "
@@ -211,8 +224,9 @@ class Candidate:
     free: bool = False
     #: The node kinds whose IaC templates the card shows; none: its subject's kinds.
     iac: tuple[str, ...] = ()
-    #: The ALBs whose CloudWatch series the card waits for (M9): the route queues their read.
-    reads: tuple[str, ...] = ()
+    #: (ALB, ``lcus.SERIES`` kind) for each CloudWatch series the card waits for (M9): the
+    #: route queues their read and the job reads them.
+    reads: tuple[tuple[str, str], ...] = ()
 
 
 class Ctx:
@@ -978,6 +992,7 @@ def m9(ctx: Ctx) -> list[Candidate]:
         )
         facts: dict[str, object] = {
             "arch.alb_count": len(albs),
+            "arch.albs_one_ip_type": True if ip else None,
             "arch.albs_low_lcu": _low(reads),
             "arch.albs_within_quotas": within,
             "arch.alb_users_tolerant": _all(_tolerant(a) for a in users),
@@ -990,13 +1005,16 @@ def m9(ctx: Ctx) -> list[Candidate]:
             iac=("alb",),
         )
         out.append(cand)
+        if not ip:
+            cand.reason = IP_TYPE_UNREAD  # nothing is read for them until the map is rebuilt
+            continue
         why = []
         if facts["arch.alb_users_tolerant"] is None:
             why.append(LB_OTHERS_UNANSWERED)
         if facts["arch.albs_low_lcu"] is None:
             unread = [i for i, r in zip(ids, reads, strict=True) if r is None]
             why.append(_why_unread(ctx, unread) if unread else LCU_SHORT)
-            cand.reads = tuple(unread)
+            cand.reads = tuple((i, lcus.CAPACITY) for i in unread)
         if within is None and quota_why:
             why.append(quota_why)
         if why:
@@ -1014,17 +1032,22 @@ def m9(ctx: Ctx) -> list[Candidate]:
         added = Decimal(0)
         rule_note = RULES_FREE
         if extra:
-            reqs = [ctx.inp.requests.get(i) for i in ids]
-            if any(r is None for r in reqs):
-                unread = [i for i, r in zip(ids, reqs, strict=True) if r is None]
+            reqs = {i: ctx.inp.requests.get(i, {}) for i in ids}
+            unread = [i for i in ids if any(m not in reqs[i] for m in lcus.REQUEST_METRICS)]
+            if unread:
                 cand.reason = f"{REQUESTS_UNREAD} {_why_unread(ctx, unread)}"
-                cand.reads = tuple(unread)
+                cand.reads = tuple((i, lcus.LOAD) for i in unread)
                 continue
             lcu = p.rate(prices.alb_lcu_hours(), region)
             if not isinstance(lcu, Rate):
                 cand.reason = NOT_LISTED if p.known_absent(lcu) else NOT_CACHED
                 continue
-            per_hour = sum((r.peak or Decimal(0) for r in reqs if r is not None), Decimal(0))
+            # Each metric's busiest hour, added up: at least any hour's requests (a fresh series
+            # with no point had none, ``arch.lcus``).
+            per_hour = sum(
+                (reqs[i][m].peak or Decimal(0) for i in ids for m in lcus.REQUEST_METRICS),
+                Decimal(0),
+            )
             units = per_hour * extra / (SECONDS_AN_HOUR * EVALUATIONS_PER_LCU)
             added = units * HOURS * lcu.usd
             used.append(prices.used("Application Load Balancer capacity unit hour", lcu))
@@ -1034,10 +1057,12 @@ def m9(ctx: Ctx) -> list[Candidate]:
                 units=f"{units:.2f}",
                 usd=q(added),
             )
-        facts["arch.alb_merge_saves"] = gross - added > 0
-        if gross - added <= 0:
+        net = gross - added
+        facts["arch.alb_merge_saves"] = net > 0
+        if net <= 0:
             continue  # the rule evaluations may cost more than the hours saved: not proposed
-        cand.money = Money("saves", q(gross - added), q(gross), "price_list")
+        # Under a cent: "up to" the hours saved, never "0.00 to" (review n-r1-5).
+        cand.money = Money("saves", q(net) if q(net) > 0 else None, q(gross), "price_list")
         cand.prices = tuple(used)
         cand.assumptions = (
             f"Kept: {_name(ctx.by_id[kept])}, the load balancer with the busiest hour. The "

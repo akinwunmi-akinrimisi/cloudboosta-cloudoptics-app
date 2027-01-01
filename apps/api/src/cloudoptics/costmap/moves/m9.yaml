@@ -4,8 +4,8 @@
 id: M9
 title: One Application Load Balancer instead of several quiet ones
 kind: architecture
-detect: arch.alb_count >= 2 and arch.albs_low_lcu and arch.albs_within_quotas and arch.alb_users_tolerant
-  and arch.alb_merge_saves
+detect: arch.alb_count >= 2 and arch.albs_one_ip_type and arch.albs_low_lcu and arch.albs_within_quotas
+  and arch.alb_users_tolerant and arch.alb_merge_saves
 requires:
 - answers.live
 - answers.downtime
@@ -13,9 +13,10 @@ conflicts_with: []
 target_options: []
 saving: The load balancers removed (all but one) times the Application Load Balancer hourly price
   times the hours in a month. Where more than 10 rules share one listener after the merge, the low
-  end takes off the most the added rule evaluations can cost (the requests of the load balancers'
-  busiest hours a second, times the rules past the first 10, 1,000 a second to a capacity unit, at
-  the capacity unit hourly price), and the move is not proposed when that reaches the saving.
+  end takes off the most the added rule evaluations can cost (every request of the load balancers'
+  busiest hours a second, whether sent to a target or answered by the load balancer, times the
+  rules past the first 10, 1,000 a second to a capacity unit, at the capacity unit hourly price),
+  and the move is not proposed when that reaches the saving.
 pillars:
 - pillar: operational_excellence
   score: -1
@@ -74,6 +75,15 @@ sources:
   retrieved: 2027-01-01
   quote: This metric is only incremented for requests where the load balancer node was able to
     choose a target.
+- key: lb_answers
+  url: https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-cloudwatch-metrics.html
+  retrieved: 2027-01-01
+  quote: The number of HTTP 5XX server error codes that originate from the load balancer.
+- key: not_reported
+  url: https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-cloudwatch-metrics.html
+  retrieved: 2027-01-01
+  quote: If there are no requests flowing through the load balancer or no data for a metric, the
+    metric is not reported.
 - key: rule_order
   url: https://docs.aws.amazon.com/elasticloadbalancing/latest/application/listener-rules.html
   retrieved: 2027-01-01

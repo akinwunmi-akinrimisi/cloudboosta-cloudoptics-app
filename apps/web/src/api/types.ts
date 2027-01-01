@@ -2316,10 +2316,11 @@ export type ArchMoveStatus = 'recommended' | 'needs_answers' | 'couldnt_check'
 export type ArchMoneyBasis = 'recommendation' | 'bill' | 'price_list' | 'bill_and_price_list'
 
 /** A month (730 hours) of saving, or of the cost resilience adds; low < high when a share is
- * not known (M1). USD decimal strings and the reader's amounts, converted by the API. */
+ * not known (M1). USD decimal strings and the reader's amounts, converted by the API. lowUsd
+ * (and lowShown) null: "up to" highUsd, the low end being under a cent (M9). */
 export interface ArchMoney {
   direction: 'saves' | 'costs_more'
-  lowUsd: string
+  lowUsd: string | null
   lowShown: Shown | null
   highUsd: string
   highShown: Shown | null

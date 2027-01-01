@@ -1291,18 +1291,27 @@ def lcu(peak: str, hours: int = 336) -> LcuRead:
 
 #: Each ALB's busiest hour of requests by default: 3,600 (one a second).
 BUSIEST_REQUESTS = "3600"
+#: A fresh series with no point: none that hour (``arch.lcus`` **Requests**).
+NONE = LcuRead(None, 0)
+
+
+def sent(read: LcuRead, **others: LcuRead) -> dict[str, LcuRead]:
+    """An ALB's request metrics: ``read`` of RequestCount, ``others`` by name, none otherwise."""
+    return {m: others.get(m, read if m == lcus.REQUESTS else NONE) for m in lcus.REQUEST_METRICS}
 
 
 def lb_input(
     nodes: list[MapNodeRecord],
     answers: Mapping[str, str | None] = QUIET,
     lcus: Mapping[str, LcuRead] | None = None,
-    requests: Mapping[str, LcuRead] | None = None,
+    requests: Mapping[str, LcuRead | Mapping[str, LcuRead]] | None = None,
     **kw: Any,
 ) -> ArchInput:
+    """``requests``: by ALB, its RequestCount (the other request metrics none) or each metric."""
     albs = [x.node_id for x in nodes if x.kind == "alb"]
     reads = dict(lcus) if lcus is not None else {i: lcu("0.40") for i in albs}
-    asked = dict(requests) if requests is not None else {i: lcu(BUSIEST_REQUESTS) for i in albs}
+    given = requests if requests is not None else {i: lcu(BUSIEST_REQUESTS) for i in albs}
+    asked = {i: sent(r) if isinstance(r, LcuRead) else dict(r) for i, r in given.items()}
     kw.setdefault("calls", ELB_READ)
     return inp(nodes, answers, lcus=reads, requests=asked, **kw)
 
@@ -1324,6 +1333,7 @@ def test_map_ac5_m9_saving_is_the_removed_load_balancers_hours() -> None:
         "arch.alb_merge_saves": True,
         "arch.alb_users_tolerant": True,
         "arch.albs_low_lcu": True,
+        "arch.albs_one_ip_type": True,
         "arch.albs_within_quotas": True,
     }
     assert any("busiest hour" in a for a in card.assumptions), card.assumptions
@@ -1373,7 +1383,7 @@ def test_m9_couldnt_check_without_each_load_balancers_lcus() -> None:
     why = "This month's CloudWatch read limit is reached."
     got = lb_input(nodes, lcus={"alb-web": lcu("0.2")}, lcu_reasons={"alb-api": why})
     p = make_plan(got, CARD)
-    assert one(p, "M9").reason == why and p.reads == ("alb-api",)
+    assert one(p, "M9").reason == why and p.reads == (("alb-api", lcus.CAPACITY),)
     short = {"alb-web": lcu("0.2"), "alb-api": lcu("0.2", hours=100)}
     card = one(make_plan(lb_input(nodes, lcus=short), CARD), "M9")
     assert (card.status, card.reason) == ("couldnt_check", detect.LCU_SHORT)
@@ -1506,20 +1516,30 @@ def test_m9_ten_rules_on_a_shared_listener_add_nothing_eleven_need_the_requests(
     assert (card.status, card.money, card.counted) == ("couldnt_check", None, False)
     assert card.reason == f"{detect.REQUESTS_UNREAD} Being read."
     assert card.facts["arch.alb_merge_saves"] is None and p.saves_high == 0
-    assert p.reads == ("alb-api", "alb-web")
+    assert p.reads == (("alb-api", lcus.LOAD), ("alb-web", lcus.LOAD))
+    # One request metric not stored is no zero (review n-r1-1): the saving can't be checked.
+    gap = {i: {m: NONE for m in lcus.REQUEST_METRICS[:-1]} for i in ("alb-api", "alb-web")}
+    p = make_plan(replace(eleven, requests=gap), CARD)
+    assert one(p, "M9").status == "couldnt_check" and p.reads == (
+        ("alb-api", lcus.LOAD),
+        ("alb-web", lcus.LOAD),
+    )
 
 
 def test_m9_not_proposed_when_the_rule_evaluations_can_cost_the_hours_saved() -> None:
     """70,000 requests in each busiest hour: 140,000 / 3,600 x 81 / 1,000 = 3.15 LCU an hour,
     x 730 x 0.0084 = 19.3158, the whole hour saved: net 0 is no saving, so no card. One request
-    fewer an hour and the move is shown, with a low end of 0.00."""
+    fewer an hour and the move is shown, up to 19.32 (its low end under a cent, review
+    n-r1-5: never "0.00 to")."""
     nodes = lb_world("web", "api", rule_counts=(45, 45))
     even = {"alb-web": lcu("70000"), "alb-api": lcu("70000")}
     p = make_plan(lb_input(nodes, requests=even), CARD)
     assert not cards(p, "M9") and p.saves_high == 0
     under = {"alb-web": lcu("70000"), "alb-api": lcu("69999")}
     card = one(make_plan(lb_input(nodes, requests=under), CARD), "M9")
-    assert cash(card).low == usd("0.00") and cash(card).high == usd("19.32")
+    assert cash(card).low is None and cash(card).high == usd("19.32")
+    p = make_plan(lb_input(nodes, requests=under), CARD)
+    assert (p.saves_low, p.saves_high) == (0, usd("19.32"))
 
 
 def test_m9_a_listener_moved_to_a_free_port_adds_no_rule_evaluations() -> None:
@@ -1529,6 +1549,61 @@ def test_m9_a_listener_moved_to_a_free_port_adds_no_rule_evaluations() -> None:
     card = one(make_plan(lb_input(nodes, requests={}), CARD), "M9")
     assert (cash(card).low, cash(card).high) == (usd("19.32"), usd("19.32"))
     assert detect.RULES_FREE in card.assumptions
+
+
+def test_m9_rules_free_says_only_no_shared_listener_passes_10() -> None:
+    """Review n-r1-2 (the reviewer's red probe): web keeps 30 rules on 443 and api listens on
+    8443 only, so no listener is shared; the sentence says no shared listener passes 10, never
+    that no listener does."""
+    nodes = [
+        alb("web"),
+        listener("web", 443, "web-tg"),
+        *rules("web", 443, 30, "web-tg"),
+        *tgroups("web", "web-tg"),
+        alb("api"),
+        listener("api", 8443, "api-tg"),
+        *rules("api", 8443, 2, "api-tg"),
+        *tgroups("api", "api-tg"),
+    ]
+    card = one(make_plan(lb_input(nodes, requests={}), CARD), "M9")
+    said = " ".join(card.assumptions)
+    assert "No listener ends up with more than 10 rules" not in said
+    assert detect.RULES_FREE in card.assumptions and "two load balancers share" in said
+    assert (cash(card).low, cash(card).high) == (usd("19.32"), usd("19.32"))
+
+
+def test_map_ac5_m9_requests_the_load_balancer_answers_itself_are_in_the_bound() -> None:
+    """Review n-r1-1 (the reviewer's red probe). ALB metrics page (read 1 Jan 2027):
+    RequestCount "is only incremented for requests where the load balancer node was able to
+    choose a target". api answers with fixed responses: RequestCount has no point, but
+    HTTP_Fixed_Response_Count holds 3,600 in its busiest hour, and each of those requests
+    evaluates the merged 443 listener's 91 rules. 7,200 / 3,600 x 81 / 1,000 x 730 x 0.0084 =
+    0.993384 -> low 18.32, below web's requests alone (19.3158 - 0.496692 = 18.82)."""
+    nodes = lb_world("web", "api", rule_counts=(45, 45))
+    fixed = [{"Type": "fixed-response", "FixedResponseConfig": {"StatusCode": "200"}}]
+    nodes = [
+        replace(x, attrs={**x.attrs, "Actions": fixed})
+        if x.node_id.startswith(("rule-api", "lis-api"))
+        else x
+        for x in nodes
+    ]
+    lcus_ = {"alb-web": lcu("0.5"), "alb-api": lcu("0.9")}
+    answered = sent(NONE, HTTP_Fixed_Response_Count=lcu("3600"))
+    reqs = {"alb-web": lcu("3600"), "alb-api": answered}
+    card = one(make_plan(lb_input(nodes, lcus=lcus_, requests=reqs), CARD), "M9")
+    web_only = Decimal("19.3158") - Decimal(3600) / 3600 * 81 / 1000 * 730 * Decimal("0.0084")
+    assert card.status == "recommended" and cash(card).low is not None
+    assert cash(card).low == usd("18.32") < round(web_only, 2) == usd("18.82")
+    assert "7,200 an hour" in " ".join(card.assumptions)
+    # Each of the load balancer's own answers counts the same way, one at a time.
+    for m in lcus.REQUEST_METRICS[1:]:
+        reqs = {"alb-web": lcu("3600"), "alb-api": sent(NONE, **{m: lcu("3600")})}
+        card = one(make_plan(lb_input(nodes, lcus=lcus_, requests=reqs), CARD), "M9")
+        assert cash(card).low == usd("18.32"), m
+    # Only RequestCount stored (the round-1 read): the others aren't zero, so it can't check.
+    reqs = {"alb-web": {lcus.REQUESTS: lcu("3600")}, "alb-api": {lcus.REQUESTS: NONE}}
+    p = make_plan(lb_input(nodes, lcus=lcus_, requests=reqs), CARD)
+    assert one(p, "M9").status == "couldnt_check" and p.saves_high == 0
 
 
 def test_m9_asks_for_the_capacity_unit_price_when_rules_are_paid() -> None:
@@ -1557,16 +1632,34 @@ def test_m9_keeps_the_busiest_and_names_it() -> None:
 
 
 def test_m9_groups_by_ip_address_type() -> None:
-    """Review S3: a dualstack ALB merged into an ipv4 one would drop its IPv6 clients; an ALB
-    whose type wasn't read is no candidate (reviewer probe P3)."""
+    """Review S3: a dualstack ALB merged into an ipv4 one would drop its IPv6 clients (reviewer
+    probe P3)."""
     web, api = (x for x in lb_world("web", "api") if x.kind == "alb")
     dual = replace(api, attrs={**api.attrs, "IpAddressType": "dualstack"})
     assert lcus.group_key(web) != lcus.group_key(dual)
     assert lcus.group_key(web) == lcus.group_key(api)
-    unread = replace(api, attrs={k: v for k, v in api.attrs.items() if k != "IpAddressType"})
-    assert lcus.group_key(unread) is None
     nodes = [dual if x.node_id == "alb-api" else x for x in lb_world("web", "api")]
     assert not cards(make_plan(lb_input(nodes), CARD), "M9")
+
+
+def test_m9_albs_of_a_snapshot_without_the_ip_address_type_ask_for_a_rebuild() -> None:
+    """Review n-r1-9: a map built before the IP address type was kept says "couldn't check:
+    rebuild the map", never nothing, and asks for no CloudWatch read."""
+    nodes = [
+        replace(x, attrs={k: v for k, v in x.attrs.items() if k != "IpAddressType"})
+        if x.kind == "alb"
+        else x
+        for x in lb_world("web", "api")
+    ]
+    assert lcus.group_key(nodes[0]) is not None and lcus.group_key(nodes[0])[-1] == ""
+    p = make_plan(lb_input(nodes, lcus={}, requests={}), CARD)
+    card = one(p, "M9")
+    assert (card.status, card.reason, card.counted) == (
+        "couldnt_check",
+        detect.IP_TYPE_UNREAD,
+        False,
+    )
+    assert card.facts["arch.albs_one_ip_type"] is None and p.reads == () and p.saves_high == 0
 
 
 def test_m9_a_load_balancer_not_serving_is_not_grouped() -> None:
@@ -1676,7 +1769,7 @@ def test_m9_asks_for_no_read_of_a_group_m10_dissolves() -> None:
     lcus_ = {"alb-web": lcu("0.2")}
     recs = (rec("idle", "R2_idle_lb", "api", "16.43", arn=lb_arn("api")),)
     assert make_plan(lb_input(nodes, lcus=lcus_, recs=recs), CARD).reads == ()
-    assert make_plan(lb_input(nodes, lcus=lcus_), CARD).reads == ("alb-api",)
+    assert make_plan(lb_input(nodes, lcus=lcus_), CARD).reads == (("alb-api", lcus.CAPACITY),)
 
 
 def test_m11_couldnt_check_beside_a_nat_gateway_whose_mode_isnt_read() -> None:
@@ -1696,8 +1789,9 @@ def test_m11_couldnt_check_beside_a_nat_gateway_whose_mode_isnt_read() -> None:
 
 def test_the_profile_and_the_job_read_the_same_series_sum_hourly() -> None:
     """PR #279 review P1: the profile (``profile.plan._alb``) and ``costmap.arch_lcus``
-    (``_queries``) ask the same keys, statistic Sum and 3,600 s period for both series M9 reads,
-    so the busiest hour and the requests compare like with like whichever stored them."""
+    (``_queries``) ask the same keys, statistic Sum and 3,600 s period for the two series both
+    read, so the busiest hour and the requests compare like with like whichever stored them;
+    the job asks the load balancer's own answers the same way."""
     from cloudoptics.costmap import arch_jobs
     from cloudoptics.costmap.profile import plan as pplan
 
@@ -1709,9 +1803,43 @@ def test_the_profile_and_the_job_read_the_same_series_sum_hourly() -> None:
         for q in b.out.values()
         if q.metric in lcus.METRICS and q.period_s == lcus.PERIOD
     }
-    job = arch_jobs._queries([(alb, m) for m in lcus.METRICS], FETCHED)
-    want = {(lcus.key(alb, m), "Sum", 3600) for m in lcus.METRICS}
-    assert hourly == {(q.metric_key, q.stat, q.period_s) for q in job} == want
+    job = {
+        (q.metric_key, q.stat, q.period_s)
+        for q in arch_jobs._queries([(alb, m) for m in lcus.METRICS], FETCHED)
+    }
+    assert job == {(lcus.key(alb, m), "Sum", 3600) for m in lcus.METRICS}
+    both = {(lcus.key(alb, m), "Sum", 3600) for m in (lcus.METRIC, lcus.REQUESTS)}
+    assert hourly == both and both < job
+
+
+def test_the_job_reads_only_the_series_a_card_waits_for() -> None:
+    """Review n-r1-7: ``ConsumedLCUs`` for a card waiting for capacity units, the six request
+    metrics for one waiting for requests, each only when not stored fresh, and nothing of an ALB
+    no card names."""
+    from datetime import timedelta
+
+    from cloudoptics.costmap import arch_jobs
+    from cloudoptics.costmap.profile.series import Series
+
+    web, api, other = (x for x in lb_world("web", "api", "other") if x.kind == "alb")
+    start, end = lcus.window(FETCHED)
+    fresh = Series(start, lcus.PERIOD, (1.0,) * ((end - start) // timedelta(hours=1)))
+    stored = {lcus.key(api, lcus.REQUESTS): fresh, lcus.key(other, lcus.METRIC): fresh}
+    reads = [("alb-web", lcus.CAPACITY), ("alb-api", lcus.LOAD), ("alb-api", lcus.CAPACITY)]
+    got = arch_jobs.wanted(reads, [web, api, other], stored, FETCHED)
+    assert [(x.node_id, m) for x, m in got] == [
+        ("alb-api", lcus.METRIC),
+        *(("alb-api", m) for m in lcus.REQUEST_METRICS[1:]),
+        ("alb-web", lcus.METRIC),
+    ]
+    assert lcus.REQUEST_METRICS == (
+        "RequestCount",
+        "HTTP_Fixed_Response_Count",
+        "HTTP_Redirect_Count",
+        "HTTPCode_ELB_3XX_Count",
+        "HTTPCode_ELB_4XX_Count",
+        "HTTPCode_ELB_5XX_Count",
+    )
 
 
 def test_a_series_is_read_only_when_fresh_and_only_within_the_window() -> None:

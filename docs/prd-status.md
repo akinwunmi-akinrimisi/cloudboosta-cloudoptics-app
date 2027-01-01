@@ -174,7 +174,7 @@ done 4, gated 0, partial 1, todo 0, owner 0, phase7 0
 
 done 1, gated 0, partial 2, todo 1, owner 0, phase7 0
 
-- `5b-1` partial (13 tests): Fixed catalogue of architecture moves with savings, pillar scores, steps or code
+- `5b-1` partial (14 tests): Fixed catalogue of architecture moves with savings, pillar scores, steps or code
 - `5b-2` partial (2 tests): Deployment-model recommendations (ADR-024) are delivered earlier, in stage 3d, with the catalogue schema, planner and report page they need; the moves M1 to M12 and the report diagrams stay here
 - `5b-3` done (3 tests): "What we couldn't see" on every map
 - `5b-gate` todo (0 tests): No move marked safe is reported as having caused an outage in the beta of this stage.
@@ -313,7 +313,7 @@ done 6, gated 0, partial 2, todo 0, owner 0, phase7 0
 - `MAP-AC2` done (3 tests): Groups resources by tags, deployment stacks, projects and network placement. The customer confirms every group. AI does not name or merge groups (founder decision F1, 16 Dec 2026, ADR-023 §10.4).
 - `MAP-AC3` done (2 tests): Four questions per application: is it live, how long can it be down, how sensitive is its data, when is it busiest.
 - `MAP-AC4` done (4 tests): Shows cost per application in the viewer's currency and a diagram with costs on it, exportable as PNG and draw.io.
-- `MAP-AC5` partial (10 tests): Suggests only moves from a fixed, reviewed catalogue. Each shows the saving, the effect on each of the six Well-Architected pillars, assumptions, confidence and steps or code.
+- `MAP-AC5` partial (11 tests): Suggests only moves from a fixed, reviewed catalogue. Each shows the saving, the effect on each of the six Well-Architected pillars, assumptions, confidence and steps or code.
 - `MAP-AC6` partial (7 tests): Includes moves that cost more where a live application lacks resilience.
 - `MAP-AC7` done (3 tests): Every map lists "what we couldn't see" and how to let us see more.
 - `MAP-AC8` done (7 tests): Never applies a change.
