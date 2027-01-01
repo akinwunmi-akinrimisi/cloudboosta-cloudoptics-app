@@ -12,7 +12,9 @@ gives each option its status, money, vetoes and confidence.
 2. a veto is true at today's traffic: ``blocked``, ``blocked:<veto>``;
 3. an answer the move requires is missing: ``couldnt_check:<fix>`` (``answer_four``,
    ``answer_q5``, ``answer_q6``; the fix keys of ``vetoes.fix_key``);
-4. no calibration: ``couldnt_check``, ``not_enough_history``;
+4. no calibration: ``couldnt_check``, ``couldnt_check:<why>`` where the profile says the
+   capacity count is why (``calibrate.REFUSALS``: Container Insights off or newer than 72
+   hours, group metrics collection off; CALIB-REASON), else ``not_enough_history``;
 5. the alternative couldn't be configured: ``couldnt_check:<its reason>``;
 6. a price couldn't be resolved: ``couldnt_price``, ``couldnt_price:<reason>``;
 7. a held commitment is live and the bill doesn't give the present's effective and list cost:
@@ -134,6 +136,7 @@ from cloudoptics.costmap.deploy.vetoes import VetoHit
 from cloudoptics.costmap.moves.schema import Move
 from cloudoptics.costmap.options.expr import UNKNOWN, Expr, compile_expr, fact_specs
 from cloudoptics.costmap.options.rates import CouldntPrice
+from cloudoptics.costmap.profile.calibrate import REFUSALS
 from cloudoptics.costmap.report.copy import (
     ALB_MAY_GO,
     AT_MORE_TRAFFIC,
@@ -1016,9 +1019,11 @@ def _early(
             job, move, option_id, variant, "couldnt_check", f"couldnt_check:{missing}", hits, door
         )
     if job.ctx.calib is None:
-        return _blank_eval(
-            job, move, option_id, variant, "couldnt_check", "not_enough_history", hits, door
-        )
+        # CALIB-REASON: the profile's own reason where the capacity count is why, with words
+        # that name what clears it; otherwise (or a profile from before it) short traffic.
+        why = job.ctx.features.calibration_missing
+        key = f"couldnt_check:{why}" if why in REFUSALS else "not_enough_history"
+        return _blank_eval(job, move, option_id, variant, "couldnt_check", key, hits, door)
     if isinstance(alt, CouldntCheck):
         return _blank_eval(
             job,

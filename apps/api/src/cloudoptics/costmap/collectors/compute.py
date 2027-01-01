@@ -270,7 +270,11 @@ def _ecs(ecs: Any, out: Collected, account_id: str, region: str) -> None:
                 include=["TAGS"],
             )
             for s in (resp or {}).get("services", []):
-                attrs = keep(s, ("launchType", "desiredCount", "status", "schedulingStrategy"))
+                # createdAt: a service deleted and made again under the same name continues the
+                # old one's CloudWatch series (DEMAND-RECREATE, ADR-024 §2.4).
+                attrs = keep(
+                    s, ("launchType", "desiredCount", "status", "schedulingStrategy", "createdAt")
+                )
                 attrs["clusterArn"] = cluster
                 # A service created with a capacity provider strategy has no launchType; the
                 # strategy says whether its tasks run on Fargate (#174 review round 2).

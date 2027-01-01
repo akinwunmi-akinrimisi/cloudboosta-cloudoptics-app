@@ -13,7 +13,10 @@ percentage refers to (S43): nothing else may use the observed capacity, because 
 recommendation must not inherit today's provisioning.
 
 Small samples are not fitted: fewer than ``MIN_POINTS`` complete hours, no variation in demand,
-or an unknown vCPU size give ``None`` (S49). ``r2`` and ``se_b`` are stored so the report can say
+or an unknown vCPU size give ``None`` (S49). ``calibration_with_reason`` says why, where the
+cause is the capacity count rather than the traffic (CALIB-REASON): Container Insights off for
+an ECS service's cluster, on for less than ``MIN_POINTS`` hours, or an Auto Scaling group's
+group metrics collection off. ``r2`` and ``se_b`` are stored so the report can say
 how well the line fits (R² below 0.5 caps re-platform moves at low confidence, ADR-024 §2.5).
 
 **The slope's uncertainty for the Monte Carlo draws** (PR 3 review note, plan Task 16). Hourly
@@ -66,6 +69,7 @@ from cloudoptics.costmap.profile.features import (
     ECS_CI,
     HOUR,
     RECENT_DAYS,
+    Known,
     StaticFacts,
     cpu_parts,
     demand_parts,
@@ -81,6 +85,14 @@ if TYPE_CHECKING:
     from cloudoptics.costmap.deploy.workloads import Workload
 
 MIN_POINTS = 72
+#: Why a workload has no calibration where the capacity count, not the traffic, is the cause
+#: (CALIB-REASON; ``calibration_with_reason``). Each has its own words (``report.copy``).
+CI_OFF, CI_NEW, CAPACITY_OFF = (
+    "container_insights_off",
+    "container_insights_new",
+    "capacity_history",
+)
+REFUSALS: frozenset[str] = frozenset({CI_OFF, CI_NEW, CAPACITY_OFF})
 WINDOW_H = RECENT_DAYS * 24
 UNITS_METRIC = "GroupInServiceInstances"
 #: The HAC lag in days (design parameter, see the module docstring).
@@ -215,14 +227,18 @@ def capacity_weighted_cpu(
 
 
 def _aligned(
-    workload: Workload, series: Mapping[SeriesKey, Series], now: datetime
+    workload: Workload,
+    series: Mapping[SeriesKey, Series],
+    now: datetime,
+    known: Known | None = None,
 ) -> tuple[list[float | None], list[float | None], list[float | None]] | None:
     """(cpu_avg_h, units_h, r_h) aligned hour by hour; ``None`` for kinds without an observed
-    capacity (Lambda, databases, EKS, static sites)."""
-    f = frame(series, now=now, tz="UTC")
+    capacity (Lambda, databases, EKS, static sites). ``known``: what the map adds to the series
+    (``features.Known``)."""
+    f = frame(series, now=now, tz="UTC", known=known)
     if f is None:
         return None
-    items = parsed(series, HOUR)
+    items = parsed(series, HOUR, known)
     r_parts = demand_parts(items)
     if not r_parts:
         return None
@@ -255,33 +271,77 @@ def calibration_for(
     static: StaticFacts,
     *,
     now: datetime,
+    known: Known | None = None,
 ) -> Calibration | None:
     """The calibration of a workload from its stored series; ``None`` for kinds without an
     observed capacity (Lambda, databases, EKS, static sites)."""
-    got = _aligned(workload, series, now)
+    return calibration_with_reason(workload, series, static, now=now, known=known)[0]
+
+
+def calibration_with_reason(
+    workload: Workload,
+    series: Mapping[SeriesKey, Series],
+    static: StaticFacts,
+    *,
+    now: datetime,
+    known: Known | None = None,
+) -> tuple[Calibration | None, str | None]:
+    """(calibration, ``None``), or (``None``, why) where the capacity count is why
+    (CALIB-REASON), counted over the fit's window (``WINDOW_H``):
+
+    - ``container_insights_off``: an ECS service with no ``RunningTaskCount`` hour. The plan
+      reads it only where Container Insights is on for the cluster ("Metrics do not appear
+      before Container Insights has been set up completely", CloudWatch User Guide, read 1 Jan
+      2027), so none means it is off (or was turned off more than 28 days ago);
+    - ``container_insights_new``: an ECS service with fewer than ``MIN_POINTS`` hours of it
+      (Container Insights on for less than 72 hours);
+    - ``capacity_history``: an Auto Scaling group with no ``GroupInServiceInstances`` hour
+      (group metrics collection off).
+
+    Every other refusal has no reason of its own (``None``): short traffic, no demand series,
+    an unknown vCPU size, no variation in demand. The size is checked first: with it unknown,
+    turning the count on would not give a line."""
+    got = _aligned(workload, series, now, known)
     if got is None:
-        return None
+        return None, None
     cpu_avg_h, units_h, r_h = got
-    if all(u is None for u in units_h):
-        return None
-    return calibrate(cpu_avg_h, units_h, static.vcpu, r_h)
+    fitted = None
+    if any(u is not None for u in units_h):
+        fitted = calibrate(cpu_avg_h, units_h, static.vcpu, r_h)
+    if fitted is not None or static.vcpu is None or static.vcpu <= 0:
+        return fitted, None
+    lo = max(len(units_h) - WINDOW_H, 0)
+    hours = sum(1 for u in units_h[lo:] if u is not None)
+    if workload.kind == "ecs_service" and hours < MIN_POINTS:
+        return None, CI_OFF if hours == 0 else CI_NEW
+    if workload.kind == "asg" and hours == 0:
+        return None, CAPACITY_OFF
+    return None, None
 
 
 def weighted_cpu_for(
-    workload: Workload, series: Mapping[SeriesKey, Series], *, now: datetime
+    workload: Workload,
+    series: Mapping[SeriesKey, Series],
+    *,
+    now: datetime,
+    known: Known | None = None,
 ) -> float | None:
     """The workload's capacity-weighted mean CPU (``capacity_weighted_cpu``), or ``None``."""
-    return weighted_cpu_with_reason(workload, series, now=now)[0]
+    return weighted_cpu_with_reason(workload, series, now=now, known=known)[0]
 
 
 def weighted_cpu_with_reason(
-    workload: Workload, series: Mapping[SeriesKey, Series], *, now: datetime
+    workload: Workload,
+    series: Mapping[SeriesKey, Series],
+    *,
+    now: datetime,
+    known: Known | None = None,
 ) -> tuple[float | None, str | None]:
     """(weighted CPU, ``None``) or (``None``, why): ``history`` when there is no demand series,
     ``cpu`` when the CPU series is empty over the window, ``capacity_history`` when the
     capacity series is (an Auto Scaling group with metrics collection off has no
     ``GroupInServiceInstances``; #172 review round 2 I-3)."""
-    got = _aligned(workload, series, now)
+    got = _aligned(workload, series, now, known)
     if got is None:
         return None, "history"
     cpu_avg_h, units_h, _ = got

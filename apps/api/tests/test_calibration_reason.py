@@ -81,7 +81,9 @@ def _workload(kind: str) -> Workload:
 
 def _from(hours_back: int, values: list[float]) -> Series:
     """``values`` over the 60 days, with no point before the last ``hours_back`` hours."""
-    return Series(START, 3600, tuple(None if i < N - hours_back else v for i, v in enumerate(values)))
+    return Series(
+        START, 3600, tuple(None if i < N - hours_back else v for i, v in enumerate(values))
+    )
 
 
 def _series(tasks_hours: int | None, requests_hours: int = N) -> dict[SeriesKey, Series]:
@@ -128,9 +130,11 @@ def _options_text(kind: str, series: dict[SeriesKey, Series]) -> set[str]:
     c = replace(c, calib=None)
     texts = set()
     for e in evaluate_replatform(c, c.present, PASS, shared(c), today=TODAY):
-        if e.reason_key in ("not_enough_history",) or (e.reason_key or "").startswith(
-            "couldnt_check:container_insights"
-        ) or e.reason_key == "couldnt_check:capacity_history":
+        if (
+            e.reason_key in ("not_enough_history",)
+            or (e.reason_key or "").startswith("couldnt_check:container_insights")
+            or e.reason_key == "couldnt_check:capacity_history"
+        ):
             row = {"status": e.status, "reason_key": e.reason_key, "vetoes": []}
             text = _option_reason(row)
             assert text is not None

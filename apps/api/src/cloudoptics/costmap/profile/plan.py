@@ -13,9 +13,20 @@ series when that is earlier (at most 455 days), written into the tier-H series (
 ``metric_key``). Retention (GetMetricData API reference, read 21 Dec 2026,
 https://docs.aws.amazon.com/AmazonCloudWatch/latest/APIReference/API_GetMetricData.html):
 "Data points with a period of 60 seconds (1-minute) are available for 15 days" and "Data points
-with a period of 3600 seconds (1 hour) are available for 455 days (15 months)". No collector
-stores a creation time yet, so a resource without ``LaunchTime``/``InstanceCreateTime``/
-``CreatedTime``/``createdAt`` gets the full 365 days.
+with a period of 3600 seconds (1 hour) are available for 455 days (15 months)". Of the creation
+times in ``CREATED_ATTRS`` the collectors keep only an ECS service's ``createdAt``
+(DEMAND-RECREATE), so a service's reads start at its creation and every other resource gets the
+full 365 days.
+
+**Creation times** (``MetricQuery.born``, ``born_of``; DEMAND-RECREATE). A queue, ECS service
+or REST API deleted and made again under the same name continues the old one's CloudWatch
+series, so each series of one carries its own resource's creation time where AWS gives one
+(``BORN_ATTRS``), for ``features.parsed`` to start it there. A call stores every query's series
+over the call's whole window, so a read starting at the creation does not do that on its own.
+
+**One target group** (``sole_groups``; DEMAND-TG-SWAP). Which load balancers the map shows
+forwarding to one target group only, for ``features.demand_parts`` to read the load balancer's
+requests as that group's before the group's first point (ADR-024 §2.4).
 
 **Limits** (same page): "as many as 500 different metrics in a single request, with a total of as
 many as 100,800 data points"; ``MaxDatapoints`` "If you omit this, the default of 100,800 is
@@ -62,7 +73,7 @@ import hashlib
 import math
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID
@@ -86,6 +97,17 @@ CAP_MARGIN_NUM, CAP_MARGIN_DEN = 5, 4
 CAP_STEP = 1000
 CLOUDFRONT_REGION = "us-east-1"
 CREATED_ATTRS = ("LaunchTime", "InstanceCreateTime", "CreatedTime", "createdAt", "CreationDate")
+#: Each kind's own creation time, as the collectors keep it (DEMAND-RECREATE; read 1 Jan 2027):
+#: SQS ``GetQueueAttributes`` "CreatedTimestamp - Returns the time when the queue was created in
+#: seconds (epoch time)" (a string in the attribute map); ECS ``DescribeServices`` ``createdAt``
+#: "The Unix timestamp for the time when the service was created"; API Gateway ``GetRestApis``
+#: ``createdDate`` "The timestamp when the API was created". Lambda gives none (``LastModified``
+#: is "The date and time that the function was last updated").
+BORN_ATTRS: Mapping[str, str] = {
+    "sqs_queue": "CreatedTimestamp",
+    "ecs_service": "createdAt",
+    "apigw_rest": "createdDate",
+}
 
 # Namespaces and the demand series tier F may hold (S41: tier F is demand only).
 ALB, NLB, APIGW = "AWS/ApplicationELB", "AWS/NetworkELB", "AWS/ApiGateway"  # gitleaks:allow
@@ -108,6 +130,9 @@ class MetricQuery:
     region: str = ""
     #: Seconds per point when not the tier's own (tier F of a basic-monitoring CPU: 300).
     period: int = 0
+    #: When the series' own resource was created, where AWS gives it (``BORN_ATTRS``); not part
+    #: of the query, so not compared.
+    born: datetime | None = field(default=None, compare=False)
 
     @property
     def period_s(self) -> int:
@@ -167,20 +192,36 @@ def _hour(now: datetime) -> datetime:
     return now.replace(minute=0, second=0, microsecond=0)
 
 
+def _when(value: object) -> datetime | None:
+    """A time as a node keeps it: a ``datetime`` (boto3), or its text (``str(datetime)`` once
+    stored, ISO 8601 with ``Z`` in a fixture)."""
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=UTC)
+    if isinstance(value, str):
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+    return None
+
+
 def _created(node: MapNodeRecord | None) -> datetime | None:
     if node is None:
         return None
     for attr in CREATED_ATTRS:
-        value = node.attrs.get(attr)
-        if isinstance(value, datetime):
-            return value if value.tzinfo else value.replace(tzinfo=UTC)
-        if isinstance(value, str):
-            try:
-                parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-            except ValueError:
-                continue
-            return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+        if (at := _when(node.attrs.get(attr))) is not None:
+            return at
     return None
+
+
+def _born(node: MapNodeRecord) -> datetime | None:
+    """The node's own creation time (``BORN_ATTRS``), or ``None``. SQS gives epoch seconds."""
+    attr = BORN_ATTRS.get(node.kind)
+    value = node.attrs.get(attr) if attr is not None else None
+    if isinstance(value, str) and value.isdigit():
+        return datetime.fromtimestamp(int(value), UTC)
+    return _when(value)
 
 
 def _tail(value: str) -> str:
@@ -255,8 +296,10 @@ class _Builder:
         fine_period: int = 0,
         *,
         weekly: bool = False,
+        born: datetime | None = None,
     ) -> None:
-        """``weekly``: tier D only on the tier-F day (the refresh that has F), not every day."""
+        """``weekly``: tier D only on the tier-F day (the refresh that has F), not every day.
+        ``born``: the series' own resource's creation time (``MetricQuery.born``)."""
         where = region or anchor.region or ""
         created = _created(anchor)
         for namespace, metric, stats, fine in specs:
@@ -285,6 +328,7 @@ class _Builder:
                         account_id=anchor.account_id,
                         region=where,
                         period=fine_period if tier == "F" else 0,
+                        born=born,
                     )
 
 
@@ -346,6 +390,7 @@ def _front_door(b: _Builder, w: Workload) -> None:
                     (APIGW, "Count", ("SampleCount",), ("SampleCount",)),
                     (APIGW, "IntegrationLatency", ("p99", "Maximum"), ()),
                 ],
+                born=_born(door),
             )
         elif door.kind == "apigw_http":
             b.add(
@@ -378,6 +423,7 @@ def _sqs(b: _Builder, queue: MapNodeRecord) -> None:
             (SQS, "ApproximateNumberOfMessagesVisible", ("Maximum",), ()),
             (SQS, "ApproximateAgeOfOldestMessage", ("Maximum",), ()),
         ],
+        born=_born(queue),
     )
 
 
@@ -527,7 +573,7 @@ def queries_for(
                     (ECS_CI, "CpuReserved", AVG_MAX, ()),
                     (ECS_CI, "MemoryReserved", AVG_MAX, ()),
                 ]
-            b.add(primary, dims, specs)
+            b.add(primary, dims, specs, born=_born(primary))
         elif w.kind == "lambda_fn" and primary is not None:
             b.add(
                 primary,
@@ -543,6 +589,65 @@ def queries_for(
         elif w.kind == "db":
             _db(b, w)
     return sorted(b.out.values())
+
+
+def born_of(qs: Sequence[MetricQuery]) -> dict[str, datetime]:
+    """Each planned series' own resource's creation time, where the map has it (DEMAND-RECREATE;
+    ``features.Known.born``)."""
+    return {q.metric_key: q.born for q in qs if q.born is not None}
+
+
+def _forwards_to(node: MapNodeRecord) -> set[str] | None:
+    """The target groups a listener's default actions or a rule's actions forward to (as
+    ``collectors.compute._actions`` keeps them); ``None`` when a forward names none (not read
+    in full). Redirect and fixed-response actions choose no target."""
+    found: set[str] = set()
+    for action in node.attrs.get("Actions") or []:
+        arns = [str(a) for a in action.get("TargetGroupArns") or []]
+        if action.get("Type") == "forward" and not arns:
+            return None
+        found.update(arns)
+    return found
+
+
+def sole_groups(ws: Sequence[Workload], nodes: Mapping[str, MapNodeRecord]) -> dict[str, str]:
+    """The workloads' Application Load Balancers the map shows forwarding to one target group
+    only, ``LoadBalancer`` dimension -> that group's ``TargetGroup`` dimension (DEMAND-TG-SWAP,
+    ADR-024 §2.4). Only when the layout was read in full: at least one listener, and every
+    listener with its default rule (DescribeRules' output "includes the default rule", ELB API
+    Reference, read 1 Jan 2027, so a listener whose rules were not read has none); then the
+    groups every listener's default actions and every rule forward to, and every group whose
+    ``LoadBalancerArns`` names the load balancer ("You can use each target group with only one
+    load balancer"), must be one group. Anything else is left out: unknown, never guessed."""
+    listeners = [n for n in nodes.values() if n.kind == "listener"]
+    rules = [n for n in nodes.values() if n.kind == "listener_rule"]
+    groups = [n for n in nodes.values() if n.kind == "target_group"]
+    out: dict[str, str] = {}
+    for w in ws:
+        for door_id in w.front_door_ids:
+            lb = nodes.get(door_id)
+            if lb is None or lb.kind != "alb":
+                continue
+            arn = lb.arn or lb.native_id
+            mine = [n for n in listeners if n.attrs.get("LoadBalancerArn") == arn]
+            ids = {n.arn or n.native_id for n in mine}
+            theirs = [r for r in rules if r.attrs.get("ListenerArn") in ids]
+            defaults = {
+                r.attrs.get("ListenerArn") for r in theirs if r.attrs.get("IsDefault") is True
+            }
+            if not mine or defaults != ids:
+                continue
+            paths = [_forwards_to(n) for n in (*mine, *theirs)]
+            if any(p is None for p in paths):
+                continue
+            targets = {a for p in paths if p is not None for a in p}
+            targets |= {g.arn or g.native_id for g in groups if arn in _lbs_of(g)}
+            if len(targets) != 1:
+                continue
+            [group] = targets
+            if ":targetgroup/" in group:
+                out[_lb_dimension(lb)] = "targetgroup/" + group.split(":targetgroup/", 1)[1]
+    return out
 
 
 def pack(qs: Sequence[MetricQuery]) -> list[Call]:

@@ -69,10 +69,10 @@ from cloudoptics.costmap.options.schema import PriceRef
 from cloudoptics.costmap.profile import plan
 from cloudoptics.costmap.profile.calibrate import (
     Calibration,
-    calibration_for,
+    calibration_with_reason,
     weighted_cpu_with_reason,
 )
-from cloudoptics.costmap.profile.features import Features, StaticFacts, compute, zone
+from cloudoptics.costmap.profile.features import Features, Known, StaticFacts, compute, zone
 from cloudoptics.costmap.profile.series import Series, SeriesKey
 from cloudoptics.inventory.scanner import USABLE
 from cloudoptics.platform.db import get_sessionmaker, scope
@@ -513,6 +513,39 @@ async def _rates(
     return out
 
 
+def map_facts(
+    w: Workload, nodes: Mapping[str, MapNodeRecord], qs: Sequence[plan.MetricQuery]
+) -> Known:
+    """What the map adds to the workload's stored series (``features.Known``): each planned
+    series' own resource's creation time (DEMAND-RECREATE) and its load balancers that forward
+    to one target group only (DEMAND-TG-SWAP). A snapshot from before either was kept gives
+    nothing, and the series read as before."""
+    return Known(born=plan.born_of(qs), sole=plan.sole_groups([w], nodes))
+
+
+def profile_of(
+    w: Workload,
+    series: Mapping[SeriesKey, Series],
+    static: StaticFacts,
+    *,
+    now: datetime,
+    tz: str,
+    known: Known | None = None,
+) -> tuple[Features, Calibration | None]:
+    """A workload's stored profile: its features, with the capacity-weighted CPU and why the
+    calibration is missing where the capacity count is the cause (CALIB-REASON), and the
+    calibration."""
+    features = compute(w, series, static, now=now, tz=tz, known=known)
+    weighted, missing = weighted_cpu_with_reason(w, series, now=now, known=known)
+    features = replace(features, cpu_capacity_weighted=weighted, cpu_weighted_missing=missing)
+    if missing == "capacity_history" and w.kind == "asg":
+        # The profile screen names the fix: group metrics collection (#172 round 2 I-3).
+        couldnt = tuple(sorted({*features.couldnt_check, "capacity_history"}))
+        features = replace(features, couldnt_check=couldnt)
+    calibration, why = calibration_with_reason(w, series, static, now=now, known=known)
+    return replace(features, calibration_missing=why), calibration
+
+
 def _features_json(f: Features) -> dict[str, Any]:
     out = asdict(f)
     for name in ("history_days", "coverage_share", "couldnt_check", "tier_dates"):
@@ -924,19 +957,17 @@ async def _write(
         if as_of is not None and w.workload_id not in as_of:
             continue
         now = at if as_of is None else as_of[w.workload_id]
-        keys = [
-            q.metric_key for q in plan_queries([w], nodes, now=now, tiers=frozenset({"H", "F"}))
-        ]
-        series = await _stored(db, connection_id, keys)
+        qs = plan_queries([w], nodes, now=now, tiers=frozenset({"H", "F"}))
+        series = await _stored(db, connection_id, [q.metric_key for q in qs])
         static = _static(w, nodes)
-        features = compute(w, series, static, now=now, tz=zones.get(w.group_id, "UTC"))
-        weighted, missing = weighted_cpu_with_reason(w, series, now=now)
-        features = replace(features, cpu_capacity_weighted=weighted, cpu_weighted_missing=missing)
-        if missing == "capacity_history" and w.kind == "asg":
-            # The profile screen names the fix: group metrics collection (#172 round 2 I-3).
-            couldnt = tuple(sorted({*features.couldnt_check, "capacity_history"}))
-            features = replace(features, couldnt_check=couldnt)
-        calibration: Calibration | None = calibration_for(w, series, static, now=now)
+        features, calibration = profile_of(
+            w,
+            series,
+            static,
+            now=now,
+            tz=zones.get(w.group_id, "UTC"),
+            known=map_facts(w, nodes, qs),
+        )
         read_dates = dict(previous.get(w.workload_id, {}))
         tiers = run.tiers.get(w.workload_id, frozenset())
         for tier in sorted(tiers):

@@ -249,7 +249,9 @@ def test_profile_and_calibration_read_the_stand_in_hours() -> None:
     series = {
         (LB_REQ, 3600): Series(START, 3600, tuple(r)),
         (LCUS, 3600): Series(START, 3600, (0.5,) * N),
-        (TG_REQ, 3600): Series(START, 3600, tuple(None if i < SWAP else x for i, x in enumerate(r))),
+        (TG_REQ, 3600): Series(
+            START, 3600, tuple(None if i < SWAP else x for i, x in enumerate(r))
+        ),
         (CPU, 3600): Series(START, 3600, pct),
         (UNITS, 3600): Series(START, 3600, (2.0,) * N),
     }
@@ -278,9 +280,7 @@ BORN = N - 20 * 24 + 1
 def _recreated() -> dict[SeriesKey, Series]:
     """The old queue sent 40 messages an hour until it was deleted; the new one sends 50 in
     even hours and none in odd ones. Its depth series is reported while a queue is active."""
-    sent = tuple(
-        40.0 if i < GONE else None if i < BORN or i % 2 else 50.0 for i in range(N)
-    )
+    sent = tuple(40.0 if i < GONE else None if i < BORN or i % 2 else 50.0 for i in range(N))
     depth = tuple(3.0 if i < GONE or i >= BORN else None for i in range(N))
     return {
         (SENT, 3600): Series(START, 3600, sent),
@@ -377,9 +377,7 @@ def test_plan_keeps_each_series_own_resources_creation_time() -> None:
         "AWS/ApiGateway",
     }
     everything = {q.metric_key.split("|")[2] for q in qs}
-    assert {"AWS/Lambda", "AWS/ApplicationELB"} <= everything - {
-        k.split("|")[2] for k in born
-    }
+    assert {"AWS/Lambda", "AWS/ApplicationELB"} <= everything - {k.split("|")[2] for k in born}
     # Each queue, service and API series has it.
     for q in qs:
         if q.namespace in ("AWS/SQS", "AWS/ECS", "ECS/ContainerInsights", "AWS/ApiGateway"):

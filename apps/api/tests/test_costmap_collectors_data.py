@@ -19,7 +19,7 @@ REGION = "us-east-1"
 SERVICES = ("rds", "elasticache", "dynamodb", "sqs", "sns", "apigateway", "apigatewayv2")
 ORDERS_URL = f"https://sqs.{REGION}.amazonaws.com/{ACCOUNT}/orders"
 DLQ_URL = f"https://sqs.{REGION}.amazonaws.com/{ACCOUNT}/orders-dlq"
-#: DEMAND-RECREATE: with the queue's creation time ("CreatedTimestamp – Returns the time when the
+#: DEMAND-RECREATE: with the queue's creation time ("CreatedTimestamp - Returns the time when the
 #: queue was created in seconds (epoch time)", SQS API Reference, GetQueueAttributes, read 1 Jan
 #: 2027), in the same one call per queue.
 QUEUE_ATTRS = ["QueueArn", "RedrivePolicy", "CreatedTimestamp"]
