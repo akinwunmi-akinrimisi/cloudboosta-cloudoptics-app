@@ -690,6 +690,7 @@ async def test_a_head_to_any_get_route_writes_nothing(  # type: ignore[no-untype
                     changed["calls"] = made
             if changed:
                 written[path] = changed
+        assert sorted(heads) == paths  # every GET route was sent its HEAD
         # Then every GET, for the status each HEAD must have matched.
         answered: dict[str, tuple[int, int]] = {}
         for path in paths:
@@ -704,7 +705,7 @@ async def test_a_head_to_any_get_route_writes_nothing(  # type: ignore[no-untype
     # lists did call Jira (the calls kept on purpose), so neither allowance is stale.
     assert len(counted) > 90
     assert sorted(called) == sorted(KEPT_CALLS)
-    # Every GET route was sent its HEAD, and got the status its GET got.
+    # Every GET route got the status its HEAD got.
     assert sorted(answered) == paths
     assert {p: s for p, s in answered.items() if s[0] != s[1]} == {}
     # Not a vacuous sweep: every route but the listed few answered 2xx, so its handler ran.
