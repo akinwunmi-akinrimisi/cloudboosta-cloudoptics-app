@@ -829,6 +829,38 @@ async def test_a_refused_start_up_names_the_setting_to_fix(monkeypatch, capsys) 
     assert "refusing to start in staging: CLOUDOPTICS_CLOUDOPTICS_PRINCIPAL_ARN is not set" in said
 
 
+def test_a_refused_setting_names_the_setting_to_fix(monkeypatch, capsys) -> None:  # type: ignore[no-untyped-def]
+    """The settings' own checks refuse a start-up too (``Settings._guard_production``, a value
+    out of range): the log names each setting in our words or pydantic's, never its value."""
+    from cloudoptics.platform import settings
+
+    def refused() -> str:
+        settings.get_settings.cache_clear()
+        try:
+            with pytest.raises(RuntimeError) as caught:
+                settings.get_settings()
+        finally:
+            settings.get_settings.cache_clear()
+        sys.excepthook(caught.type, caught.value, caught.tb)  # what the process prints
+        said = capsys.readouterr().err
+        assert not leaked(said), said
+        assert "StartupRefusedError: settings refused: " in said, said
+        return said
+
+    monkeypatch.setenv("CLOUDOPTICS_ENVIRONMENT", "staging")
+    monkeypatch.setenv("CLOUDOPTICS_AUTH_MODE", "dev")
+    monkeypatch.setenv("CLOUDOPTICS_DATABASE_URL", f"postgresql://cloudoptics:{TOKEN}@db/x")
+    monkeypatch.setenv("CLOUDOPTICS_WORKER_CONCURRENCY", "0")
+    monkeypatch.setenv("CLOUDOPTICS_BILLING_STRIPE_WEBHOOK_IPS", EMAIL)
+    said = refused()
+    assert "CLOUDOPTICS_WORKER_CONCURRENCY: Input should be greater than or equal to 1" in said
+    assert "CLOUDOPTICS_BILLING_STRIPE_WEBHOOK_IPS: billing_stripe_webhook_ips must be" in said
+    # Each setting valid by itself, refused together (a model validator names no field).
+    monkeypatch.delenv("CLOUDOPTICS_WORKER_CONCURRENCY")
+    monkeypatch.delenv("CLOUDOPTICS_BILLING_STRIPE_WEBHOOK_IPS")
+    assert "settings refused: auth_mode=dev is not allowed in staging" in refused()
+
+
 async def run_jobs(queue: procrastinate.App, caplog: pytest.LogCaptureFixture) -> str:
     """``queue``'s jobs run once by a real worker with the platform's deadline middleware, and
     what Procrastinate logged, as a handler writes it."""
@@ -985,8 +1017,8 @@ OWN_WORDS = {
     "ProviderError": "our words, an HTTP status and a type name (identity/auth.py)",
     "ProviderCredentialError": "ProviderError's: our words and an HTTP status",
     "TokenRefusedError": "four fixed reasons a token is refused (identity/auth.py)",
-    "StartupRefusedError": "setting names, the environment and our broker role's name "
-    "(platform/settings.py); RB-18 acts on them",
+    "StartupRefusedError": "setting names, the environment, our broker role's name and our "
+    "validators' or pydantic's words, no value (platform/settings.py); RB-18 acts on them",
     "JobDeadlineError": "a task name and seconds (platform/jobs.py); RB-12 quotes it",
 }
 
