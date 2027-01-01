@@ -188,6 +188,7 @@ items:
       - "apps/api/tests/test_own_checks.py::test_r6b_is_verified_when_the_bill_stops_on_two_full_days"
       - "apps/api/tests/test_own_checks_r8.py::test_r8_the_offer_gone_is_not_a_purchase"
       - "apps/api/tests/test_own_checks_r8.py::test_r8_a_plan_bought_after_the_row_opened_is_verified"
+      - "apps/api/tests/test_own_checks_r8.py::test_r8_a_plan_the_newest_read_no_longer_lists_is_not_held"
       - "apps/api/tests/test_own_checks.py::test_a_workspace_setting_change_is_not_its_fix"
       - "apps/api/tests/test_own_checks.py::test_a_run_stamps_each_row_with_the_settings_it_ran_under"
       - "apps/api/tests/test_own_checks.py::test_a_row_stored_before_the_fingerprint_is_read_as_before"
