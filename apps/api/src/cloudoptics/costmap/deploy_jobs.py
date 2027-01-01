@@ -143,6 +143,7 @@ from cloudoptics.costmap.profile.features import (
     cpu_parts,
     demand,
     demand_parts,
+    first_hour,
     hourly,
     parsed,
     zone,
@@ -2697,6 +2698,7 @@ def series_facts(stored: Mapping[SeriesKey, Series], now: datetime) -> SeriesFac
     change = None
     parts = demand_parts(items)
     if parts:
+        # YEAR-DEMAND: a door newer than our 28 days is unknown before it is known to exist.
         r = hourly(parts, frame)
         half = len(r) // 2
         whole = [v for v in r if v is not None]
@@ -2774,16 +2776,26 @@ def year_months(now: datetime) -> tuple[datetime, tuple[int, ...]]:
 def year_demand(
     stored: Mapping[Any, Series], start: datetime, hours: int
 ) -> list[float | None] | None:
-    """The hourly demand over ``hours`` from ``start``, or None when the stored series don't
-    reach back to ``start`` and on to the end (missing history is never zero traffic)."""
+    """The hourly demand over ``hours`` from ``start``, or None when it doesn't reach back to
+    ``start`` on a real point, or the stored series don't reach on to the end (missing history
+    is never zero traffic).
+
+    A stored series starts at its read's start, a year back, whether or not the door existed
+    then (no creation time is kept): the check is where the demand's resource is known to
+    exist (``features.first_hour``, the rule the report's series uses: the first point of any
+    stored series of the same load balancer, target group or queue), not the series' start. So
+    a load balancer first reported 5 months into the year is "not enough history", not 5
+    months of no requests (YEAR-DEMAND), while a door whose target group's healthy hosts were
+    read from the year's start is read as quiet until its first request (review round 1 S2).
+    A door with no point and nothing else of it stored in the whole year is "not enough
+    history" too (N1): nothing shows it was there. An older and a newer target group start at
+    the older; quiet hours inside the series stay zero."""
     parts = demand_parts(parsed(stored, HOUR_S))
-    if not parts:
-        return None
+    first = first_hour(parts)
     end = start + timedelta(hours=hours)
-    if min(p.series.start for p in parts) > start or max(p.series.end for p in parts) < end:
+    if first is None or first > start or max(p.series.end for p in parts) < end:
         return None
-    first = min(p.series.start for p in parts)
-    return list(hourly(parts, Frame(start, end, first, ZoneInfo("UTC"))))
+    return list(hourly(parts, Frame(start, end, start, ZoneInfo("UTC"))))
 
 
 def _band(calib: Calibration | None) -> tuple[Calibration | None, ...]:

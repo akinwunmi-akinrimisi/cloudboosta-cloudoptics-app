@@ -24,12 +24,17 @@ from cloudoptics.costmap.profile.features import (
     MIN_HISTORY_DAYS,
     QUIET_SHARE,
     ZERO_TRAFFIC_METRICS,
+    Parsed,
     StaticFacts,
     compute,
     demand,
+    demand_parts,
+    exists_from,
+    first_hour,
+    parsed,
     zone,
 )
-from cloudoptics.costmap.profile.series import Series, SeriesKey
+from cloudoptics.costmap.profile.series import Series, SeriesKey, parse_key
 
 FIXTURES = Path(__file__).parent / "fixtures" / "profile"
 COSTMAP = Path(__file__).parents[1] / "src" / "cloudoptics" / "costmap"
@@ -328,6 +333,341 @@ def test_calibration_for_an_auto_scaling_group() -> None:
     assert got.b == pytest.approx(0.5) and got.a == pytest.approx(360.0)
     assert got.r2 == pytest.approx(1.0)
     assert cal.calibration_for(_workload("lambda_fn"), series, STATIC, now=NOW) is None
+
+
+#: YEAR-DEMAND: a load balancer added (or replaced by IaC, a new metric key) 10 days ago, in
+#: front of instances with CPU for 60 days. Both series as the profile job stores them: from
+#: the read's start, with no point for the door before it existed (no creation time is kept).
+NEW_DOOR_DAYS, CPU_DAYS = 10, 60
+
+
+def _new_door() -> dict[SeriesKey, Series]:
+    req = _key("AWS/ApplicationELB", "RequestCount", "LoadBalancer=app/new/2", "Sum")
+    cpu = _key("AWS/EC2", "CPUUtilization", "AutoScalingGroupName=g", "Average")
+    n = CPU_DAYS * 24
+    born = n - NEW_DOOR_DAYS * 24
+    # The door's minutes: 14 days read, the first 4 before it existed.
+    m = 14 * 1440
+    m_born = m - NEW_DOOR_DAYS * 1440
+    requests = tuple(None if i < born else 100.0 for i in range(n))
+    return {
+        (req, 3600): Series(END - timedelta(hours=n), 3600, requests),
+        (cpu, 3600): _hours(n, 30.0),
+        (req, 60): Series(
+            END - timedelta(days=14), 60, tuple(None if i < m_born else 2.0 for i in range(m))
+        ),
+    }
+
+
+def test_profile_of_a_door_newer_than_the_compute_reads_only_its_own_hours() -> None:
+    """YEAR-DEMAND: the hours before the door's first point are unknown, not zero traffic. So
+    the month's requests are scaled up from the door's own 10 days (as any short history is),
+    no recent hour reads as idle, the 12-week trend has too few whole weeks, the recent hours
+    with demand are the door's only, and the minutes before it are not zero."""
+    got = compute(_workload("asg"), _new_door(), STATIC, now=NOW, tz="UTC")
+    assert got.req_month == pytest.approx(100.0 * 30 * 24)
+    assert got.rate_mean_h == pytest.approx(100.0)
+    assert got.zero_hour_share == 0.0 and got.quiet_hour_share == 0.0
+    assert got.trend_month_pct is None
+    assert got.coverage_share == pytest.approx(NEW_DOOR_DAYS / 28)
+    assert got.peak_to_mean_m == pytest.approx(1.0) and got.burst_cv_m == pytest.approx(0.0)
+    assert got.rate_p50_m == pytest.approx(2.0)
+    # The workload itself was first seen with its CPU (unchanged).
+    assert got.history_days == CPU_DAYS
+
+
+def test_calibration_of_a_door_newer_than_the_fit_window_fits_only_its_own_hours() -> None:
+    """YEAR-DEMAND: an Auto Scaling group whose CPU follows 360 + 0.5 r vCPU-seconds all along,
+    behind a load balancer replaced 10 days ago (the old one's requests are under a key the
+    map no longer has). The 18 days before the new door's first point are not hours of zero
+    requests at the old CPU: they are left out, and the line is the true one."""
+    req = _key("AWS/ApplicationELB", "RequestCount", "LoadBalancer=app/new/2", "Sum")
+    cpu = _key("AWS/EC2", "CPUUtilization", "AutoScalingGroupName=g", "Average")
+    units = _key("AWS/AutoScaling", "GroupInServiceInstances", "AutoScalingGroupName=g", "Average")
+    n = 28 * 24
+    born = n - NEW_DOOR_DAYS * 24
+    r = [1000.0 + 100 * (i % 24) for i in range(n)]
+    pct = [(360 + 0.5 * x) / (2 * 2 * 3600) * 100 for x in r]
+    start = END - timedelta(hours=n)
+    series = {
+        (req, 3600): Series(start, 3600, tuple(None if i < born else x for i, x in enumerate(r))),
+        (cpu, 3600): Series(start, 3600, tuple(pct)),
+        (units, 3600): _hours(n, 2.0),
+    }
+    got = cal.calibration_for(_workload("asg"), series, STATIC, now=NOW)
+    assert got is not None and got.n == NEW_DOOR_DAYS * 24
+    assert got.b == pytest.approx(0.5) and got.a == pytest.approx(360.0)
+
+
+def test_calibration_of_an_ecs_service_before_container_insights_was_on() -> None:
+    """YEAR-DEMAND, the same rule for every count (``features.hourly``): Container Insights
+    turned on 10 days ago. ``RunningTaskCount`` has no point before that, and those hours are
+    unknown, not hours with no task running at the service's CPU (which would fit as zero
+    vCPU-seconds for real requests)."""
+    req = _key("AWS/ApplicationELB", "RequestCount", "LoadBalancer=app/a/1", "Sum")
+    cpu = _key("AWS/ECS", "CPUUtilization", "ClusterName=c;ServiceName=s", "Average")
+    tasks = _key(
+        "ECS/ContainerInsights", "RunningTaskCount", "ClusterName=c;ServiceName=s", "Average"
+    )
+    n = 28 * 24
+    on = n - NEW_DOOR_DAYS * 24
+    r = [1000.0 + 100 * (i % 24) for i in range(n)]
+    pct = [(360 + 0.5 * x) / (2 * 2 * 3600) * 100 for x in r]
+    start = END - timedelta(hours=n)
+    series = {
+        (req, 3600): Series(start, 3600, tuple(r)),
+        (cpu, 3600): Series(start, 3600, tuple(pct)),
+        (tasks, 3600): Series(start, 3600, tuple(None if i < on else 2.0 for i in range(n))),
+    }
+    got = cal.calibration_for(_workload("ecs_service"), series, STATIC, now=NOW)
+    assert got is not None and got.n == NEW_DOOR_DAYS * 24
+    assert got.b == pytest.approx(0.5) and got.a == pytest.approx(360.0)
+
+
+def test_lambda_concurrency_of_a_function_newer_than_its_api() -> None:
+    """YEAR-DEMAND, the same rule for ``ConcurrentExecutions``: a function replaced 10 days
+    ago (a new name, so a new metric key) behind an API read for 60 days. Its hours before its
+    first point are unknown, not zero in flight, so the mean is over its own hours."""
+    api = _key("AWS/ApiGateway", "Count", "ApiId=a1", "Sum")
+    conc = _key("AWS/Lambda", "ConcurrentExecutions", "FunctionName=f2", "Maximum")
+    n = CPU_DAYS * 24
+    born = n - NEW_DOOR_DAYS * 24
+    series = {
+        (api, 3600): _hours(n, 3600.0),
+        (conc, 3600): Series(
+            END - timedelta(hours=n), 3600, tuple(None if i < born else 4.0 for i in range(n))
+        ),
+    }
+    got = compute(_workload("lambda_fn"), series, STATIC, now=NOW, tz="UTC")
+    assert got.concurrency_mean == pytest.approx(4.0) and got.busy_share == pytest.approx(1.0)
+
+
+#: The load balancer's ``ConsumedLCUs`` ("Reporting criteria: Always reported", ALB CloudWatch
+#: metrics, read 1 Jan 2027), as the profile plan stores it (``plan._alb``).
+NEW_DOOR_LCUS = _key("AWS/ApplicationELB", "ConsumedLCUs", "LoadBalancer=app/new/2", "Sum")
+
+
+def test_profile_of_a_door_that_existed_before_its_first_request_reads_zeros() -> None:
+    """YEAR-DEMAND review round 1 S2: the same door as above, but its load balancer's
+    always-reported LCUs have points for all 60 days. It existed and no request came, so the
+    hours and minutes before its first request are zero traffic, not unknown: the month is the
+    door's own 10 days of requests, 18 of the recent 28 days are idle, and the report's demand
+    series starts where the load balancer does."""
+    series = {**_new_door(), (NEW_DOOR_LCUS, 3600): _hours(CPU_DAYS * 24, 0.01)}
+    got = compute(_workload("asg"), series, STATIC, now=NOW, tz="UTC")
+    assert got.req_month == pytest.approx(100.0 * 24 * NEW_DOOR_DAYS)
+    assert got.zero_hour_share == pytest.approx((28 - NEW_DOOR_DAYS) / 28)
+    assert got.coverage_share == pytest.approx(1.0)
+    # 14 days of minutes, the first 4 idle: the median minute is the door's 2 a minute.
+    assert got.peak_to_mean_m == pytest.approx(14 / NEW_DOOR_DAYS)
+    r = demand(None, series, now=NOW)
+    assert r is not None and r.start == END - timedelta(days=CPU_DAYS)
+    assert r.values[0] == 0.0 and r.values[-1] == 100.0
+
+
+def test_minutes_of_a_target_group_newer_than_its_load_balancer() -> None:
+    """YEAR-DEMAND review round 1 S1 (probe P1): the minutes are the load balancer's (a target
+    group has no per-minute read, ``plan._alb``), so the hours a new target group was not there
+    do not make the load balancer's quiet minutes unknown. The load balancer served 120 requests
+    an hour 09:00-17:00 for 60 days (2 a minute) and none otherwise; a new target group reports
+    from 5 days ago. Two thirds of the minutes are idle: median 0, peak 3 x the mean."""
+    lb = _key("AWS/ApplicationELB", "RequestCount", "LoadBalancer=app/a/1", "Sum")
+    tg = _key(
+        "AWS/ApplicationELB",
+        "RequestCount",
+        "LoadBalancer=app/a/1;TargetGroup=targetgroup/new/2",
+        "Sum",
+    )
+    cpu = _key("AWS/EC2", "CPUUtilization", "AutoScalingGroupName=g", "Average")
+    n, m = CPU_DAYS * 24, 14 * 1440
+    hs, ms = END - timedelta(hours=n), END - timedelta(days=14)
+    born = END - timedelta(days=5)
+
+    def busy(t: datetime) -> bool:
+        return 9 <= t.hour < 17
+
+    at = [hs + timedelta(hours=i) for i in range(n)]
+    series = {
+        (lb, 3600): Series(hs, 3600, tuple(120.0 if busy(t) else None for t in at)),
+        (tg, 3600): Series(hs, 3600, tuple(120.0 if busy(t) and t >= born else None for t in at)),
+        (cpu, 3600): _hours(n, 30.0),
+        (lb, 60): Series(
+            ms, 60, tuple(2.0 if busy(ms + timedelta(minutes=i)) else None for i in range(m))
+        ),
+    }
+    got = compute(_workload("asg"), series, STATIC, now=NOW, tz="UTC")
+    assert got.rate_p50_m == 0.0
+    assert got.peak_to_mean_m == pytest.approx(3.0)
+    assert got.burst_cv_m == pytest.approx(2**0.5)
+    assert got.ramp_5m_p99 is None
+
+
+def test_demand_of_a_door_with_no_request_in_the_whole_read_is_zero_from_first_seen() -> None:
+    """#261's fallback, kept (review round 1 RM5): a door with no point at all in the read and
+    nothing else showing when it began reads zero from the workload's first seen (as a function
+    never invoked does), not unknown."""
+    req = _key("AWS/ApplicationELB", "RequestCount", "LoadBalancer=app/idle/1", "Sum")
+    cpu = _key("AWS/EC2", "CPUUtilization", "AutoScalingGroupName=g", "Average")
+    n = 30 * 24
+    series = {(req, 3600): _hours(n, None), (cpu, 3600): _hours(n, 30.0)}
+    got = demand(None, series, now=NOW)
+    assert got is not None and got.start == END - timedelta(hours=n)
+    assert set(got.values) == {0.0} and len(got.values) == n
+
+
+def test_first_hour_reads_counts_only() -> None:
+    """#274 review round 1 N4: the hour a count's zeros start comes from counts only. A CPU
+    series read with it (none is today, but nothing stops a caller) never starts a count's
+    zeros, even carrying a start of its own."""
+    early, late = END - timedelta(days=20), END - timedelta(days=5, minutes=30)
+    cpu = Parsed(
+        parse_key(_key("AWS/EC2", "CPUUtilization", "AutoScalingGroupName=g", "Average")),
+        _hours(24, 30.0),
+        known_from=early,
+    )
+    req = Parsed(
+        parse_key(_key("AWS/ApplicationELB", "RequestCount", "LoadBalancer=app/a/1", "Sum")),
+        _hours(24, 1.0),
+        known_from=late,
+    )
+    assert first_hour([cpu]) is None
+    assert first_hour([cpu, req]) == END - timedelta(days=5, hours=1)
+
+
+ALB_NS, SQS_NS = "AWS/ApplicationELB", "AWS/SQS"
+LB_REQ = _key(ALB_NS, "RequestCount", "LoadBalancer=app/a/1", "Sum")
+TG_REQ = _key(ALB_NS, "RequestCount", "LoadBalancer=app/a/1;TargetGroup=targetgroup/t/9", "Sum")
+TG_HEALTHY = "LoadBalancer=app/a/1;TargetGroup=targetgroup/t/9"
+SENT = _key(SQS_NS, "NumberOfMessagesSent", "QueueName=jobs", "Sum")
+ACCOUNT_WIDE = _key("AWS/Lambda", "ConcurrentExecutions", "", "Maximum")
+
+#: (a count, another stored series, whether that series shows the count's resource existed).
+SAME_RESOURCE = [
+    pytest.param(
+        LB_REQ, _key(ALB_NS, "ConsumedLCUs", "LoadBalancer=app/a/1", "Sum"), True, id="lb-lcus"
+    ),
+    pytest.param(
+        LB_REQ, _key(ALB_NS, "HealthyHostCount", TG_HEALTHY, "Average"), True, id="lb-by-its-tg"
+    ),
+    pytest.param(
+        LB_REQ,
+        _key(ALB_NS, "ConsumedLCUs", "AvailabilityZone=eu-west-2a;LoadBalancer=app/a/1", "Sum"),
+        True,
+        id="lb-by-an-az-series",
+    ),
+    pytest.param(
+        LB_REQ,
+        f"444455556666|{R}|{ALB_NS}|ConsumedLCUs|LoadBalancer=app/a/1|Sum",
+        False,
+        id="another-account",
+    ),
+    pytest.param(
+        LB_REQ,
+        f"{A}|eu-west-1|{ALB_NS}|ConsumedLCUs|LoadBalancer=app/a/1|Sum",
+        False,
+        id="another-region",
+    ),
+    pytest.param(
+        LB_REQ,
+        _key("AWS/NetworkELB", "ProcessedBytes", "LoadBalancer=app/a/1", "Sum"),
+        False,
+        id="another-namespace",
+    ),
+    pytest.param(
+        LB_REQ,
+        _key(ALB_NS, "ConsumedLCUs", "LoadBalancerName=app/a/1", "Sum"),
+        False,
+        id="another-dimension-name",
+    ),
+    pytest.param(
+        LB_REQ, _key(ALB_NS, "ConsumedLCUs", "LoadBalancer=app/a/2", "Sum"), False, id="another-lb"
+    ),
+    pytest.param(
+        LB_REQ,
+        _key(ALB_NS, "ConsumedLCUs", "LoadBalancer=app/a/10", "Sum"),
+        False,
+        id="a-value-it-prefixes",
+    ),
+    pytest.param(
+        TG_REQ, _key(ALB_NS, "HealthyHostCount", TG_HEALTHY, "Average"), True, id="tg-healthy-hosts"
+    ),
+    pytest.param(
+        TG_REQ,
+        _key(ALB_NS, "HealthyHostCount", TG_HEALTHY.replace("t/9", "t/8"), "Average"),
+        False,
+        id="another-tg",
+    ),
+    pytest.param(
+        TG_REQ,
+        _key(ALB_NS, "ConsumedLCUs", "LoadBalancer=app/a/1", "Sum"),
+        False,
+        id="tg-not-by-its-lb",
+    ),
+    pytest.param(
+        SENT,
+        _key(SQS_NS, "ApproximateNumberOfMessagesVisible", "QueueName=jobs", "Maximum"),
+        True,
+        id="queue-depth",
+    ),
+    pytest.param(
+        SENT,
+        _key(SQS_NS, "ApproximateNumberOfMessagesVisible", "QueueName=other", "Maximum"),
+        False,
+        id="another-queue",
+    ),
+    pytest.param(
+        ACCOUNT_WIDE,
+        _key("AWS/Lambda", "ConcurrentExecutions", "FunctionName=f", "Maximum"),
+        False,
+        id="no-dimensions-another-series",
+    ),
+    pytest.param(ACCOUNT_WIDE, ACCOUNT_WIDE, True, id="no-dimensions-its-own-series"),
+]
+
+
+@pytest.mark.parametrize(("count", "other", "shows"), SAME_RESOURCE)
+def test_a_count_is_known_from_its_own_resources_series_only(
+    count: str, other: str, shows: bool
+) -> None:
+    """#274 round 1 re-verify R1-N1 and R1-N2: the same-resource rule, one check at a time.
+    Another series shows that a count's resource existed only with the same account, Region
+    and namespace, and every one of the count's dimensions at the same value. Extra dimensions
+    are a part of the resource (a target group of the load balancer, an Availability Zone); the
+    load balancer's series never show a target group. A count with no dimensions names no
+    resource, so only its own series counts."""
+    at = datetime(2026, 1, 1, tzinfo=UTC)
+    assert exists_from(parse_key(count), [(parse_key(other), at)]) == (at if shows else None)
+
+
+def test_two_doors_or_two_queues_each_start_with_their_own_series() -> None:
+    """R1-N1's real case: a workload with an older and a newer load balancer, and one with an
+    older and a newer queue (the old one read all year with nothing sent to it, as a
+    dead-letter queue is). Each door's and queue's counts are known from its own series only,
+    so the newer one's never start at the older one's first point: the same dimension names,
+    other values. The newer queue's demand starts when it does."""
+    n = CPU_DAYS * 24
+    start, born = END - timedelta(hours=n), END - timedelta(days=NEW_DOOR_DAYS)
+    old = _hours(n, 1.0)
+    new = Series(start, 3600, tuple(None if i < n - NEW_DOOR_DAYS * 24 else 1.0 for i in range(n)))
+    doors = {
+        (_key(ALB_NS, "ConsumedLCUs", "LoadBalancer=app/old/1", "Sum"), 3600): old,
+        (_key(ALB_NS, "RequestCount", "LoadBalancer=app/old/1", "Sum"), 3600): old,
+        (_key(ALB_NS, "ConsumedLCUs", "LoadBalancer=app/new/2", "Sum"), 3600): new,
+        (_key(ALB_NS, "RequestCount", "LoadBalancer=app/new/2", "Sum"), 3600): new,
+        (_key(ALB_NS, "ActiveConnectionCount", "LoadBalancer=app/new/2", "Sum"), 3600): new,
+    }
+    queues = {
+        (_key(SQS_NS, "ApproximateNumberOfMessagesVisible", "QueueName=old", "Maximum"), 3600): old,
+        (_key(SQS_NS, "NumberOfMessagesSent", "QueueName=new", "Sum"), 3600): new,
+        (_key(SQS_NS, "ApproximateNumberOfMessagesVisible", "QueueName=new", "Maximum"), 3600): new,
+    }
+    for series in (doors, queues):
+        counts = [p for p in parsed(series, 3600) if p.zero_traffic]
+        assert len(counts) == 3  # every series but the LCUs (not a count)
+        for p in counts:
+            [name] = p.key.dimensions.values()
+            assert p.known_from == (born if "new" in name else start), p.key
+    assert first_hour(demand_parts(parsed(queues, 3600))) == born
 
 
 def test_capacity_weighted_cpu_counts_busy_hours_by_their_capacity() -> None:

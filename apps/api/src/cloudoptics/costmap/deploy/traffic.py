@@ -10,9 +10,10 @@ single days (review S1).
 
 - **Source.** The workload's hourly demand as the report reads it (``features.demand`` over the
   stored ``map_metric_series``, the profile job's tier-H/D series, kept 400 days): the same r_h
-  the curves multiply by k. No AWS call. The series starts at the demand metric's own first
-  point: before it (a load balancer or target group newer than the compute) there is no
-  reading.
+  the curves multiply by k. No AWS call. The series starts where the demand's resource is
+  known to exist (its first point, or an earlier point of the load balancer's, target group's or
+  queue's other series, ``features.first_hour``): before it (a load balancer or target group
+  newer than the compute) there is no reading.
 - **Days.** Whole local days in the application's time zone, as the draws take them: 24
   consecutive hours from local midnight. A day counts only when all 24 hours have a reading.
   Inside the series, an hour CloudWatch has no point for is no traffic (§2.2: "Elastic Load

@@ -26,6 +26,7 @@ from cloudoptics.costmap.model import MapNodeRecord, ScalingRow
 from cloudoptics.costmap.moves.catalogue import load_moves
 from cloudoptics.costmap.options.catalogue import load_catalogue
 from cloudoptics.costmap.profile.series import Series
+from cloudoptics.costmap.report.copy import BACKTEST_REASON
 
 D = Decimal
 ACCT, REGION = "111122223333", "us-east-1"
@@ -205,6 +206,178 @@ def inputs(
 
 def compute(inp: _BacktestInput, y: Year) -> dict[str, Any]:
     return deploy_jobs._backtest_compute(inp, y.start, y.months)
+
+
+# --- YEAR-DEMAND: the hours before the front door existed are unknown, never zero traffic ----
+
+#: A second target group behind the same load balancer (#261 review N10). Its key sorts before
+#: the older one's, so "the first part's first point" is not the older one's by luck (#274
+#: review round 1 N2).
+NEW_TG = REQUESTS.replace("targetgroup/web/1", "targetgroup/a-new/2")
+#: The series that show the door exists, as the profile plan stores them (``plan._alb``): the
+#: load balancer's ``ConsumedLCUs`` ("Always reported") and the target group's
+#: ``HealthyHostCount`` ("Reported if there are registered targets"; ALB CloudWatch metrics,
+#: read 1 Jan 2027).
+LCUS = f"{ACCT}|{REGION}|AWS/ApplicationELB|ConsumedLCUs|LoadBalancer=app/web/1|Sum"
+HEALTHY = (
+    f"{ACCT}|{REGION}|AWS/ApplicationELB|HealthyHostCount|"
+    "LoadBalancer=app/web/1;TargetGroup=targetgroup/web/1|Average"
+)
+LB_REQUESTS = f"{ACCT}|{REGION}|AWS/ApplicationELB|RequestCount|LoadBalancer=app/web/1|Sum"
+
+
+def born_at(y: Year, hour: int, key: str = REQUESTS) -> dict[Any, Series]:
+    """The year's stored series, with the front door ``key`` first reported at ``hour``.
+
+    CloudWatch has no point for a load balancer before it existed, and the profile job stores
+    what ``cw_reader.read_call`` returns: the read's whole grid from its start, ``None`` where
+    there is no point. So the stored series still starts at the year's start (no collector
+    stores a creation time, ``profile/plan.py``); it only has no point before ``hour``."""
+    out = y.stored()
+    values = tuple(None if h < hour else v for h, v in enumerate(y.requests))
+    out[(key, 3600)] = Series(y.start, 3600, values)
+    return out
+
+
+def test_backtest_door_newer_than_the_year_is_not_enough_history() -> None:
+    """A load balancer whose first CloudWatch point is 5 months into the back-test year, in
+    front of instances with CPU all year (an ALB added or replaced by IaC: a new metric key).
+    Its first 5 months are unknown, not zero traffic, so the back-test says "not enough
+    history" instead of calibrating on traffic that never happened."""
+    y = year()
+    five = sum(y.months[:5])
+    stored = born_at(y, five)
+    assert deploy_jobs.year_demand(stored, y.start, sum(y.months)) is None
+    got = compute(inputs(y, stored=stored), y)
+    assert got == {"workload_id": got["workload_id"], "status": "not_enough_history"}
+    # The same door with a point from the year's first hour is back-tested.
+    assert compute(inputs(y), y)["status"] == "reported"
+    # The words say why in this case too: not only "reading started later".
+    text, fix = BACKTEST_REASON["not_enough_history"]
+    assert "newer" in text and "load balancer" in text
+    assert "12 whole months of its traffic" in fix
+
+
+def test_backtest_door_must_reach_the_years_first_hour_on_a_real_point() -> None:
+    """The boundary: a first point on the year's first hour is enough, one an hour later is
+    not (the stored series reaching back is not: it starts at the read's start)."""
+    y = year()
+    hours = sum(y.months)
+    got = deploy_jobs.year_demand(born_at(y, 0), y.start, hours)
+    assert got is not None and got == y.requests
+    assert deploy_jobs.year_demand(born_at(y, 1), y.start, hours) is None
+    # A series from before the year whose first point is before the year's start: enough,
+    # and the hours before the year are not in it.
+    lead = 30 * DAY
+    early = Series(
+        y.start - timedelta(hours=lead),
+        3600,
+        (None,) * (lead - 10 * DAY) + (1.0,) * (10 * DAY) + tuple(y.requests),
+    )
+    got = deploy_jobs.year_demand({**y.stored(), (REQUESTS, 3600): early}, y.start, hours)
+    assert got == y.requests
+
+
+def test_backtest_keeps_genuine_zeros_inside_the_door_series() -> None:
+    """An idle night after the door's first point is zero traffic (the load balancer reports
+    nothing while no request flows), not unknown: those hours read 0."""
+    y = year()
+    quiet = range(100, 106)
+    values = tuple(None if h in quiet else v for h, v in enumerate(y.requests))
+    stored = {**y.stored(), (REQUESTS, 3600): Series(y.start, 3600, values)}
+    got = deploy_jobs.year_demand(stored, y.start, sum(y.months))
+    assert got is not None and [got[h] for h in quiet] == [0.0] * len(quiet)
+    assert got[99] == y.requests[99] and got[106] == y.requests[106]
+
+
+def test_backtest_older_and_newer_target_group_start_at_the_older() -> None:
+    """#261 review N10's shape in the back-test: a target group read all year and one added in
+    month 6. The demand reaches the year's start on the older one's points; the newer one adds
+    nothing before it existed. The newer one alone would not reach back."""
+    y = year()
+    six = sum(y.months[:5])
+    stored = born_at(y, six, key=NEW_TG)
+    got = deploy_jobs.year_demand(stored, y.start, sum(y.months))
+    assert got is not None
+    assert got[:six] == y.requests[:six]
+    assert got[six:] == [2 * v for v in y.requests[six:]]
+    alone = {k: v for k, v in stored.items() if k[0] != REQUESTS}
+    assert deploy_jobs.year_demand(alone, y.start, sum(y.months)) is None
+
+
+def test_backtest_door_that_existed_but_was_quiet_at_the_years_start() -> None:
+    """#274 review round 1 S2 (probe P3): an account first read on Saturday 31 Jan 2027 at
+    14:00, so its hourly read starts Saturday 31 Jan 2026 14:00; a business application served
+    on weekdays 09:00-17:00 only, back-tested on 1 Feb 2027 (the year starts Sunday 1 Feb 2026).
+    Its first request is Monday 2 Feb 09:00. The series that show the door existed make the 33
+    hours before it zero traffic, so the back-test runs; with nothing showing it, those hours
+    are unknown and it is not enough history."""
+    start, months = deploy_jobs.year_months(datetime(2027, 2, 1, 6, tzinfo=UTC))
+    hours = sum(months)
+    assert start == datetime(2026, 2, 1, tzinfo=UTC)
+    s0 = datetime(2026, 1, 31, 14, tzinfo=UTC)
+    n = int((start + timedelta(hours=hours) - s0).total_seconds() // 3600)
+    at = [s0 + timedelta(hours=i) for i in range(n)]
+    weekdays = tuple(50.0 if t.weekday() < 5 and 9 <= t.hour < 17 else None for t in at)
+    lcus, healthy = Series(s0, 3600, (0.01,) * n), Series(s0, 3600, (2.0,) * n)
+    tg_door = {(REQUESTS, 3600): Series(s0, 3600, weekdays)}
+    assert deploy_jobs.year_demand(tg_door, start, hours) is None
+    got = deploy_jobs.year_demand({**tg_door, (HEALTHY, 3600): healthy}, start, hours)
+    assert got is not None and len(got) == hours
+    assert got[:33] == [0.0] * 33 and got[33] == 50.0
+    # The load balancer's LCUs show the load balancer, not this target group, which can be
+    # newer than it (a target group replaced under an older load balancer: DEMAND-TG-SWAP).
+    assert deploy_jobs.year_demand({**tg_door, (LCUS, 3600): lcus}, start, hours) is None
+    # A door read at the load balancer: its own LCUs show it.
+    lb_door = {(LB_REQUESTS, 3600): Series(s0, 3600, weekdays), (LCUS, 3600): lcus}
+    got = deploy_jobs.year_demand(lb_door, start, hours)
+    assert got is not None and got[:33] == [0.0] * 33 and got[33] == 50.0
+
+
+def test_backtest_target_groups_series_show_its_load_balancer() -> None:
+    """The resource rule's direction (round 1 mutant R3): a target group's series carry its
+    load balancer's dimension too, so they show the load balancer was there; a door read at
+    the load balancer, quiet for the year's first 30 hours, reads those hours as zero when its
+    target group's healthy hosts were read then. (The other way round, the load balancer's
+    series never show a target group: see the test above.)"""
+    y = year()
+    hours = sum(y.months)
+    quiet = tuple(None if h < 30 else v for h, v in enumerate(y.requests))
+    stored = {k: v for k, v in y.stored().items() if k[0] != REQUESTS}
+    stored[(LB_REQUESTS, 3600)] = Series(y.start, 3600, quiet)
+    assert deploy_jobs.year_demand(stored, y.start, hours) is None
+    stored[(HEALTHY, 3600)] = Series(y.start, 3600, (3.0,) * hours)
+    got = deploy_jobs.year_demand(stored, y.start, hours)
+    assert got is not None and got[:30] == [0.0] * 30 and got[30:] == y.requests[30:]
+
+
+def test_backtest_quiet_door_is_reported_when_its_target_group_was_there() -> None:
+    """The same, through the back-test: the door's first request 30 hours into the year, its
+    target group's healthy hosts read from the year's first hour."""
+    y = year()
+    stored = born_at(y, 30)
+    assert compute(inputs(y, stored=stored), y)["status"] == "not_enough_history"
+    healthy = Series(y.start, 3600, (3.0,) * sum(y.months))
+    got = compute(inputs(y, stored={**stored, (HEALTHY, 3600): healthy}), y)
+    assert got["status"] == "reported"
+
+
+def test_backtest_door_with_no_request_all_year() -> None:
+    """#274 review round 1 N1 (probe P4): a door with no request in the whole year. Where its
+    target group's healthy hosts show it was there, the year is a year of no requests (as on
+    main); where nothing shows it, the year is unknown, and the words say so. A workload with
+    no demand series at all has no year either (not an error)."""
+    y = year()
+    hours = sum(y.months)
+    idle = {**y.stored(), (REQUESTS, 3600): Series(y.start, 3600, (None,) * hours)}
+    assert deploy_jobs.year_demand(idle, y.start, hours) is None
+    text, _ = BACKTEST_REASON["not_enough_history"]
+    assert "no reading shows" in text
+    there = {**idle, (HEALTHY, 3600): Series(y.start, 3600, (3.0,) * hours)}
+    assert deploy_jobs.year_demand(there, y.start, hours) == [0.0] * hours
+    no_door = {k: v for k, v in y.stored().items() if k[0] != REQUESTS}
+    assert deploy_jobs.year_demand(no_door, y.start, hours) is None
+    assert compute(inputs(y, stored=no_door), y)["status"] == "not_enough_history"
 
 
 # --- I2: the billed side --------------------------------------------------------------------

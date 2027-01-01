@@ -402,9 +402,14 @@ ACTUAL_DAYS_ONLY_DONE = "Actual engineer-days can only be given when marking a m
 BACKTEST_REASON: Mapping[str, tuple[str, str]] = MappingProxyType(
     {
         "not_enough_history": (
-            "Less than 12 whole months of hourly traffic is stored for this.",
-            "Nothing to change: it is back-tested once 12 whole months have been read. Keep "
-            "traffic reading on for the account.",
+            # YEAR-DEMAND: also when the front door is newer than the year (its months before
+            # are unknown, never zero traffic), or nothing read shows it was there a year ago
+            # (no request all year, and no other series of it: review round 1 N1).
+            "We have less than 12 whole months of this workload's traffic readings: reading "
+            "started later, its load balancer, API or queue is newer than that, or no reading "
+            "shows it was there a year ago.",
+            "Nothing to change: it is back-tested once 12 whole months of its traffic have been "
+            "read. Keep traffic reading on for the account.",
         ),
         "not_billed": (
             "We found no compute line for this workload's resources in the last three "
