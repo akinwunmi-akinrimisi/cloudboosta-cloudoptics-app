@@ -270,6 +270,8 @@ export interface BreakEvenView {
   today: number
   /** The quietest and the busiest week of the last 12, as multiples of today's traffic; null with too little history. */
   range12w: [number, number] | null
+  /** The whole weeks range12w covers, 4 to 12 (fewer for an application or front door younger than 12 weeks); null with it. */
+  range12wWeeks: number | null
   /** Why range12w is null, in the API's words; null when it isn't. */
   range12wWhy: string | null
   /** Traffic in six months at the measured trend, as a multiple of today's; null when unknown. */

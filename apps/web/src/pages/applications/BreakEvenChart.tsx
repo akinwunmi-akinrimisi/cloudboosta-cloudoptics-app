@@ -80,7 +80,9 @@ export function BreakEvenChart({ data, option, wanted }: { data: BreakEvenView; 
   ]
   const vetoLabel = (v: BreakEvenView['vetoed'][number]) => `${CHART.vetoed(v.reason)} (${CHART.stretch(v.kLo, v.kHi)})`
   // Either may be null: the 12-week range with too little history (range12wWhy says why), the trend when unknown.
-  const { range12w, range12wWhy, trend6m } = data
+  const { range12wWeeks: weeks, range12wWhy, trend6m } = data
+  // The range says how many weeks it covers (fewer than 12 for a newer door); without that it isn't shown.
+  const range12w = weeks ? data.range12w : null
 
   return (
     <figure className="flex min-w-0 flex-col gap-3 text-sm">
@@ -184,7 +186,7 @@ export function BreakEvenChart({ data, option, wanted }: { data: BreakEvenView; 
               <Swatch>
                 <line x1="2" x2="22" y1="11" y2="11" stroke="var(--text-primary)" strokeWidth={5} />
               </Swatch>
-              {CHART.range12w}
+              {CHART.range12w(weeks!)}
             </li>
           )}
           {trend6m !== null && (
@@ -223,7 +225,7 @@ export function BreakEvenChart({ data, option, wanted }: { data: BreakEvenView; 
           {data.vetoed.map((v) => (
             <p key={`${v.vetoId}-${v.kLo}`}>{CHART.vetoedLine(option, v.reason, CHART.stretch(v.kLo, v.kHi))}</p>
           ))}
-          {range12w && <p>{CHART.range12wLine(trafficTimes(range12w[0]), trafficTimes(range12w[1]))}</p>}
+          {range12w && <p>{CHART.range12wLine(weeks!, trafficTimes(range12w[0]), trafficTimes(range12w[1]))}</p>}
           {range12wWhy && <p>{range12wWhy}</p>}
           {trend6m !== null && <p>{CHART.trend(trafficTimes(trend6m))}</p>}
         </div>

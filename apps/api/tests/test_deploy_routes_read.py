@@ -490,7 +490,11 @@ async def test_break_even_404_for_pending(  # type: ignore[no-untyped-def]
         assert curve is not None
         assert len(body["points"]) == len(curve.curve) and body["today"] == 1
         assert [c["k"] for c in body["crossings"]] == [float(f"{c.k:.9g}") for c in curve.crossings]
-        assert (body["range12w"], body["range12wWhy"]) == ([0.6, 1.3], None)
+        assert (body["range12w"], body["range12wWeeks"], body["range12wWhy"]) == (
+            [0.6, 1.3],
+            12,
+            None,
+        )
         _write("deploy.breakeven.json", body, {})
     finally:
         clear(owner_sql, w)
@@ -500,33 +504,42 @@ def test_3d_4_break_even_shows_the_asked_workloads_own_range() -> None:
     """PRD 3d-4 (review S3, R1): the break-even view serves the asked workload's stored range,
     never another's, even when another workload comes first in the report; a range the report
     could not work out is null with why, and a report from before the range is null alone.
-    Figures go out to 3 significant figures."""
+    Figures go out to 3 significant figures. The weeks the range covers (review S4) are the
+    whole weeks from the first whole day read to the window's last day, at most 12; a range
+    with no first day read is not shown, since what it covers can't be said."""
 
     def wp(workload: str, r: dict[str, Any] | None) -> dict[str, Any]:
         return {"workload_id": workload, "options": [], "traffic_range": r}
+
+    def ranged(lo: str, hi: str, since: str | None = "2026-09-07") -> dict[str, Any]:
+        r = {"lo": lo, "hi": hi, "reason": None, "first_day": "2026-09-07"}
+        return {**r, "last_day": "2026-11-29", **({"from_day": since} if since else {})}
 
     stored = Stored(
         report_id="r1",
         created_at=DAY1,
         plan={
             "workloads": [
-                wp("wA", {"lo": "0.5", "hi": "2", "reason": None}),
+                wp("wA", ranged("0.5", "2")),
                 wp("wB", {"lo": None, "hi": None, "reason": HISTORY}),
                 wp("wC", None),
-                wp("wD", {"lo": "0.123456", "hi": "1.98765", "reason": None}),
-                wp("wF", {"lo": "0.000412", "hi": "1", "reason": None}),
+                wp("wD", ranged("0.123456", "1.98765", "2026-10-26")),  # 35 days
+                wp("wF", ranged("0.000412", "1")),
+                wp("wG", ranged("0.5", "2", None)),
             ]
         },
         reviews={},
         labels={},
     )
-    assert traffic_range12w(stored, "wA") == ((0.5, 2.0), None)
-    assert traffic_range12w(stored, "wB") == (None, RANGE12W_WHY[HISTORY])
-    assert traffic_range12w(stored, "wC") == (None, None)
-    assert traffic_range12w(stored, "wD") == ((0.123, 1.99), None)  # 3 significant figures
-    assert traffic_range12w(stored, "wE") == (None, None)
+    assert traffic_range12w(stored, "wA") == ((0.5, 2.0), 12, None)
+    assert traffic_range12w(stored, "wB") == (None, None, RANGE12W_WHY[HISTORY])
+    assert traffic_range12w(stored, "wC") == (None, None, None)
+    # 3 significant figures, over the 5 whole weeks read (review S4).
+    assert traffic_range12w(stored, "wD") == ((0.123, 1.99), 5, None)
+    assert traffic_range12w(stored, "wE") == (None, None, None)
     # A tiny level stays above zero (review N5): the page says "under 0.01", never "0".
-    assert traffic_range12w(stored, "wF") == ((0.000412, 1.0), None)
+    assert traffic_range12w(stored, "wF") == ((0.000412, 1.0), 12, None)
+    assert traffic_range12w(stored, "wG") == (None, None, None)
 
 
 async def test_workload_not_in_report_404(  # type: ignore[no-untyped-def]

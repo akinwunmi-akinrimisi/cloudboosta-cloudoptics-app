@@ -4,7 +4,8 @@ traffic range"; ``deploy/traffic.py``).
 The curves' k is a sustained level: k = 1 is today's traffic month. So the range is of weekly
 levels, not single days: every 7 consecutive whole local days in the last 84, their demand over
 today's demand for the same 7 kinds of day (a 7-day moving average of the seasonally adjusted
-days, FPP3 §3.3). The range is the quietest and the busiest such week. A day without a full
+days, FPP3 §3.3). The range is the quietest and the busiest such week, over the weeks read
+(fewer than 12 for an application or front door younger than that). A day without a full
 reading is left out, never read as zero, and so is every week that holds it; the bill's newest
 day, still being filled, and anything after it are never in the window; with fewer than 28
 consecutive whole days (22 weeks of 7) the range is null and says why.
@@ -17,6 +18,7 @@ import random
 import statistics
 from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
+from typing import Any
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -32,10 +34,12 @@ from cloudoptics.costmap.deploy.traffic import (
     WINDOW_DAYS,
     today_levels,
     traffic_range,
+    weeks_covered,
 )
 from cloudoptics.costmap.deploy.types import TrafficRange
 from cloudoptics.costmap.profile import features
 from cloudoptics.costmap.profile.series import Series
+from cloudoptics.costmap.report.copy import RANGE12W_WHY
 
 #: The end of the newest complete bill day (29 Nov 2026): the bill's 30 Nov is still filling.
 END = datetime(2026, 11, 30, tzinfo=UTC)
@@ -84,7 +88,8 @@ def test_3d_4_constants() -> None:
 def test_3d_4_steady_traffic_is_today_every_day() -> None:
     got = measure(hourly(120))
     assert (got.lo, got.hi, got.days, got.blocks, got.reason) == (1.0, 1.0, 84, WEEKS, None)
-    assert (got.first_day, got.last_day) == (FIRST, LAST)
+    assert (got.first_day, got.last_day, got.from_day) == (FIRST, LAST, FIRST)
+    assert got.from_day is not None and weeks_covered(got.from_day, LAST) == 12
 
 
 def test_3d_4_range_is_the_quietest_and_the_busiest_week() -> None:
@@ -95,12 +100,21 @@ def test_3d_4_range_is_the_quietest_and_the_busiest_week() -> None:
     assert (got.lo, got.hi, got.days) == (0.5, 2.0, 84)
 
 
-def test_3d_4_one_odd_day_moves_the_range_by_a_seventh() -> None:
-    """The curves' k is a month's level, so one outage or load test is not a level: a day at 3
-    times today's traffic and a day at none read as weeks at 9/7 and 6/7 (review S1)."""
+def test_3d_4_one_odd_day_moves_its_week_by_its_share_of_the_week() -> None:
+    """The curves' k is a month's level, so one outage or load test is not a level (review S1):
+    a day moves its week by its share of the week's traffic (review N6). When every day is
+    alike that is a seventh: a day at 3 times today's traffic and a day at none read as weeks at
+    9/7 and 6/7. A business application's weekday is more of its week (weekends at 0.1: 1 of
+    5.2), so a weekday outage reads 4.2/5.2, about a fifth off."""
     spike, outage = date(2026, 9, 10), date(2026, 9, 24)
     got = measure(hourly(120, lambda d: 3.0 if d == spike else 0.0 if d == outage else 1.0))
     assert (got.lo, got.hi) == (pytest.approx(6 / 7), pytest.approx(9 / 7))
+
+    def business(d: date) -> float:
+        return 0.0 if d == outage else 0.1 if d.weekday() >= 5 else 1.0
+
+    got = measure(hourly(120, business))
+    assert (got.lo, got.hi) == (pytest.approx(4.2 / 5.2), pytest.approx(1.0))
 
 
 def test_3d_4_holidays_do_not_set_the_low_end() -> None:
@@ -197,6 +211,65 @@ def test_3d_4_a_front_door_newer_than_the_compute_is_not_zero_before_it_existed(
     )
 
 
+def door(born: datetime, level: Callable[[datetime], float], *, key: str = "app/web/new") -> Any:
+    """What the report job reads for a front door first seen at ``born``, in front of instances
+    with CPU all year: both stored from tier H's first read a year back, as the profile job
+    stores them (no point before the door existed). ``level`` is R's multiple at each hour."""
+    now = END + timedelta(hours=6)
+    start = now - timedelta(days=365)
+    n = int((now - start).total_seconds() // 3600)
+    at = [start + timedelta(hours=h) for h in range(n)]
+    alb = f"123456789012|eu-west-2|AWS/ApplicationELB|RequestCount|LoadBalancer={key}|Sum"
+    cpu = "123456789012|eu-west-2|AWS/EC2|CPUUtilization|InstanceId=i-1|Average"
+    return {
+        (alb, 3600): Series(start, 3600, tuple(None if t < born else R * level(t) for t in at)),
+        (cpu, 3600): Series(start, 3600, tuple(30.0 for _ in at)),
+    }
+
+
+def test_3d_4_a_door_with_5_weeks_of_readings_covers_5_weeks() -> None:
+    """Review S4: a load balancer 35 days old, at twice its later traffic for its first 15
+    days. The range is over its own 35 days (29 weeks of 7), 0.70 to 1.40, and covers 5 whole
+    weeks, not 12: the page must say 5. The first whole day read is stored (``from_day``)."""
+    born = END - timedelta(days=35)
+    stored = door(born, lambda t: 2.0 if t < born + timedelta(days=15) else 1.0)
+    demand = features.demand(None, stored, now=END + timedelta(hours=6))
+    assert demand is not None and demand.start == born
+    got = measure(demand)
+    assert (round(got.lo or 0, 2), round(got.hi or 0, 2), got.days, got.blocks) == (
+        0.7,
+        1.4,
+        35,
+        29,
+    )
+    assert (got.from_day, got.first_day, got.last_day) == (born.date(), FIRST, LAST)
+    assert got.from_day is not None and weeks_covered(got.from_day, got.last_day) == 5
+
+
+def test_3d_4_weeks_covered_is_whole_weeks_up_to_12() -> None:
+    days = (28, 34, 35, 83, 84, 90)
+    got = [weeks_covered(LAST - timedelta(days=n - 1), LAST) for n in days]
+    assert got == [4, 4, 5, 11, 12, 12]
+
+
+def test_3d_4_an_older_and_a_newer_target_group_start_at_the_older() -> None:
+    """Review N10: two target groups behind the load balancer, one a year old and one added 40
+    days ago. The demand series starts at the older one's first point (its days are read), and
+    the new one's hours before it existed add nothing, not zero weeks."""
+    now = END + timedelta(hours=6)
+    start = now - timedelta(days=365)
+    born = END - timedelta(days=40)
+    lb = "LoadBalancer=app/web/1"
+    old = door(start, lambda _: 0.5, key=f"{lb};TargetGroup=targetgroup/old/1")
+    new = door(born, lambda _: 0.5, key=f"{lb};TargetGroup=targetgroup/new/2")
+    demand = features.demand(None, {**old, **new}, now=now)
+    assert demand is not None and demand.start == start
+    got = measure(demand)
+    # 84 days read; the weeks before the new group are at half the later level.
+    assert (got.days, got.from_day) == (84, FIRST)
+    assert got.lo is not None and got.hi is not None and got.hi / got.lo == pytest.approx(2.0)
+
+
 def test_3d_4_the_bill_day_still_filling_is_never_today() -> None:
     """The window ends on the newest complete bill day, where today's traffic month ends. The
     days after it (the bill's 30 Nov, still filling, and CloudWatch's day in progress) never
@@ -233,6 +306,9 @@ def test_3d_4_fewer_than_28_days_of_readings_is_null_with_why() -> None:
     )
     # No series, or no traffic month to compare with: nothing to measure against.
     assert traffic_range(None, END, "UTC", None).reason == HISTORY
+    # Review N7: what the page says is what the rule needs, days in a row (a clock change or a
+    # gap costs the 7 weeks holding it, so 29 or more days can still be too few).
+    assert RANGE12W_WHY[HISTORY].endswith(f"we need {MIN_DAYS // 7} weeks of readings in a row.")
 
 
 def test_3d_4_readings_behind_the_bill_say_so() -> None:
@@ -309,6 +385,7 @@ def test_3d_4_the_plan_stores_each_workloads_range() -> None:
         "first_day": "2026-09-07",
         "last_day": "2026-11-29",
         "reason": None,
+        "from_day": "2026-09-07",
     }
     assert stored[fn.workload.workload_id]["reason"] == HISTORY
     versions = {"options": "o1", "vetoes": "v1", "moves": "m1"}

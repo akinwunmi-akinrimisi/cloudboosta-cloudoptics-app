@@ -955,7 +955,10 @@ RANGE_LEGEND = (
 #: (ADR-024 §4.5.1; ``deploy.traffic``), shown under the chart instead of the range.
 RANGE12W_WHY: Mapping[str, str] = MappingProxyType(
     {
-        "history": "Not enough history yet to show your last 12 weeks: we need 28 days.",
+        "history": (
+            "Not enough history yet to show your last 12 weeks: "
+            "we need 4 weeks of readings in a row."
+        ),
         "readings_behind": "Your last 12 weeks show once our newest traffic readings are in.",
         "no_traffic_today": "Your last 12 weeks can't show: there is no traffic today to compare.",
     }

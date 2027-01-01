@@ -29,12 +29,17 @@ single days (review S1).
   kind the month has no day of takes the mean of all its days, as the draws pick any day then).
   That is a 7-day moving average of the seasonally adjusted days (FPP3 §3.3: "a 7-MA can be used
   to estimate the trend-cycle of daily data with a weekly seasonality"): one holiday, outage or
-  load test moves a week by a seventh, day-to-day noise mostly cancels, and since every week
+  load test moves its week by its share of the week's traffic (a seventh when every day is
+  alike, about a fifth for a business application's weekday), day-to-day noise mostly
+  cancels, and since every week
   holds each day of the week once, a weekend on other days than the draws' Saturday and Sunday
   doesn't widen it. A week holding a day left out (no reading, or a clock change) is left out:
   in most zones at most one clock change falls in 84 days, so at most 7 of the 78 weeks.
 - **Range.** The lowest and the highest weekly level (the page says "your traffic ran from …
-  to …"). With fewer than ``MIN_BLOCKS`` weeks (28 consecutive whole days) it is null with
+  to …"), over the weeks read: an application or front door younger than 12 weeks has fewer,
+  so the first whole day read is kept (``from_day``) and the page says how many whole weeks the
+  range covers (``weeks_covered``, review S4). With fewer than ``MIN_BLOCKS`` weeks (28
+  consecutive whole days) it is null with
   ``HISTORY``; with today's month not built because the readings stop before ``end``,
   ``BEHIND``; when today's month has no traffic at all, ``NO_TRAFFIC_TODAY``.
 
@@ -64,6 +69,7 @@ __all__ = [
     "today_levels",
     "traffic_range",
     "weekly_levels",
+    "weeks_covered",
 ]
 
 #: Twelve weeks.
@@ -144,6 +150,12 @@ def weekly_levels(
     return out
 
 
+def weeks_covered(from_day: date, last_day: date) -> int:
+    """The whole weeks from the first whole day read to the window's last day, at most 12: what
+    the page says the range is over ("Over the last {n} weeks", review S4)."""
+    return min((last_day - from_day).days + 1, WINDOW_DAYS) // BLOCK_DAYS
+
+
 def _behind(series: Series | None, end: datetime) -> bool:
     """The readings started before ``end`` but stop short of it."""
     if series is None or series.start >= end:
@@ -160,13 +172,14 @@ def traffic_range(
     last = end.astimezone(ZoneInfo(tz)).date() - timedelta(days=1)
     first = last - timedelta(days=WINDOW_DAYS - 1)
     days = daily_demand(series, tz, first, last)
+    since = min(days) if days else None  # the first whole day read
     levels = today_levels(history)
     if levels is None:
         why = BEHIND if _behind(series, end) else HISTORY
-        return TrafficRange(None, None, len(days), 0, first, last, why)
+        return TrafficRange(None, None, len(days), 0, first, last, why, since)
     if all(v <= 0 for v in levels.values()):
-        return TrafficRange(None, None, len(days), 0, first, last, NO_TRAFFIC_TODAY)
+        return TrafficRange(None, None, len(days), 0, first, last, NO_TRAFFIC_TODAY, since)
     weeks = weekly_levels(days, levels, first, last)
     if len(weeks) < MIN_BLOCKS:
-        return TrafficRange(None, None, len(days), len(weeks), first, last, HISTORY)
-    return TrafficRange(min(weeks), max(weeks), len(days), len(weeks), first, last)
+        return TrafficRange(None, None, len(days), len(weeks), first, last, HISTORY, since)
+    return TrafficRange(min(weeks), max(weeks), len(days), len(weeks), first, last, None, since)

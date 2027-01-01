@@ -330,8 +330,10 @@ class TrafficRange:
     """The 12-week traffic range of the break-even view (ADR-024 §4.5.1, "The 12-week traffic
     range"; ``traffic.traffic_range``): the quietest (``lo``) and the busiest (``hi``) week of 7
     consecutive whole local days among the last 84, as multiples of today's traffic month, over
-    ``blocks`` such weeks from ``days`` days with a reading, ``first_day`` to ``last_day``.
-    ``lo`` and ``hi`` are ``None`` with a ``reason`` (``traffic.HISTORY``, ``traffic.BEHIND``,
+    ``blocks`` such weeks from ``days`` days with a reading, in the window ``first_day`` to
+    ``last_day``; ``from_day`` is the first whole day read in it (``None`` with none), from
+    which the page counts the weeks the range covers (``traffic.weeks_covered``). ``lo`` and
+    ``hi`` are ``None`` with a ``reason`` (``traffic.HISTORY``, ``traffic.BEHIND``,
     ``traffic.NO_TRAFFIC_TODAY``)."""
 
     lo: float | None
@@ -341,6 +343,7 @@ class TrafficRange:
     first_day: date | None
     last_day: date | None
     reason: str | None = None
+    from_day: date | None = None
 
 
 def _finite(value: object) -> object:

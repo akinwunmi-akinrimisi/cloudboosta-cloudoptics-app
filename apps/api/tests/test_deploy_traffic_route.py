@@ -14,7 +14,8 @@ range out from the stored series and stores it in the plan; the break-even route
   its load balancer's requests are stored from 1 Aug too, as a 365-day read stores them, with no
   point until 15 Sep. Those hours are unknown, not zero traffic: the days from 6 to 14 Sep in
   the window are left out.
-- **Weeks.** 15 to 21 Sep at half today's traffic, 22 to 28 Sep at twice: the range is 0.5 to 2.
+- **Weeks.** 15 to 21 Sep at half today's traffic, 22 to 28 Sep at twice: the range is 0.5 to 2,
+  over the 10 whole weeks from the door's first day, not 12 (review S4).
 - **The newest day.** From 30 Nov, the bill's day still filling, the series reads 3 times
   today's traffic, which must not reach the range.
 - **Too little history.** A second workspace whose series starts on 5 Nov has 25 days of
@@ -216,7 +217,8 @@ async def test_3d_4_break_even_serves_the_12_week_range_from_stored_series(  # t
             path(one.w.tenant, str(one.group), rest), headers=one.w.headers, params=params
         )
         assert r.status_code == 200, r.text
-        assert (r.json()["range12w"], r.json()["range12wWhy"]) == ([0.5, 2.0], None)
+        got = (r.json()["range12w"], r.json()["range12wWeeks"], r.json()["range12wWhy"])
+        assert got == ([0.5, 2.0], 10, None)  # 15 Sep to 28 Nov: 75 days, 10 whole weeks
 
         mine = stored_ranges(owner_sql, str(one.group))[one.wa.workload_id]
         # 15 Sep to 28 Nov is 75 New York days; 1 Nov (25 hours) is left out: 74 days, and the
@@ -228,7 +230,11 @@ async def test_3d_4_break_even_serves_the_12_week_range_from_stored_series(  # t
             62,
             None,
         )
-        assert (mine["first_day"], mine["last_day"]) == ("2026-09-06", "2026-11-28")
+        assert (mine["first_day"], mine["last_day"], mine["from_day"]) == (
+            "2026-09-06",
+            "2026-11-28",
+            "2026-09-15",
+        )
         short = stored_ranges(owner_sql, str(two.group))[two.wa.workload_id]
         assert (short["lo"], short["hi"], short["days"], short["reason"]) == (
             None,
@@ -246,7 +252,8 @@ async def test_3d_4_break_even_serves_the_12_week_range_from_stored_series(  # t
             params={"variant": variant2} if variant2 else {},
         )
         assert r.status_code == 200, r.text
-        assert (r.json()["range12w"], r.json()["range12wWhy"]) == (None, RANGE12W_WHY["history"])
+        got = (r.json()["range12w"], r.json()["range12wWeeks"], r.json()["range12wWhy"])
+        assert got == (None, None, RANGE12W_WHY["history"])
 
         # RLS: neither workspace reaches the other's application.
         for w, group in ((one.w, two.group), (two.w, one.group)):
