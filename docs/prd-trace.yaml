@@ -1163,8 +1163,8 @@ items:
       - "apps/api/tests/test_arch_moves.py::test_linked_moves_take_the_recommendation_saving_as_is"
       - "apps/api/tests/test_arch_moves.py::test_plan_bytes_ignore_input_order"
       - "apps/api/tests/test_arch_routes.py::test_a_viewer_reads_the_moves_in_the_conflict_order"
-      - "apps/api/tests/test_arch_moves.py::test_m9_saving_is_the_removed_load_balancers_hours"
-      - "apps/api/tests/test_arch_lcus.py::test_m9_reads_each_albs_capacity_units_once_then_prices_the_move"
+      - "apps/api/tests/test_arch_moves.py::test_map_ac5_m9_saving_is_the_removed_load_balancers_hours"
+      - "apps/api/tests/test_arch_lcus.py::test_map_ac5_m9_reads_each_albs_capacity_units_once_then_prices_the_move"
       - "apps/web/src/api/archCaptures.test.ts::the route capture parses as ArchMovesView"
     note: "The catalogue schema and moves M13 to M36 (minus three left out on purpose) exist. Moves M1 to M12 are built behind the costmap_moves setting, which is off (M9 on 1 Jan 2027, 5b-MOVES PR A2: it reads each ALB's ConsumedLCUs within the accepted CloudWatch limit). Partial until the owner tests (T6, T13, T14) check the figures on a real account and bill."
   - id: 5b-2
@@ -1937,7 +1937,8 @@ items:
       - "apps/api/tests/test_arch_moves.py::test_total_is_each_counted_card_once"
       - "apps/api/tests/test_arch_moves.py::test_m4_couldnt_check_without_cached_prices_and_asks_for_them"
       - "apps/api/tests/test_arch_routes.py::test_a_viewer_reads_the_moves_in_the_conflict_order"
-      - "apps/api/tests/test_arch_moves.py::test_m9_saving_is_the_removed_load_balancers_hours"
+      - "apps/api/tests/test_arch_moves.py::test_map_ac5_m9_saving_is_the_removed_load_balancers_hours"
+      - "apps/api/tests/test_arch_lcus.py::test_map_ac5_m9_reads_each_albs_capacity_units_once_then_prices_the_move"
       - "apps/web/src/api/archCaptures.test.ts::the capture covers each status the route sent"
     note: "The catalogue is fixed and reviewed for M1 to M36. M1 to M12 show the saving, the six pillars, assumptions, confidence, steps, code and rollback, behind the costmap_moves setting, which is off (M9 on 1 Jan 2027). Partial until the owner tests check the figures on a real account and bill."
   - id: MAP-AC6
@@ -1969,6 +1970,7 @@ items:
       - "apps/api/tests/test_costmap_diagram_routes.py::test_diagram_routes_make_no_aws_calls"
       - "apps/api/tests/test_arch_routes.py::test_the_router_only_reads"
       - "apps/api/tests/test_arch_routes.py::test_reading_the_moves_builds_no_aws_client"
+      - "apps/api/tests/test_arch_lcus.py::test_map_ac8_m9_says_why_it_has_no_capacity_units_and_queues_the_read_only_when_it_may"
   - id: ARC-AC1
     text: "Recommends only from a fixed, reviewed, versioned catalogue of deployment options and moves (ADR-024 §3, M13 to M36), with dated official sources and prices from AWS at run time."
     status: done

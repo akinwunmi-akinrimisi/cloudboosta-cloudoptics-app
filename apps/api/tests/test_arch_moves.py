@@ -1292,7 +1292,7 @@ def lb_input(
     return inp(nodes, answers, lcus=reads, **kw)
 
 
-def test_m9_saving_is_the_removed_load_balancers_hours() -> None:
+def test_map_ac5_m9_saving_is_the_removed_load_balancers_hours() -> None:
     """MAP-AC5: two quiet ALBs in one VPC, each at most 1 LCU in its busiest hour: keep the
     busier one; (2 - 1) x 0.02646 (eu-west-2 ALB hour, SKU 6AP766DZF74JPTE2) x 730 = 19.3158."""
     nodes = lb_world("web", "api")

@@ -167,7 +167,7 @@ def used(owner_sql, w: W) -> tuple[Any, ...]:  # type: ignore[no-untyped-def]
     return tuple(row)
 
 
-async def test_m9_says_why_it_has_no_capacity_units_and_queues_the_read_only_when_it_may(  # type: ignore[no-untyped-def]
+async def test_map_ac8_m9_says_why_it_has_no_capacity_units_and_queues_the_read_only_when_it_may(  # type: ignore[no-untyped-def]
     client: AsyncClient, login, owner_sql, monkeypatch, cw
 ) -> None:
     """Not accepted, no resource role, the month's limit reached: each is said, and nothing is
@@ -197,7 +197,7 @@ async def test_m9_says_why_it_has_no_capacity_units_and_queues_the_read_only_whe
     assert head.status_code == 200 and lcu == []
 
 
-async def test_m9_reads_each_albs_capacity_units_once_then_prices_the_move(  # type: ignore[no-untyped-def]
+async def test_map_ac5_m9_reads_each_albs_capacity_units_once_then_prices_the_move(  # type: ignore[no-untyped-def]
     client: AsyncClient, login, owner_sql, monkeypatch, cw
 ) -> None:
     """MAP-AC5 end to end: the read queues the job, the job reads both ALBs' hourly
