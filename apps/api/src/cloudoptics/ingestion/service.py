@@ -49,6 +49,11 @@ INGESTABLE = ("healthy", "degraded")
 LOAD_ERRORS = (ClientError, BotoCoreError, ManifestError, OSError, pa.ArrowException)
 #: ``sync_run.error_code`` of a run that any other error stopped (CUR-ROBUST): our side failed.
 INTERNAL = "internal"
+# How long recording a failed run may take, in seconds. After the deadline has cancelled the
+# load nothing else bounds it (the app's connections have no statement_timeout), so a database
+# that stops answering would hold the job, its worker slot and its bills:<connection> lock past
+# the deadline (review #273 S1). TimeoutError is an Exception: the warning below reports it.
+RECORD_S = 30
 
 SourceFactory = Callable[[Any, uuid.UUID], ExportSource]
 
@@ -208,7 +213,8 @@ async def ingest_connection(tenant_id: uuid.UUID, connection_id: uuid.UUID) -> I
         result.errors.append(f"{label}: {type(exc).__name__}" if label else type(exc).__name__)
         result.status = "partial" if result.loaded else "failed"
         try:
-            await _record_run(maker, tenant_id, connection_id, started, result, code=INTERNAL)
+            async with asyncio.timeout(RECORD_S):  # works in a cancelled task (3.11+)
+                await _record_run(maker, tenant_id, connection_id, started, result, code=INTERNAL)
         except Exception as record_exc:  # the original error is the one the job reports
             log.warning(
                 "cur.ingest: the failed run of %s was not recorded (%s)",

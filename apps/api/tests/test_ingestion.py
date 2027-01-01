@@ -2,11 +2,14 @@
 
 import asyncio
 import json
+import logging
 import secrets
+import time
 import uuid
 from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from httpx import AsyncClient
@@ -14,6 +17,7 @@ from httpx import AsyncClient
 from cloudoptics.ingestion import jobs, service
 from cloudoptics.ingestion.aggregate import DailyAggregator
 from cloudoptics.ingestion.source import LocalExportSource
+from cloudoptics.platform import jobs as platform_jobs
 from cur_fixture import BillingPeriod, generate, write_export
 
 AUG = BillingPeriod(2026, 8)
@@ -425,11 +429,12 @@ async def test_cur_robust_an_unexpected_error_is_recorded_as_a_failed_run(
     assert (again.status, again.loaded) == ("succeeded", ["2026-09@2026-09-v1"])
 
 
-async def test_cur_robust_a_load_cut_off_is_recorded_as_a_failed_run(
+async def test_cur_robust_a_load_cancelled_by_hand_is_recorded_as_a_failed_run(
     client: AsyncClient, login, owner_sql, bucket, monkeypatch
 ) -> None:
-    """The job deadline cancels the load (platform.jobs.deadline_middleware): cancellation is
-    no Exception, and it is recorded too. Nothing of the month is stored."""
+    """A load cancelled from outside (an aborted job, a cancelled inline request): cancellation
+    is no Exception, and it is recorded too. Nothing of the month is stored. The deadline's
+    own path is the next test."""
     tenant, connection, _ = await connected(client, login, owner_sql)
     write_export(generate(SEPT), bucket / "cloudoptics")
     storing = asyncio.Event()
@@ -456,3 +461,99 @@ async def test_cur_robust_a_load_cut_off_is_recorded_as_a_failed_run(
     assert owner_sql("SELECT count(*) FROM ingest_batch WHERE connection_id = %s", connection) == [
         (0,)
     ]
+
+
+CUR_INGEST = SimpleNamespace(job=SimpleNamespace(task_name="ingestion:cur.ingest"))
+
+
+def ingest_job(tenant: str, connection: str):  # type: ignore[no-untyped-def]
+    """The job body as the worker's middleware calls it."""
+    return lambda: service.ingest_connection(uuid.UUID(tenant), uuid.UUID(connection))
+
+
+async def test_cur_robust_a_load_cut_off_by_the_deadline_is_recorded_as_a_failed_run(
+    client: AsyncClient, login, owner_sql, bucket, monkeypatch
+) -> None:
+    """Through the worker's own deadline (platform.jobs.deadline_middleware, cut to 3 s): the
+    cancellation is recorded, and the job fails with the deadline's TimeoutError. Nothing of
+    the month is stored (review #273 N3, the reviewer's probe P3)."""
+    tenant, connection, _ = await connected(client, login, owner_sql)
+    write_export(generate(SEPT), bucket / "cloudoptics")
+    storing = asyncio.Event()
+
+    async def slow_store(*args, **kwargs):  # type: ignore[no-untyped-def]
+        storing.set()
+        await asyncio.sleep(600)
+
+    monkeypatch.setattr(service, "_store", slow_store)
+    monkeypatch.setitem(platform_jobs.TASK_TIMEOUTS, "ingestion:cur.ingest", 3)
+    with pytest.raises(TimeoutError, match="ran for more than 3 s"):
+        await platform_jobs.deadline_middleware(ingest_job(tenant, connection), CUR_INGEST, None)
+    assert storing.is_set()  # cut off while storing the month
+    assert runs_of(owner_sql, connection) == [
+        (
+            "failed",
+            "internal",
+            "2026-09@2026-09-v1: CancelledError",
+            0,
+            {"loaded": [], "rejected": []},
+        )
+    ]
+    assert owner_sql("SELECT count(*) FROM ingest_batch WHERE connection_id = %s", connection) == [
+        (0,)
+    ]
+
+
+async def test_cur_robust_recording_after_the_deadline_has_its_own_limit(
+    client: AsyncClient, login, owner_sql, bucket, monkeypatch, caplog
+) -> None:
+    """After the deadline cancels the load, recording the run has a limit of its own
+    (service.RECORD_S): a database that does not answer no longer keeps the job, its worker
+    slot and its bills:<connection> lock past the deadline. The original error still fails the
+    job (review #273 S1, the reviewer's probe P3b: 9.0 s on a 1-s deadline without it)."""
+    tenant, connection, _ = await connected(client, login, owner_sql)
+    write_export(generate(SEPT), bucket / "cloudoptics")
+
+    async def store_forever(*args, **kwargs):  # type: ignore[no-untyped-def]
+        await asyncio.sleep(600)
+
+    async def database_not_answering(*args, **kwargs):  # type: ignore[no-untyped-def]
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(service, "_store", store_forever)
+    monkeypatch.setattr(service, "_record_run", database_not_answering)
+    monkeypatch.setattr(service, "RECORD_S", 0.5)
+    monkeypatch.setitem(platform_jobs.TASK_TIMEOUTS, "ingestion:cur.ingest", 1)
+    started = time.monotonic()
+    with caplog.at_level(logging.WARNING), pytest.raises(TimeoutError, match="more than 1 s"):
+        await platform_jobs.deadline_middleware(ingest_job(tenant, connection), CUR_INGEST, None)
+    assert time.monotonic() - started < 10  # 1-s deadline + 0.5-s limit, not 30 s
+    assert [r.getMessage() for r in caplog.records if r.name == service.__name__] == [
+        f"cur.ingest: the failed run of {connection} was not recorded (TimeoutError)"
+    ]
+
+
+async def test_cur_robust_a_run_that_cannot_be_recorded_raises_the_original_error(
+    client: AsyncClient, login, owner_sql, bucket, monkeypatch, caplog
+) -> None:
+    """If recording the failed run fails too, the original error is the one the job reports,
+    and the warning names the connection and the error type only, never a message (review
+    #273 S2, the reviewer's probe P4)."""
+    tenant, connection, _ = await connected(client, login, owner_sql)
+    write_export(generate(SEPT), bucket / "cloudoptics")
+
+    def boom(*args):  # type: ignore[no-untyped-def]
+        raise KeyError("secret bill text 123456789012")
+
+    async def record_down(*args, **kwargs):  # type: ignore[no-untyped-def]
+        raise ConnectionRefusedError("db down at 10.0.0.1")
+
+    monkeypatch.setattr(service, "load_export", boom)
+    monkeypatch.setattr(service, "_record_run", record_down)
+    with caplog.at_level(logging.WARNING), pytest.raises(KeyError, match="secret bill text"):
+        await service.ingest_connection(uuid.UUID(tenant), uuid.UUID(connection))
+    lines = [r.getMessage() for r in caplog.records if r.name == service.__name__]
+    assert lines == [
+        f"cur.ingest: the failed run of {connection} was not recorded (ConnectionRefusedError)"
+    ]
+    assert runs_of(owner_sql, connection) == []
