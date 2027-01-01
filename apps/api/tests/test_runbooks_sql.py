@@ -265,6 +265,86 @@ def _seed(conn: psycopg.Connection[Any], tenant: str, other: str, connection: st
     # RB-34: the 6-hourly checks failing in both workspaces.
     for t in (tenant, other):
         _job(conn, "connectors:connection.check", {"tenant_id": t, "connection_id": "c"}, "failed")
+    # RB-34: the alert's sweeps (the last one 10 minutes ago, with no answer), its incidents (one
+    # open that found no staff address, one ended yesterday, one ended 40 days ago) and, RB-29,
+    # its staff emails (one left sending, one refused; one sent, one still being sent: not listed).
+    sweep = (
+        "INSERT INTO ourside_sweep (id, finished_at, probe, status) "
+        "VALUES (%s, now() - %s::interval, %s, %s)"
+    )
+    conn.execute(sweep, (uuid.uuid4(), "2 days", "ok", "quiet"))
+    conn.execute(sweep, (uuid.uuid4(), "10 minutes", "no_answer", "no_recipient"))
+    incident = (
+        "INSERT INTO ourside_incident (id, started_at, opened_at, ended_at, kind, hop, code, "
+        "workspaces, no_recipient) VALUES (%s, now() - %s::interval, now() - %s::interval, "
+        "now() - %s::interval, %s, %s, %s, %s, %s)"
+    )
+    conn.execute(
+        incident,
+        (
+            uuid.uuid4(),
+            "41 days",
+            "41 days",
+            "40 days",
+            "broker_credentials",
+            "get_caller_identity",
+            "ExpiredToken",
+            2,
+            False,
+        ),
+    )
+    conn.execute(
+        incident,
+        (
+            uuid.uuid4(),
+            "2 days",
+            "2 days",
+            "1 day",
+            "roles_anywhere",
+            "create_session",
+            "HTTP 403",
+            1,
+            False,
+        ),
+    )
+    conn.execute(
+        incident.replace("now() - %s::interval, %s, %s, %s, %s, %s)", "NULL, %s, %s, %s, %s, %s)"),
+        (
+            uuid.uuid4(),
+            "1 hour",
+            "15 minutes",
+            "no_answer",
+            "get_caller_identity",
+            "EndpointConnectionError",
+            0,
+            True,
+        ),
+    )
+    line = (
+        "INSERT INTO staff_notification (id, dedupe_key, recipient, subject, status, error, "
+        "created_at) VALUES (%s, %s, %s, 'Our own AWS access is failing (RB-34)', %s, %s, "
+        "now() - %s::interval)"
+    )
+    conn.execute(
+        line, (uuid.uuid4(), "ourside:a:failing", "a@example.test", "sending", None, "20 minutes")
+    )
+    conn.execute(
+        line,
+        (
+            uuid.uuid4(),
+            "ourside:a:failing",
+            "b@example.test",
+            "failed",
+            "postmark_429: 429: no",
+            "2 hours",
+        ),
+    )
+    conn.execute(
+        line, (uuid.uuid4(), "ourside:a:failing", "c@example.test", "sent", None, "2 hours")
+    )
+    conn.execute(
+        line, (uuid.uuid4(), "ourside:b:failing", "a@example.test", "sending", None, "5 minutes")
+    )
     return old
 
 
@@ -448,6 +528,29 @@ def _a2(db: Seeded, rows: list[tuple[Any, ...]]) -> None:
     assert [r[:3] for r in rows] == [("connectors:connection.check", 2, 2)]
 
 
+def _a4(db: Seeded, rows: list[tuple[Any, ...]]) -> None:
+    # The last sweep, 10 minutes ago, got no answer; one in the last 24 hours; it is running.
+    assert [r[1:] for r in rows] == [("no_answer", 1, True)]
+    assert rows[0][0] is not None
+
+
+def _a5(db: Seeded, rows: list[tuple[Any, ...]]) -> None:
+    # The open one first, nobody emailed; the one ended 40 days ago is not listed.
+    assert [(r[0], r[1], r[3] is None, r[4], r[5]) for r in rows] == [
+        ("no_answer", "EndpointConnectionError", True, 0, True),
+        ("roles_anywhere", "HTTP 403", False, 1, False),
+    ]
+
+
+def _e3(db: Seeded, rows: list[tuple[Any, ...]]) -> None:
+    # The line sending for 20 minutes and the refused one; not the sent one, nor the one that
+    # began 5 minutes ago.
+    assert [(r[0], r[1], r[3], r[4]) for r in rows] == [
+        ("sending", "ourside:a:failing", None, 1),
+        ("failed", "ourside:a:failing", "postmark_429", 1),
+    ]
+
+
 #: Each block's columns, in order, and what its rows must be on the seeded data.
 EXPECTED: dict[str, tuple[list[str], Check]] = {
     "F1": (["currency", "basis", "rate", "rate_date", "working_days"], _f1),
@@ -462,6 +565,7 @@ EXPECTED: dict[str, tuple[list[str], Check]] = {
     "P4": (["service", "region", "outcome", "prices", "latest"], _p4),
     "P5": (["id", "task_name", "attempts", "failed_at"], _p5),
     "E1": (["kind", "status", "error_kind", "emails", "latest"], _e1),
+    "E3": (["status", "dedupe_key", "subject", "error_kind", "emails", "latest"], _e3),
     "K1": (["tenant_id"], _k1),
     "K2": (["status", "runs", "latest"], _k2),
     "B1": (["day", "api", "units"], _b1),
@@ -480,6 +584,8 @@ EXPECTED: dict[str, tuple[list[str], Check]] = {
     "B3": (["job_type", "runs", "est_cost_usd", "held_for_budget"], _b3),
     "A1": (["status", "connections", "not_checked_7h", "oldest_check"], _a1),
     "A2": (["task_name", "failed_jobs", "workspaces", "latest"], _a2),
+    "A4": (["last_sweep", "last_probe", "sweeps_24h", "ran_30m"], _a4),
+    "A5": (["kind", "code", "started_at", "ended_at", "workspaces", "no_recipient"], _a5),
 }
 
 
@@ -1014,6 +1120,46 @@ MESSAGES = [
         "metrics/puller.py",
         "budget: {} resources wait for tomorrow's budget",
     ),
+    # RB-34: the staff alert about our own AWS access (OURSIDE-ALERT).
+    *(
+        (f"`{subject}`", "connectors/ourside.py", subject)
+        for subject in (
+            "Our own AWS access is failing (RB-34)",
+            "AWS is not answering our own calls (RB-34)",
+            "Our own AWS access is working again (RB-34)",
+            "Roles Anywhere certificate expires within 7 days (RB-34)",
+            "Roles Anywhere certificate expires within 1 day (RB-34)",
+        )
+    ),
+    (
+        "`our own AWS access: the check of our credentials got no answer: <code>`",
+        "connectors/ourside.py",
+        "our own AWS access: the check of our credentials got no answer: %s",
+    ),
+    (
+        "`our own AWS access alert (<stage>): no staff address to email`",
+        "connectors/ourside.py",
+        "our own AWS access alert (%s): no staff address to email",
+    ),
+    (
+        "`our own AWS access refused: <code> at get_caller_identity (broker_credentials)`",
+        "connectors/ourside.py",
+        "our own AWS access refused: %s at %s (%s)",
+    ),
+    (
+        "`refusing to start in production: CLOUDOPTICS_PLATFORM_ADMIN_EMAILS is not set (the AWS "
+        "access alert emails staff there, docs/11g RB-34)`",
+        "platform/settings.py",
+        "CLOUDOPTICS_PLATFORM_ADMIN_EMAILS is not set (the AWS access alert emails staff there, "
+        "docs/11g RB-34)",
+    ),
+    (
+        "`CLOUDOPTICS_PLATFORM_ADMIN_EMAILS is not set: the AWS access alert emails no one "
+        "(docs/11g RB-34)`",
+        "platform/settings.py",
+        "CLOUDOPTICS_PLATFORM_ADMIN_EMAILS is not set: the AWS access alert emails no one "
+        "(docs/11g RB-34)",
+    ),
     # RB-34: what "Check again" says when a queued check could not run (#256).
     (
         "\"We couldn't check this connection just now. Nothing about it has changed; try again "
@@ -1152,7 +1298,7 @@ def thresholds() -> list[tuple[str, str]]:
 
     from cloudoptics.commitments import service as commitments
     from cloudoptics.connectors import jobs as connector_jobs
-    from cloudoptics.connectors import rolesanywhere, validation
+    from cloudoptics.connectors import ourside, rolesanywhere, validation
     from cloudoptics.costmap import (
         arch_jobs,
         deploy_jobs,
@@ -1185,6 +1331,11 @@ def thresholds() -> list[tuple[str, str]]:
     assert connect is not None and pool is not None
     health = _when(connector_jobs, connector_jobs.health_check)
     every = int(health.split()[1])
+    (sweep, sweep_hour, *_), _ = _cron(ourside, ourside.sweep)
+    assert sweep.startswith("*/") and sweep_hour == "*"
+    week, day = ourside.WARN_DAYS
+    gap = int(sweep[2:])
+    working_for = {timedelta(days=1): "a day"}[ourside.WORKING_FOR]
     return [
         ("RB-27", f"`fx:fx.stale_alert` runs {_when(stale, stale.stale_alert)} (queue"),
         ("RB-27", f"`fx:fx.fetch`, {_when(feed, feed.fetch)}, only with"),
@@ -1268,6 +1419,35 @@ def thresholds() -> list[tuple[str, str]]:
         ("RB-33", f"at most {guardrails_aws.MAX_BUDGETS_INSPECTED} budgets inspected per check"),
         ("RB-33", f"up to {deploy_routes.LIMIT_FACTOR} times the planned monthly reads"),
         ("RB-34", f"In the certificate's last {rolesanywhere.EXPIRY_WARNING.days} days"),
+        ("RB-34", f"Every {sweep[2:]} minutes the worker's `connectors:ourside.sweep`"),
+        (
+            "RB-34",
+            "refusals (the sweep's, the checks' or the renewals') going back at least "
+            f"{_span(ourside.PERSIST)}",
+        ),
+        ("RB-34", f"A failure that heals within about {_span(ourside.PERSIST)}"),
+        (
+            "RB-34",
+            f"{ourside.FAILED_SWEEPS} sweeps in a row whose own call failed, refused or no answer "
+            f"in any mix ({(ourside.FAILED_SWEEPS - 1) * gap} minutes from the first)",
+        ),
+        (
+            "RB-34",
+            f"normally within {(ourside.FAILED_SWEEPS - 1) * gap} to {ourside.FAILED_SWEEPS * gap} "
+            f"minutes of its start, from about {(ourside.FAILED_SWEEPS - 2) * gap} when a sweep "
+            f"runs late or a stalled one is queued again just before the next, and "
+            f"{(ourside.FAILED_SWEEPS + 1) * gap} with one sweep missed",
+        ),
+        ("RB-34", f"`Our own AWS access is working again (RB-34)`, due for {working_for}"),
+        ("RB-34", f"whether it ran in the last {2 * gap} minutes (two sweeps)"),
+        ("RB-34", f"now() - interval '{2 * gap} minutes'"),
+        (
+            "RB-34",
+            f"Staff email lines are kept {ourside.LINES_KEEP.days} days, the alert's other rows "
+            f"{ourside.KEEP.days} days",
+        ),
+        ("RB-34", f"(RB-34)` {week} days before it expires and one"),
+        ("RB-34", f"(RB-34)` {day} day before"),
     ]
 
 

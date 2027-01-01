@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, ClassVar
 
 import pytest
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, NoCredentialsError
 from fake_aws import client_error
 
 from cloudoptics.connectors import aws
@@ -261,7 +261,7 @@ def test_3a_3_with_no_usable_broker_credentials_a_caller_waits_a_bounded_time(
     renewer.start()
     assert stalling.stalled.wait(5), "no renewal was started"
     started = time.monotonic()
-    with pytest.raises(TimeoutError):
+    with pytest.raises(aws.RenewalInProgress):  # a TimeoutError, about us (#272 review N12)
         factory.assume(CUSTOMER, "ext-2", "b")
     assert time.monotonic() - started < 2
     stalling.go.set()
@@ -394,6 +394,108 @@ def test_3a_3_a_refusal_that_outlasts_the_current_credentials_hands_back_nothing
     assert now[0] > expires
 
 
+class StallsThenFails(FakeSession):
+    """The process identity's AssumeRole of the broker role stops until ``go``, then fails
+    with ``error``."""
+
+    error: ClassVar[BaseException | None] = None
+    stalled = threading.Event()
+    go = threading.Event()
+    calls: ClassVar[int] = 0
+
+    def client(self, service: str, region_name: str | None = None, config: Any = None) -> Any:
+        sts = super().client(service, region_name, config)
+        if self.key != "process":
+            return sts
+        cls = type(self)
+
+        class Fails:
+            def assume_role(self, **_: Any) -> Any:
+                cls.calls += 1
+                cls.stalled.set()
+                assert cls.go.wait(10), "the test never let the renewal go"
+                assert cls.error is not None
+                raise cls.error
+
+        return Fails()
+
+
+@pytest.mark.timing
+@pytest.mark.parametrize(
+    "error",
+    [client_error("InvalidClientTokenId", "AssumeRole"), NoCredentialsError()],
+    ids=["refused", "no_credentials"],
+)
+def test_3a_3_a_caller_that_waited_on_a_failed_renewal_gets_its_failure(
+    error: BaseException,
+) -> None:
+    """#272 review S5 (R11): with nothing usable, a caller waits for the renewal in progress.
+    When that renewal fails, the caller gets the same failure (AWS's refusal as
+    ``BrokerRenewalError`` with its code; any other error of the same type), its own object,
+    not a timeout: a refusal of our key reads as a refusal whoever asked first."""
+    FakeSession.log, FakeSession.configs = [], []
+    StallsThenFails.error, StallsThenFails.calls = error, 0
+    StallsThenFails.stalled.clear()
+    StallsThenFails.go.clear()
+    factory = SessionFactory(
+        broker_role_arn=BROKER, make_session=StallsThenFails, clock=lambda: NOW
+    )
+    got: dict[str, BaseException] = {}
+
+    def call(who: str) -> None:
+        try:
+            factory.broker_session()
+        except Exception as exc:  # the test reports it
+            got[who] = exc
+
+    renewer = threading.Thread(target=call, args=("renewer",))
+    renewer.start()
+    assert StallsThenFails.stalled.wait(5), "no renewal was started"
+    waiter = threading.Thread(target=call, args=("waiter",))
+    waiter.start()
+    time.sleep(0.2)  # the waiter is waiting on the renewal
+    StallsThenFails.go.set()
+    for thread in (renewer, waiter):
+        thread.join(5)
+    assert StallsThenFails.calls == 1  # the waiter did not renew: it got the renewer's answer
+    assert type(got["waiter"]) is type(got["renewer"])
+    assert got["waiter"] is not got["renewer"]
+    if isinstance(error, ClientError):
+        assert isinstance(got["waiter"], aws.BrokerRenewalError)
+        assert got["waiter"].response["Error"]["Code"] == "InvalidClientTokenId"
+    else:
+        assert type(got["waiter"]) is NoCredentialsError
+
+
+def test_3a_3_renewal_failures_come_with_their_age_and_can_be_given_back() -> None:
+    """The staff alert takes the renewals refused while the current credentials worked, with how
+    long ago each failed (#272 review N9), and gives them back when it could not record them
+    (N8): they come again, oldest first, before newer ones, at most the newest
+    ``RENEWAL_FAILURES_KEPT``."""
+    now = [NOW]
+    factory = SessionFactory(broker_role_arn=BROKER, make_session=FakeSession, clock=lambda: now[0])
+    for minute in (0, 1, 2):
+        now[0] = NOW + timedelta(minutes=minute)
+        factory._failed_renewal(factory._broker, RuntimeError(str(minute)))
+    now[0] = NOW + timedelta(minutes=5)
+    taken = factory.renewal_failures()
+    assert [age for _, age in taken] == [timedelta(minutes=m) for m in (5, 4, 3)]
+    assert factory.renewal_failures() == []
+    now[0] = NOW + timedelta(minutes=6)
+    factory._failed_renewal(factory._broker, RuntimeError("6"))
+    factory.give_back_renewal_failures([failure for failure, _ in taken])
+    again = factory.renewal_failures()
+    assert [str(failure.error) for failure, _ in again] == ["0", "1", "2", "6"]
+    assert [age for _, age in again] == [timedelta(minutes=m) for m in (6, 5, 4, 0)]
+    many = [
+        aws.RenewalFailure(NOW, "broker_role", RuntimeError(str(n)))
+        for n in range(aws.RENEWAL_FAILURES_KEPT + 5)
+    ]
+    factory.give_back_renewal_failures(many)
+    kept = [str(failure.error) for failure, _ in factory.renewal_failures()]
+    assert kept == [str(n) for n in range(5, aws.RENEWAL_FAILURES_KEPT + 5)]
+
+
 @pytest.mark.parametrize(
     "code",
     [
@@ -405,6 +507,9 @@ def test_3a_3_a_refusal_that_outlasts_the_current_credentials_hands_back_nothing
         "IncompleteSignature",
         "MissingAuthenticationToken",
         "OptInRequired",
+        # Our signature, not the customer's role (IAM, "Troubleshoot Signature Version 4
+        # signing"; #272 review S4).
+        "SignatureDoesNotMatch",
     ],
 )
 def test_3a_3_aws_refusing_our_credentials_is_no_answer(code: str) -> None:

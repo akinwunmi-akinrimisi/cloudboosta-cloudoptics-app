@@ -1079,7 +1079,7 @@ async def test_3a_3_a_check_stopped_at_its_deadline_is_finished_by_the_6_hourly_
 
         with pytest.raises(TimeoutError):
             await platform_jobs.deadline_middleware(
-                run, SimpleNamespace(job=SimpleNamespace(task_name=task)), None
+                run, SimpleNamespace(job=SimpleNamespace(task_name=task, id=None)), None
             )
         await asyncio.sleep(3.5)  # the AssumeRole's thread ends
         assert owner_sql("SELECT status FROM cloud_connection WHERE id = %s", connection) == [

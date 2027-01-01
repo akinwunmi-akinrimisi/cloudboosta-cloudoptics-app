@@ -25,6 +25,7 @@ import asyncio
 import logging
 import weakref
 from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime
 from functools import lru_cache
@@ -110,6 +111,11 @@ TASK_TIMEOUTS: dict[str, int] = {
     # notifications.email) and one audit row. The sends stop themselves after
     # fx.stale.SEND_BUDGET_S (4 minutes), so the audit row is always written in time.
     "fx:fx.stale_alert": 5 * 60,
+    # OURSIDE-ALERT (docs/11g RB-34): one STS GetCallerIdentity (CHECK_CONFIG: seconds), a few
+    # short reads and writes, then at most one email per staff address and stage (each at most
+    # 8 s). The sends stop after ourside.SEND_BUDGET_S (4 minutes), so the audit row is always
+    # written in time.
+    "connectors:ourside.sweep": 5 * 60,
 }
 #: A worker with no heartbeat for this long is gone (it beats every 10 s).
 STALLED_AFTER_SECONDS = 120
@@ -128,16 +134,26 @@ def task_timeout(task_name: str) -> int:
     return TASK_TIMEOUTS.get(task_name, DEFAULT_TIMEOUT)
 
 
+#: The id in the queue of the job being run (``deadline_middleware`` sets it; None outside a
+#: worker's job): the staff alert records which queued check saw our own access fail, and counts
+#: their workspaces from the queue (``connectors.ourside``, #272 review N5).
+running_job: ContextVar[int | None] = ContextVar("running_job", default=None)
+
+
 async def deadline_middleware(
     call_next: Callable[[], Awaitable[Any]], context: Any, worker: Any
 ) -> Any:
-    """Worker middleware: fail a job that runs past its task's deadline."""
+    """Worker middleware: fail a job that runs past its task's deadline. While it runs,
+    ``running_job`` is its id."""
     name = context.job.task_name
     seconds = task_timeout(name)
+    token = running_job.set(context.job.id)
     try:
         return await asyncio.wait_for(call_next(), timeout=seconds)
     except TimeoutError as exc:
         raise JobDeadlineError(f"{name} ran for more than {seconds} s and was stopped") from exc
+    finally:
+        running_job.reset(token)
 
 
 async def recover_stalled_jobs(app: procrastinate.App) -> int:
@@ -228,6 +244,7 @@ def get_job_app() -> procrastinate.App:
     from cloudoptics.budgets.jobs import blueprint as budget_jobs
     from cloudoptics.commitments.jobs import blueprint as commitment_jobs
     from cloudoptics.connectors.jobs import blueprint as connector_jobs
+    from cloudoptics.connectors.ourside import blueprint as ourside_jobs
     from cloudoptics.costmap.arch_jobs import blueprint as costmap_arch_jobs
     from cloudoptics.costmap.deploy_jobs import blueprint as costmap_deploy_jobs
     from cloudoptics.costmap.jobs import blueprint as costmap_jobs
@@ -253,6 +270,7 @@ def get_job_app() -> procrastinate.App:
         )
     )
     app.add_tasks_from(connector_jobs, namespace="connectors")
+    app.add_tasks_from(ourside_jobs, namespace="connectors")
     app.add_tasks_from(ingestion_jobs, namespace="ingestion")
     app.add_tasks_from(fx_jobs, namespace="fx")
     app.add_tasks_from(fx_stale_jobs, namespace="fx")

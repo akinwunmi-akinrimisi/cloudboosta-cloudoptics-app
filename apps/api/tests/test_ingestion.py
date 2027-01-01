@@ -463,7 +463,7 @@ async def test_cur_robust_a_load_cancelled_by_hand_is_recorded_as_a_failed_run(
     ]
 
 
-CUR_INGEST = SimpleNamespace(job=SimpleNamespace(task_name="ingestion:cur.ingest"))
+CUR_INGEST = SimpleNamespace(job=SimpleNamespace(task_name="ingestion:cur.ingest", id=None))
 
 
 def ingest_job(tenant: str, connection: str):  # type: ignore[no-untyped-def]

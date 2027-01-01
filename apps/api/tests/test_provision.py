@@ -709,6 +709,10 @@ SPEC_SWITCHES = {
     "costmap_deploy_judges": "runs only where deployment advice is on: the workspace list decides",
     "costmap_deploy_review": "on: Cloudboosta reviews re-platform options in every environment",
     "costmap_build_request_email": "on: staff are emailed in every environment",
+    "ourside_alerts": (
+        "on in staging and production, where their CLOUDOPTICS_ENVIRONMENT turns it on, and off "
+        "in development and CI unless set: staff are emailed when our own AWS access fails (RB-34)"
+    ),
     "rate_limit_enabled": "a protection, on everywhere; turning it off is an incident step (RB-13)",
     "billing_webhook_check_ip": (
         "a protection, on everywhere: webhooks only from the providers' published addresses "
@@ -894,17 +898,23 @@ def test_billing_on_without_what_it_needs_stops_the_setup_run_before_anything_ch
     prefix = "PRODUCTION_" if environment == "production" else ""
     present = {name: "set" for name in {**job.get("env", {}), **check["env"]}}
     present.update(dict.fromkeys(SWITCHES.values(), ""))  # the other switches: not set
+    # Production needs a staff address whatever billing says (the AWS access alert, #272 S2):
+    # its missing is named by the step's first check, not the billing one.
+    always = ALWAYS_REQUIRED[environment]
+    kept = dict.fromkeys(always, "set")
     secret = "sk_test_" + "e" * 40
     for switch in ("", "false", " FALSE ", "False"):
         ran = run_step(
             check["run"],
-            {**present, **dict.fromkeys(BILLING_REQUIRED, ""), "BILLING_ENABLED": switch},
+            {**present, **dict.fromkeys(BILLING_REQUIRED, ""), **kept, "BILLING_ENABLED": switch},
         )
         assert ran.returncode == 0, (switch, ran.stdout)
     for switch in ("true", " True ", "TRUE"):
         ran = run_step(check["run"], {**present, "BILLING_ENABLED": switch})
         assert ran.returncode == 0, (switch, ran.stdout)
     for n, name in enumerate(BILLING_REQUIRED):
+        if name in always:
+            continue  # test_production_setup_stops_without_a_staff_address
         values = {**present, **dict.fromkeys(BILLING_REQUIRED, secret)}
         on = (" true", "TRUE\n", "\tTrue")[n % 3]  # as the switch loop reads it
         ran = run_step(check["run"], {**values, "BILLING_ENABLED": on, name: ""})
@@ -917,10 +927,45 @@ def test_billing_on_without_what_it_needs_stops_the_setup_run_before_anything_ch
         assert secret not in ran.stdout + ran.stderr
     every = run_step(
         check["run"],
-        {**present, **dict.fromkeys(BILLING_REQUIRED, ""), "BILLING_ENABLED": "true"},
+        {**present, **dict.fromkeys(BILLING_REQUIRED, ""), **kept, "BILLING_ENABLED": "true"},
     )
     assert every.returncode != 0
-    assert all(f"{prefix}{name}" in every.stdout for name in BILLING_REQUIRED)
+    assert all(f"{prefix}{name}" in every.stdout for name in BILLING_REQUIRED if name not in always)
+
+
+#: What each setup run's first step requires whatever the switches say, of BILLING_REQUIRED.
+ALWAYS_REQUIRED = {"staging": set(), "production": {"PLATFORM_ADMIN_EMAILS"}}
+
+
+@pytest.mark.parametrize("environment", ["staging", "production"])
+def test_production_setup_stops_without_a_staff_address(environment: str) -> None:
+    """#272 review S2: with the AWS access alert on, which it is in production (its environment
+    turns it on, docs/11g RB-34), production's API and worker refuse to start without a staff
+    address, so Production setup's first step stops without PRODUCTION_PLATFORM_ADMIN_EMAILS,
+    before anything is rotated, naming it. Staging's does not: staging starts without one,
+    logging a warning, and each incident records that no one was emailed."""
+    workflow = yaml.safe_load((WORKFLOWS / f"{environment}-setup.yml").read_text(encoding="utf-8"))
+    job = workflow["jobs"]["setup"]
+    check = job["steps"][0]
+    assert check["name"] == "Check the credentials are present"
+    required = {
+        name
+        for names in re.findall(r"for v in ([A-Z0-9_ ]+); do", check["run"])
+        for name in names.split()
+    }
+    assert ("PLATFORM_ADMIN_EMAILS" in required) is (environment == "production")
+    present = {name: "set" for name in {**job.get("env", {}), **check["env"]}}
+    present.update(dict.fromkeys(SWITCHES.values(), ""))
+    assert run_step(check["run"], present).returncode == 0
+    ran = run_step(check["run"], {**present, "PLATFORM_ADMIN_EMAILS": ""})
+    if environment == "production":
+        assert ran.returncode != 0
+        assert (
+            "::error::Missing in the production environment: PRODUCTION_PLATFORM_ADMIN_EMAILS "
+            "(docs/11g RB-25)" in ran.stdout
+        )
+    else:
+        assert ran.returncode == 0, ran.stdout
 
 
 #: Values a switch may hold on the app (typed in the console), read by the app's Settings.

@@ -1,6 +1,7 @@
 """Process settings, read from environment variables prefixed ``CLOUDOPTICS_``."""
 
 import ipaddress
+import logging
 import re
 import uuid
 from datetime import date
@@ -19,6 +20,8 @@ from pydantic import (
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from cloudoptics.platform.logs import OwnWords
+
+log = logging.getLogger(__name__)
 
 DEV_AUTH_SECRET = "dev-only-secret-change-me-0123456789abcdef"  # noqa: S105 - refused outside dev
 DEV_DATA_KEY = "Y2xvdWRvcHRpY3MtbG9jYWwtZGV2LWtleS0zMmJ5dGU="  # dev only gitleaks:allow
@@ -287,6 +290,18 @@ class Settings(BaseSettings):
     # Who gets that alert (comma-separated emails, never logged); empty: every
     # ``platform_admin_emails`` address. Env CLOUDOPTICS_FX_RATE_OWNER_EMAILS.
     fx_rate_owner_emails: str = ""
+    # Our own AWS access failing (OURSIDE-ALERT, docs/11g RB-34, ADR-029 §8): every 15 minutes
+    # the worker checks our own AWS credentials (``connectors.ourside``); once they have been
+    # refused for 10 minutes, or four sweeps in a row have failed (refused or no answer), it
+    # emails staff once, and once more when they work again; with Roles Anywhere it also warns
+    # 7 days and 1 day before the certificate expires. It goes to every ``platform_admin_emails``
+    # address.
+    # Off, the job and the checks read, call, send and write nothing. Unset, it is on in
+    # staging and production (``_ourside_alerts_where_deployed``), unlike the stale-rate alert:
+    # it tells staff about our own fault and no customer sees it; and off in development and CI,
+    # whose AWS credentials are a developer's or none. Env CLOUDOPTICS_OURSIDE_ALERTS (no GitHub
+    # variable: the environment turns it on).
+    ourside_alerts: bool = False
 
     # GetMetricData metric queries each tenant may spend per day (WBS CC-13). AWS bills
     # $0.01 per 1,000 metrics, so 20,000 is about $0.20 a day in the customer's account.
@@ -669,6 +684,13 @@ class Settings(BaseSettings):
         return self
 
     @model_validator(mode="after")
+    def _ourside_alerts_where_deployed(self) -> Self:
+        """The AWS access alert is on in staging and production unless set (#272 review N4)."""
+        if "ourside_alerts" not in self.model_fields_set:
+            self.ourside_alerts = self.environment in ("staging", "production")
+        return self
+
+    @model_validator(mode="after")
     def _guard_production(self) -> Self:
         if self.environment in ("staging", "production"):
             if self.auth_mode == "dev":
@@ -713,10 +735,24 @@ class Settings(BaseSettings):
         StackSet) and trust the principal, so they must be explicitly set to Cloudoptics'
         own bucket and role. The API and worker call this at start-up; the migrate job, which
         does not get these settings, does not.
+
+        With the AWS access alert on (``ourside_alerts``), production also needs a staff
+        address to email; staging starts without one, with a warning (#272 review S2).
         """
         if self.environment not in ("staging", "production"):
             return
         problems: list[str] = []
+        if self.ourside_alerts and not self.platform_admins:
+            if self.environment == "production":
+                problems.append(
+                    "CLOUDOPTICS_PLATFORM_ADMIN_EMAILS is not set (the AWS access alert emails "
+                    "staff there, docs/11g RB-34)"
+                )
+            else:
+                log.warning(
+                    "CLOUDOPTICS_PLATFORM_ADMIN_EMAILS is not set: the AWS access alert emails "
+                    "no one (docs/11g RB-34)"
+                )
         arn = self.cloudoptics_principal_arn
         match = _PRINCIPAL_ARN.fullmatch(arn)
         if "cloudoptics_principal_arn" not in self.model_fields_set:

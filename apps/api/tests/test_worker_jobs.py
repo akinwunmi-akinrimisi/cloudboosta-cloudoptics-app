@@ -17,8 +17,10 @@ from cloudoptics.platform import jobs
 from cloudoptics.platform.settings import Settings
 
 
-def job_context(task_name: str) -> Any:
-    return SimpleNamespace(job=SimpleNamespace(task_name=task_name))
+def job_context(task_name: str, job_id: int = 41) -> Any:
+    """A worker's ``JobContext`` as the middleware reads it: the job's task name and its id in
+    the queue (procrastinate ``Job.id``)."""
+    return SimpleNamespace(job=SimpleNamespace(task_name=task_name, id=job_id))
 
 
 async def test_a_job_past_its_deadline_fails(monkeypatch) -> None:  # type: ignore[no-untyped-def]
@@ -44,6 +46,20 @@ async def test_a_job_past_its_deadline_fails(monkeypatch) -> None:  # type: igno
     assert await jobs.deadline_middleware(quick, job_context("analysis:analysis.run"), None) == (
         "done"
     )
+
+
+async def test_a_job_knows_its_own_id_while_it_runs() -> None:
+    """#272 review N5: the staff alert records which queued check saw our own access fail
+    (``jobs.running_job``), and only while that job runs."""
+    seen: list[int | None] = []
+
+    async def check() -> str:
+        seen.append(jobs.running_job.get())
+        return "done"
+
+    await jobs.deadline_middleware(check, job_context("connectors:connection.check", 7), None)
+    assert seen == [7]
+    assert jobs.running_job.get() is None
 
 
 def test_every_deadline_names_a_registered_task(app) -> None:  # type: ignore[no-untyped-def]

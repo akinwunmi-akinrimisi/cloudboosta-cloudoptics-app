@@ -13,9 +13,14 @@ from dataclasses import asdict, dataclass, field
 from datetime import date, timedelta
 from typing import Any, Literal
 
-from botocore.exceptions import BotoCoreError, ClientError
+from botocore.exceptions import (
+    BotoCoreError,
+    ClientError,
+    NoCredentialsError,
+    PartialCredentialsError,
+)
 
-from cloudoptics.connectors.aws import no_answer, not_now
+from cloudoptics.connectors.aws import BrokerRenewalError, about_us, no_answer, not_now
 
 CheckStatus = Literal["ok", "warning", "error", "skipped"]
 ConnectionStatus = Literal["healthy", "degraded", "failed"]
@@ -26,12 +31,17 @@ class CouldNotCheck(Exception):  # noqa: N818 (an outcome, like the checks' own)
     """AWS gave no answer at one check (``aws.no_answer``: our own credentials refused, "not
     now", unreachable): nothing about the customer's role was learnt, so nothing is decided,
     stored or sent (ADR-029 §8). ``check`` is the check's id; ``code`` is AWS's code or the
-    exception's type, never its message."""
+    exception's type, never its message. ``ours``: the call of ours that AWS refused when the
+    answer was about our own credentials (``aws.about_us``): "broker_role" (renewing the
+    broker role's session) or "assume_role" (the credentials that signed the customer's
+    AssumeRole); None otherwise, and for AWS's "not now" at the renewal too (throttled, a
+    server error: no refusal, #272 review S1). Staff are alerted on it (``connectors.ourside``)."""
 
-    def __init__(self, check: str, code: str) -> None:
+    def __init__(self, check: str, code: str, *, ours: str | None = None) -> None:
         super().__init__(check, code)
         self.check = check
         self.code = code
+        self.ours = ours
 
 
 @dataclass
@@ -81,15 +91,22 @@ def _answered(exc: Exception, check: str) -> None:
     ``aws.no_answer`` (our own credentials, "not now", none at all). Once the role is assumed,
     every call is made as the customer's role in their account, so a code about the caller's
     credentials (OptInRequired, say) is about theirs: an answer. Only "not now" and botocore's
-    own errors are no answer there (#236 review N1)."""
+    own errors are no answer there (#236 review N1). No credentials of ours to sign with
+    (botocore's ``NoCredentialsError``, ``PartialCredentialsError``) is ours too, as the staff
+    alert's own call counts it (#272 review N10)."""
+    ours = None
     if check == "assume_role":
         unanswered = no_answer(exc)
+        if about_us(exc) and not (isinstance(exc, ClientError) and not_now(exc)):
+            ours = "broker_role" if isinstance(exc, BrokerRenewalError) else "assume_role"
+        elif isinstance(exc, NoCredentialsError | PartialCredentialsError):
+            ours = "assume_role"
     else:
         unanswered = isinstance(exc, BotoCoreError) or (
             isinstance(exc, ClientError) and not_now(exc)
         )
     if unanswered:
-        raise CouldNotCheck(check, _code(exc)) from None
+        raise CouldNotCheck(check, _code(exc), ours=ours) from None
 
 
 def validate_billing_access(
