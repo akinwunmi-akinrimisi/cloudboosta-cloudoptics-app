@@ -659,6 +659,22 @@ async def test_3a_3_ourside_an_answer_starts_the_no_answer_count_again(  # type:
     assert [i[0] for i in incidents(owner_sql)] == ["no_answer"]
 
 
+async def test_3a_3_ourside_checks_with_no_answer_are_not_sweeps(  # type: ignore[no-untyped-def]
+    owner_sql, outbox: Outbox, staff: Settings
+) -> None:
+    """The no-answer count is of the sweep's own calls: the checks that got no answer meanwhile
+    (recorded, and counted in the workspace line) never bring the email forward, so it still
+    comes at the 4th sweep, 45 minutes after the first."""
+    use_broker("broker", unreachable())
+    for minutes in (0, 15, 30):
+        for late in (2, 4, 6, 8, 10):
+            signal(owner_sql, minutes + late, "no_answer", "EndpointConnectionError", "check")
+        assert (await ourside.run(at(minutes))).sent == 0, minutes
+    assert incidents(owner_sql) == []
+    assert (await ourside.run(at(45))).sent == 2
+    assert [i[0] for i in incidents(owner_sql)] == ["no_answer"]
+
+
 async def test_3a_3_ourside_aws_not_now_at_the_renewal_is_no_answer(  # type: ignore[no-untyped-def]
     owner_sql, outbox: Outbox, staff: Settings
 ) -> None:
@@ -980,6 +996,28 @@ async def test_3a_3_ourside_a_renewal_refused_early_is_recorded(  # type: ignore
         )
     ]
     assert incidents(owner_sql) == [] and outbox.sent == []
+
+
+async def test_3a_3_ourside_a_renewal_refused_between_sweeps_keeps_its_own_time(  # type: ignore[no-untyped-def]
+    owner_sql, outbox: Outbox, staff: Settings
+) -> None:
+    """Review N7: a renewal refused by another caller between two sweeps (a check, at minute
+    56) is recorded at minute 56, not when the next sweep reads it (minute 58), so the refusal
+    run starts when the failure did."""
+    clock = [NOW]
+    Broken.who, Broken.fault = "broker", None
+    factory = SessionFactory(broker_role_arn=BROKER, make_session=Broken, clock=lambda: clock[0])
+    service.set_session_factory(factory)
+    assert (await ourside.run(NOW)).probe == "ok"
+    clock[0] = NOW + timedelta(minutes=56)
+    Broken.who, Broken.fault = "process", sts_error("AccessDenied", 403)
+    factory.broker_client("sts", "eu-west-2").get_caller_identity()  # a check, between sweeps
+    clock[0] = NOW + timedelta(minutes=58)
+    Broken.fault = None  # renewed by the next caller
+    assert (await ourside.run(clock[0])).probe == "ok"
+    assert owner_sql("SELECT at, source, code FROM ourside_signal WHERE outcome = 'refused'") == [
+        (NOW + timedelta(minutes=56), "renewal", "AccessDenied")
+    ]
 
 
 # --- certificate expiry -------------------------------------------------------------------------
