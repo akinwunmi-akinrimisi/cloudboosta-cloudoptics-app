@@ -728,10 +728,28 @@ LOAD = text(
 # The workspace's newest analysis run stored: each run stamps every row it finds, whatever
 # its status, with its generation. A run that found nothing leaves an older one, so its rows
 # read as found, as they did before this was read (review of #269, round 2: S-r1-1).
-# Assumes a later run has the higher generation, whatever the worker's clock: a run stores
-# above this (``analysis.engine.run_analysis``), and one workspace's runs are one at a time
-# (round 3: S-r2-1). The daily check reads it for rows whose rule changed only.
+# Assumes a later run has the higher generation, whatever the worker's clock: a run reads
+# this and stores above it (``analysis.engine.run_analysis``, round 3: S-r2-1) holding the
+# workspace's lock (``lock_workspace``), so no second run reads it before the first commits,
+# not even a stalled job queued again while its worker still runs (round 3 re-verify:
+# n-r3-1). The daily check reads it, under the same lock, for rows whose rule changed only.
 NEWEST_RUN = text("SELECT max(generation_id) FROM recommendation WHERE tenant_id = :t")
+# PostgreSQL 16 §13.3.5 and §9.27.10 (read 1 Jan 2027): a transaction-level advisory lock is
+# "automatically released at the end of the transaction", and a session holding it gets it
+# again at once. The key is hashed from a namespaced text, as every advisory lock here is
+# (``audit:``, ``billing-limit:``, ``reload:``...).
+WORKSPACE_LOCK = text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))")
+
+
+async def lock_workspace(session: AsyncSession, tenant_id: uuid.UUID) -> None:
+    """Hold the workspace's recommendations lock until the transaction ends: one analysis run
+    or verification of a workspace at a time, whatever queued it. The job's run lock
+    (``recommendations:<tenant>``, Procrastinate) already keeps them apart, except a stalled
+    job queued again while its worker still runs (``platform.jobs.recover_stalled_jobs``).
+    Take it first in the transaction, before any row or other advisory lock: a transaction
+    waits for it holding nothing, so it is in no deadlock (PostgreSQL 16 §13.3.4: "acquire
+    locks on multiple objects in a consistent order")."""
+    await session.execute(WORKSPACE_LOCK, {"k": f"recommendations:{tenant_id}"})
 
 
 def _item(
@@ -1236,7 +1254,10 @@ async def verify(
     ``bill_ends`` is that run's
     ``newest_bill_days`` (AWS), so the bill is read on the rules' own days and the newest
     days are read once per analysis (review of #224, round 4: S-r4-2). Inside a
-    tenant-scoped transaction."""
+    tenant-scoped transaction, holding the workspace's lock (``lock_workspace``, taken here
+    if the transaction does not hold it yet): call it before the transaction takes any other
+    lock."""
+    await lock_workspace(session, tenant_id)
     now = now or datetime.now(UTC)
     daily = generation is None
     if generation is None:

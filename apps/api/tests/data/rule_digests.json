@@ -202,7 +202,7 @@
   "engine": {
     "function": "cloudoptics.analysis.engine:run_analysis",
     "version": "2026.10.1",
-    "digest": "6720c3abeba68c52",
-    "same_version": "Review of #269, round 2 (S-r1-2): a row the run opens again also forgets done_at, baseline, verification, verified_at, realised_basis and realised_at, as a reopen by hand does. Round 3 (S-r2-1): a run stores its rows at a generation above the newest one stored, whatever the worker's clock. What is found, its key and its status are unchanged."
+    "digest": "26b1d5fc5e1b6f17",
+    "same_version": "Review of #269, round 2 (S-r1-2): a row the run opens again also forgets done_at, baseline, verification, verified_at, realised_basis and realised_at, as a reopen by hand does. Round 3 (S-r2-1): a run stores its rows at a generation above the newest one stored, whatever the worker's clock. Round 3 re-verify (n-r3-1): a run holds the workspace's advisory lock for its transaction. What is found, its key and its status are unchanged."
   }
 }

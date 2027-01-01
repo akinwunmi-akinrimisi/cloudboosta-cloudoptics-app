@@ -46,7 +46,7 @@ from cloudoptics.metrics.puller import load_usage
 from cloudoptics.platform.db import get_sessionmaker, scope
 from cloudoptics.platform.ids import uuid7
 from cloudoptics.platform.settings import get_settings
-from cloudoptics.recommendations.verification import NEWEST_RUN, verify
+from cloudoptics.recommendations.verification import NEWEST_RUN, lock_workspace, verify
 
 CONFIDENCE_WEIGHT = {"high": 1.0, "medium": 0.7, "low": 0.4}
 RISK_WEIGHT = {"low": 1.0, "medium": 0.6, "high": 0.3}
@@ -298,6 +298,10 @@ async def run_analysis(
     """Evaluate every rule for one tenant and store the results."""
     async with get_sessionmaker()() as session, session.begin():
         await scope(session, tenant_id=tenant_id)
+        # First, before any other lock: one run or verification of this workspace at a time,
+        # even a stalled job queued again while its worker still runs (review of #269, round 3
+        # re-verify: n-r3-1). The newest run read below is then the last one committed.
+        await lock_workspace(session, tenant_id)
         resources = await _load(session)
         tz = await session.execute(
             text("SELECT time_zone FROM tenant WHERE id = :t"), {"t": tenant_id}
@@ -331,8 +335,8 @@ async def run_analysis(
             scored += [score(c) for c in await r8_candidates(session, ctx.now)]
         # Above the newest run stored, whatever this worker's clock says: a later run always
         # has the higher generation, which the daily check relies on (review of #269, round 3:
-        # S-r2-1). Runs of one workspace are one at a time: the job's run lock
-        # (analysis.jobs.defer_analysis) on staging and production, which run only queued jobs.
+        # S-r2-1). Read under the workspace's lock (above), so no other run of this workspace
+        # has read it and not yet committed.
         newest = (await session.execute(NEWEST_RUN, {"t": tenant_id})).scalar()
         generation = max(int(time.time() * 1000), (newest or 0) + 1)
         result = await store(session, tenant_id, scored, generation)

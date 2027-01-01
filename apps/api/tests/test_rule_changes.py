@@ -24,8 +24,11 @@ verification), as a reopen by hand does (review of #269, round 2: S-r1-2).
 
 A run stores above the newest generation stored, whatever the worker's clock, and the daily
 check reads the newest run only for rows whose rule changed (review of #269, round 3: S-r2-1).
+A run and the daily check hold the workspace's lock in the database, so two never interleave,
+even a stalled job queued again while its worker still runs (round 3 re-verify: n-r3-1).
 """
 
+import asyncio
 import re
 import types
 import uuid
@@ -36,6 +39,7 @@ from typing import Any
 
 import pytest
 from httpx import AsyncClient
+from sqlalchemy import text
 from test_inventory import setup, world  # noqa: F401 - fixture
 from test_verification import LATER, NOW, item, pick, scanned, status_of, verify_at
 
@@ -748,6 +752,90 @@ async def test_a_worker_clock_behind_the_last_run_closes_nothing_the_next_run_fo
     assert statuses(owner_sql, tid) == before
     summary = (await client.get(f"{base}/summary", headers=headers)).json()
     assert (summary["verifiedCount"], summary["estimatedRealisedUsdMonth"]) == (0, 0)
+
+
+# Another session waiting for an advisory lock in this test's database.
+WAITING = text(
+    "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted "
+    "AND database = (SELECT oid FROM pg_database WHERE datname = current_database())"
+)
+
+
+async def held_at_store(
+    monkeypatch: pytest.MonkeyPatch, tid: uuid.UUID, other: Any
+) -> tuple[list[int], bool, Any]:
+    """One analysis run, held just before it stores: ``other`` (a coroutine) starts there and
+    the run goes on once ``other`` reaches a store too, waits for a lock in the database or
+    ends. Without the workspace's lock ``other`` reads what the held run has not stored yet.
+    Returns the generations stored, in order, whether ``other`` waited, and its result."""
+    real = engine.store
+    generations: list[int] = []
+    waited = False
+    started: list[asyncio.Task[Any]] = []
+
+    async def store(session, tenant_id, scored, generation):  # type: ignore[no-untyped-def]
+        nonlocal waited
+        generations.append(generation)
+        if not started:
+            started.append(asyncio.ensure_future(other))
+            for _ in range(600):  # a bound against a hang only: each step ends on an event
+                if len(generations) > 1 or started[0].done():
+                    break
+                if (await session.execute(WAITING)).scalar_one():
+                    waited = True
+                    break
+                await asyncio.sleep(0.05)
+        return await real(session, tenant_id, scored, generation)
+
+    monkeypatch.setattr(engine, "store", store)
+    await engine.run_analysis(tid, now=datetime.now(UTC))
+    return generations, waited, await started[0]
+
+
+async def test_two_runs_of_one_workspace_at_once_store_one_after_the_other(
+    client: AsyncClient,
+    login,
+    owner_sql,
+    world,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review of #269, round 3 re-verify: n-r3-1. The job's run lock keeps one workspace's runs
+    one at a time, except a stalled job queued again while its worker still runs: two runs
+    then both read the newest run before either stores, and store the same generation. A run
+    holds the workspace's lock from the start of its transaction, so the second waits for the
+    first to commit and stores above it."""
+    tid, _, _, _ = await schedule_world(client, login, owner_sql, world)
+    newest = clock_ahead(owner_sql, tid)  # the generation comes from the newest run
+    second = engine.run_analysis(tid, now=datetime.now(UTC))
+    generations, waited, _ = await held_at_store(monkeypatch, tid, second)
+    assert generations == [newest + 1, newest + 2]
+    assert waited
+    [(stored,)] = owner_sql(
+        "SELECT max(generation_id) FROM recommendation WHERE tenant_id = %s", str(tid)
+    )
+    assert stored == newest + 2
+
+
+async def test_the_daily_check_waits_for_a_run_in_progress(
+    client: AsyncClient,
+    login,
+    owner_sql,
+    world,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review of #269, round 3 re-verify: n-r3-1. The daily check writes the statuses a run
+    reads (its upsert reopens by status, its own check moves rows): it holds the same
+    workspace lock, so one started during a run waits for that run to commit, then reads it."""
+    tid, _, _, _ = await schedule_world(client, login, owner_sql, world)
+    newest = clock_ahead(owner_sql, tid)
+    before = statuses(owner_sql, tid)
+    generations, waited, counts = await held_at_store(
+        monkeypatch, tid, verify_at(tid, datetime.now(UTC))
+    )
+    assert waited
+    assert generations == [newest + 1]
+    assert [counts[k] for k in ("verified", "not_verified", "resolved", "expired")] == [0] * 4
+    assert statuses(owner_sql, tid) == before
 
 
 async def test_marked_done_and_the_rule_changed_its_own_check_verifies_it(
