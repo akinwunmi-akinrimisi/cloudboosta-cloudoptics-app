@@ -202,12 +202,12 @@ class Run:
     #: use in the hours judged.
     read: set[tuple[str, str, str]] = field(default_factory=set)
 
-    def gap(self, reason: str, account: str = "", region: str = "", source: str = "",
-            item: str = "") -> None:  # fmt: skip
+    def gap(
+        self, reason: str, account: str = "", region: str = "", source: str = "", item: str = ""
+    ) -> None:
         self.gaps.append(
-            {"account": account, "region": region, "source": source, "item": item,
-             "reason": reason}
-        )  # fmt: skip
+            {"account": account, "region": region, "source": source, "item": item, "reason": reason}
+        )
 
 
 async def load_setting(session: AsyncSession) -> detect.Setting:
@@ -395,9 +395,14 @@ async def _check_connection(
     for call in plan.pack(queries):
         try:
             got = await cw_reader.run_calls(
-                db, sessions[call.account_id], conn.id, [call], tenant_id=tenant_id, now=at,
+                db,
+                sessions[call.account_id],
+                conn.id,
+                [call],
+                tenant_id=tenant_id,
+                now=at,
                 rates=rates,
-            )  # fmt: skip
+            )
         except cw_reader.BudgetExhausted as exc:
             if exc.reason == "month":
                 async with db.begin():
@@ -473,9 +478,15 @@ async def _cw_rates(db: AsyncSession, regions: Sequence[str], at: datetime) -> d
 
 
 def _query(
-    account: str, region: str, namespace: str, metric: str, dims: Mapping[str, str], stat: str,
-    start: datetime, end: datetime,
-) -> plan.MetricQuery:  # fmt: skip
+    account: str,
+    region: str,
+    namespace: str,
+    metric: str,
+    dims: Mapping[str, str],
+    stat: str,
+    start: datetime,
+    end: datetime,
+) -> plan.MetricQuery:
     return plan.MetricQuery(
         metric_key=plan.series_key(account, region, namespace, metric, dims, stat),
         namespace=namespace,
@@ -750,10 +761,19 @@ async def _judge(
                     account, region, source, item = key
                     await db.execute(
                         START_EPISODE,
-                        {"id": ids[key], "t": tenant_id, "c": connection_id, "a": account,
-                         "r": region, "s": source, "i": item, "h": hour, "usd": usd,
-                         "base": usual},
-                    )  # fmt: skip
+                        {
+                            "id": ids[key],
+                            "t": tenant_id,
+                            "c": connection_id,
+                            "a": account,
+                            "r": region,
+                            "s": source,
+                            "i": item,
+                            "h": hour,
+                            "usd": usd,
+                            "base": usual,
+                        },
+                    )
             elif key in ids:
                 await _under(db, ids, under, key, hour)
         for key in sorted(quiet):
