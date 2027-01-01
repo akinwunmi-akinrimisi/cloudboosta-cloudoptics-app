@@ -385,8 +385,20 @@ async def _refresh(refs: list[PriceRef], fetch: Any, now: Any) -> price_source.R
         )
 
 
+PRICE_TABLES = "TRUNCATE aws_price_rate, aws_price_listed, aws_price_attempt, aws_price_miss"
+
+
+@pytest.fixture
+def no_prices(app, owner_sql):  # type: ignore[no-untyped-def]
+    """Empty price tables, and empty again after: a test that finds this one's EC2 rows
+    cached would fetch nothing (the missing-refs job's own test)."""
+    owner_sql(PRICE_TABLES)
+    yield
+    owner_sql(PRICE_TABLES)
+
+
 async def test_a_throttle_that_outlasts_the_retries_is_logged_by_its_summary(  # type: ignore[no-untyped-def]
-    app, owner_sql
+    no_prices, owner_sql
 ) -> None:
     """botocore retries a throttle (standard mode, its default: 3 attempts, the first retry of
     a throttle after a second; boto3 retries guide, read 1 Jan 2027). One that outlasts them
@@ -395,7 +407,6 @@ async def test_a_throttle_that_outlasts_the_retries_is_logged_by_its_summary(  #
     operation, never AWS's message)."""
     from datetime import UTC, datetime, timedelta
 
-    owner_sql("TRUNCATE aws_price_rate, aws_price_listed, aws_price_attempt, aws_price_miss")
     now = datetime(2026, 12, 21, 5, 10, tzinfo=UTC)
 
     async def good(ref: PriceRef, region: str) -> list[str]:

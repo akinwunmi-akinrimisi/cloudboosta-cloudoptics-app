@@ -1260,7 +1260,8 @@ def test_each_log_key_quoted_is_the_codes(quoted: str, module: str, code: str) -
 
 
 def test_every_structured_log_line_quoted_is_key_checked() -> None:
-    assert len(LOG_LINES) == 14
+    # 14, and PRICE-QUOTA's fetch_failed, widen_failed and quota_unshared.
+    assert len(LOG_LINES) == 17
 
 
 def test_procrastinates_failure_line_is_as_quoted() -> None:
