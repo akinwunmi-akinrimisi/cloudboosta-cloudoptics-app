@@ -11,6 +11,7 @@ from cur_fixture import BillingPeriod, generate, write_export
 from cur_fixture.cli import main
 from cur_fixture.generator import SP_DISCOUNT, SP_UTILISATION
 from cur_fixture.schema import CUR2_SCHEMA, LINE_ITEM_TYPES
+from cur_fixture.writer import DATA_PAGE_VERSION
 
 SEPT = BillingPeriod(2026, 9)
 
@@ -128,15 +129,24 @@ def test_manifest_data_files_are_bucket_keys_on_every_os(tmp_path: Path) -> None
 
 
 def test_writer_passes_parquet_options(tmp_path: Path) -> None:
-    def written(root: Path, **options: object) -> pq.FileMetaData:
+    def written(root: Path, **options: object) -> tuple[pq.FileMetaData, bytes]:
         manifest = json.loads(write_export(generate(SEPT), root, **options).read_text())
-        return pq.ParquetFile(root / manifest["dataFiles"][0]).metadata
+        data = root / manifest["dataFiles"][0]
+        metadata = pq.ParquetFile(data).metadata
+        with data.open("rb") as raw:  # the first data page's header: its type is field 1
+            raw.seek(metadata.row_group(0).column(0).data_page_offset)
+            return metadata, raw.read(2)
 
-    plain = written(tmp_path / "plain")
+    # DATA_PAGE is type 0 and DATA_PAGE_V2 type 3 (parquet.thrift PageType, compact protocol).
+    plain, page = written(tmp_path / "plain")
     assert (plain.num_row_groups, plain.row_group(0).column(0).compression) == (1, "SNAPPY")
-    chosen = written(tmp_path / "chosen", compression="zstd", row_group_size=100)
+    assert (DATA_PAGE_VERSION, page) == ("1.0", b"\x15\x00")  # stated, not pyarrow's default
+    chosen, page = written(
+        tmp_path / "chosen", compression="zstd", row_group_size=100, data_page_version="2.0"
+    )
     assert chosen.num_row_groups == -(-chosen.num_rows // 100)
     assert chosen.row_group(0).column(0).compression == "ZSTD"
+    assert page == b"\x15\x06"
 
 
 def test_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

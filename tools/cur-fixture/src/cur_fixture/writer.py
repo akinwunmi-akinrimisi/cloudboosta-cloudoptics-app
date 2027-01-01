@@ -19,6 +19,12 @@ import pyarrow.parquet as pq
 
 from cur_fixture.generator import Fixture
 
+# The data page version is stated, not left to pyarrow: 27.0 changed its default from "1.0" to
+# "2.0". "1.0" is what this fixture wrote before that and parquet-java's default writer version
+# (DEFAULT_WRITER_VERSION = PARQUET_1_0). AWS does not say which its exports use, so a test in
+# apps/api loads the same bill written both ways (CUR-ROBUST).
+DATA_PAGE_VERSION = "1.0"
+
 
 def write_export(
     fixture: Fixture,
@@ -26,8 +32,8 @@ def write_export(
     export_name: str = "cloudoptics-cur2",
     **parquet_options: Any,
 ) -> Path:
-    """``parquet_options``: passed to ``pyarrow.parquet.write_table`` (for example
-    ``data_page_version``; AWS does not document how its exports are written)."""
+    """``parquet_options``: passed to ``pyarrow.parquet.write_table`` over the defaults
+    (snappy, ``DATA_PAGE_VERSION`` data pages), for example ``data_page_version="2.0"``."""
     period = f"BILLING_PERIOD={fixture.period.label}"
     data_dir = root / export_name / "data" / period
     meta_dir = root / export_name / "metadata" / period
@@ -36,7 +42,11 @@ def write_export(
         d.mkdir(parents=True, exist_ok=True)
 
     data_file = data_dir / f"{export_name}-00001.snappy.parquet"
-    options: dict[str, Any] = {"compression": "snappy", **parquet_options}
+    options: dict[str, Any] = {
+        "compression": "snappy",
+        "data_page_version": DATA_PAGE_VERSION,
+        **parquet_options,
+    }
     pq.write_table(fixture.table, data_file, **options)
 
     manifest = {
