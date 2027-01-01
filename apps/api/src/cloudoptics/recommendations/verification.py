@@ -7,9 +7,13 @@ scan saw it:
 - A per-rule check (``CHECKS``) says whether the recommended change was made: the volume or
   snapshot is gone (R1), the address released or the load balancer deleted (R2), the volume
   is gp3 (R3), the server or database stopped or removed (R4), the server has the
-  recommended type (R5/R6). Rules without a check of their own (``default_check``) count
-  the resource gone, or the rule no longer finding it, as done, but only while the rule is
-  the one that found it (next paragraph).
+  recommended type (R5/R6), a scan after the row opened shows the schedule tag the
+  scheduler stack reads (R7), the Extended Support charge stopped on the bill (R6b), an
+  active Savings Plan or Reserved Instance bought after the row opened (R8; OWN-CHECKS).
+  Rules without a check of their own (``default_check``: the GCP, Azure and DigitalOcean
+  rules) count the resource gone, or the rule no longer finding it, as done, but only while
+  the rule is the one that found it, under the settings it found it under (next
+  paragraphs).
 - A rule changed since it found the row (``Item.rule_changed``: the row's stored
   ``rule_version`` is not the rule's current one, ``registry.rule_versions``; the rule is no
   longer registered; or another version of the shared engine path stored it,
@@ -22,10 +26,15 @@ scan saw it:
   (a terminated server): ``resolved_externally``, as with the rule unchanged. Marked done,
   with a check of its own or a bill check: ``not_verified`` after 72 hours as any
   unconfirmed fix, which that check can still verify later. Marked done, without one
-  (R6b, R8, R7 and the other clouds' rules): the rule cannot confirm it, so ``not_verified``
-  after 72 hours with check ``rule_changed`` and words that say so, and ``expired`` (never
-  credited) 10 days after it was marked done unless the resource is removed first
-  (``RULE_CHANGED_FOR``; RULE-FIX-VERIFY, review of #269, round 1: S1).
+  (the other clouds' rules): the rule cannot confirm it, so ``not_verified`` after 72 hours
+  with check ``rule_changed`` and words that say so, and ``expired`` (never credited) 10
+  days after it was marked done unless the resource is removed first (``RULE_CHANGED_FOR``;
+  RULE-FIX-VERIFY, review of #269, round 1: S1).
+- A workspace setting the rule reads changed since the rule stored the row
+  (``Item.settings_changed``: the row's ``settings_fingerprint``, stamped by each run that
+  finds it, is not the one of the settings now; ``RULE_READS``) is read the same way, with
+  check ``settings_changed``: the workspace's own change is not its fix. A row stored before
+  the fingerprint (NULL) is decided as before (SETTINGS-FINGERPRINT).
 - Marked done and confirmed (or the resource is gone): ``verified``. Open and the change
   is seen (the fix was made without being marked done): ``verified`` too, and credited.
   Marked done but still unchanged on a scan 72 hours later: ``not_verified`` (a later scan
@@ -33,8 +42,8 @@ scan saw it:
 - Open and the resource gone, or no longer found by the rule without the change being
   seen: ``resolved_externally`` (FR-REC-07). It counts as realised savings only if the
   resource's own bills show the cost drop.
-- Rules found from the bill whose fix shows on the bill (``BILLED_RULES``: R3b, R10, R14,
-  R15, and the second set, ADR-031: R3c, R16, R17, R19, R20, R22) are checked against the
+- Rules found from the bill whose fix shows on the bill (``BILLED_RULES``: R3b, R6b, R10,
+  R14, R15, and the second set, ADR-031: R3c, R16, R17, R19, R20, R22) are checked against the
   resource's bill lines, of the rule's own service, on the two newest complete bill days of
   its account (``newest_bill_days``, as the rules): done only when the very charge stopped
   on both (the NAT gateway or endpoint hours, the io1/io2 IOPS with gp3 billed instead, the
@@ -51,7 +60,8 @@ scan saw it:
   as verified (fails safe). A rule that stops finding one for another reason (the resource
   got busier, newer than the window, or its IOPS went up) is no fix: the row is
   ``expired``, and the next run reopens it if the rule finds it again (review of #224,
-  round 2: S1).
+  round 2: S1). R8, an offer gone without a purchase, expires the same way
+  (``COMMITMENT_RULES``; defect shape 41).
 
 Realised savings (``measure``): once the bills cover 7 days after the change, the
 resource's average daily cost in the 30 days before the change day against the days after
@@ -67,12 +77,16 @@ system.
 from __future__ import annotations
 
 import calendar
+import hashlib
 import json
+import re
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -80,6 +94,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from cloudoptics.analysis import registry
 from cloudoptics.analysis.billing import bare_usage_type, complete_day, newest_bill_days
 from cloudoptics.analysis.registry import rule_versions
+from cloudoptics.analysis.schedule import SCHEDULE_TAG
 from cloudoptics.analysis.services import (
     _CVPN_HOURS,
     _DDB_STORAGE,
@@ -150,6 +165,22 @@ class BillDay:
 
 
 @dataclass(frozen=True)
+class Bought:
+    """A Savings Plan or Reserved Instance of the payer, as the newest read of its commitments
+    listed it (``commitment``: DescribeSavingsPlans, DescribeReservedInstances). R8's check."""
+
+    kind: str  # savings_plan, ec2_reserved or rds_reserved
+    # A plan's type (Compute, EC2Instance, SageMaker, Database), a reservation's class.
+    plan_type: str | None
+    state: str | None
+    # A plan's hourly commitment; a reservation's hourly charges (recurring and usage).
+    hourly_usd: float | None
+    upfront_usd: float | None
+    term_months: int | None
+    starts_at: datetime | None
+
+
+@dataclass(frozen=True)
 class Item:
     id: uuid.UUID
     rule_id: str
@@ -186,6 +217,19 @@ class Item:
     # it (``engine_version``). That the rule no longer finds it then says nothing about a fix
     # (``check_item``; RULE-FIX-VERIFY).
     rule_changed: bool = False
+    # The workspace changed a setting the rule reads since the rule last stored the row: the
+    # row's ``settings_fingerprint`` is not the one of the settings now
+    # (``settings_fingerprint``). Read as a rule change. A row stored before the fingerprint
+    # (NULL) never reads so: it is decided as before (SETTINGS-FINGERPRINT).
+    settings_changed: bool = False
+    # When the rule first found the row (``first_detected_at``; a reopen keeps it). A check
+    # that reads a scan or a purchase counts only what came after it (R7, R8); unknown:
+    # nothing counts.
+    opened_at: datetime | None = None
+    # R8 only: the payer's Savings Plans and Reserved Instances its newest reads listed, and
+    # when its newest read started if that read listed them all (None: not read in full).
+    commitments: tuple[Bought, ...] = ()
+    commitments_read_at: datetime | None = None
 
     @property
     def gone(self) -> bool:
@@ -216,6 +260,71 @@ UNCHANGED = Check("not_implemented", "unchanged")
 # No evidence of a fix, and the rule changed since it found the row: open and no longer found,
 # or marked done and the rule has no check of its own, so nothing but a removal can confirm it.
 RULE_CHANGED = Check("not_implemented", "rule_changed")
+# The same, when the workspace changed a setting the rule reads (``settings_fingerprint``).
+SETTINGS_CHANGED = Check("not_implemented", "settings_changed")
+# Couldn't check: no scan since the row opened shows the resource (R7).
+NOT_SCANNED_SINCE = Check("not_implemented", "not_scanned_since")
+
+
+def _usd(amount: Decimal) -> float:
+    """A monthly amount, rounded once, to the 6 places the rows store."""
+    return float(amount.quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP))
+
+
+# --- The workspace settings each rule reads ----------------------------------------------
+
+_IDLE_READS = ("idle_cpu_percent", "idle_days")
+_BILL_READS = ("ignore_tag",)
+# The settings (``analysis.settings.RuleSettings``) each rule reads to decide what it finds,
+# so that a row can tell the workspace's own setting change from a fix: the rule digest
+# guard's list of what each rule reads (tests/rule_digests.py), kept equal to it by
+# test_own_checks.py. ``ignores`` reads ``ignore_tag`` (the bill rules read it on the bill's
+# tags); R7 reads ``disabled_rules`` only to ask whether R4 is off (``schedule._idle``), so it
+# reads that one entry. Whether a rule is off, and the ignore tag on a scanned resource, the
+# engine reads for every rule: verification reads those as ``suppressed``. A rule reading
+# none has no fingerprint (R8 nets the open R4-R7 rows, not settings, and checks the
+# purchase itself). Schedule hours and the time zone set R7's tag value and saving, not
+# what it finds.
+RULE_READS: dict[str, tuple[str, ...]] = {
+    **dict.fromkeys(
+        ("R4_idle_ec2", "R4_idle_rds", "R5_rightsize_ec2", "GCP1_idle_vm", "DO4_idle_droplet",
+         "AZ5_underused_vm"),
+        _IDLE_READS,
+    ),
+    "R7_schedule_ec2": ("disabled_rules:R4_idle_ec2", *_IDLE_READS, "nonprod_pattern",
+                        "nonprod_tag_keys"),
+    "R7_schedule_rds": ("disabled_rules:R4_idle_rds", *_IDLE_READS, "nonprod_pattern",
+                        "nonprod_tag_keys"),
+    **dict.fromkeys(
+        ("R6b_extended_support", "R10_idle_nat", "R15_idle_vpc_endpoint", "R3b_rds_piops_gp3",
+         "R14_s3_ia_reads", "R14_s3_int_frequent", "R3c_ebs_io1_gp3", "R17_dynamodb_standard_ia",
+         "R19_idle_kinesis_stream", "R20_idle_client_vpn", "R22_unused_capacity_reservation",
+         "R16_lambda_provisioned_idle"),
+        _BILL_READS,
+    ),
+}  # fmt: skip
+
+
+def settings_fingerprint(rule_id: str, settings: RuleSettings) -> str | None:
+    """A digest of the settings ``rule_id`` reads (``RULE_READS``), as the rule reads them:
+    tag keys without case and in any order, one rule's switch as on or off. Stored on the row
+    each time the rule stores it (``analysis.engine``); None for a rule that reads none."""
+    reads = RULE_READS.get(rule_id)
+    if not reads:
+        return None
+    values: dict[str, Any] = {}
+    for name in reads:
+        attr, _, rule = name.partition(":")
+        value = getattr(settings, attr)
+        if rule:
+            value = rule in value
+        elif attr == "nonprod_tag_keys":
+            value = sorted({key.lower() for key in value})
+        elif attr == "ignore_tag":
+            value = value.lower()
+        values[name] = value
+    blob = json.dumps(values, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:32]
 
 
 def check(*rule_ids: str) -> Callable[[CheckFn], CheckFn]:
@@ -254,17 +363,20 @@ def check_item(item: Item) -> Check:
     (``decide`` ends it after ``RULE_CHANGED_FOR``). After that run and in the daily check
     alike, so its words hold. A row the latest run still found was found by the old version,
     which shows nothing about the new one: it waits for a run under the new version (review
-    of #269, round 2: S-r1-1)."""
+    of #269, round 2: S-r1-1). A setting of the workspace changed since (``settings_changed``)
+    is read the same way, with its own reason, ``SETTINGS_CHANGED`` (the rule's change is
+    given when both changed)."""
     check_fn = check_for(item.rule_id)
-    if not item.rule_changed:
+    if not (item.rule_changed or item.settings_changed):
         return check_fn(item)
     result = check_fn(replace(item, stale=False))
     if result.outcome != "not_implemented":
         return result
+    reason = RULE_CHANGED if item.rule_changed else SETTINGS_CHANGED
     if item.status in OPEN and item.stale:
-        return RULE_CHANGED
+        return reason
     if item.status in CHECKED and item.stale and check_fn is default_check:
-        return RULE_CHANGED
+        return reason
     return result
 
 
@@ -276,8 +388,9 @@ BillCheckFn = Callable[[Item, dict[str, float], date], Check]
 BILLED_RULES: set[str] = set()
 # The service (CUR product code) whose lines each of those checks reads: a CloudWatch Logs
 # log group or an EFS file system named like a bucket bills TimedStorage-ByteHrs too
-# (review of #224, round 3: S2).
-BILLED_SERVICE: dict[str, str] = {}
+# (review of #224, round 3: S2). Or the row's own, read from it (R6b: RDS or EKS).
+Service = str | Callable[[Item], str]
+BILLED_SERVICE: dict[str, Service] = {}
 # Data that may stay in the old class after the copy: objects over 5 GB (Batch Operations
 # copies up to 5 GB) and Intelligent-Tiering objects under 128 KiB. Up to this share of the
 # GB the rule saw still counts as moved.
@@ -293,7 +406,7 @@ _STANDARD_STORAGE = "TimedStorage-ByteHrs"
 
 
 def bill_check(
-    *rule_ids: str, service: str, running: Callable[[dict[str, float]], bool] | None = None
+    *rule_ids: str, service: Service, running: Callable[[dict[str, float]], bool] | None = None
 ) -> Callable[[BillCheckFn], CheckFn]:
     """Register a check that reads the resource's bill (the lines of ``service``). The check
     must hold on both of the account's two newest complete bill days, and both must be known
@@ -499,6 +612,159 @@ def _provisioned_concurrency_not_billed(item: Item, billed: dict[str, float], da
     return Check("implemented", "provisioned_concurrency_not_billed")
 
 
+# --- R6b, R7 and R8: the customer's fix, seen by the rule's own check (OWN-CHECKS) --------
+
+
+def _extended_support(billed: dict[str, float]) -> bool:
+    """Any Extended Support line, whatever its quantity: a line is billed even when its
+    quantity was not read. RDS bills ``ExtendedSupport:Yr1-Yr2:PostgreSQL11`` and the like,
+    EKS ``AmazonEKS-Hours:extendedSupport``: matched without case, as the rule does
+    (``analysis.billing.extended_support``)."""
+    return any("extendedsupport" in kind.lower() for kind in billed)
+
+
+def _support_service(item: Item) -> str:
+    """The row's own service: the rule found an EKS cluster or an RDS database."""
+    return "AmazonEKS" if item.current_config.get("service") == "eks" else "AmazonRDS"
+
+
+# AWS: Extended Support charges "automatically stop" once the database is upgraded to a
+# version in standard support, or deleted (Amazon RDS User Guide, "Amazon RDS Extended
+# Support charges", read 1 Jan 2027). As every bill check: on both complete days, both known,
+# and not billed again on the newest day, still filling.
+@bill_check("R6b_extended_support", service=_support_service, running=_extended_support)
+def _extended_support_not_billed(item: Item, billed: dict[str, float], day: date) -> Check:
+    if _extended_support(billed):
+        return UNCHANGED
+    return Check("implemented", "extended_support_not_billed")
+
+
+# R7's fix is the tag the scheduler stack acts on, read as the stack reads it
+# (infra/cloudformation/scheduler/scheduler.py: ``TAG_KEY``, ``SPEC``, ``_days``, ``parse``).
+# Tag keys are case-sensitive in EC2 and RDS (Amazon EC2 User Guide, "Tag your Amazon EC2
+# resources"; Amazon RDS User Guide, "Tagging Amazon RDS resources"; read 1 Jan 2027), and the
+# stack reads this key only, so another case is no schedule.
+_SCHEDULE_SPEC = re.compile(
+    r"^\s*(\d{1,2}):(\d{2})-(\d{1,2}):(\d{2})[;\s]+([A-Za-z,-]+)[;\s]+(\S+)\s*$"
+)
+_WEEK_DAYS = ("MO", "TU", "WE", "TH", "FR", "SA", "SU")
+_MINUTES_A_DAY = 24 * 60
+_MINUTES_A_WEEK = 7 * _MINUTES_A_DAY
+SCHEDULE_UNREADABLE = Check("not_implemented", "schedule_tag_unreadable")
+
+
+def _schedule_days(text_: str) -> frozenset[int] | None:
+    days: set[int] = set()
+    for part in text_.upper().split(","):
+        ends = part.split("-")
+        if len(ends) == 1 and ends[0] in _WEEK_DAYS:
+            days.add(_WEEK_DAYS.index(ends[0]))
+        elif len(ends) == 2 and ends[0] in _WEEK_DAYS and ends[1] in _WEEK_DAYS:
+            first, last = _WEEK_DAYS.index(ends[0]), _WEEK_DAYS.index(ends[1])
+            days.update((first + i) % 7 for i in range((last - first) % 7 + 1))
+        else:
+            return None
+    return frozenset(days)
+
+
+def schedule_off_share(value: str | None) -> Decimal | None:
+    """The share of a week a ``cloudoptics:schedule`` value keeps the resource stopped, as the
+    scheduler stack reads the value (``parse``, ``Schedule.wants_running``: overnight from
+    the start on a listed day to the end the next morning), or None when the stack cannot
+    read it."""
+    m = _SCHEDULE_SPEC.match(value or "")
+    if m is None:
+        return None
+    h1, m1, h2, m2, days_text, tz_name = m.groups()
+    if int(h1) > 23 or int(h2) > 24 or int(m1) > 59 or int(m2) > 59:
+        return None
+    start, end = int(h1) * 60 + int(m1), min(_MINUTES_A_DAY, int(h2) * 60 + int(m2))
+    days = _schedule_days(days_text)
+    if start == end or not days:
+        return None
+    try:
+        ZoneInfo(tz_name)
+    except (ZoneInfoNotFoundError, ValueError):
+        return None
+    on = end - start if start < end else _MINUTES_A_DAY - start + end
+    return Decimal(_MINUTES_A_WEEK - len(days) * on) / Decimal(_MINUTES_A_WEEK)
+
+
+@check("R7_schedule_ec2", "R7_schedule_rds")
+def _schedule_tagged(item: Item) -> Check:
+    """The scan shows the tag the rule asks for, with a value the stack reads, on the
+    resource: credited the share of the week it is off, at most the row's estimate. Only a scan
+    taken after the row opened counts: the scan the rule found it in, or an older one, says
+    nothing (couldn't check)."""
+    r = item.resource
+    if item.gone or r is None or r.state in ("terminated", "shutting-down", "deleting"):
+        return Check("gone", "resource_gone", item.gone_at)
+    if item.opened_at is None or r.last_seen_at <= item.opened_at:
+        return NOT_SCANNED_SINCE
+    if SCHEDULE_TAG not in r.tags:
+        return UNCHANGED
+    off = schedule_off_share(r.tags[SCHEDULE_TAG])
+    if off is None or off <= 0:
+        return SCHEDULE_UNREADABLE
+    saved = _usd(Decimal(str(item.cost_now_usd_month)) * off)
+    return Check("implemented", "schedule_tag_added", r.last_seen_at,
+                 min(item.estimate_usd_month, saved))  # fmt: skip
+
+
+# R8 advises a Compute Savings Plan for the payer. A Savings Plan applies to eligible usage
+# once active, and Reserved Instances first (Savings Plans User Guide, "How Savings Plans
+# apply to your AWS usage", read 1 Jan 2027): a Compute or EC2 Instance plan, or an EC2
+# Reserved Instance, covers the usage R8 sized. Its fix: one active, started after the row
+# opened. An offer gone without one is no purchase (defect shape 41).
+COMMITMENT_RULES = frozenset({"R8_savings_plan"})
+_COVERING_PLANS = frozenset({"Compute", "EC2Instance"})
+# A reservation's upfront fee over its term, by the hour (AWS bills 730 hours a month).
+HOURS_A_MONTH = Decimal(730)
+COMMITMENTS_NOT_READ = Check("not_implemented", "commitments_not_read")
+NO_COMMITMENT_BOUGHT = Check("not_implemented", "no_commitment_bought")
+
+
+def _hourly(b: Bought) -> Decimal:
+    """What it commits to by the hour: a plan's commitment (upfront or not, it is hourly:
+    SavingsPlan ``commitment``), a reservation's hourly charges and its upfront fee spread
+    over its term."""
+    hourly = Decimal(str(b.hourly_usd or 0))
+    if b.kind == "ec2_reserved" and b.upfront_usd and b.term_months:
+        hourly += Decimal(str(b.upfront_usd)) / (b.term_months * HOURS_A_MONTH)
+    return hourly
+
+
+def _covers(b: Bought, opened_at: datetime) -> bool:
+    """Active (SavingsPlan and ReservedInstances ``state``), started after the row opened,
+    of a kind that covers the usage R8 sized, and committing to something."""
+    if (b.state or "").lower() != "active" or b.starts_at is None or b.starts_at <= opened_at:
+        return False
+    if b.kind == "savings_plan" and b.plan_type not in _COVERING_PLANS:
+        return False
+    return b.kind in ("savings_plan", "ec2_reserved") and _hourly(b) > 0
+
+
+@check("R8_savings_plan")
+def _commitment_bought(item: Item) -> Check:
+    """Credited in proportion to the hourly commitment bought against the one the row
+    advised, at most its estimate. Without a purchase, only a read of every commitment that
+    started after the row opened can say none was bought."""
+    opened = item.opened_at
+    bought = [b for b in item.commitments if opened is not None and _covers(b, opened)]
+    if bought:
+        estimate = Decimal(str(item.estimate_usd_month))
+        advised = item.recommended_config.get("hourlyCommitmentUsd")
+        if isinstance(advised, int | float) and advised > 0:
+            share = sum((_hourly(b) for b in bought), Decimal(0)) / Decimal(str(advised))
+            estimate *= min(Decimal(1), share)
+        first = min(b.starts_at for b in bought if b.starts_at is not None)
+        return Check("implemented", "commitment_bought", first, _usd(estimate))
+    read = item.commitments_read_at
+    if opened is None or read is None or read <= opened:
+        return COMMITMENTS_NOT_READ
+    return NO_COMMITMENT_BOUGHT
+
+
 def _deleted(code: str) -> CheckFn:
     def run(item: Item) -> Check:
         return Check("implemented", code, item.gone_at) if item.gone else UNCHANGED
@@ -576,6 +842,21 @@ _ADVANTAGE_SAID = (
     "or the month before. On-demand Advantage has no per-stream charge, so the bill cannot show "
     "whether the stream was deleted."
 )
+# R6b, R7, R8 and the workspace's settings (OWN-CHECKS, SETTINGS-FINGERPRINT), each said in
+# several notes. A fix the check can still see is said to be credited once it sees it; one it
+# can never see is said not to be (review of #269, round 2: n-r1-3).
+_UNREADABLE_SAID = (
+    "The scheduler cannot read the cloudoptics:schedule tag, or it never stops the resource."
+)
+_BOUGHT_SAID = "Savings Plan or Reserved Instance bought since this was found"
+_NOT_READ_SAID = "has not read all your Savings Plans and Reserved Instances since this was found"
+_SETTINGS_SAID = "Your workspace settings that this rule reads have changed since it found this"
+_MARKED = "Marked done more than 72 hours ago."
+_GONE_PLAN = "Cloudoptics no longer advises this plan, and "
+_NOT_COUNTED = (
+    ", so it was not counted as done or as a saving. It opens again if Cloudoptics advises it "
+    "again."
+)
 
 # What Cloudoptics says on the timeline, by check code.
 SAID = {
@@ -608,9 +889,18 @@ SAID = {
     "provisioned_concurrency_not_billed": "The bill shows no provisioned concurrency for the "
     "function on two full days.",
     "kinesis_on_demand_advantage": _ADVANTAGE_SAID,
+    "extended_support_not_billed": "The bill shows no Extended Support charge on two full days.",
+    "schedule_tag_added": "A scan shows the cloudoptics:schedule tag, in a form the scheduler "
+    "reads.",
+    "schedule_tag_unreadable": _UNREADABLE_SAID,
+    "not_scanned_since": "No scan has run since this was found.",
+    "commitment_bought": f"A {_BOUGHT_SAID} is active.",
+    "no_commitment_bought": f"No {_BOUGHT_SAID} is active.",
+    "commitments_not_read": f"Cloudoptics {_NOT_READ_SAID}.",
     "unchanged": "The latest scan shows no change yet.",
     "rule_changed": "Cloudoptics has changed how it checks for this since it found it, so the "
     "rule cannot confirm the change.",
+    "settings_changed": f"{_SETTINGS_SAID}, so the rule cannot confirm the change.",
 }
 # The notes of a check code with a reason of its own, when the row expires or is not
 # verified ({region}: the row's Region). The web shows ``SAID`` and ``NOT_VERIFIED_SAID`` too
@@ -622,6 +912,10 @@ EXPIRED_SAID = {
     "kinesis_on_demand_advantage": "The rule no longer finds this stream. "
     + _ADVANTAGE_SAID
     + " It is not counted as done, and opens again if the rule finds it again.",
+    "settings_changed": f"{_SETTINGS_SAID}, and the rule no longer finds it. It was not counted "
+    "as done or as a saving, and opens again if the rule finds it again.",
+    "no_commitment_bought": f"{_GONE_PLAN}no {_BOUGHT_SAID} is active{_NOT_COUNTED}",
+    "commitments_not_read": f"{_GONE_PLAN}{_NOT_READ_SAID}{_NOT_COUNTED}",
 }
 NOT_VERIFIED_SAID = {
     "rule_changed": "Marked done more than 72 hours ago. Cloudoptics has changed how it checks "
@@ -631,6 +925,15 @@ NOT_VERIFIED_SAID = {
     + _ADVANTAGE_SAID
     + " It is checked again after each scan, and verified once two full bill days without "
     "On-demand Advantage show no charge for the stream.",
+    "settings_changed": f"{_MARKED} {_SETTINGS_SAID}, so the rule cannot confirm the change, "
+    f"and it is not counted as a saving. It expires {RULE_CHANGED_FOR.days} days after it was "
+    "marked done.",
+    "schedule_tag_unreadable": f"{_MARKED} {_UNREADABLE_SAID} It is credited once a scan shows "
+    "a schedule the scheduler reads.",
+    "no_commitment_bought": f"{_MARKED} No {_BOUGHT_SAID} is active yet. It is credited once "
+    "one is.",
+    "commitments_not_read": f"{_MARKED} Cloudoptics {_NOT_READ_SAID}. It is credited once it "
+    "reads them and sees the purchase.",
 }
 # Marked done, and the changed rule could not confirm it within ``RULE_CHANGED_FOR`` (S1).
 # Plainly: not confirmed after our rule changed, not counted, and never credited later: an
@@ -639,6 +942,10 @@ DONE_EXPIRED_SAID = {
     "rule_changed": "Marked done, but Cloudoptics changed how it checks for this and could not "
     f"confirm the change within {RULE_CHANGED_FOR.days} days. It is not counted in your savings "
     "and will not be credited later. It opens again if Cloudoptics finds it again.",
+    "settings_changed": "Marked done, but your workspace settings that this rule reads changed, "
+    f"and the rule could not confirm the change within {RULE_CHANGED_FOR.days} days. It is not "
+    "counted in your savings and will not be credited later. It opens again if Cloudoptics finds "
+    "it again.",
 }
 
 
@@ -652,14 +959,18 @@ def decide(item: Item, result: Check, now: datetime) -> str | None:
             return "verified"
         if not item.stale:
             return None
-        # No longer found by a changed rule, without evidence: the rule changed, not the
-        # resource. Expired, reopened if found again (RULE-FIX-VERIFY). The rule's own check
-        # seeing the resource gone (a terminated server still listed) is evidence: as below.
-        if item.rule_changed and result.outcome != "gone":
+        # No longer found by a changed rule, or under changed settings, without evidence: the
+        # rule or the workspace changed, not the resource. Expired, reopened if found again
+        # (RULE-FIX-VERIFY, SETTINGS-FINGERPRINT). The rule's own check seeing the resource
+        # gone (a terminated server still listed) is evidence: as below.
+        if (item.rule_changed or item.settings_changed) and result.outcome != "gone":
             return "expired"
-        # Found from the bill and the charge has not stopped: not fixed, just no longer
-        # found (busier, newer than the window, more IOPS). Expired, reopened if found again.
-        return "expired" if item.rule_id in BILLED_RULES else "resolved_externally"
+        # Found from the bill and the charge has not stopped, or an offer gone without a
+        # purchase: not fixed, just no longer found (busier, newer than the window, more IOPS,
+        # the bills late). Expired, reopened if found again.
+        if item.rule_id in BILLED_RULES or item.rule_id in COMMITMENT_RULES:
+            return "expired"
+        return "resolved_externally"
     if item.status in CHECKED:
         if result.outcome in ("implemented", "gone"):
             return "verified"
@@ -669,8 +980,10 @@ def decide(item: Item, result: Check, now: datetime) -> str | None:
         )
         if item.done_at is None or not scanned:
             return None
-        # Nothing can confirm it under the changed rule: it ends, never credited (S1).
-        if result.code == RULE_CHANGED.code and now - item.done_at >= RULE_CHANGED_FOR:
+        # Nothing can confirm it under the changed rule or settings: it ends, never credited
+        # (S1).
+        ended = now - item.done_at >= RULE_CHANGED_FOR
+        if result.code in (RULE_CHANGED.code, SETTINGS_CHANGED.code) and ended:
             return "expired"
         if item.status == "done" and now - item.done_at >= VERIFY_WITHIN:
             return "not_verified"
@@ -720,7 +1033,8 @@ LOAD = text(
     "r.provider_account_id AS account_id, "
     "r.resource_id, r.provider, r.region_id, r.current_config, "
     "r.recommended_config, r.cost_now_usd_month, r.savings_usd_month, r.fix, r.baseline, "
-    "r.done_at, r.generation_id, r.resource_ref, s.id AS sid, s.resource_type, s.state, "
+    "r.done_at, r.generation_id, r.resource_ref, r.first_detected_at, r.settings_fingerprint, "
+    "s.id AS sid, s.resource_type, s.state, "
     "s.config, s.tags, s.arn, s.state_since, s.last_seen_at, s.deleted_at FROM recommendation r "
     "LEFT JOIN resource s ON s.id = r.resource_ref WHERE r.status = ANY(:statuses) "
     "ORDER BY r.id"
@@ -798,6 +1112,10 @@ def _item(
         region_id=getattr(row, "region_id", None) or "",
         rule_changed=versions.get(row.rule_id) != row.rule_version
         or row.engine_version != engine_version,
+        # NULL: stored before the fingerprint (migration 0100), read as before.
+        settings_changed=row.settings_fingerprint is not None
+        and row.settings_fingerprint != settings_fingerprint(row.rule_id, settings),
+        opened_at=row.first_detected_at,
     )
 
 
@@ -928,7 +1246,8 @@ async def _with_bill(session: AsyncSession, item: Item, newest: dict[str, dict[s
     days = (complete - timedelta(days=1), complete, last)
     where = {"p": item.provider, "a": item.account_id, "r": item.region_id, "days": list(days)}
     known = {day for (day,) in await session.execute(BILLED_DAYS, where)}
-    service = BILLED_SERVICE[item.rule_id]
+    of = BILLED_SERVICE[item.rule_id]
+    service = of(item) if callable(of) else of
     mode = ACCOUNT_MODE.get(item.rule_id)
     under: set[date] = set()
     if mode is not None:
@@ -957,6 +1276,58 @@ async def _with_bill(session: AsyncSession, item: Item, newest: dict[str, dict[s
         return BillDay(day, day in known, billed[day], code if day in under else None)
 
     return replace(item, bill=(on(days[0]), on(days[1]), on(days[2])))
+
+
+# R8's check: the newest read of each of the payer's connections that did not fail
+# (``commitments.service.refresh``: ``sync_run``, status ``succeeded``, ``error_code``
+# ``partial`` when an account or Region was not read), and the commitments that read listed
+# and that have not ended. A plan or reservation no longer listed (returned, retired) is not
+# read as held, however recently seen before.
+COMMITMENT_READS = text(
+    "SELECT DISTINCT ON (s.connection_id) s.connection_id, s.started_at, s.error_code "
+    "FROM sync_run s JOIN cloud_connection c ON c.id = s.connection_id "
+    "WHERE c.provider = :p AND trim(c.provider_account_id) = :a "
+    "AND s.job_type = 'commitments.refresh' AND s.status = 'succeeded' "
+    "ORDER BY s.connection_id, s.started_at DESC"
+)
+COMMITMENTS_LISTED = text(
+    "SELECT kind, plan_type, state, hourly_commitment_usd, upfront_usd, term_months, starts_at "
+    "FROM commitment WHERE connection_id = :c AND last_seen_at >= :since "
+    "AND (ends_at IS NULL OR ends_at > :now)"
+)
+
+
+def _amount(value: Any) -> float | None:
+    return None if value is None else float(value)
+
+
+async def _with_commitments(session: AsyncSession, item: Item, now: datetime) -> Item:
+    """The item with its payer's commitments as the newest reads listed them, and when the
+    newest read started if every one of them read everything (otherwise None: a purchase
+    the read missed cannot be told from none)."""
+    reads = (
+        await session.execute(COMMITMENT_READS, {"p": item.provider, "a": item.account_id})
+    ).all()
+    bought: list[Bought] = []
+    for connection_id, started_at, _ in reads:
+        rows = await session.execute(
+            COMMITMENTS_LISTED, {"c": connection_id, "since": started_at, "now": now}
+        )
+        bought += [
+            Bought(
+                kind=r.kind,
+                plan_type=r.plan_type,
+                state=r.state,
+                hourly_usd=_amount(r.hourly_commitment_usd),
+                upfront_usd=_amount(r.upfront_usd),
+                term_months=r.term_months,
+                starts_at=r.starts_at,
+            )
+            for r in rows
+        ]
+    full = bool(reads) and all(error is None for _, _, error in reads)
+    read_at = max(started for _, started, _ in reads) if full else None
+    return replace(item, commitments=tuple(bought), commitments_read_at=read_at)
 
 
 def baseline_of(row: Any) -> dict[str, Any]:
@@ -1248,8 +1619,9 @@ async def verify(
     """Check every open, done and not verified recommendation, then measure realised
     savings. ``generation`` is the analysis run just stored, when called after one: rows
     from older runs are no longer found by their rule. Without one (the daily check), the
-    workspace's newest run stored is read for the rows whose rule changed only, so one the
-    latest run did not find reads so here too (review of #269, round 2: S-r1-1); any other row
+    workspace's newest run stored is read for the rows whose rule or settings changed only, so
+    one the latest run did not find reads so here too (review of #269, round 2: S-r1-1;
+    SETTINGS-FINGERPRINT); any other row
     the latest run did not find was closed by that run's own check (round 3: S-r2-1).
     ``bill_ends`` is that run's
     ``newest_bill_days`` (AWS), so the bill is read on the rules' own days and the newest
@@ -1269,11 +1641,13 @@ async def verify(
     versions = rule_versions()
     for row in rows:
         item = _item(row, generation, settings, versions, registry.ENGINE_VERSION)
-        if daily and not item.rule_changed:
+        if daily and not (item.rule_changed or item.settings_changed):
             # The run that no longer found it checked it then: nothing here to add.
             item = replace(item, stale=False)
         if item.rule_id in BILLED_RULES:
             item = await _with_bill(session, item, newest)
+        if item.rule_id in COMMITMENT_RULES:
+            item = await _with_commitments(session, item, now)
         result = check_item(item)
         to_status = decide(item, result, now)
         if to_status is None:
