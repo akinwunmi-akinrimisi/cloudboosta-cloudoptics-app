@@ -712,6 +712,9 @@ async def run(now: datetime | None = None) -> Swept:
         async with maker() as session, session.begin():
             if now is None:
                 now = (await session.execute(DB_NOW)).scalar_one()
+            # Each age was measured when the renewals were taken, before this transaction: a
+            # row can land up to the pool's wait later than the renewal happened, never after
+            # this sweep's own row (review N14).
             for age, refused in renewals.refused:
                 await session.execute(SIGNAL, _signal(now - age, "renewal", refused))
             await session.execute(SIGNAL, _signal(now, "sweep", fault))
@@ -728,6 +731,7 @@ async def run(now: datetime | None = None) -> Swept:
                     )
                     codes[incident.id] = found.all()
     except BaseException:
+        # A cancel after the commit reached the server records these twice (review N15: accepted).
         _give_back(renewals.taken)
         raise
     assert now is not None
