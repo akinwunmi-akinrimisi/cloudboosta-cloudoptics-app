@@ -1049,7 +1049,8 @@ Decision:
    or the bill shows the charge stopped on two full days: `verified`. Nothing of that:
    `expired` with check `rule_changed`. It is not done, not a saving and not a "fixed" line,
    and the analysis run reopens it, stamped with the new version, if the changed rule finds it
-   again. The brief asked for "never verified"; a fix the scan or the bill shows is real
+   again, forgetting its old check as a reopen by hand does (decision 4). The brief asked for
+   "never verified"; a fix the scan or the bill shows is real
    whoever changed the rule, so only the rule's silence is ignored.
 4. Marked done, rule changed: the check runs as if the rule still found it, so
    `rule_no_longer_applies` can never be the reason. Verified only from the resource gone, the
@@ -1059,12 +1060,35 @@ Decision:
    DigitalOcean rules) cannot confirm the fix at all: R6b and R8 have no resource to watch,
    the others only a removal. As first built, such a row stayed `not_verified` for good and
    told the customer "it is verified as soon as a scan sees it" (review of #269, round 1: S1).
-   Now it is `not_verified` after 72 hours with the check `rule_changed` and its own words
-   ("the rule cannot confirm the change, and it is not counted as a saving. It expires 10
-   days after it was marked done."), and `expired` 10 days after it was marked done
-   (`RULE_CHANGED_FOR`, the 72 hours and the 7 days `GROWTH_READ_FOR` already waits for late
-   evidence), unless the resource is removed first. Never credited; the analysis reopens it if
-   the changed rule finds it again. An end after a time was chosen over an end when the
+   Now, once the latest run no longer finds it, it is `not_verified` after 72 hours with the
+   check `rule_changed` and its own words ("the rule cannot confirm the change, and it is not
+   counted as a saving. It expires 10 days after it was marked done."), and `expired` 10 days
+   after it was marked done (`RULE_CHANGED_FOR`, the 72 hours and the 7 days
+   `GROWTH_READ_FOR` already waits for late evidence), unless the resource is removed first.
+   The expired note says it plainly: "Cloudoptics changed how it checks for this and could
+   not confirm the change within 10 days. It is not counted in your savings and will not be
+   credited later." (review round 2: n-r1-3). Never credited; the analysis reopens it if the
+   changed rule finds it again.
+   - Only a row the latest run did not find moves on `rule_changed` (`Item.stale`; review
+     round 2: S-r1-1). The daily check (`jobs.run`, 06:23 UTC) has no run of its own, so it
+     reads the workspace's newest run stored (`NEWEST_RUN`: the highest `generation_id`, as
+     each run stamps every row it finds). A row that run still found was found by the old
+     version, which shows nothing about the new one, so it waits for a run under the new
+     version. As built in round 1, the daily check read every row of a bumped rule as no
+     longer found. So after a deploy and before the next run, or for good in a workspace
+     whose connection failed (it gets daily checks but no runs), a done row 10 days old
+     ended `expired` while the rule still found it, and the next run opened it again. A run
+     that finds nothing leaves an older newest run, so its rows read as still found: never
+     an early end, though a done row's check can then read `unchanged` in the daily check
+     and `rule_changed` after a run, until a run finds something again (no table records a
+     workspace's runs; one would need a migration).
+   - A row the run opens again forgets its earlier mark, check and saving (`done_at`, the
+     baseline, `verification`, `verified_at`, the change date and the realised saving), as a
+     reopen by hand does (`routes.SET_STATUS`; review round 2: S-r1-2). It kept them, so when
+     it later closed, the close was dated from the old mark and the realised saving read
+     bill days when the resource still ran.
+
+   An end after a time was chosen over an end when the
    customer marks it done again: a second click carries no evidence, so it either credits the
    claim alone (the credit this change removes) or does nothing, and a customer who never
    clicks would leave the row stuck (defect shape 9, a stay rule with no exit). Own evidence
@@ -1095,7 +1119,9 @@ Decision:
      `registry.ENGINE_VERSION`: CI fails with "bump the engine version" otherwise, and
      decision 2 then reads every row the next run does not find as `rule_changed`. Not in it:
      the rules (each has its own entry), verification, and the loaders the rules' entries
-     already cover (`ENGINE_LEAVES` in `rule_digests.py` gives the reason for each).
+     already cover (`ENGINE_LEAVES` in `rule_digests.py` gives the reason for each). Round 2
+     recorded it once at the same version, with the reason in the file: the upsert's reopen
+     forgets more columns (decision 4, S-r1-2), which changes no finding, key or status.
    - R8 (S3): it sizes the plan from the bill less the savings of the open R4-R7 and R16
      recommendations (`commitments.service.netted_savings`, primaries only), so how those
      rules size a saving decides what R8 finds. AWS Cost Optimization Hub does the same ("stopping an
@@ -1128,8 +1154,9 @@ Decision:
    customer did fix, whose resource still exists and whose fix neither the rule's own check
    nor the bill can see, expires instead of being verified. That under-counts savings; the
    old behaviour over-counted them. A row of such a rule marked done before the deploy and
-   fixed in that window ends `expired` 10 days after it was marked done (decision 4). An
-   `ENGINE_VERSION` bump costs the same for every rule. Staging ran #224 and #235 before
+   fixed in that window ends `expired` 10 days after it was marked done, once a run under the
+   new version no longer finds it (decision 4). An `ENGINE_VERSION` bump costs the same for
+   every rule. Rows the new version still finds cost nothing: the first run stamps them. Staging ran #224 and #235 before
    this change, so rows R6b and R8 withdrew there were already credited; this change does
    not go back over them.
 8. Not covered: a rule that stops finding a row at an unchanged version, for a reason other
