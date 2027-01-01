@@ -23,8 +23,8 @@ delivery for the previous billing period within the first two weeks after it end
 Python 3.13 asyncio: ``CancelledError`` "must be re-raised" in almost all situations, and
 ``asyncio.timeout()`` turns the cancellation into ``TimeoutError`` outside its block
 (https://docs.python.org/3.13/library/asyncio-exceptions.html, asyncio-task.html).
-Procrastinate: "jobs will be retried on any type of exceptions"
-(https://procrastinate.readthedocs.io/en/stable/howto/advanced/retry.html).
+Procrastinate's documentation, ``howto/advanced/retry``: "jobs will be retried on any type of
+exceptions".
 """
 
 from __future__ import annotations
