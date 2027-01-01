@@ -709,6 +709,9 @@ SPEC_SWITCHES = {
     "costmap_deploy_judges": "runs only where deployment advice is on: the workspace list decides",
     "costmap_deploy_review": "on: Cloudboosta reviews re-platform options in every environment",
     "costmap_build_request_email": "on: staff are emailed in every environment",
+    "ourside_alerts": (
+        "on: staff are emailed when our own AWS access fails, in every environment (RB-34)"
+    ),
     "rate_limit_enabled": "a protection, on everywhere; turning it off is an incident step (RB-13)",
     "billing_webhook_check_ip": (
         "a protection, on everywhere: webhooks only from the providers' published addresses "

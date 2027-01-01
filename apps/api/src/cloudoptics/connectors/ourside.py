@@ -41,7 +41,7 @@ two emails, and one that heals in under about 10 is never emailed (the log still
 
 An incident opens once the threshold is met (at most one open: a partial unique index) and
 ends only when the sweep's own check of our credentials works; no answer from AWS ends nothing.
-Its emails go once to each staff address (``ourside_alert_recipients``), through the
+Its emails go once to each staff address (``platform_admin_emails``), through the
 email-once rules (``notifications.once``: claimed, then sent, then recorded; an unclear outcome
 is never sent again, a certain refusal is tried again by the next run):
 
@@ -575,7 +575,7 @@ async def run(now: datetime) -> Swept:
     access: Literal["failing", "working", "unknown"] = (
         "failing" if failing else "working" if probed == "ok" else "unknown"
     )
-    to = sorted(settings.ourside_alert_recipients)
+    to = sorted(settings.platform_admins)
     sent, unaddressed = 0, False
     for stage in stages:
         if not to:

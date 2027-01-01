@@ -134,7 +134,6 @@ def staff(app, owner_sql, monkeypatch: pytest.MonkeyPatch) -> Iterator[Settings]
     START = owner_sql("SELECT now()")[0][0].astimezone(UTC)
     settings = get_settings()
     monkeypatch.setattr(settings, "ourside_alerts", True)
-    monkeypatch.setattr(settings, "ourside_alert_emails", "")
     monkeypatch.setattr(settings, "platform_admin_emails", ", ".join(STAFF))
     monkeypatch.setattr(settings, "roles_anywhere_certificate", "")
     clear(owner_sql)
@@ -628,9 +627,8 @@ async def test_3a_3_ourside_no_recipient_sends_nothing_and_the_next_run_does(  #
     assert (swept.status, swept.access, swept.sent) == ("no_recipient", "failing", 0)
     assert "our own AWS access alert (failing): no staff address to email" in caplog.text
     assert outbox.sent == [] and lines(owner_sql) == []
-    # Its own list first, else every staff address.
-    monkeypatch.setattr(staff, "ourside_alert_emails", " OPS-ONCALL@cloudoptics.example , ")
-    assert staff.ourside_alert_recipients == {"ops-oncall@cloudoptics.example"}
+    # Once a staff address is set, the next sweep emails it.
+    monkeypatch.setattr(staff, "platform_admin_emails", " OPS-ONCALL@cloudoptics.example , ")
     assert (await ourside.run(at(30))).sent == 1
     assert [m.to for m in outbox.sent] == [["ops-oncall@cloudoptics.example"]]
 
