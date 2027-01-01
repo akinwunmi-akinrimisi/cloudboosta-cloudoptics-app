@@ -898,6 +898,64 @@ async def test_the_provider_down_charges_nothing_and_frees_the_checkout(
     await checkout(client, tenant, headers)
 
 
+def _posted_keys(stripe: fake_stripe.FakeStripe) -> list[str]:
+    return [r.headers["idempotency-key"] for r in stripe.requests if r.method == "POST"]
+
+
+async def test_a_checkout_too_late_for_its_expiry_is_replaced_by_a_new_one(
+    client: AsyncClient,
+    login: Any,
+    owner_sql: Any,
+    billing: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """STRIPE-IDEM: the checkout reaches Stripe two minutes after its record was created (a slow
+    request). The expiry its record fixes is then under Stripe's 30 minutes, so it is not sent:
+    it is closed as failed, and one new checkout, with a new id and so a new idempotency key,
+    is started and sent in its place. The old checkout's key never reaches Stripe."""
+    stripe, _ = billing
+    tenant, headers = await workspace(client, login, "Late Ltd")
+    fake_stripe.our_clock(monkeypatch, datetime.now(UTC) + timedelta(minutes=2), None)
+    started = await checkout(client, tenant, headers)
+    rows = owner_sql(
+        "SELECT id, status FROM billing_checkout WHERE tenant_id = %s ORDER BY created_at",
+        tenant,
+    )
+    assert [status for _, status in rows] == ["failed", "open"]
+    (late, _), (fresh, _) = rows
+    assert started["checkoutId"] == str(fresh)
+    assert late != fresh and _posted_keys(stripe) == [f"checkout-{fresh}"]
+    (session,) = stripe.sessions.values()
+    assert session["client_reference_id"] == str(fresh)
+    assert audit_actions(owner_sql, tenant).count("billing.checkout_started") == 2
+    assert await checkout(client, tenant, headers) == started  # a second click: the same one
+
+
+async def test_a_checkout_too_late_twice_answers_unavailable_and_frees_the_workspace(
+    client: AsyncClient,
+    login: Any,
+    owner_sql: Any,
+    billing: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only one new checkout is started: if it is too late as well, the answer is the provider
+    unavailable, as for any failure, both checkouts are closed, nothing reached Stripe, and the
+    next click starts afresh."""
+    stripe, _ = billing
+    tenant, headers = await workspace(client, login, "Later Ltd")
+    clock = fake_stripe.our_clock(monkeypatch, datetime.now(UTC) + timedelta(minutes=2))
+    r = await client.post(
+        f"{base(tenant)}/checkout", json={"plan": "starter", "currency": "USD"}, headers=headers
+    )
+    assert (r.status_code, r.json()["code"]) == (502, "payment_provider_unavailable")
+    statuses = owner_sql("SELECT status FROM billing_checkout WHERE tenant_id = %s", tenant)
+    assert statuses == [("failed",), ("failed",)]
+    assert _posted_keys(stripe) == []
+    clock[:] = [None]
+    await checkout(client, tenant, headers)
+    assert len(_posted_keys(stripe)) == 1
+
+
 async def test_a_workspace_with_a_paid_plan_cannot_be_scheduled_for_deletion(
     client: AsyncClient, login: Any, billing: Any
 ) -> None:

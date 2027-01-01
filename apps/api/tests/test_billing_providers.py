@@ -7,7 +7,7 @@ import json
 import time
 import uuid
 from collections.abc import Iterator
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from urllib.parse import parse_qs
 
 import httpx
@@ -18,6 +18,7 @@ from cloudoptics.billing import catalogue
 from cloudoptics.billing.providers import http, registry
 from cloudoptics.billing.providers.base import (
     CheckoutRequest,
+    CheckoutTooLateError,
     ProviderError,
     RefusedReadingError,
 )
@@ -62,7 +63,9 @@ def paystack() -> Iterator[fake_paystack.FakePaystack]:
     http.set_transport(None)
 
 
-def request_for(price: catalogue.Price, email: str | None = None) -> CheckoutRequest:
+def request_for(
+    price: catalogue.Price, email: str | None = None, created_at: datetime | None = None
+) -> CheckoutRequest:
     return CheckoutRequest(
         checkout_id=str(uuid.uuid4()),
         tenant_id=str(uuid.uuid4()),
@@ -71,6 +74,7 @@ def request_for(price: catalogue.Price, email: str | None = None) -> CheckoutReq
         customer_ref=None,
         success_url="https://app.example/settings/billing?checkout=done",
         cancel_url="https://app.example/settings/billing",
+        created_at=created_at or datetime.now(UTC),
     )
 
 
@@ -86,7 +90,6 @@ async def test_stripe_checkout_sends_the_catalogue_price_and_no_email(
 ) -> None:
     provider = registry.get("stripe")
     req = request_for(STARTER_USD, email="person@example.com")
-    before = int(time.time())  # read first: a slow runner only widens the margin
     started = await provider.checkout.start(req)
     assert started.url.startswith("https://checkout.stripe.com/")
     sent = stripe.requests[-1]
@@ -99,17 +102,102 @@ async def test_stripe_checkout_sends_the_catalogue_price_and_no_email(
     assert "customer_email" not in form and "person@example.com" not in sent.content.decode()
     assert sent.headers["idempotency-key"] == f"checkout-{req.checkout_id}"
     assert sent.headers["stripe-version"] == "2026-12-16.endive"
-    assert int(form["expires_at"]) >= before + 30 * 60  # Stripe's minimum
+    # 31 minutes after the checkout record, not after the send (STRIPE-IDEM).
+    assert int(form["expires_at"]) == int(req.created_at.timestamp()) + 31 * 60
 
 
 async def test_stripe_the_same_checkout_twice_is_the_same_session(
+    stripe: fake_stripe.FakeStripe, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A retried start (after a timeout, or a second click) sends the same parameters under
+    the same key, whatever second it is sent in, so Stripe replays the first session instead
+    of refusing the retry with ``idempotency_error`` (STRIPE-IDEM: the CI flake of 1 Jan 2027
+    was two calls either side of a second)."""
+    provider = registry.get("stripe")
+    made = datetime.now(UTC)
+    req = request_for(STARTER_USD, created_at=made)
+    fake_stripe.our_clock(
+        monkeypatch, made, made + timedelta(seconds=1), made + timedelta(seconds=20)
+    )
+    first = await provider.checkout.start(req)
+    again = await provider.checkout.start(req)  # one second later
+    late = await provider.checkout.start(req)  # twenty seconds later
+    assert first == again == late and len(stripe.sessions) == 1
+    posts = [r for r in stripe.requests if r.method == "POST"]
+    assert len(posts) == 3 and len({(r.content, r.headers["idempotency-key"]) for r in posts}) == 1
+
+
+async def test_stripe_checkout_expiry_is_fixed_by_the_record_not_the_clock(
+    stripe: fake_stripe.FakeStripe, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``expires_at`` is 31 minutes after the checkout record was created, whenever it is sent
+    (STRIPE-IDEM): the same record gives the same request."""
+    made = datetime(2027, 1, 1, 4, 30, 0, 999_999, tzinfo=UTC)
+    stripe.now = int(made.timestamp())
+    req = request_for(STARTER_USD, created_at=made)
+    for sent_after in (0.0, 0.5, 29.0):
+        fake_stripe.our_clock(monkeypatch, made + timedelta(seconds=sent_after))
+        await registry.get("stripe").checkout.start(req)
+        form = {k: v[0] for k, v in parse_qs(stripe.requests[-1].content.decode()).items()}
+        assert form["expires_at"] == str(int(made.timestamp()) + 31 * 60)
+    assert len(stripe.sessions) == 1
+
+
+@pytest.mark.parametrize(
+    ("age", "sent"),
+    [(0, True), (30, True), (31, False), (120, False), (31 * 60, False), (24 * 3600, False)],
+)
+async def test_stripe_a_checkout_too_old_for_its_expiry_is_never_sent(
+    stripe: fake_stripe.FakeStripe, monkeypatch: pytest.MonkeyPatch, age: int, sent: bool
+) -> None:
+    """A send later than 30 seconds after the record would carry an ``expires_at`` less than 30
+    minutes and 30 seconds ahead: within the clocks' margin of Stripe's minimum (30 minutes),
+    and past it from 60 seconds (the fake then refuses it, as Stripe does). Nothing is sent and
+    ``CheckoutTooLateError`` says to start a new checkout: the key is never sent with other
+    parameters (STRIPE-IDEM)."""
+    made = datetime.now(UTC).replace(microsecond=0)
+    stripe.now = int(made.timestamp()) + age  # Stripe's clock agrees with ours
+    fake_stripe.our_clock(monkeypatch, made + timedelta(seconds=age))
+    req = request_for(STARTER_USD, created_at=made)
+    if sent:
+        await registry.get("stripe").checkout.start(req)
+        assert len(stripe.sessions) == 1
+        return
+    with pytest.raises(CheckoutTooLateError) as caught:
+        await registry.get("stripe").checkout.start(req)
+    assert (caught.value.code, caught.value.retry) == ("checkout_too_late", False)
+    assert stripe.requests == [] and stripe.sessions == {}
+
+
+async def test_fake_stripe_refuses_an_expiry_outside_30_minutes_to_24_hours(
     stripe: fake_stripe.FakeStripe,
 ) -> None:
-    provider = registry.get("stripe")
-    req = request_for(STARTER_USD)
-    first = await provider.checkout.start(req)
-    again = await provider.checkout.start(req)
-    assert first == again and len(stripe.sessions) == 1
+    """The fake keeps Stripe's documented range ("anywhere from 30 minutes to 24 hours after
+    Checkout Session creation"), so a test cannot pass by sending an expiry Stripe refuses; the
+    refusal saves nothing under the key (it failed validation)."""
+    form = {
+        "mode": "subscription",
+        "line_items[0][price]": STARTER_USD.provider_ref,
+        "line_items[0][quantity]": "1",
+    }
+    for seconds, status in ((30 * 60 - 1, 400), (24 * 3600 + 1, 400), (30 * 60, 200)):
+        form["expires_at"] = str(stripe.now + seconds)
+        answer = stripe.handle(
+            httpx.Request(
+                "POST",
+                "https://api.stripe.com/v1/checkout/sessions",
+                headers={
+                    "Authorization": f"Bearer {fake_stripe.SECRET_KEY}",
+                    "Idempotency-Key": "k",
+                    "Content-Type": "application/x-www-form-urlencoded",
+                },
+                content="&".join(f"{k}={v}" for k, v in form.items()).encode(),
+            )
+        )
+        assert answer.status_code == status, seconds
+        if status == 400:
+            assert answer.json()["error"]["param"] == "expires_at"
+    assert len(stripe.sessions) == 1
 
 
 async def test_stripe_a_checkout_page_on_another_host_is_refused(

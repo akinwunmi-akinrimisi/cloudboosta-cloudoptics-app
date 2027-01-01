@@ -36,6 +36,8 @@ from cloudoptics.billing.catalogue import RANK, Currency, Interval, PaidPlan, Pl
 from cloudoptics.billing.providers import registry
 from cloudoptics.billing.providers.base import (
     CheckoutRequest,
+    CheckoutStarted,
+    CheckoutTooLateError,
     ProviderError,
     Reading,
     SubscriptionReading,
@@ -402,7 +404,23 @@ async def start_checkout(
 ) -> CheckoutOut:
     """Start a hosted checkout. The price is the catalogue's for the plan, currency and
     interval named (a design partner's launch price where one is set); nothing the client sends
-    sets an amount."""
+    sets an amount.
+
+    The checkout record fixes its provider request: its id is the idempotency key and its
+    creation time sets Stripe's expiry, so a retry of it is the same request (STRIPE-IDEM). A
+    checkout that reaches Stripe too late for that expiry (``CheckoutTooLateError``: this
+    request was slow between the record and the call; nothing was sent) is closed as failed and
+    one new checkout started in its place, in the same transaction, with a new id and so a new
+    key: the old key is never sent again. Too late twice answers 502, as any other failure."""
+    try:
+        return await _start_checkout(body, request, access, session, last=False)
+    except CheckoutTooLateError:
+        return await _start_checkout(body, request, access, session, last=True)
+
+
+async def _start_checkout(
+    body: CheckoutIn, request: Request, access: AdminAccess, session: Session, *, last: bool
+) -> CheckoutOut:
     tenant_id = access.tenant_id
     now = datetime.now(UTC)
     stored = await service.lock(session, tenant_id)
@@ -444,6 +462,8 @@ async def start_checkout(
     checkout_id = await service.insert_checkout(
         session, tenant_id, price, by=access.user.id, expires_at=now + service.CHECKOUT_TTL
     )
+    record = await service.get_checkout(session, checkout_id)
+    assert record is not None  # just inserted, in this transaction
     await audit.record(
         session,
         tenant_id=tenant_id,
@@ -469,18 +489,26 @@ async def start_checkout(
         customer_ref=stored.customer_ref if stored.provider == price.provider else None,
         success_url=success,
         cancel_url=cancel,
+        created_at=record.created_at,
     )
     queued = outbox.take(session)
     await db.release(session)
-    await outbox.kick(queued)  # the lapsed checkouts' sessions are expired at Stripe
+    # The checkout is sent first, straight after its record is committed: its expiry runs from
+    # the record, and the queued calls (the lapsed checkouts' sessions expired at Stripe, one
+    # call each when jobs run inline) could take longer than the time it has to be sent in.
     try:
-        started = await provider.checkout.start(started_with)
-    except ProviderError:
-        await db.resume(session)
+        started: CheckoutStarted | ProviderError = await provider.checkout.start(started_with)
+    except ProviderError as exc:
+        started = exc
+    finally:
+        await outbox.kick(queued)
+    await db.resume(session)
+    if isinstance(started, ProviderError):
         await service.update_checkout(session, checkout_id, "failed")
+        if isinstance(started, CheckoutTooLateError) and not last:
+            raise started  # a new checkout is started in this transaction (start_checkout)
         await session.commit()
         raise _unavailable() from None
-    await db.resume(session)
     # The local expiry is the provider's (Stripe's session ``expires_at``), so the checkout
     # lapses here when it can no longer be paid there (review S5).
     await service.update_checkout(

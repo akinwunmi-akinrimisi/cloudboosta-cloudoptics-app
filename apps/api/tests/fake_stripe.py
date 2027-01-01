@@ -16,10 +16,17 @@ endpoints the plug-in calls exist:
   with ``parent.subscription_item_details.proration`` true, and the next period's line);
 - ``GET /v1/invoices/{id}``, ``GET /v1/events/{id}``.
 
-Idempotency as documented (docs.stripe.com/api/idempotent_requests): every POST needs a key;
-the first response for a key is saved and replayed, and the same key with other parameters is
-an ``idempotency_error``; DELETE takes no key. Prorations are to the second:
-``prorated(amount, item, at)`` is an amount's share of the item's period left at ``at``.
+Idempotency as documented (docs.stripe.com/api/idempotent_requests, read again 1 Jan 2027):
+every POST needs a key (stricter than Stripe, which only recommends one, so a call without one
+fails here); the first response for a key is saved and replayed, and the same key on another
+endpoint or with other parameters is an ``idempotency_error`` ("compares incoming parameters to
+those of the original request and errors if they're not the same"); a request refused before it
+runs (invalid parameters) saves nothing; DELETE takes no key. A Checkout Session's
+``expires_at`` must be 30 minutes to 24 hours after the session is created, ``now`` here
+(Create a Checkout Session: "It can be anywhere from 30 minutes to 24 hours after Checkout
+Session creation"); any other is refused as an ``invalid_request_error`` on ``expires_at``.
+Prorations are to the second: ``prorated(amount, item, at)`` is an amount's share of the item's
+period left at ``at``.
 
 ``pay(session_id)`` stands in for the customer paying on the hosted page: it completes the
 session, creates the customer, the subscription and its paid invoice, and returns the events
@@ -36,12 +43,15 @@ import secrets
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any
+from datetime import UTC, datetime, tzinfo
+from typing import Any, Self
 from urllib.parse import parse_qs
 
 import httpx
+import pytest
 
 from cloudoptics.billing import catalogue
+from cloudoptics.billing.providers import stripe as stripe_plugin
 
 SECRET_KEY = "sk_test_" + "f" * 24
 WEBHOOK_SECRET = "whsec_" + "e" * 32
@@ -50,6 +60,23 @@ PERIOD = 30 * 24 * 3600
 
 def _id(prefix: str) -> str:
     return f"{prefix}_{secrets.token_hex(12)}"
+
+
+def our_clock(monkeypatch: pytest.MonkeyPatch, *times: datetime | None) -> list[datetime | None]:
+    """Set the clock of our Stripe plug-in (ours, not Stripe's: that is ``FakeStripe.now``).
+    Each ``datetime.now`` it reads answers the next of ``times`` and then keeps answering the
+    last; ``None`` is the real time. Returns the queue, which a test may append to."""
+    queue: list[datetime | None] = list(times) or [None]
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz: tzinfo | None = None) -> Self:
+            at = queue.pop(0) if len(queue) > 1 else queue[0]
+            real = datetime.now(UTC) if at is None else at
+            return cls.fromtimestamp(real.timestamp(), tz)
+
+    monkeypatch.setattr(stripe_plugin, "datetime", Clock)
+    return queue
 
 
 def prorated(amount: int, item: dict[str, Any], at: int) -> int:
@@ -160,10 +187,13 @@ class FakeStripe:
             return self._error(404, "invalid_request_error", "resource_missing", "No such object")
         return httpx.Response(200, json=store[parts[-1]])
 
-    def _error(self, status: int, kind: str, code: str | None, message: str) -> httpx.Response:
-        return httpx.Response(
-            status, json={"error": {"type": kind, "code": code, "message": message}}
-        )
+    def _error(
+        self, status: int, kind: str, code: str | None, message: str, param: str | None = None
+    ) -> httpx.Response:
+        error = {"type": kind, "code": code, "message": message}
+        if param is not None:
+            error["param"] = param
+        return httpx.Response(status, json={"error": error})
 
     def _post(self, path: str, form: dict[str, str]) -> httpx.Response:
         if path == "/v1/checkout/sessions":
@@ -206,6 +236,15 @@ class FakeStripe:
         mode = form.get("subscription_data[billing_mode][type]", "flexible")
         if mode not in ("classic", "flexible"):
             return self._error(400, "invalid_request_error", "parameter_invalid_empty", "mode")
+        expires_at = int(form.get("expires_at", self.now + 24 * 3600))
+        if not self.now + 30 * 60 <= expires_at <= self.now + 24 * 3600:
+            return self._error(
+                400,
+                "invalid_request_error",
+                None,
+                "expires_at must be 30 minutes to 24 hours after the session is created",
+                param="expires_at",
+            )
         session = {
             "id": sid,
             "object": "checkout.session",
@@ -228,7 +267,7 @@ class FakeStripe:
             "customer_creation": "if_required",
             "customer_details": None,
             "customer_email": None,
-            "expires_at": int(form.get("expires_at", self.now + 86400)),
+            "expires_at": expires_at,
             "invoice": None,
             "livemode": False,
             "locale": None,

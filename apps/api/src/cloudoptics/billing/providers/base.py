@@ -55,6 +55,16 @@ class RefusedReadingError(ProviderError):
         super().__init__(message, retry=False)
 
 
+class CheckoutTooLateError(ProviderError):
+    """A checkout reached the provider too late for the expiry its creation time fixes (Stripe
+    refuses an ``expires_at`` less than 30 minutes ahead). Nothing was sent. Its idempotency key
+    is never sent again, with these parameters or others: the caller starts a new checkout, with
+    a new id and so a new key (STRIPE-IDEM, 1 Jan 2027)."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, retry=False, code="checkout_too_late")
+
+
 @dataclass(frozen=True)
 class WebhookEvent:
     """A verified webhook, reduced to what the inbox stores."""
@@ -149,6 +159,10 @@ class CheckoutRequest:
     customer_ref: str | None
     success_url: str
     cancel_url: str
+    #: When our checkout record was created (its row's ``created_at``). A request sent under an
+    #: idempotency key must be the same on every retry, so whatever a provider derives from time
+    #: (Stripe's ``expires_at``) comes from this, never from the clock (STRIPE-IDEM).
+    created_at: datetime
 
 
 @dataclass(frozen=True)
