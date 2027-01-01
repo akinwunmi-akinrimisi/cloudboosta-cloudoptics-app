@@ -29,7 +29,8 @@ class CouldNotCheck(Exception):  # noqa: N818 (an outcome, like the checks' own)
     exception's type, never its message. ``ours``: the call of ours that AWS refused when the
     answer was about our own credentials (``aws.about_us``): "broker_role" (renewing the
     broker role's session) or "assume_role" (the credentials that signed the customer's
-    AssumeRole); None otherwise. Staff are alerted on it (``connectors.ourside``)."""
+    AssumeRole); None otherwise, and for AWS's "not now" at the renewal too (throttled, a
+    server error: no refusal, #272 review S1). Staff are alerted on it (``connectors.ourside``)."""
 
     def __init__(self, check: str, code: str, *, ours: str | None = None) -> None:
         super().__init__(check, code)
@@ -89,7 +90,7 @@ def _answered(exc: Exception, check: str) -> None:
     ours = None
     if check == "assume_role":
         unanswered = no_answer(exc)
-        if about_us(exc):
+        if about_us(exc) and not (isinstance(exc, ClientError) and not_now(exc)):
             ours = "broker_role" if isinstance(exc, BrokerRenewalError) else "assume_role"
     else:
         unanswered = isinstance(exc, BotoCoreError) or (

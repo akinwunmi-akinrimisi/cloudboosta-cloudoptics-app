@@ -39,6 +39,8 @@ def deployed(env: str = "staging", **overrides: str) -> Settings:
     values: dict[str, str] = {
         **GOOD,
         "cloudoptics_principal_arn": PRINCIPALS.get(env, GOOD["cloudoptics_principal_arn"]),
+        # A deployed app's staff: the AWS access alert emails them (production requires it).
+        "platform_admin_emails": "staff@cloudoptics.test",
         **overrides,
     }
     return Settings(

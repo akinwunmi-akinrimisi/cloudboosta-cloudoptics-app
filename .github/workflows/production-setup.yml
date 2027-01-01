@@ -179,7 +179,9 @@ jobs:
           PLATFORM_ADMIN_EMAILS: ${{ secrets.PRODUCTION_PLATFORM_ADMIN_EMAILS }}
         run: |
           missing=""
-          for v in DIGITALOCEAN_TOKEN AWS_DEPLOYER_ROLE_ARN WORKOS_API_KEY POSTMARK_API ALERT_EMAILS; do
+          # PLATFORM_ADMIN_EMAILS: production's API and worker refuse to start without a staff
+          # address while the AWS access alert is on, which it is in production (docs/11g RB-34).
+          for v in DIGITALOCEAN_TOKEN AWS_DEPLOYER_ROLE_ARN WORKOS_API_KEY POSTMARK_API ALERT_EMAILS PLATFORM_ADMIN_EMAILS; do
             [ -n "${!v}" ] || missing="$missing PRODUCTION_$v"
           done
           for v in WORKOS_CLIENT_ID POSTMARK_FROM PUBLIC_HOST; do

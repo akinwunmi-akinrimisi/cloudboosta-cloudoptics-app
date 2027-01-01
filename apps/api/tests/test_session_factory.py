@@ -405,6 +405,9 @@ def test_3a_3_a_refusal_that_outlasts_the_current_credentials_hands_back_nothing
         "IncompleteSignature",
         "MissingAuthenticationToken",
         "OptInRequired",
+        # Our signature, not the customer's role (IAM, "Troubleshoot Signature Version 4
+        # signing"; #272 review S4).
+        "SignatureDoesNotMatch",
     ],
 )
 def test_3a_3_aws_refusing_our_credentials_is_no_answer(code: str) -> None:

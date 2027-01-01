@@ -44,11 +44,17 @@ class RolesAnywhereError(OwnWords, RuntimeError):
     """CreateSession failed. The message never holds credentials: our words, the HTTP status
     and AWS's error message; it is logged with the type (docs/11g RB-20 and RB-34 quote it).
     ``code`` names the failure in a few words for the staff alert (``connectors.ourside``):
-    "CertificateExpired", the httpx error's type, "HTTP <status>", or "NoCredentialsInAnswer"."""
+    "CertificateExpired", the httpx error's type, "HTTP <status>", or "NoCredentialsInAnswer".
+    ``not_now``: IAM Roles Anywhere gave no answer about our certificate (unreachable, timed
+    out, 429 or a server error), as AWS's "not now" is for STS (``aws.not_now``); anything
+    else is a refusal."""
 
-    def __init__(self, message: str, *, code: str = "RolesAnywhereError") -> None:
+    def __init__(
+        self, message: str, *, code: str = "RolesAnywhereError", not_now: bool = False
+    ) -> None:
         super().__init__(message)
         self.code = code
+        self.not_now = not_now
 
 
 def _pem_bytes(value: str) -> bytes:
@@ -169,6 +175,12 @@ def sign_create_session(
 Post = Callable[[str, dict[str, str], bytes], httpx.Response]
 
 
+#: httpx's errors that mean Roles Anywhere never answered: timed out, the network (connect,
+#: read, write, close) or the connection ended mid-answer. The others (an unsupported URL, a
+#: proxy, a malformed request) are ours to fix.
+UNANSWERED = (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError)
+
+
 def _post(url: str, headers: dict[str, str], body: bytes) -> httpx.Response:
     return httpx.post(url, headers=headers, content=body, timeout=30)
 
@@ -239,12 +251,15 @@ class RolesAnywhereCredentials:
             res = self._post(req.url, req.headers, req.body)
         except httpx.HTTPError as exc:
             raise RolesAnywhereError(
-                f"CreateSession failed: {type(exc).__name__}", code=type(exc).__name__
+                f"CreateSession failed: {type(exc).__name__}",
+                code=type(exc).__name__,
+                not_now=isinstance(exc, UNANSWERED),
             ) from None
         if res.status_code != 201 and res.status_code != 200:
             raise RolesAnywhereError(
                 f"CreateSession failed: HTTP {res.status_code} {_error_message(res)}",
                 code=f"HTTP {res.status_code}",
+                not_now=res.status_code == 429 or res.status_code >= 500,
             )
         try:
             creds = res.json()["credentialSet"][0]["credentials"]

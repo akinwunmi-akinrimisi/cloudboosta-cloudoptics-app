@@ -9,7 +9,7 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 from urllib.parse import urlencode
 
 import boto3
@@ -335,7 +335,11 @@ def _answer(exc: Exception) -> str:
 #: OptInRequired, RequestExpired, UnrecognizedClientException), AssumeRole's ExpiredToken,
 #: and InvalidClientTokenId, the code STS answers for an unknown or revoked key (ADR-029 §8,
 #: "Where the documents disagree"). botocore treats ExpiredToken and ExpiredTokenException
-#: as invalid credentials too (``botocore.utils.INVALID_CREDENTIAL_ERROR_CODES``).
+#: as invalid credentials too (``botocore.utils.INVALID_CREDENTIAL_ERROR_CODES``). And
+#: SignatureDoesNotMatch: "the signature value in your HTTP request to AWS did not match the
+#: signature that the AWS service calculated", one cause being "The secret access key does not
+#: match the access key ID" (IAM user guide, "Troubleshoot Signature Version 4 signing", read
+#: 1 Jan 2027): our signature, which no customer's role can cause (#272 review S4).
 OUR_CREDENTIALS = frozenset(
     {
         "ExpiredToken",
@@ -345,6 +349,7 @@ OUR_CREDENTIALS = frozenset(
         "MissingAuthenticationToken",
         "OptInRequired",
         "RequestExpired",
+        "SignatureDoesNotMatch",
         "UnrecognizedClientException",
     }
 )
@@ -397,6 +402,24 @@ def no_answer(exc: BaseException) -> bool:
     )
 
 
+@dataclass(frozen=True)
+class RenewalFailure:
+    """A renewal of our own credentials that failed while the current ones still worked
+    (``SessionFactory._renewed`` logs "broker credentials not renewed"): when, which
+    (``broker_role``: the broker role's session; ``roles_anywhere``: the session from IAM Roles
+    Anywhere) and the error, with no traceback. The staff alert (``connectors.ourside``) records
+    those that were refusals: the first sign of an outage, minutes before the current
+    credentials expire (#272 review N7)."""
+
+    at: datetime
+    renewing: Literal["broker_role", "roles_anywhere"]
+    error: BaseException
+
+
+#: The most kept between two runs of the staff alert (the newest).
+RENEWAL_FAILURES_KEPT = 20
+
+
 @dataclass
 class _Renewable:
     """Credentials renewed before they expire, by one caller at a time (``_renewed``)."""
@@ -442,6 +465,7 @@ class SessionFactory:
         self._broker = _Renewable()
         self._clients: dict[tuple[str, str, Config | None], tuple[Any, Any]] = {}
         self._lock = threading.RLock()
+        self._renewal_failures: list[RenewalFailure] = []
 
     def _from_credentials(self, creds: dict[str, Any]) -> Any:
         return self._make_session(
@@ -494,6 +518,7 @@ class SessionFactory:
                         "expire: %s",
                         _answer(exc),
                     )
+                    self._failed_renewal(held, exc)
                     return current
                 if isinstance(exc, ClientError) and not isinstance(exc, BrokerRenewalError):
                     raise BrokerRenewalError(exc.response, exc.operation_name) from exc
@@ -506,6 +531,22 @@ class SessionFactory:
             with self._lock:
                 held.renewing = None
             event.set()
+
+    def _failed_renewal(self, held: _Renewable, exc: Exception) -> None:
+        renewing: Literal["broker_role", "roles_anywhere"] = (
+            "roles_anywhere" if held is self._process else "broker_role"
+        )
+        failure = RenewalFailure(self._clock(), renewing, exc.with_traceback(None))
+        with self._lock:
+            kept = self._renewal_failures[-(RENEWAL_FAILURES_KEPT - 1) :]
+            self._renewal_failures = [*kept, failure]
+
+    def renewal_failures(self) -> list[RenewalFailure]:
+        """The renewals that failed while the current credentials still worked, since the last
+        call (``RenewalFailure``), oldest first: each is returned once."""
+        with self._lock:
+            taken, self._renewal_failures = self._renewal_failures, []
+        return taken
 
     def _process_session(self) -> Any:
         if self._credentials is None:

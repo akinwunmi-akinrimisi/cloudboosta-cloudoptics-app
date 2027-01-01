@@ -25,6 +25,7 @@ import asyncio
 import logging
 import weakref
 from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime
 from functools import lru_cache
@@ -133,16 +134,26 @@ def task_timeout(task_name: str) -> int:
     return TASK_TIMEOUTS.get(task_name, DEFAULT_TIMEOUT)
 
 
+#: The id in the queue of the job being run (``deadline_middleware`` sets it; None outside a
+#: worker's job): the staff alert records which queued check saw our own access fail, and counts
+#: their workspaces from the queue (``connectors.ourside``, #272 review N5).
+running_job: ContextVar[int | None] = ContextVar("running_job", default=None)
+
+
 async def deadline_middleware(
     call_next: Callable[[], Awaitable[Any]], context: Any, worker: Any
 ) -> Any:
-    """Worker middleware: fail a job that runs past its task's deadline."""
+    """Worker middleware: fail a job that runs past its task's deadline. While it runs,
+    ``running_job`` is its id."""
     name = context.job.task_name
     seconds = task_timeout(name)
+    token = running_job.set(context.job.id)
     try:
         return await asyncio.wait_for(call_next(), timeout=seconds)
     except TimeoutError as exc:
         raise JobDeadlineError(f"{name} ran for more than {seconds} s and was stopped") from exc
+    finally:
+        running_job.reset(token)
 
 
 async def recover_stalled_jobs(app: procrastinate.App) -> int:

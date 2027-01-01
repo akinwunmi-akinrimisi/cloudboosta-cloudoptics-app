@@ -1,61 +1,74 @@
 """Staff are emailed when our own AWS access fails (OURSIDE-ALERT; docs/11g RB-34, ADR-029 §8).
 
 Every AWS call starts from the broker's own credentials (ADR-007): an access key (``iam-user``)
-or an IAM Roles Anywhere session. When they fail, every connection's checks fail at once, and
-since 3a-HOLD-3 that decides nothing about any customer. This module is how staff hear of it.
-
-What counts as ours (``classify``), and nothing else:
-
-- a check of a connection that AWS refused at the AssumeRole with a code about the credentials
-  that signed the call (``aws.OUR_CREDENTIALS``: ExpiredToken, InvalidClientTokenId,
-  UnrecognizedClientException, IncompleteSignature, RequestExpired and the rest of STS's common
-  credential errors), or because renewing the broker role's own session was refused
-  (``BrokerRenewalError``); ``validation.CouldNotCheck.ours`` says which;
-- any ``RolesAnywhereError`` (no session from IAM Roles Anywhere: certificate expired, refused,
-  unreachable, no credentials in the answer);
-- a KMS or other call on the broker's own session refused with one of those codes.
-
-Never ours: a customer's role refusing us (AccessDenied is their answer, #236), one workspace
-throttled or AWS "not now" (``aws.not_now``), or no answer at all (unreachable, timed out). Each
-of those leaves no trace here.
+or an IAM Roles Anywhere session. When they fail, or AWS stops answering our worker, every
+connection's checks fail at once, and since 3a-HOLD-3 that decides nothing about any customer.
+This module is how staff hear of it.
 
 ``ourside.sweep`` runs every 15 minutes. It asks AWS who we are (STS GetCallerIdentity on the
-broker's session: "No permissions are required to perform this operation", so only our own
-credentials can make it fail, and it touches no customer) and records the outcome. The checks
-record their refusals as they happen (``note``). Each row (``ourside_signal``) is the time, the
-outcome, the kind, the call (hop) and AWS's code or the error's type: never a workspace,
+broker's session) and records the outcome (``ourside_signal``, ``source`` "sweep"): ``ok``,
+``refused`` or ``no_answer``. GetCallerIdentity needs no permission ("No permissions are required
+to perform this operation"; an explicit deny does not stop it), so whatever fails it is ours
+(``probed``): our credentials or our configuration (no credentials at all, a key that cannot be
+read, a wrong secret), or the network and AWS not answering. It touches no customer.
+
+No answer (``unanswered``): botocore's transport errors (unreachable, timed out, the connection
+closed), the session factory's ``TimeoutError`` (a renewal in progress), AWS "not now"
+(``aws.not_now``: throttled, a server error), at the broker role's renewal too, and IAM Roles
+Anywhere's own (``RolesAnywhereError.not_now``: 429, 5xx, the network).
+
+The connection checks record what they learnt about our access (``note``, ``source`` "check",
+with the check's job id): a refusal about our own credentials at the AssumeRole
+(``CouldNotCheck.ours``: a code of ``aws.OUR_CREDENTIALS``, a refused renewal of the broker
+role), any refused ``RolesAnywhereError``, and no answer at the AssumeRole (``classify``).
+Never a customer's answer: their role refusing us (AccessDenied, #236), or a later check made
+as their role in their account. A renewal of our credentials refused while the current ones
+still work (``SessionFactory.renewal_failures``, logged "broker credentials not renewed") is
+recorded too (``source`` "renewal"), minutes before the outage. No row holds a workspace,
 connection, account, ARN or AWS's message.
 
-The threshold (``failing``): refusals since the last working check of our credentials, the first
-at least ``PERSIST`` (10 minutes) before the newest, and the newest at most ``FRESH`` (30
-minutes) old. With a sweep every 15 minutes that is two sweeps in a row refused (10 minutes,
-not 15, leaves room for a late sweep), or the checks refused for 10 minutes in between. One
-refusal is not enough: a key rotation (RB-09), IAM's eventual consistency and a clock skew
-(RequestExpired) each fail calls for a few minutes and then heal themselves, and an email
-about something that has already healed asks staff to do nothing (Google SRE book, "Monitoring
-Distributed Systems": "Every page should be actionable"). The number of workspaces does not
-enter it: these codes are about our own signature and token, which no customer can cause, so
-a second workspace adds no evidence, and a failure in the quiet hours between the 6-hourly
-checks touches none. The cost: a failure that heals within about 10 to 25 minutes may send its
-two emails, and one that heals in under about 10 is never emailed (the log still has it).
+An incident opens (at most one open: a partial unique index) in one of two ways:
 
-An incident opens once the threshold is met (at most one open: a partial unique index) and
-ends only when the sweep's own check of our credentials works; no answer from AWS ends nothing.
-Its emails go once to each staff address (``platform_admin_emails``), through the
-email-once rules (``notifications.once``: claimed, then sent, then recorded; an unclear outcome
-is never sent again, a certain refusal is tried again by the next run):
+- **Refused** (``PERSIST``): the sweep's own call refused, and refusals (the sweep's, the checks'
+  or the renewals') going back at least 10 minutes, with no sweep between whose own call was not
+  refused. With a sweep every 15 minutes that is two sweeps in a row refused, or one refused
+  sweep after 10 minutes of refused checks. A sweep that worked, or got no answer, starts the
+  count again, so two one-off refusals around a sweep with no answer are not an outage
+  (review N1). One refusal is not enough: a key rotation (RB-09), IAM's eventual consistency and
+  a clock skew (RequestExpired) each fail calls for a few minutes and then heal themselves, and
+  an email about something that has healed asks staff to do nothing (Google SRE book,
+  "Monitoring Distributed Systems": "Every page should be actionable"). The number of workspaces
+  does not enter it: no customer can cause these codes, so a second workspace adds no evidence.
+  The cost: a failure that heals within about 10 to 25 minutes may send its two emails, and one
+  that heals in under about 10 is never emailed (the log still has it).
+- **No answer** (``NO_ANSWER_SWEEPS``): four sweeps in a row whose own call got no answer (45
+  minutes from the first), with no sweep between that got one. Customers' data stops as surely
+  as when our credentials are refused, but short gaps (a network blip, an AWS event of a few
+  minutes) heal by themselves; four sweeps emails an outage within 45 to 60 minutes of its start
+  (75 with one sweep late or missed), inside the 90 minutes a customer's data may be late
+  before someone must know (review B2), and lets shorter gaps pass with a log line each sweep.
 
-- ``failing``: while it is open: what failed, since when, the refusals by code and call, how
-  many workspaces had a connection check fail since then (a count, from the job queue as RB-34
-  A2 reads it), the credentials in use, and "see docs/11g RB-34";
-- ``working``: once it ended, for a day: when it worked again and how many workspaces were
-  touched. A new failure after that is a new incident, with its own emails.
+It ends only when the sweep's own call works; another failure, or no answer, ends nothing. Its
+emails go once to each staff address (``platform_admin_emails``), through the email-once rules
+(``notifications.once``: claimed, then sent, then recorded; an unclear outcome is never sent
+again, a certain refusal is tried again by the next run):
+
+- ``failing``, while it is open: what failed, since when, the calls by code, how many
+  workspaces had a check stopped on our side since then (a count, from the checks' jobs in the
+  queue), the credentials in use, and "see docs/11g RB-34";
+- ``working``, once it ended, for a day: when it worked again and how many workspaces were
+  touched. Every incident ended within the day is due, so a new incident never drops the last
+  one's (review S3). A new failure after that is a new incident, with its own emails.
 
 With Roles Anywhere the certificate's expiry is watched too: one email at 7 days before it and
 one at 1 day (the 1-day one only, when first seen within a day). An expired certificate sends
 no third warning: CreateSession fails, which is the failing email.
 
-Off (``ourside_alerts``, on by default): nothing is read, called, sent or written.
+With no staff address the sweep logs it and records it on the incident (``no_recipient``).
+Each sweep's end is recorded (``ourside_sweep``), so RB-34's A4 can tell that it stopped.
+
+Off (``ourside_alerts``; unset, on in staging and production only): nothing is read, called,
+sent or written, by the job or the checks.
 """
 
 from __future__ import annotations
@@ -71,7 +84,8 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 import procrastinate
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, HTTPClientError
+from botocore.exceptions import ConnectionError as Unreachable
 from cryptography.hazmat.primitives import hashes
 from sqlalchemy import text
 from starlette.concurrency import run_in_threadpool
@@ -83,6 +97,7 @@ from cloudoptics.connectors.aws import (
     OUR_CREDENTIALS,
     STACK_REGION,
     BrokerRenewalError,
+    not_now,
 )
 from cloudoptics.connectors.rolesanywhere import RolesAnywhereError, load_certificates
 from cloudoptics.connectors.validation import CouldNotCheck
@@ -90,24 +105,30 @@ from cloudoptics.notifications.email import Email, attempt
 from cloudoptics.notifications.once import NOTE_AFTER, STATUS_AFTER
 from cloudoptics.platform.db import get_sessionmaker
 from cloudoptics.platform.ids import uuid7
+from cloudoptics.platform.jobs import running_job
 from cloudoptics.platform.settings import Settings, get_settings
 
 log = logging.getLogger(__name__)
 
 blueprint = procrastinate.Blueprint()
 
+#: A refusal's kind; an incident's is one of these or ``no_answer``.
 Kind = Literal["broker_credentials", "roles_anywhere"]
+Outcome = Literal["refused", "no_answer"]
 Probe = Literal["ok", "refused", "no_answer"]
+Source = Literal["sweep", "check", "renewal"]
 
-#: Refusals must span this long, with no working check between, before staff are emailed.
+#: Refusals must span this long, with no other sweep between, before staff are emailed.
 PERSIST = timedelta(minutes=10)
-#: ... and the newest of them be at most this old (no incident opened on old evidence alone).
-FRESH = timedelta(minutes=30)
+#: Sweeps in a row with no answer before staff are emailed (45 minutes from the first).
+NO_ANSWER_SWEEPS = 4
 #: The "working again" email is due for this long after the incident ended (a send Postmark
 #: certainly refused is tried again by each run meanwhile).
 WORKING_FOR = timedelta(days=1)
-#: Signals older than this are deleted by the job.
+#: Signals and sweeps older than this are deleted by the job.
 KEEP = timedelta(days=30)
+#: Staff email lines (a staff address each) older than this are deleted by the job (review N3).
+LINES_KEEP = timedelta(days=90)
 #: The certificate warnings: days before it expires.
 WARN_DAYS = (7, 1)
 #: The sends stop after this many seconds, inside the job's time limit
@@ -116,58 +137,73 @@ SEND_BUDGET_S = 4 * 60
 
 TAG = "ourside-alert"
 FAILING_SUBJECT = "Our own AWS access is failing (RB-34)"
+NO_ANSWER_SUBJECT = "AWS is not answering our own calls (RB-34)"
 WORKING_SUBJECT = "Our own AWS access is working again (RB-34)"
 CERTIFICATE_SUBJECTS = {
     7: "Roles Anywhere certificate expires within 7 days (RB-34)",
     1: "Roles Anywhere certificate expires within 1 day (RB-34)",
 }
-#: The hop of the sweep's own check, and of a Roles Anywhere or broker-role failure.
+#: The hops: the sweep's own call, Roles Anywhere's CreateSession, the broker role's renewal,
+#: waiting for another caller's renewal, and the customer's AssumeRole that we sign.
 IDENTITY_HOP = "get_caller_identity"
 SESSION_HOP = "create_session"
 BROKER_HOP = "broker_role"
-#: The job-queue tasks whose failures count the workspaces touched (RB-34 A2's).
-CHECK_TASKS = ["connectors:connection.check", "connectors:connection.validate"]
+WAIT_HOP = "broker_session"
+ASSUME_HOP = "assume_role"
 
 # Literal statements only; values are always bound parameters.
 SIGNAL = text(
-    "INSERT INTO ourside_signal (id, at, outcome, kind, hop, code) "
-    "VALUES (:id, COALESCE(CAST(:at AS timestamptz), now()), :outcome, :kind, :hop, :code)"
+    "INSERT INTO ourside_signal (id, at, source, outcome, kind, hop, code, job_id) "
+    "VALUES (:id, COALESCE(CAST(:at AS timestamptz), now()), :source, :outcome, :kind, :hop, "
+    ":code, :job)"
 )
 PRUNE = text("DELETE FROM ourside_signal WHERE at < :before")
+PRUNE_SWEEPS = text("DELETE FROM ourside_sweep WHERE finished_at < :before")
+PRUNE_LINES = text("DELETE FROM staff_notification WHERE created_at < :before")
 OPEN = text("SELECT id, started_at FROM ourside_incident WHERE ended_at IS NULL FOR UPDATE")
 END = text("UPDATE ourside_incident SET ended_at = GREATEST(:now, opened_at) WHERE id = :id")
 TOUCHED = text("UPDATE ourside_incident SET workspaces = :n WHERE id = :id")
-#: The refusals since the last working check of our credentials (all of them, if none worked).
-SINCE_OK = text(
-    "SELECT min(at) AS first, max(at) AS newest FROM ourside_signal "
-    "WHERE outcome = 'refused' AND at <= :now AND at > COALESCE("
-    "(SELECT max(at) FROM ourside_signal WHERE outcome = 'ok' AND at <= :now), '-infinity')"
+#: The first refusal since the last sweep whose own call was not refused (all of them, if none).
+RUN = text(
+    "SELECT min(at) FROM ourside_signal WHERE outcome = 'refused' AND at <= :now AND at > "
+    "COALESCE((SELECT max(at) FROM ourside_signal WHERE source = 'sweep' "
+    "AND outcome <> 'refused' AND at <= :now), '-infinity')"
 )
-NEWEST = text(
-    "SELECT kind, hop, code FROM ourside_signal WHERE outcome = 'refused' AND at <= :now "
-    "ORDER BY at DESC LIMIT 1"
+#: The sweeps in a row whose own call got no answer, and the first of them.
+STREAK = text(
+    "SELECT count(*) AS n, min(at) AS first FROM ourside_signal "
+    "WHERE source = 'sweep' AND outcome = 'no_answer' AND at <= :now AND at > "
+    "COALESCE((SELECT max(at) FROM ourside_signal WHERE source = 'sweep' "
+    "AND outcome <> 'no_answer' AND at <= :now), '-infinity')"
 )
 OPEN_INCIDENT = text(
     "INSERT INTO ourside_incident (id, started_at, opened_at, kind, hop, code, workspaces) "
     "VALUES (:id, :started, GREATEST(:now, :started), :kind, :hop, :code, :n) "
     "ON CONFLICT ((true)) WHERE ended_at IS NULL DO NOTHING"
 )
-LATEST = text(
+#: The incidents with an email due: the open one, and every one that ended since ``:since``.
+DUE = text(
     "SELECT id, started_at, opened_at, ended_at, kind, hop, code, workspaces "
-    "FROM ourside_incident ORDER BY opened_at DESC LIMIT 1"
+    "FROM ourside_incident WHERE ended_at IS NULL OR ended_at >= :since ORDER BY opened_at"
 )
 CODES = text(
     "SELECT code, hop, count(*) AS n FROM ourside_signal "
-    "WHERE outcome = 'refused' AND at >= :since AND at <= :until "
+    "WHERE outcome = :outcome AND at >= :since AND at <= :until "
     "GROUP BY code, hop ORDER BY n DESC, code, hop LIMIT 10"
 )
-#: Workspaces with a connection check or validation that failed (or waits for its retry) since
-#: ``since``: a count only, from the job queue (RB-34 A2), so nothing of theirs is kept here.
+#: Workspaces whose queued check was stopped on our side since ``since``: a count only, read
+#: from those checks' jobs in the queue (as RB-34's A2 reads the queue), so nothing of theirs is
+#: kept here, and a check that failed for the customer's own reason is not counted (review N5).
 WORKSPACES = text(
-    "SELECT count(DISTINCT j.args ->> 'tenant_id') FROM procrastinate_jobs j "
-    "JOIN procrastinate_events e ON e.job_id = j.id "
-    "WHERE j.task_name = ANY(CAST(:tasks AS text[])) "
-    "AND e.type IN ('failed', 'deferred_for_retry') AND e.at >= :since"
+    "SELECT count(DISTINCT j.args ->> 'tenant_id') FROM ourside_signal s "
+    "JOIN procrastinate_jobs j ON j.id = s.job_id "
+    "WHERE s.source = 'check' AND s.at >= :since"
+)
+UNADDRESSED = text(
+    "UPDATE ourside_incident SET no_recipient = true WHERE id = ANY(CAST(:ids AS uuid[]))"
+)
+SWEPT = text(
+    "INSERT INTO ourside_sweep (id, probe, status, sent) VALUES (:id, :probe, :status, :sent)"
 )
 #: Claimed when new, or after a send Postmark certainly refused (``notifications.once``).
 CLAIM = text(
@@ -184,11 +220,13 @@ RECORD = text(
 
 
 @dataclass(frozen=True)
-class Refusal:
-    """AWS refusing our own access: the kind, the call refused and AWS's code (or the error's
-    type, or Roles Anywhere's ``RolesAnywhereError.code``). Nothing else."""
+class Fault:
+    """Our own AWS access failing at one call: ``refused`` (with its ``kind``) or ``no_answer``
+    (no kind), the call (``hop``) and AWS's code, Roles Anywhere's ``RolesAnywhereError.code``
+    or the error's type. Nothing else."""
 
-    kind: Kind
+    outcome: Outcome
+    kind: Kind | None
     hop: str
     code: str
 
@@ -207,22 +245,6 @@ def _hop(operation: str) -> str:
     return re.sub(r"[^a-z_]", "", snake)[:40] or "aws_call"
 
 
-def classify(exc: BaseException, hop: str | None = None) -> Refusal | None:
-    """Our own access refused, or None (the customer's answer, "not now", no answer at all).
-    ``hop``: the call that raised it, when the caller knows (else the operation's name)."""
-    if isinstance(exc, CouldNotCheck):
-        return Refusal("broker_credentials", exc.ours, _clean_code(exc.code)) if exc.ours else None
-    if isinstance(exc, RolesAnywhereError):
-        return Refusal("roles_anywhere", SESSION_HOP, _clean_code(exc.code))
-    if isinstance(exc, BrokerRenewalError):
-        return Refusal("broker_credentials", BROKER_HOP, _clean_code(_aws_code(exc)))
-    if isinstance(exc, ClientError) and _aws_code(exc) in OUR_CREDENTIALS:
-        return Refusal(
-            "broker_credentials", hop or _hop(exc.operation_name), _clean_code(_aws_code(exc))
-        )
-    return None
-
-
 def _named(exc: BaseException) -> str:
     """What a failure is logged as: AWS's code or Roles Anywhere's, else the type."""
     if isinstance(exc, ClientError):
@@ -232,27 +254,96 @@ def _named(exc: BaseException) -> str:
     return type(exc).__name__
 
 
-def _signal(at: datetime | None, refusal: Refusal | None) -> dict[str, Any]:
+def unanswered(exc: BaseException) -> bool:
+    """AWS gave no answer about our access: botocore's transport errors (its
+    ``ConnectionError``: unreachable, the connection timed out; ``HTTPClientError``: the read
+    timed out, the connection closed), the session factory's ``TimeoutError`` (a
+    renewal in progress), AWS "not now" (``aws.not_now``: throttled, a server error; at the
+    broker role's renewal too, review S1), or IAM Roles Anywhere's (``RolesAnywhereError``)."""
+    if isinstance(exc, (Unreachable, HTTPClientError, TimeoutError)):
+        return True
+    if isinstance(exc, ClientError):
+        return not_now(exc)
+    return isinstance(exc, RolesAnywhereError) and exc.not_now
+
+
+def _where(exc: BaseException, hop: str) -> str:
+    if isinstance(exc, RolesAnywhereError):
+        return SESSION_HOP
+    if isinstance(exc, BrokerRenewalError):
+        return BROKER_HOP
+    if isinstance(exc, TimeoutError):
+        return WAIT_HOP
+    return hop
+
+
+def classify(exc: BaseException, hop: str | None = None) -> Fault | None:
+    """What a connection check's failure says about our own access (``note``): refused, no
+    answer to our own call, or None (the customer's answer, a later check's, anything else).
+    ``hop``: the call that raised it, when the caller knows (else the operation's name)."""
+    if isinstance(exc, CouldNotCheck):
+        code = _clean_code(exc.code)
+        if exc.ours:
+            return Fault("refused", "broker_credentials", exc.ours, code)
+        # No answer at the AssumeRole is no answer to our own STS call; a later check is made as
+        # the customer's role in their account, and says nothing about ours.
+        return Fault("no_answer", None, ASSUME_HOP, code) if exc.check == ASSUME_HOP else None
+    called = hop or (_hop(exc.operation_name) if isinstance(exc, ClientError) else "aws_call")
+    if unanswered(exc):
+        return Fault("no_answer", None, _where(exc, called), _clean_code(_named(exc)))
+    if isinstance(exc, RolesAnywhereError):
+        return Fault("refused", "roles_anywhere", SESSION_HOP, _clean_code(exc.code))
+    if isinstance(exc, BrokerRenewalError):
+        return Fault("refused", "broker_credentials", BROKER_HOP, _clean_code(_aws_code(exc)))
+    if isinstance(exc, ClientError) and _aws_code(exc) in OUR_CREDENTIALS:
+        return Fault("refused", "broker_credentials", called, _clean_code(_aws_code(exc)))
+    return None
+
+
+def _ours(exc: BaseException, hop: str) -> Fault:
+    """A failure of a call only our own credentials and configuration decide: no answer, or
+    ours (``classify``, or else refused with the error's code or type)."""
+    fault = classify(exc, hop)
+    if fault is not None:
+        return fault
+    return Fault("refused", "broker_credentials", hop, _clean_code(_named(exc)))
+
+
+def probed(exc: BaseException) -> Fault:
+    """The sweep's own call failed. GetCallerIdentity needs no permission, so everything but
+    no answer is ours: NoCredentialsError (no key at all), the ValueError of a key that cannot
+    be read, SignatureDoesNotMatch (a wrong secret) and the rest (review B1)."""
+    return _ours(exc, IDENTITY_HOP)
+
+
+def _signal(
+    at: datetime | None, source: Source, fault: Fault | None, job: int | None = None
+) -> dict[str, Any]:
     return {
         "id": uuid7(),
         "at": at,
-        "outcome": "ok" if refusal is None else "refused",
-        "kind": None if refusal is None else refusal.kind,
-        "hop": IDENTITY_HOP if refusal is None else refusal.hop,
-        "code": None if refusal is None else refusal.code,
+        "source": source,
+        "outcome": "ok" if fault is None else fault.outcome,
+        "kind": None if fault is None else fault.kind,
+        "hop": IDENTITY_HOP if fault is None else fault.hop,
+        "code": None if fault is None else fault.code,
+        "job": job,
     }
 
 
 async def note(exc: BaseException) -> None:
-    """Record a connection check's failure when it was our own access (``classify``), in a
-    transaction of its own. Best effort: never raises, so the check fails as it would have
-    (the queue retries it); the log names the error's type only."""
+    """Record what a connection check's failure says about our own access (``classify``),
+    with the check's job (``platform.jobs.running_job``), in a transaction of its own. Best
+    effort: never raises, so the check fails as it would have (the queue retries it); the log
+    names the error's type only. Off (``ourside_alerts``), nothing."""
     try:
-        refusal = classify(exc)
-        if refusal is None:
+        if not get_settings().ourside_alerts:
+            return
+        fault = classify(exc)
+        if fault is None:
             return
         async with get_sessionmaker()() as session, session.begin():
-            await session.execute(SIGNAL, _signal(None, refusal))
+            await session.execute(SIGNAL, _signal(None, "check", fault, running_job.get()))
     except Exception as err:
         log.warning("our own AWS access: a refusal was not recorded: %s", type(err).__name__)
 
@@ -264,23 +355,40 @@ def _ask_aws() -> None:
     sts.get_caller_identity()
 
 
-async def probe() -> tuple[Probe, Refusal | None]:
+async def probe() -> tuple[Probe, Fault | None]:
     """The sweep's own check of our credentials: STS GetCallerIdentity on the broker's session
     (bounded by ``CHECK_CONFIG``), in a thread."""
     try:
         await run_in_threadpool(_ask_aws)
     except Exception as exc:
-        refusal = classify(exc, IDENTITY_HOP)
-        if refusal is None:
+        fault = probed(exc)
+        if fault.outcome == "no_answer":
             log.warning(
-                "our own AWS access: the check of our credentials got no answer: %s", _named(exc)
+                "our own AWS access: the check of our credentials got no answer: %s", fault.code
             )
-            return "no_answer", None
-        log.warning(
-            "our own AWS access refused: %s at %s (%s)", refusal.code, refusal.hop, refusal.kind
-        )
-        return "refused", refusal
+            return "no_answer", fault
+        log.warning("our own AWS access refused: %s at %s (%s)", fault.code, fault.hop, fault.kind)
+        return "refused", fault
     return "ok", None
+
+
+def _renewals() -> list[tuple[datetime, Fault]]:
+    """The renewals of our credentials refused while the current ones still worked, since the
+    last sweep (``SessionFactory.renewal_failures``), each at the time it happened (review N7).
+    One that got no answer is left to the sweep's own call."""
+    from cloudoptics.connectors.service import get_session_factory
+
+    try:
+        failures = get_session_factory().renewal_failures()
+    except Exception:
+        return []  # no session factory: the sweep's own call has just said why
+    out = []
+    for failure in failures:
+        hop = BROKER_HOP if failure.renewing == "broker_role" else SESSION_HOP
+        fault = _ours(failure.error, hop)
+        if fault.outcome == "refused":
+            out.append((failure.at, fault))
+    return out
 
 
 @dataclass(frozen=True)
@@ -315,11 +423,10 @@ def _credentials_line(certificate: Certificate | None, roles_anywhere: bool) -> 
 
 
 def _what_failed(kind: str, hop: str, code: str) -> str:
-    what = (
-        "IAM Roles Anywhere gave us no session"
-        if kind == "roles_anywhere"
-        else "our broker credentials were refused"
-    )
+    what = {
+        "roles_anywhere": "IAM Roles Anywhere gave us no session",
+        "no_answer": "AWS gave no answer to our own calls",
+    }.get(kind, "our broker credentials failed")
     return f"{what} ({code} at {hop})"
 
 
@@ -341,15 +448,30 @@ class Stage:
         return Email(to=[to], subject=self.subject, text="\n".join(self.lines), html=body, tag=TAG)
 
 
+def _audited(incident: Any) -> dict[str, Any]:
+    return {
+        "kind": incident.kind,
+        "hop": incident.hop,
+        "code": incident.code,
+        "workspaces": incident.workspaces,
+    }
+
+
 def _failing(incident: Any, codes: Sequence[Any], credentials: str, environment: str) -> Stage:
+    no_answer = incident.kind == "no_answer"
+    what = _what_failed(incident.kind, incident.hop, incident.code)
     lines = (
-        "Our own AWS access is failing: "
-        + _what_failed(incident.kind, incident.hop, incident.code)
+        ("AWS is not answering our own calls: " if no_answer else "Our own AWS access is failing: ")
+        + what
         + ".",
         f"Since: {_utc(incident.started_at)}",
-        "Refusals since then, by code and call:",
+        (
+            "Calls with no answer since then, by code and call:"
+            if no_answer
+            else "Refusals since then, by code and call:"
+        ),
         *(f"- {c.code} at {c.hop}: {c.n}" for c in codes),
-        f"Workspaces with a connection check that failed since then: {incident.workspaces}",
+        f"Workspaces whose connection check failed on our side since then: {incident.workspaces}",
         credentials,
         f"Environment: {environment}",
         "No customer's connection changes and no customer is told: their checks wait until "
@@ -360,16 +482,11 @@ def _failing(incident: Any, codes: Sequence[Any], credentials: str, environment:
     return Stage(
         "failing",
         f"ourside:{incident.id}:failing",
-        FAILING_SUBJECT,
+        NO_ANSWER_SUBJECT if no_answer else FAILING_SUBJECT,
         lines,
         "ourside_incident",
         str(incident.id),
-        {
-            "kind": incident.kind,
-            "hop": incident.hop,
-            "code": incident.code,
-            "workspaces": incident.workspaces,
-        },
+        _audited(incident),
     )
 
 
@@ -380,7 +497,7 @@ def _working(incident: Any, credentials: str, environment: str) -> Stage:
         f"It had failed since {_utc(incident.started_at)}: "
         + _what_failed(incident.kind, incident.hop, incident.code)
         + ".",
-        f"Workspaces with a connection check that failed meanwhile: {incident.workspaces}",
+        f"Workspaces whose connection check failed on our side meanwhile: {incident.workspaces}",
         credentials,
         f"Environment: {environment}",
         "Nothing to clean up: their connections were left as they were, the next 6-hourly run "
@@ -394,12 +511,7 @@ def _working(incident: Any, credentials: str, environment: str) -> Stage:
         lines,
         "ourside_incident",
         str(incident.id),
-        {
-            "kind": incident.kind,
-            "hop": incident.hop,
-            "code": incident.code,
-            "workspaces": incident.workspaces,
-        },
+        _audited(incident),
     )
 
 
@@ -450,13 +562,13 @@ class Swept:
 
 
 async def _workspaces(session: Any, since: datetime) -> int:
-    found = await session.execute(WORKSPACES, {"tasks": CHECK_TASKS, "since": since})
+    found = await session.execute(WORKSPACES, {"since": since})
     return int(found.scalar_one())
 
 
-async def _decide(session: Any, now: datetime, probe: Probe) -> None:
-    """End the open incident when our credentials worked; else count its workspaces again; or
-    open one when the threshold is met."""
+async def _decide(session: Any, now: datetime, probe: Probe, fault: Fault | None) -> None:
+    """End the open incident when the sweep's own call worked, else count its workspaces again;
+    or open one when either threshold is met."""
     open_row = (await session.execute(OPEN)).one_or_none()
     if open_row is not None:
         if probe == "ok":
@@ -465,22 +577,28 @@ async def _decide(session: Any, now: datetime, probe: Probe) -> None:
             n = await _workspaces(session, open_row.started_at)
             await session.execute(TOUCHED, {"n": n, "id": open_row.id})
         return
-    window = (await session.execute(SINCE_OK, {"now": now})).one()
-    if window.first is None or window.newest - window.first < PERSIST:
+    if fault is None:
         return
-    if now - window.newest > FRESH:
-        return
-    newest = (await session.execute(NEWEST, {"now": now})).one()
+    if probe == "refused":
+        first = (await session.execute(RUN, {"now": now})).scalar_one()
+        if first is None or now - first < PERSIST:
+            return
+        kind: str = fault.kind or "broker_credentials"
+    else:
+        streak = (await session.execute(STREAK, {"now": now})).one()
+        if streak.n < NO_ANSWER_SWEEPS:
+            return
+        first, kind = streak.first, "no_answer"
     await session.execute(
         OPEN_INCIDENT,
         {
             "id": uuid7(),
-            "started": window.first,
+            "started": first,
             "now": now,
-            "kind": newest.kind,
-            "hop": newest.hop,
-            "code": newest.code,
-            "n": await _workspaces(session, window.first),
+            "kind": kind,
+            "hop": fault.hop,
+            "code": fault.code,
+            "n": await _workspaces(session, first),
         },
     )
 
@@ -545,42 +663,54 @@ async def run(now: datetime) -> Swept:
         "roles-anywhere" if roles_anywhere else "iam-user"
     )
     certificate = _certificate(settings)
-    probed, refusal = await probe()
+    probed_now, fault = await probe()
+    renewals = _renewals()
 
     maker = get_sessionmaker()
     async with maker() as session, session.begin():
-        if probed != "no_answer":
-            await session.execute(SIGNAL, _signal(now, refusal))
+        for happened, refused in renewals:
+            await session.execute(SIGNAL, _signal(happened, "renewal", refused))
+        await session.execute(SIGNAL, _signal(now, "sweep", fault))
         await session.execute(PRUNE, {"before": now - KEEP})
-        await _decide(session, now, probed)
-        latest = (await session.execute(LATEST)).one_or_none()
-        codes = (
-            (await session.execute(CODES, {"since": latest.started_at, "until": now})).all()
-            if latest is not None and latest.ended_at is None
-            else []
-        )
+        await session.execute(PRUNE_SWEEPS, {"before": now - KEEP})
+        await session.execute(PRUNE_LINES, {"before": now - LINES_KEEP})
+        await _decide(session, now, probed_now, fault)
+        due = (await session.execute(DUE, {"since": now - WORKING_FOR})).all()
+        codes: dict[Any, Sequence[Any]] = {}
+        for incident in due:
+            if incident.ended_at is None:
+                outcome = "no_answer" if incident.kind == "no_answer" else "refused"
+                found = await session.execute(
+                    CODES, {"outcome": outcome, "since": incident.started_at, "until": now}
+                )
+                codes[incident.id] = found.all()
 
     line = _credentials_line(certificate, roles_anywhere)
-    stages: list[Stage] = []
-    failing = latest is not None and latest.ended_at is None
-    if latest is not None and failing:
-        stages.append(_failing(latest, codes, line, settings.environment))
-    elif latest is not None and now - latest.ended_at <= WORKING_FOR:
-        stages.append(_working(latest, line, settings.environment))
+    #: Each email due, and the incident it is about (None: the certificate's).
+    stages: list[tuple[Stage, Any]] = []
+    for incident in due:
+        if incident.ended_at is None:
+            stages.append(
+                (_failing(incident, codes[incident.id], line, settings.environment), incident.id)
+            )
+        else:
+            stages.append((_working(incident, line, settings.environment), incident.id))
     if certificate is not None:
         days = _warning_due(certificate, now)
         if days is not None:
-            stages.append(_expiring(certificate, days, now, settings.environment))
+            stages.append((_expiring(certificate, days, now, settings.environment), None))
 
+    failing = any(incident.ended_at is None for incident in due)
     access: Literal["failing", "working", "unknown"] = (
-        "failing" if failing else "working" if probed == "ok" else "unknown"
+        "failing" if failing else "working" if probed_now == "ok" else "unknown"
     )
     to = sorted(settings.platform_admins)
-    sent, unaddressed = 0, False
-    for stage in stages:
+    sent = 0
+    unaddressed: list[Any] = []
+    for stage, about in stages:
         if not to:
             log.warning("our own AWS access alert (%s): no staff address to email", stage.name)
-            unaddressed = True
+            unaddressed.append(about)
             continue
         tried, delivered = await _send(stage, to, deadline)
         sent += delivered
@@ -613,7 +743,16 @@ async def run(now: datetime) -> Swept:
     status: Literal["quiet", "sent", "no_recipient"] = (
         "sent" if sent else "no_recipient" if unaddressed else "quiet"
     )
-    return Swept(status, access, probed, credentials, sent)
+    # Last: no staff address, on each incident it left unemailed (RB-34's A5), and this sweep's
+    # end (A4: a sweep that never gets here is a sweep that did not run).
+    async with maker() as session, session.begin():
+        ids = [about for about in unaddressed if about is not None]
+        if ids:
+            await session.execute(UNADDRESSED, {"ids": ids})
+        await session.execute(
+            SWEPT, {"id": uuid7(), "probe": probed_now, "status": status, "sent": sent}
+        )
+    return Swept(status, access, probed_now, credentials, sent)
 
 
 # Every 15 minutes. Procrastinate defers each scheduled time once, whatever the number of

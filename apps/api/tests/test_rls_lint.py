@@ -62,16 +62,21 @@ SHARED_TABLES: dict[str, str] = {
         "reported; references and the deletion id only, no personal data"
     ),
     "ourside_signal": (
-        "our own AWS access refused or working (0097, OURSIDE-ALERT): a time, an outcome, a "
-        "kind, a call name and AWS's code; no workspace id, account, ARN or message"
+        "our own AWS access refused, unanswered or working (0097, OURSIDE-ALERT): a time, who saw "
+        "it, an outcome, a kind, a call name, AWS's code and a queued check's job id; no "
+        "workspace id, account, ARN or message"
     ),
     "ourside_incident": (
-        "a failure of our own AWS access (0097): its times, kind, call, code and a count of "
-        "workspaces touched; no workspace id"
+        "a failure of our own AWS access (0097): its times, kind, call, code, a count of "
+        "workspaces touched and whether no staff address was set; no workspace id"
     ),
     "staff_notification": (
         "the staff emails sent at most once (0097): a key, a staff address from the settings, a "
-        "subject and a status; no workspace data"
+        "subject and a status, deleted after 90 days; no workspace data"
+    ),
+    "ourside_sweep": (
+        "when each sweep of the staff alert finished (0097): a time, its own call's outcome, "
+        "its status and how many emails it sent; no workspace data"
     ),
     "procrastinate_jobs": (
         "job queue: arguments carry IDs, and location.prices carries public Price List names "
