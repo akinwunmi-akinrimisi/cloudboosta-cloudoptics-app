@@ -1714,6 +1714,25 @@ def test_the_profile_and_the_job_read_the_same_series_sum_hourly() -> None:
     assert hourly == {(q.metric_key, q.stat, q.period_s) for q in job} == want
 
 
+def test_a_series_is_read_only_when_fresh_and_only_within_the_window() -> None:
+    """PR #279 review R1, R2. A stored series is read only if it reaches within ``lcus.FRESH``
+    of the window's end (else the job reads it again), and only its hours inside the 14 days
+    count: a busy hour just before them, or at the window's end, is no peak."""
+    from datetime import timedelta
+
+    from cloudoptics.costmap.profile.series import Series
+
+    start, end = lcus.window(FETCHED)
+    hours = lcus.DAYS * 24
+    busy = (9.0,)
+    around = Series(start - timedelta(hours=1), lcus.PERIOD, busy + (0.25,) * hours + busy)
+    assert lcus.read(around, FETCHED) == LcuRead(Decimal("0.25"), hours)
+    cut = (end - lcus.FRESH - start) // timedelta(hours=1)
+    fresh = Series(start, lcus.PERIOD, (0.5,) * cut)
+    assert lcus.read(fresh, FETCHED) == LcuRead(Decimal("0.5"), cut)
+    assert lcus.read(Series(start, lcus.PERIOD, (0.5,) * (cut - 1)), FETCHED) is None
+
+
 # --- determinism ---------------------------------------------------------------------------------
 
 

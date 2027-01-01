@@ -268,7 +268,8 @@ async def test_a_series_the_profile_stored_is_read_and_never_asked_again(  # typ
 ) -> None:
     """The profile's hourly ``ConsumedLCUs`` and ``RequestCount`` (``profile.plan._alb``, same
     series keys) are read as stored: no job is queued and the job asks CloudWatch nothing. A
-    busy ALB (2 capacity units in one hour) is no candidate."""
+    busy ALB (2 capacity units in one hour) is no candidate, so the other's series are never
+    asked for."""
     w, gid = await two_albs(client, login, owner_sql, monkeypatch)
     accept(owner_sql, w)
     lcu: list[tuple[str, ...]] = []
@@ -301,6 +302,15 @@ async def test_a_series_the_profile_stored_is_read_and_never_asked_again(  # typ
     assert lcu == [] and await run(w, gid, now=now) == "fresh" and cw.calls == []
     await store([0.5] * (hours - 1) + [2.0])
     assert not by_move(await get(client, w, gid), "M9")
+    # The other ALB's series gone: no card waits for them, so no read is queued (review N6).
+    owner_sql(
+        "DELETE FROM map_metric_series WHERE connection_id = %s AND metric_key = ANY(%s)",
+        w.connection,
+        [keys[1], keys[3]],
+    )
+    assert not by_move(await get(client, w, gid), "M9")
+    await costmap_jobs.settle()
+    assert lcu == []
 
 
 async def test_the_months_limit_pauses_and_the_daily_budget_waits_for_tomorrow(  # type: ignore[no-untyped-def]
