@@ -34,8 +34,12 @@ TIMEOUT = httpx.Timeout(20.0, connect=10.0)
 MAX_BYTES = 1024 * 1024
 #: What of a provider's error object may be logged or kept: a name's shape only (Stripe's
 #: ``code`` and ``type`` are snake_case words, its ``param`` a parameter's name such as
-#: ``line_items[0][price]``). Anything else is left out whole, never cut down to fit.
-NAME = re.compile(r"[a-z0-9_\[\].]{1,64}")
+#: ``line_items[0][price]``). A name starts with a letter, so a string of digits (a card or
+#: phone number, a one-time code) is never one; there is no dot, as Stripe nests a parameter's
+#: name with brackets and a dot only ever appears in a value (``expand[]=payment_intent.customer``,
+#: Expanding responses, read 1 Jan 2027), so a dotted word (``john.smith``) is not one either
+#: (review of PR #278, N1). Anything else is left out whole, never cut down to fit.
+NAME = re.compile(r"[a-z][a-z0-9_\[\]]{0,63}")
 
 _transport: httpx.AsyncBaseTransport | None = None
 

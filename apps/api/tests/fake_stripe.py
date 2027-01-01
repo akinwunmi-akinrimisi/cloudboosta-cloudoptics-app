@@ -159,6 +159,11 @@ class FakeStripe:
     #: under its key and replayed to every retry with that key, as Stripe does.
     fail_once: dict[str, int] = field(default_factory=dict)
     lose_answer: dict[str, int] = field(default_factory=dict)
+    #: ``refuse[path]``: every POST to ``path`` is answered this status and does nothing, the
+    #: answer not saved (403: "The API key doesn't have permissions to perform the request",
+    #: Errors; "Errors that occur before execution begins ... don't cache a result", Advanced
+    #: error handling; both read 1 Jan 2027).
+    refuse: dict[str, int] = field(default_factory=dict)
     #: Run once each, just after the next POST has been answered: a change someone else
     #: makes at Stripe (the Dashboard) between our call and our next read.
     after_post: list[Callable[[], None]] = field(default_factory=list)
@@ -206,6 +211,10 @@ class FakeStripe:
         if request.method == "POST":
             if not key:
                 return self._error(400, "invalid_request_error", "missing_key", "no key")
+            if len(key) > 255:  # "Idempotency keys are up to 255 characters long"
+                return self._error(400, "invalid_request_error", None, "key too long")
+            if path in self.refuse:
+                return self._error(self.refuse[path], "invalid_request_error", None, "refused")
             if key in self.idempotency:
                 first_path, first_form, status, saved = self.idempotency[key]
                 if (first_path, first_form) != (path, form):

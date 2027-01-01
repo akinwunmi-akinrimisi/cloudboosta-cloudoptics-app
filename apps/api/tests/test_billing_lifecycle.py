@@ -1021,27 +1021,33 @@ async def test_a_checkout_lapses_here_when_it_expires_at_stripe(
     assert again["checkoutId"] != started["checkoutId"]
 
 
-@pytest.mark.parametrize(("meanwhile", "outcome"), [("nothing", "expired"), ("paid", "complete")])
+@pytest.mark.parametrize(
+    ("fails", "meanwhile", "outcome", "done_on"),
+    [(1, "nothing", "expired", 2), (1, "paid", "complete", 2), (2, "nothing", "expired", 3)],
+)
 async def test_an_expire_stripe_answered_500_is_made_on_the_next_attempt_and_staff_not_told(
     client: AsyncClient,
     login: Any,
     owner_sql: Any,
     billing: Any,  # noqa: F811
     staff: Outbox,
+    fails: int,
     meanwhile: str,
     outcome: str,
+    done_on: int,
 ) -> None:
     """STRIPE-EXPIRE-5XX. Stripe answers the first expire of a lapsed checkout 500 and saves
     that 500 under the request's key ("Retries with the same key return the saved response,
     including ``500`` errors", Idempotent requests, read 1 Jan 2027). The outbox's next attempt
     reads the session and, still open, expires it under its own key: the session can no longer
-    be paid, the task is done on attempt 2 and staff are told nothing. Paid in between, the
-    session stays complete. Before the fix every retry got the saved 500 and, after the eighth,
-    staff were told a call had failed that a fresh request would have made."""
+    be paid, the task is done on the attempt after the last 500 and staff are told nothing.
+    Paid in between, the session stays complete. Before the fix every retry got the saved 500
+    and, after the eighth, staff were told a call had failed that a fresh request would have
+    made. Two 500s are made good on attempt 3: every attempt has its own key (review N4)."""
     stripe, _ = billing
     tenant, headers = await workspace(client, login, "Retry Ltd")
     sid = session_of(await checkout(client, tenant, headers))
-    stripe.fail_once[f"/v1/checkout/sessions/{sid}/expire"] = 1
+    stripe.fail_once[f"/v1/checkout/sessions/{sid}/expire"] = fails
     owner_sql(
         "UPDATE billing_checkout SET expires_at = now() - interval '1 second' WHERE tenant_id = %s",
         tenant,
@@ -1055,8 +1061,40 @@ async def test_an_expire_stripe_answered_500_is_made_on_the_next_attempt_and_sta
     for k in range(1, 11):  # past the outbox's 8 attempts, 2 minutes apart
         await jobs.sweep_once(start + timedelta(minutes=3 * k))
     assert stripe.sessions[sid]["status"] == outcome
-    assert owner_sql("SELECT status, outcome, attempts FROM billing_task") == [("done", outcome, 2)]
+    assert owner_sql("SELECT status, outcome, attempts FROM billing_task") == [
+        ("done", outcome, done_on)
+    ]
     assert alerts(staff) == []
+
+
+async def test_an_expire_stripe_refuses_while_the_session_stays_open_tells_staff(
+    client: AsyncClient,
+    login: Any,
+    owner_sql: Any,
+    billing: Any,  # noqa: F811
+    staff: Outbox,
+) -> None:
+    """Review of PR #278, N3. Stripe refuses the expire of a lapsed checkout with a status not
+    worth retrying (403: "The API key doesn't have permissions to perform the request", Errors,
+    read 1 Jan 2027) and the session stays ``open``, so it can still be paid. The task closes
+    failed on that attempt and staff are told, never done as if the session had been expired."""
+    stripe, _ = billing
+    tenant, headers = await workspace(client, login, "Refused Ltd")
+    sid = session_of(await checkout(client, tenant, headers))
+    stripe.refuse[f"/v1/checkout/sessions/{sid}/expire"] = 403
+    owner_sql(
+        "UPDATE billing_checkout SET expires_at = now() - interval '1 second' WHERE tenant_id = %s",
+        tenant,
+    )
+    start = datetime.now(UTC)
+    for k in range(3):
+        await jobs.sweep_once(start + timedelta(minutes=3 * k))
+    assert stripe.sessions[sid]["status"] == "open"
+    assert owner_sql("SELECT kind, status, outcome, attempts FROM billing_task ORDER BY kind") == [
+        ("alert", "done", "sent", 1),
+        ("expire_checkout", "failed", "provider_error", 1),
+    ]
+    assert alerts(staff) == ["Cloudoptics billing: a payment provider call failed"]
 
 
 async def test_starting_a_checkout_expires_a_lapsed_one_first(

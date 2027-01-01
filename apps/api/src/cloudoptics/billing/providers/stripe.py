@@ -26,7 +26,7 @@
   local expiry, and a lapsed one is expired at Stripe (``POST /v1/checkout/sessions/{id}/expire``)
   by the outbox, whose retry reads the session first and expires it only if still open, under
   a key of its own attempt: a Stripe 500 saved under an earlier key is never replayed to it
-  (STRIPE-EXPIRE-5XX).
+  (STRIPE-EXPIRE-5XX). A session left open by its expire is a failure staff are told of.
 - Every POST carries an ``Idempotency-Key`` (docs.stripe.com/api/idempotent_requests): Stripe
   saves the first response for a key and replays it, so each user action has its own key (a
   UUID, or the id of the record the action made); DELETE carries none ("Don't send idempotency
@@ -47,6 +47,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import uuid
@@ -100,6 +101,8 @@ CLOCK_MARGIN = timedelta(seconds=30)
 _STOPPED = ("canceled", "incomplete_expired")
 
 _ID = re.compile(r"(evt|cs|sub|in|si|cus|price)_[A-Za-z0-9_]{1,250}")
+#: "Idempotency keys are up to 255 characters long" (Idempotent requests, read 1 Jan 2027).
+KEY_MAX = 255
 
 
 def _ref(value: object, prefix: str) -> str:
@@ -129,8 +132,16 @@ def expire_key(session_ref: str, attempt: int) -> str:
     """The idempotency key of one attempt to expire a session: a new one for each attempt, so a
     500 Stripe saved under an earlier attempt's key is never what a retry gets back. It comes
     from stored state (the session and the outbox's attempt count), never the clock or chance,
-    so the same attempt sent again would be the same request (STRIPE-EXPIRE-5XX)."""
-    return f"expire-{session_ref}-{attempt}"
+    so the same attempt sent again would be the same request (STRIPE-EXPIRE-5XX).
+
+    Kept within Stripe's ``KEY_MAX`` characters: ``_ID`` takes a session id of up to 253
+    characters (Stripe states no maximum today; its ids are about 66), so a key that would be
+    longer names the session by the SHA-256 of its id instead (64 hex characters, one per id;
+    review of PR #278, N2)."""
+    key = f"expire-{session_ref}-{attempt}"
+    if len(key) <= KEY_MAX:
+        return key
+    return f"expire-{hashlib.sha256(session_ref.encode()).hexdigest()}-{attempt}"
 
 
 def _session_status(session: Mapping[str, Any], session_ref: str) -> CheckoutStatus:
@@ -414,7 +425,9 @@ class Stripe:
         """Expire an open session so it can no longer be paid; ``attempt`` is the outbox's
         count of tries at it (1 for the first). Stripe "Returns an error if the Checkout Session
         has already expired or isn't in an expireable state": the session is then read, and its
-        status (expired, or complete if it was paid first) returned.
+        status (expired, or complete if it was paid first) returned. A session still open after
+        the expire (refused for another reason, such as a key without write access) raises a
+        ``ProviderError`` not worth retrying: it can still be paid, so staff are told.
 
         A retry (STRIPE-EXPIRE-5XX, 1 Jan 2027) never sends an earlier attempt's key again:
         Stripe saves a ``500`` under its key and "Retries with the same key return the saved
@@ -439,7 +452,14 @@ class Stripe:
             if exc.retry:
                 raise
             session = await _get(path)
-        return _session_status(session, session_ref)
+        status = _session_status(session, session_ref)
+        if status == "open":
+            # Refused (a 4xx not worth retrying: a key without write access, a key Stripe will
+            # not take), or answered, and the session can still be paid: that is a failure staff
+            # are told of (the outbox closes it failed, ``task_failed``), never a finished
+            # expire (review of PR #278, N3).
+            raise ProviderError("the Stripe session is still open after its expire", retry=False)
+        return status
 
     async def read_checkout(self, session_ref: str, checkout_id: str) -> Reading:
         reading = await self._read_session(_ref(session_ref, "cs_"))
