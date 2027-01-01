@@ -16,5 +16,6 @@
   "paidInCurrency": "NGN",
   "role": "admin",
   "status": "active",
-  "timeZone": "Africa/Lagos"
+  "timeZone": "Africa/Lagos",
+  "weeklyReview": false
 }
