@@ -21,6 +21,17 @@ compares the two on a real account.
 A series must reach within ``FRESH`` of now (the profile refreshes the last 48 hours daily) and
 hold at least ``MIN_HOURS`` hours with a point, else the move says so rather than call an ALB
 low on a few hours.
+
+**Requests** (PR #279 review S1). Where a merge puts more than 10 rules on one listener, the
+rule evaluations it adds are bounded from each ALB's busiest hour of ``RequestCount`` (Sum,
+one-hour periods, the same window; the profile stores it under the same key shape). It is
+"Reported if there are registered targets", so an hour without a point had no request sent to
+a target: a fresh series with no point at all is a peak of 0, and no number of hours is asked.
+
+**Grouping.** Same account, Region, VPC, scheme and IP address type (``IpAddressType``:
+``ipv4``, ``dualstack`` or ``dualstack-without-public-ipv4``; a dualstack ALB merged into an
+ipv4 one would drop its IPv6 clients, review S3). An ALB whose type wasn't read (a snapshot
+collected before it was kept) is not a candidate until the next map build.
 """
 
 from __future__ import annotations
@@ -35,6 +46,9 @@ from cloudoptics.costmap.profile.plan import ALB, series_key
 from cloudoptics.costmap.profile.series import Series
 
 METRIC = "ConsumedLCUs"
+REQUESTS = "RequestCount"
+#: The metrics M9 reads of each ALB, in the order the job asks for them.
+METRICS = (METRIC, REQUESTS)
 STAT = "Sum"
 PERIOD = 3600
 DAYS = 14
@@ -44,7 +58,7 @@ FRESH = timedelta(days=2)
 #: An ALB's State code (elbv2 ``LoadBalancerState``) that is still serving; None: not read.
 SERVING = (None, "active", "active_impaired")
 
-GroupKey = tuple[str, str, str, str]
+GroupKey = tuple[str, str, str, str, str]
 
 
 def dimension(node: MapNodeRecord) -> str:
@@ -54,26 +68,27 @@ def dimension(node: MapNodeRecord) -> str:
     return arn.split(":loadbalancer/", 1)[1] if ":loadbalancer/" in arn else arn
 
 
-def key(node: MapNodeRecord) -> str:
+def key(node: MapNodeRecord, metric: str = METRIC) -> str:
     return series_key(
-        node.account_id, str(node.region), ALB, METRIC, {"LoadBalancer": dimension(node)}, STAT
+        node.account_id, str(node.region), ALB, metric, {"LoadBalancer": dimension(node)}, STAT
     )
 
 
 def group_key(node: MapNodeRecord) -> GroupKey | None:
-    """ALBs that may share one load balancer: same account, Region, VPC and scheme (an internal
-    and an internet-facing ALB never merge); None for a node that is not a serving ALB or whose
-    VPC or scheme wasn't read."""
-    scheme = node.attrs.get("Scheme")
+    """ALBs that may share one load balancer: same account, Region, VPC, scheme (an internal
+    and an internet-facing ALB never merge) and IP address type; None for a node that is not a
+    serving ALB or whose VPC, scheme or IP address type wasn't read."""
+    scheme, ip = node.attrs.get("Scheme"), node.attrs.get("IpAddressType")
     if (
         node.kind != "alb"
         or node.attrs.get("State") not in SERVING
         or not node.vpc_id
         or not node.region
         or not isinstance(scheme, str)
+        or not isinstance(ip, str)
     ):
         return None
-    return (node.account_id, node.region, node.vpc_id, scheme)
+    return (node.account_id, node.region, node.vpc_id, scheme, ip)
 
 
 def groups(nodes: Iterable[MapNodeRecord]) -> dict[GroupKey, list[MapNodeRecord]]:
@@ -114,12 +129,16 @@ def read(series: Series | None, now: datetime) -> LcuRead | None:
 
 
 def reads(
-    albs: Iterable[MapNodeRecord], stored: Mapping[str, Series], now: datetime
+    albs: Iterable[MapNodeRecord],
+    stored: Mapping[str, Series],
+    now: datetime,
+    metric: str = METRIC,
 ) -> dict[str, LcuRead]:
-    """Node id -> read, for the ALBs with a fresh stored series (``stored`` by series key)."""
+    """Node id -> read of ``metric``, for the ALBs with a fresh stored series (``stored`` by
+    series key)."""
     out: dict[str, LcuRead] = {}
     for x in albs:
-        got = read(stored.get(key(x)), now)
+        got = read(stored.get(key(x, metric)), now)
         if got is not None:
             out[x.node_id] = got
     return out

@@ -28,7 +28,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from cloudoptics.costmap.arch import detect, plan, prices
+from cloudoptics.costmap.arch import detect, lcus, plan, prices
 from cloudoptics.costmap.arch.model import ArchInput, LambdaUse, LcuRead, Money, Rec
 from cloudoptics.costmap.arch.plan import make_plan, plan_bytes
 from cloudoptics.costmap.deploy.plan import CONFLICT_ORDER
@@ -1200,7 +1200,12 @@ def alb(name: str, scheme: str = "internet-facing", vpc: str = "vpc-1") -> MapNo
         arn=lb_arn(name),
         name=name,
         vpc_id=vpc,
-        attrs={"Scheme": scheme, "Type": "application", "State": "active"},
+        attrs={
+            "Scheme": scheme,
+            "Type": "application",
+            "State": "active",
+            "IpAddressType": "ipv4",
+        },
     )
 
 
@@ -1255,7 +1260,11 @@ def tgroups(lb: str, *names: str) -> list[MapNodeRecord]:
             arn=tg_arn(t),
             name=t,
             vpc_id="vpc-1",
-            attrs={"TargetType": "instance", "LoadBalancerArns": [lb_arn(lb)]},
+            attrs={
+                "TargetType": "instance",
+                "LoadBalancerArns": [lb_arn(lb)],
+                "Targets": [{"Id": f"i-{t}", "Port": 80}],
+            },
         )
         for t in names
     ]
@@ -1280,16 +1289,22 @@ def lcu(peak: str, hours: int = 336) -> LcuRead:
     return LcuRead(Decimal(peak), hours)
 
 
+#: Each ALB's busiest hour of requests by default: 3,600 (one a second).
+BUSIEST_REQUESTS = "3600"
+
+
 def lb_input(
     nodes: list[MapNodeRecord],
     answers: Mapping[str, str | None] = QUIET,
     lcus: Mapping[str, LcuRead] | None = None,
+    requests: Mapping[str, LcuRead] | None = None,
     **kw: Any,
 ) -> ArchInput:
     albs = [x.node_id for x in nodes if x.kind == "alb"]
     reads = dict(lcus) if lcus is not None else {i: lcu("0.40") for i in albs}
+    asked = dict(requests) if requests is not None else {i: lcu(BUSIEST_REQUESTS) for i in albs}
     kw.setdefault("calls", ELB_READ)
-    return inp(nodes, answers, lcus=reads, **kw)
+    return inp(nodes, answers, lcus=reads, requests=asked, **kw)
 
 
 def test_map_ac5_m9_saving_is_the_removed_load_balancers_hours() -> None:
@@ -1306,6 +1321,7 @@ def test_map_ac5_m9_saving_is_the_removed_load_balancers_hours() -> None:
     assert card.subject == ("alb-api", "alb-web") and card.iac == ("alb",)
     assert card.facts == {
         "arch.alb_count": 2,
+        "arch.alb_merge_saves": True,
         "arch.alb_users_tolerant": True,
         "arch.albs_low_lcu": True,
         "arch.albs_within_quotas": True,
@@ -1355,8 +1371,9 @@ def test_m9_couldnt_check_without_each_load_balancers_lcus() -> None:
     card = one(make_plan(lb_input(nodes, lcus={"alb-web": lcu("0.2")}), CARD), "M9")
     assert (card.status, card.reason, card.money) == ("couldnt_check", detect.LCU_UNREAD, None)
     why = "This month's CloudWatch read limit is reached."
-    got = lb_input(nodes, lcus={"alb-web": lcu("0.2")}, lcu_reason=why)
-    assert one(make_plan(got, CARD), "M9").reason == why
+    got = lb_input(nodes, lcus={"alb-web": lcu("0.2")}, lcu_reasons={"alb-api": why})
+    p = make_plan(got, CARD)
+    assert one(p, "M9").reason == why and p.reads == ("alb-api",)
     short = {"alb-web": lcu("0.2"), "alb-api": lcu("0.2", hours=100)}
     card = one(make_plan(lb_input(nodes, lcus=short), CARD), "M9")
     assert (card.status, card.reason) == ("couldnt_check", detect.LCU_SHORT)
@@ -1436,6 +1453,265 @@ def test_m9_asks_for_the_alb_price_when_not_cached() -> None:
     card = one(p, "M9")
     assert (card.status, card.reason) == ("couldnt_check", detect.NOT_CACHED)
     assert (prices.alb_hours(), REGION) in p.missing
+
+
+# --- M9 review round 1 (PR #279): rule evaluations, grouping, quotas, reads ---------------------
+
+#: eu-west-2 ALB capacity unit hour (``price_list_eu_west_2_other.json``, SKU D4JRRS3AFPHRV7RF).
+LCU_SKU = "D4JRRS3AFPHRV7RF"
+
+
+def _with_port(nodes: list[MapNodeRecord], lb: str, port: int) -> list[MapNodeRecord]:
+    """``lb``'s listener moved to ``port`` (its rules keep their listener ARN)."""
+    return [
+        replace(x, attrs={**x.attrs, "Port": port}) if x.node_id == f"lis-{lb}-443" else x
+        for x in nodes
+    ]
+
+
+def test_map_ac5_m9_low_end_takes_off_what_the_added_rule_evaluations_can_cost() -> None:
+    """Review S1. ELB pricing: "Rule evaluations = Request rate * (Number of rules processed - 10
+    free rules)", 1,000 a second to a capacity unit. 45 + 45 path rules and the removed default
+    action share the 443 listener: 91 rules, 81 past the free 10. Busiest hours 3,600 requests
+    each: 7,200 / 3,600 = 2 a second x 81 = 162 evaluations a second = 0.162 LCU an hour;
+    0.162 x 730 x 0.0084 (SKU D4JRRS3AFPHRV7RF) = 0.993384 a month. Low 19.3158 - 0.993384 =
+    18.322416 -> 18.32; high 19.32 (the reviewer's probe P2: the 91-rule merge no longer shows
+    the no-rule merge's certain figure)."""
+    lcus = {"alb-web": lcu("0.9"), "alb-api": lcu("0.9")}
+    few = one(make_plan(lb_input(lb_world("web", "api"), lcus=lcus), CARD), "M9")
+    many = one(
+        make_plan(lb_input(lb_world("web", "api", rule_counts=(45, 45)), lcus=lcus), CARD), "M9"
+    )
+    assert few.status == many.status == "recommended" and many.counted
+    assert (cash(few).low, cash(few).high) == (usd("19.32"), usd("19.32"))
+    assert (cash(many).low, cash(many).high) == (usd("18.32"), usd("19.32"))
+    assert [u.sku for u in many.prices] == ["6AP766DZF74JPTE2", LCU_SKU]
+    said = " ".join(many.assumptions)
+    assert "Up to 91 rules" in said and "7,200 an hour" in said and "0.99 a month" in said
+    assert detect.RULES_FREE in few.assumptions
+
+
+def test_m9_ten_rules_on_a_shared_listener_add_nothing_eleven_need_the_requests() -> None:
+    """The pricing page: "If you have 10 or fewer rules configured, the rule evaluations
+    dimension is ignored". 5 + 4 + the moved default action = 10 needs no requests; 5 + 5 + 1
+    = 11 does, and without them the saving can't be checked, is not counted, and the ALBs are
+    read."""
+    why = {"alb-api": "Being read.", "alb-web": "Being read."}
+    ten = lb_input(lb_world("web", "api", rule_counts=(5, 4)), requests={}, lcu_reasons=why)
+    card = one(make_plan(ten, CARD), "M9")
+    assert (card.status, card.counted, cash(card).low) == ("recommended", True, usd("19.32"))
+    eleven = lb_input(lb_world("web", "api", rule_counts=(5, 5)), requests={}, lcu_reasons=why)
+    p = make_plan(eleven, CARD)
+    card = one(p, "M9")
+    assert (card.status, card.money, card.counted) == ("couldnt_check", None, False)
+    assert card.reason == f"{detect.REQUESTS_UNREAD} Being read."
+    assert card.facts["arch.alb_merge_saves"] is None and p.saves_high == 0
+    assert p.reads == ("alb-api", "alb-web")
+
+
+def test_m9_not_proposed_when_the_rule_evaluations_can_cost_the_hours_saved() -> None:
+    """70,000 requests in each busiest hour: 140,000 / 3,600 x 81 / 1,000 = 3.15 LCU an hour,
+    x 730 x 0.0084 = 19.3158, the whole hour saved: net 0 is no saving, so no card. One request
+    fewer an hour and the move is shown, with a low end of 0.00."""
+    nodes = lb_world("web", "api", rule_counts=(45, 45))
+    even = {"alb-web": lcu("70000"), "alb-api": lcu("70000")}
+    p = make_plan(lb_input(nodes, requests=even), CARD)
+    assert not cards(p, "M9") and p.saves_high == 0
+    under = {"alb-web": lcu("70000"), "alb-api": lcu("69999")}
+    card = one(make_plan(lb_input(nodes, requests=under), CARD), "M9")
+    assert cash(card).low == usd("0.00") and cash(card).high == usd("19.32")
+
+
+def test_m9_a_listener_moved_to_a_free_port_adds_no_rule_evaluations() -> None:
+    """Only a listener two load balancers share grows: api's 443 moved to 8443 keeps its 45
+    rules and its requests, so nothing is added and no request is asked for."""
+    nodes = _with_port(lb_world("web", "api", rule_counts=(45, 45)), "api", 8443)
+    card = one(make_plan(lb_input(nodes, requests={}), CARD), "M9")
+    assert (cash(card).low, cash(card).high) == (usd("19.32"), usd("19.32"))
+    assert detect.RULES_FREE in card.assumptions
+
+
+def test_m9_asks_for_the_capacity_unit_price_when_rules_are_paid() -> None:
+    no_lcu = RateCard([r for r in CARD.rows if r.sku != LCU_SKU], [], TODAY)
+    nodes = lb_world("web", "api", rule_counts=(45, 45))
+    p = make_plan(lb_input(nodes), no_lcu)
+    card = one(p, "M9")
+    assert (card.status, card.reason, card.counted) == ("couldnt_check", detect.NOT_CACHED, False)
+    assert (prices.alb_lcu_hours(), REGION) in p.missing
+    # Ten rules or fewer: the capacity unit price is never asked for.
+    p = make_plan(lb_input(lb_world("web", "api")), no_lcu)
+    assert one(p, "M9").status == "recommended" and not p.missing
+
+
+def test_m9_keeps_the_busiest_and_names_it() -> None:
+    """Kept: the one with the busiest hour; the quieter one is removed (the world after it)."""
+    nodes = lb_world("web", "api")
+    for busy, quiet in (("web", "api"), ("api", "web")):
+        lcus = {f"alb-{busy}": lcu("0.9"), f"alb-{quiet}": lcu("0.1")}
+        ctx = detect.Ctx(lb_input(nodes, lcus=lcus), prices.Pricer(CARD))
+        [cand] = detect.m9(ctx)
+        assert cand.assumptions[0].startswith(f"Kept: {busy}, the load balancer")
+        assert cand.apply is not None
+        cand.apply(ctx.world)
+        assert ctx.world.removed == {f"alb-{quiet}"}
+
+
+def test_m9_groups_by_ip_address_type() -> None:
+    """Review S3: a dualstack ALB merged into an ipv4 one would drop its IPv6 clients; an ALB
+    whose type wasn't read is no candidate (reviewer probe P3)."""
+    web, api = (x for x in lb_world("web", "api") if x.kind == "alb")
+    dual = replace(api, attrs={**api.attrs, "IpAddressType": "dualstack"})
+    assert lcus.group_key(web) != lcus.group_key(dual)
+    assert lcus.group_key(web) == lcus.group_key(api)
+    unread = replace(api, attrs={k: v for k, v in api.attrs.items() if k != "IpAddressType"})
+    assert lcus.group_key(unread) is None
+    nodes = [dual if x.node_id == "alb-api" else x for x in lb_world("web", "api")]
+    assert not cards(make_plan(lb_input(nodes), CARD), "M9")
+
+
+def test_m9_a_load_balancer_not_serving_is_not_grouped() -> None:
+    """elbv2 ``LoadBalancerState``: only active (or active_impaired) ALBs serve."""
+    for state in ("provisioning", "failed"):
+        nodes = [
+            replace(x, attrs={**x.attrs, "State": state}) if x.node_id == "alb-api" else x
+            for x in lb_world("web", "api")
+        ]
+        assert not cards(make_plan(lb_input(nodes), CARD), "M9"), state
+    impaired = [
+        replace(x, attrs={**x.attrs, "State": "active_impaired"}) if x.node_id == "alb-api" else x
+        for x in lb_world("web", "api")
+    ]
+    assert cards(make_plan(lb_input(impaired), CARD), "M9")
+
+
+def test_m9_card_names_what_it_does_not_compare() -> None:
+    """Review S3: the web ACL, mutual TLS and the load balancer attributes are named beside
+    certificates and security groups (reviewer probe P3); the Security pillar says what
+    changes."""
+    card = one(make_plan(lb_input(lb_world("web", "api")), CARD), "M9")
+    said = " ".join(card.assumptions).lower()
+    for part in ("web acl (aws waf", "mutual tls", "idle timeout", "certificates", "security"):
+        assert part in said, part
+    [security] = [p for p in load_moves().moves["M9"].pillars if p.pillar == "security"]
+    assert "No change" not in security.reason and "web ACL" in security.reason
+
+
+def _with_targets(nodes: list[MapNodeRecord], count: int) -> list[MapNodeRecord]:
+    return [
+        replace(
+            x,
+            attrs={
+                **x.attrs,
+                "Targets": [{"Id": f"i-{x.name}-{i}", "Port": 80} for i in range(count)],
+            },
+        )
+        if x.kind == "target_group"
+        else x
+        for x in nodes
+    ]
+
+
+def test_m9_targets_quota() -> None:
+    """Review N1. ALB quotas: "Targets per Application Load Balancer" 1,000. 500 + 500 fits;
+    600 + 600 does not (reviewer probe P3); a target group whose targets weren't read can't be
+    checked, and the card says so."""
+    assert cards(make_plan(lb_input(_with_targets(lb_world("web", "api"), 500)), CARD), "M9")
+    assert not cards(make_plan(lb_input(_with_targets(lb_world("web", "api"), 600)), CARD), "M9")
+    unread = [
+        replace(x, attrs={k: v for k, v in x.attrs.items() if k != "Targets"})
+        if x.node_id == "tg-api-tg"
+        else x
+        for x in lb_world("web", "api")
+    ]
+    card = one(make_plan(lb_input(unread), CARD), "M9")
+    assert (card.status, card.reason) == ("couldnt_check", detect.TARGETS_UNREAD)
+    # A quota over is a no, whatever wasn't read.
+    over = [*unread, *tgroups("web", *(f"w{i}" for i in range(100)))]
+    assert not cards(make_plan(lb_input(over), CARD), "M9")
+
+
+def test_m9_listener_quota() -> None:
+    """50 listeners a load balancer: 30 ports and 20 others fit; 30 and 21 do not. A port both
+    listen on is one listener."""
+
+    def ports(lb: str, first: int, count: int) -> list[MapNodeRecord]:
+        return [listener(lb, p, f"{lb}-tg") for p in range(first, first + count)]
+
+    base = lb_world("web", "api")
+    fits = [*base, *ports("web", 1000, 29), *ports("api", 2000, 20)]
+    over = [*base, *ports("web", 1000, 29), *ports("api", 2000, 21)]
+    assert cards(make_plan(lb_input(fits), CARD), "M9")
+    assert not cards(make_plan(lb_input(over), CARD), "M9")
+    shared = [*base, *ports("web", 1000, 29), *ports("api", 1000, 21)]
+    assert cards(make_plan(lb_input(shared), CARD), "M9")
+
+
+def test_m9_rules_not_read_while_listeners_exist_is_couldnt_check() -> None:
+    """``DescribeRules`` runs per listener: no verdict at all is fine only with no listener."""
+    calls = {k: v for k, v in ELB_READ.items() if not k.endswith("DescribeRules")}
+    card = one(make_plan(lb_input(lb_world("web", "api"), calls=calls), CARD), "M9")
+    assert (card.status, card.reason) == ("couldnt_check", detect.PARTS_UNREAD)
+    bare = [x for x in lb_world("web", "api") if x.kind in ("alb", "target_group")]
+    assert one(make_plan(lb_input(bare, calls=calls), CARD), "M9").status == "recommended"
+
+
+def test_m9_a_lambda_target_group_counts_through_the_action() -> None:
+    """A Lambda target group has no VpcId, so only a listener's action names it; it counts
+    toward the 100 target groups (reviewer probe P7): 60 + 41 is over."""
+    nodes = [*lb_world("web", "api"), *tgroups("web", *(f"w{i}" for i in range(59)))]
+    extra = [f"{ELB}:targetgroup/l{i}/x" for i in range(41)]
+    nodes = [
+        replace(x, attrs={**x.attrs, "Actions": [{"Type": "forward", "TargetGroupArns": extra}]})
+        if x.node_id == "lis-api-443"
+        else x
+        for x in nodes
+    ]
+    assert not cards(make_plan(lb_input(nodes), CARD), "M9")
+
+
+def test_m9_asks_for_no_read_of_a_group_m10_dissolves() -> None:
+    """Review N6: api is idle (R2, M10 removes it first), so M9 has one ALB and waits for no
+    CloudWatch series; without the recommendation it waits for api's."""
+    nodes = lb_world("web", "api")
+    lcus_ = {"alb-web": lcu("0.2")}
+    recs = (rec("idle", "R2_idle_lb", "api", "16.43", arn=lb_arn("api")),)
+    assert make_plan(lb_input(nodes, lcus=lcus_, recs=recs), CARD).reads == ()
+    assert make_plan(lb_input(nodes, lcus=lcus_), CARD).reads == ("alb-api",)
+
+
+def test_m11_couldnt_check_beside_a_nat_gateway_whose_mode_isnt_read() -> None:
+    """Review N2: a NAT gateway elsewhere in the VPC with no mode and no subnet may be a regional
+    one serving zone b already: M11 can't check, as M7, rather than add a zonal gateway
+    (reviewer probe P5)."""
+    unknown = n(
+        "nat-node-nat-u", "nat_gateway", "nat-u", vpc_id="vpc-1", attrs={"State": "available"}
+    )
+    p = make_plan(inp([*two_zones_one_nat(), unknown], LIVE), CARD)
+    card = one(p, "M11")
+    assert (card.status, card.reason) == ("couldnt_check", detect.NAT_MODE_UNREAD)
+    assert p.costs_more == 0
+    # Control: the same gateway with a subnet is a zonal one in another zone, as before.
+    assert one(make_plan(inp(two_zones_one_nat(), LIVE), CARD), "M11").status == "recommended"
+
+
+def test_the_profile_and_the_job_read_the_same_series_sum_hourly() -> None:
+    """PR #279 review P1: the profile (``profile.plan._alb``) and ``costmap.arch_lcus``
+    (``_queries``) ask the same keys, statistic Sum and 3,600 s period for both series M9 reads,
+    so the busiest hour and the requests compare like with like whichever stored them."""
+    from cloudoptics.costmap import arch_jobs
+    from cloudoptics.costmap.profile import plan as pplan
+
+    [alb] = [x for x in lb_world("web") if x.kind == "alb"]
+    b = pplan._Builder({alb.node_id: alb}, FETCHED, frozenset({"H", "D"}))
+    pplan._alb(b, alb, [])
+    hourly = {
+        (q.metric_key, q.stat, q.period_s)
+        for q in b.out.values()
+        if q.metric in lcus.METRICS and q.period_s == lcus.PERIOD
+    }
+    job = arch_jobs._queries([(alb, m) for m in lcus.METRICS], FETCHED)
+    want = {(lcus.key(alb, m), "Sum", 3600) for m in lcus.METRICS}
+    assert hourly == {(q.metric_key, q.stat, q.period_s) for q in job} == want
 
 
 # --- determinism ---------------------------------------------------------------------------------

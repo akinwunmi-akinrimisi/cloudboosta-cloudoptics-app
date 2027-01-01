@@ -77,6 +77,14 @@ def alb_hours() -> PriceRef:
     return _component("alb", "alb_hours")
 
 
+def alb_lcu_hours() -> PriceRef:
+    """An Application Load Balancer capacity unit hour (M9's added rule evaluations): the option
+    catalogue's own reference (``options/alb.yaml``, ``AWSELB`` ``LCUUsage``; eu-west-2 SKU
+    D4JRRS3AFPHRV7RF, "$0.0084 per used Application load balancer capacity unit-hour (or
+    partial hour)")."""
+    return _component("alb", "lcu_hours")
+
+
 def inter_az() -> PriceRef:
     return PriceRef(
         service="AWSDataTransfer",

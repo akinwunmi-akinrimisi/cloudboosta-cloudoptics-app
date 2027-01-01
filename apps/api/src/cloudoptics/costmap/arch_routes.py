@@ -20,12 +20,15 @@ each function's x86 duration lines (``deploy_jobs.priced_lines``); and our cache
 (``price_source.load_rate_card``). The planner (``arch.plan``) is pure. References the cache
 cannot answer are queued for ``costmap.arch_prices`` once the request commits (``arch_jobs``).
 
-M9 (5b-MOVES PR A2) reads, for an application with two or more ALBs in one VPC and scheme,
-their listeners, rules and target groups, whether the snapshot read those lists in the Region
-(its coverage), and each ALB's hourly ``ConsumedLCUs`` as stored (``map_metric_series``: the
-profile's series, or ``costmap.arch_lcus``'s). An ALB with no fresh series says why; when the
-job may read it (accepted CloudWatch charge, room in this month's limit, the resource role), it
-is queued once the request commits. The route itself never calls CloudWatch.
+M9 (5b-MOVES PR A2) reads, for an application with two or more ALBs in one VPC, scheme and
+IP address type, their listeners, rules and target groups (a Lambda function's too, by the ARN
+an action names), whether the snapshot read those lists in the Region (its coverage), and each
+ALB's hourly ``ConsumedLCUs`` and ``RequestCount`` as stored (``map_metric_series``: the
+profile's series, or ``costmap.arch_lcus``'s). An ALB with no fresh series says why
+(``arch_jobs.lcu_state``: not accepted, the month's limit, no resource role, past the job's
+first 200, being read now, waiting for tomorrow's budget, tried again later, or failed on every
+try); when a card shown still waits for it and no job waits or runs, the read is queued once
+the request commits. The route itself never calls CloudWatch.
 
 Money is USD in ``…Usd`` and the reader's currency at today's rate in ``…Shown``, converted and
 rounded here, never on the web (CUR AC7, as ``deploy_routes._shown``); a total shown is the sum
@@ -157,6 +160,13 @@ USERS = text(
 )
 # Which describe calls the snapshot read in each Region (M9's quota check).
 COVERAGE = text("SELECT coverage FROM map_snapshot WHERE id = :s")
+# Target groups an M9 load balancer's listener or rule forwards to that the VPC read didn't
+# load: a Lambda function's has no VPC (PR #279 review N1: its targets count too).
+TARGET_GROUPS = text(
+    "SELECT node_id, kind, arn, native_id, account_id, region, az, vpc_id, subnet_id, name, "
+    "tags, cfn_stack, attrs FROM map_node WHERE snapshot_id = :s AND kind = 'target_group' "
+    "AND native_id = ANY(:arns) ORDER BY node_id LIMIT :limit"
+)
 RECS = text(
     "SELECT r.id, r.rule_id, r.provider_account_id AS account_id, r.region_id, r.resource_id, "
     "s.arn, r.savings_usd_month, r.cost_now_usd_month, r.cost_after_usd_month, r.confidence "
@@ -265,8 +275,9 @@ async def _inputs(
     group: Any,
     costed: Any,
     now: datetime,
-) -> tuple[ArchInput, list[str], bool]:
-    """The planner's input, the notes, and whether to queue ``costmap.arch_lcus``."""
+) -> tuple[ArchInput, list[str], arch_jobs.LcuState]:
+    """The planner's input, the notes, and what to say and do of M9's unread series
+    (``arch_jobs.lcu_state``: whether to queue ``costmap.arch_lcus``)."""
     s = costed.id
     cap = MAX_NODES
     notes: list[str] = []
@@ -301,12 +312,16 @@ async def _inputs(
     for r in await session.execute(USERS, {"s": s, "ids": used}) if used else []:
         users.setdefault(r.node_id, []).append({"live": r.live, "downtime": r.downtime})
     stored = await arch_jobs.stored_lcus(session, group.connection_id, albs)
-    reads = lcus.reads(albs, stored, now)
-    unread = [x for x in albs if x.node_id not in reads]
-    reason: str | None = None
-    queue = False
-    if unread:
-        reason, queue = await arch_jobs.lcu_reason(session, group.connection_id, unread, now)
+    missing = arch_jobs.unread(albs, stored, now)
+    lcu = await arch_jobs.lcu_state(
+        session,
+        tenant_id,
+        group.connection_id,
+        group.id,
+        missing,
+        frozenset(x.node_id for x in albs[arch_jobs.MAX_ALBS :]),
+        now,
+    )
     rules = sorted({rule for m in load_moves().moves.values() for rule in m.linked_rules})
     accounts = sorted({x.account_id for i, x in nodes.items() if i in shares})
     recs = tuple(
@@ -346,11 +361,12 @@ async def _inputs(
         users={k: tuple(v) for k, v in users.items()},
         recs=recs,
         lambda_use=lambda_use(lines),
-        lcus=reads,
-        lcu_reason=reason,
+        lcus=lcus.reads(albs, stored, now),
+        requests=lcus.reads(albs, stored, now, lcus.REQUESTS),
+        lcu_reasons=lcu.reasons,
         calls=calls,
     )
-    return inp, notes, queue
+    return inp, notes, lcu
 
 
 async def _lb_parts(
@@ -373,6 +389,18 @@ async def _lb_parts(
         return {}
     for r in parts:
         nodes.setdefault(r.node_id, build._record(r))
+    have = {x.arn or x.native_id for x in nodes.values() if x.kind == "target_group"}
+    named = {
+        str(arn)
+        for x in nodes.values()
+        if x.kind in ("listener", "listener_rule")
+        for action in x.attrs.get("Actions") or []
+        for arn in action.get("TargetGroupArns") or []
+    } - have
+    if named:
+        params = {"s": s, "arns": sorted(named), "limit": MAX_NODES}
+        for r in await session.execute(TARGET_GROUPS, params):
+            nodes.setdefault(r.node_id, build._record(r))
     coverage = (await session.execute(COVERAGE, {"s": s})).scalar_one_or_none()
     read = coverage.get("calls") if isinstance(coverage, dict) else None
     if not isinstance(read, dict):
@@ -472,7 +500,7 @@ async def architecture_moves(
     )
     if costed is not None and costed.start is not None:
         now = datetime.now(UTC)
-        inp, view.notes, read_lcus = await _inputs(session, t, group, costed, now)
+        inp, view.notes, lcu = await _inputs(session, t, group, costed, now)
         regions = sorted({x.region for x in inp.nodes if x.region})
         card = await price_source.load_rate_card(session, regions, now.date())
         retry_after = now - timedelta(days=price_source.MISS_RETRY_DAYS)
@@ -495,8 +523,9 @@ async def architecture_moves(
         )
         if not is_head(request):
             arch_jobs.prices_after_commit(session, t, plan.missing)
-            if read_lcus:
-                arch_jobs.lcus_after_commit(session, t, group.connection_id, group.id)
+            # Only for ALBs a card shown still waits for: never for a group M10 removed.
+            if lcu.queue and lcu.readable.intersection(plan.reads):
+                arch_jobs.lcus_after_commit(session, t, group.connection_id, group.id, lcu.at)
     shower = await fx_view.reader_shower(session, t, access.user.id, [], datetime.now(UTC).date())
     dv.show_ranges(view, shower)
     _add_up(view)

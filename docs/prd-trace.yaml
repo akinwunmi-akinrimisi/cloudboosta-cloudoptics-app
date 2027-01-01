@@ -1165,6 +1165,7 @@ items:
       - "apps/api/tests/test_arch_routes.py::test_a_viewer_reads_the_moves_in_the_conflict_order"
       - "apps/api/tests/test_arch_moves.py::test_map_ac5_m9_saving_is_the_removed_load_balancers_hours"
       - "apps/api/tests/test_arch_lcus.py::test_map_ac5_m9_reads_each_albs_capacity_units_once_then_prices_the_move"
+      - "apps/api/tests/test_arch_moves.py::test_map_ac5_m9_low_end_takes_off_what_the_added_rule_evaluations_can_cost"
       - "apps/web/src/api/archCaptures.test.ts::the route capture parses as ArchMovesView"
     note: "The catalogue schema and moves M13 to M36 (minus three left out on purpose) exist. Moves M1 to M12 are built behind the costmap_moves setting, which is off (M9 on 1 Jan 2027, 5b-MOVES PR A2: it reads each ALB's ConsumedLCUs within the accepted CloudWatch limit). Partial until the owner tests (T6, T13, T14) check the figures on a real account and bill."
   - id: 5b-2
@@ -1939,6 +1940,7 @@ items:
       - "apps/api/tests/test_arch_routes.py::test_a_viewer_reads_the_moves_in_the_conflict_order"
       - "apps/api/tests/test_arch_moves.py::test_map_ac5_m9_saving_is_the_removed_load_balancers_hours"
       - "apps/api/tests/test_arch_lcus.py::test_map_ac5_m9_reads_each_albs_capacity_units_once_then_prices_the_move"
+      - "apps/api/tests/test_arch_moves.py::test_map_ac5_m9_low_end_takes_off_what_the_added_rule_evaluations_can_cost"
       - "apps/web/src/api/archCaptures.test.ts::the capture covers each status the route sent"
     note: "The catalogue is fixed and reviewed for M1 to M36. M1 to M12 show the saving, the six pillars, assumptions, confidence, steps, code and rollback, behind the costmap_moves setting, which is off (M9 on 1 Jan 2027). Partial until the owner tests check the figures on a real account and bill."
   - id: MAP-AC6

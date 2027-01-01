@@ -42,8 +42,9 @@ class LambdaUse:
 
 @dataclass(frozen=True)
 class LcuRead:
-    """An ALB's stored hourly ``ConsumedLCUs`` (Sum) over the last ``lcus.DAYS`` days (M9): the
-    busiest hour, None when no hour has a point, and how many hours have one."""
+    """An ALB's stored hourly ``ConsumedLCUs`` or ``RequestCount`` (Sum) over the last
+    ``lcus.DAYS`` days (M9): the busiest hour, None when no hour has a point, and how many hours
+    have one."""
 
     peak: Decimal | None
     hours: int
@@ -59,9 +60,11 @@ class ArchInput:
     bill over the period by usage group (``map_cost``, the whole node). ``users``: for a NAT
     gateway or an ALB, the answers of every application using it. ``answers``: this
     application's (``live``, ``downtime``, ``sensitivity``; None when unanswered). ``lcus``: each
-    ALB's ``ConsumedLCUs`` read (M9); an ALB absent here wasn't read, and ``lcu_reason`` says
-    why. ``calls``: the snapshot's verdict of each describe call by Region (``coverage``
-    ``calls``: ``ok``, ``denied``, ...), so a list that wasn't read is never read as empty."""
+    ALB's ``ConsumedLCUs`` read (M9) and ``requests`` its ``RequestCount``; an ALB absent from
+    either wasn't read, and ``lcu_reasons`` says why by node id (the route's, from the
+    connection's CloudWatch state and the read's job). ``calls``: the snapshot's verdict of each
+    describe call by Region (``coverage`` ``calls``: ``ok``, ``denied``, ...), so a list that
+    wasn't read is never read as empty."""
 
     nodes: tuple[MapNodeRecord, ...]
     shares: Mapping[str, Decimal]
@@ -72,7 +75,8 @@ class ArchInput:
     recs: tuple[Rec, ...] = ()
     lambda_use: Mapping[str, LambdaUse] = field(default_factory=dict)
     lcus: Mapping[str, LcuRead] = field(default_factory=dict)
-    lcu_reason: str | None = None
+    requests: Mapping[str, LcuRead] = field(default_factory=dict)
+    lcu_reasons: Mapping[str, str] = field(default_factory=dict)
     calls: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
 
 

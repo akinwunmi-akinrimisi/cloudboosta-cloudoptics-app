@@ -18,8 +18,9 @@ guess), and keeps a recommendation's change in the world for the moves after it.
   payment or health data.
 
 M9 (consolidate ALBs, PR A2) is the one move that reads CloudWatch: each ALB's stored
-``ConsumedLCUs`` (``arch.lcus``), read by ``costmap.arch_lcus`` through ``cw_reader`` within the
-connection's ``map_cw_budget`` when the workload profile doesn't hold it already.
+``ConsumedLCUs`` and ``RequestCount`` (``arch.lcus``), read by ``costmap.arch_lcus`` through
+``cw_reader`` within the connection's ``map_cw_budget`` when the workload profile doesn't hold
+them already; ``ArchPlan.reads`` names the ALBs a card shown waits for.
 
 Deterministic: the same input gives the same bytes (``plan_bytes``), whatever its order.
 """
@@ -74,6 +75,9 @@ class ArchPlan:
     order: tuple[str, ...]
     #: The architecture moves' own version (``MoveCatalogue.arch_version``), never S5b's.
     arch_version: str
+    #: The ALBs whose CloudWatch series a card shown waits for (M9, after the moves kept
+    #: before): the route queues their read, never one for an ALB no move still wants.
+    reads: tuple[str, ...] = ()
 
 
 def _score(move: Move, pillar: str) -> int:
@@ -139,6 +143,7 @@ def make_plan(
     out: list[Card] = []
     shown: list[tuple[str, frozenset[str]]] = []
     counted_recs: set[str] = set()
+    reads: set[str] = set()
     for move_id in ORDER:
         move = catalogue.moves[move_id]
         verdict = gate(move, inp.answers)
@@ -194,6 +199,7 @@ def make_plan(
                 )
             )
             shown.append((move_id, cand.keys))
+            reads.update(cand.reads)
             if rec is not None:
                 ctx.world.used_recs.add(rec.id)
             # The change is what we recommend even when only its price is unknown; a move
@@ -212,6 +218,7 @@ def make_plan(
         missing=tuple(v for _, v in missing),
         order=ORDER,
         arch_version=catalogue.arch_version,
+        reads=tuple(sorted(reads)),
     )
 
 

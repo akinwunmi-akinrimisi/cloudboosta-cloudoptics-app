@@ -119,7 +119,9 @@ def _elb(elb: Any, out: Collected, account_id: str, region: str) -> None:
     for lb in lbs:
         arn = lb["LoadBalancerArn"]
         kind = {"application": "alb", "network": "nlb"}.get(lb.get("Type", ""), "other")
-        attrs = keep(lb, ("Scheme", "Type", "SecurityGroups"))
+        # IpAddressType (ipv4, dualstack, dualstack-without-public-ipv4): M9 merges ALBs of one
+        # type only (PR #279 review S3).
+        attrs = keep(lb, ("Scheme", "Type", "SecurityGroups", "IpAddressType"))
         if lb.get("State", {}).get("Code"):
             attrs["State"] = lb["State"]["Code"]
         attrs["AvailabilityZones"] = [

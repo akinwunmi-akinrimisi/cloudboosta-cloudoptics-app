@@ -432,6 +432,7 @@ def test_load_balancer_listener_rules_and_tags() -> None:
         "Scheme": "internet-facing",
         "Type": "application",
         "SecurityGroups": ["sg-e4076980"],
+        "IpAddressType": "ipv4",
         "State": "active",
         "AvailabilityZones": [
             {"ZoneName": "us-east-1a", "SubnetId": "subnet-0aaa1111EXAMPLE"},
@@ -649,7 +650,7 @@ EXPECTED_ATTRS: dict[str, set[str]] = {
     },
     "ebs_volume": {"VolumeType", "Size", "Iops", "Throughput", "State", "InstanceIds"},
     "elastic_ip": {"Domain", "InstanceId", "NetworkInterfaceId"},
-    "alb": {"Scheme", "Type", "SecurityGroups", "State", "AvailabilityZones"},
+    "alb": {"Scheme", "Type", "SecurityGroups", "IpAddressType", "State", "AvailabilityZones"},
     "listener": {"LoadBalancerArn", "Port", "Protocol", "Actions"},
     "listener_rule": {"Priority", "IsDefault", "ListenerArn", "Conditions", "Actions"},
     "target_group": {"TargetType", "Protocol", "Port", "LoadBalancerArns", "Targets"},
