@@ -18,6 +18,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import contextlib
+import errno
 import inspect
 import io
 import logging
@@ -254,6 +255,7 @@ async def test_an_exception_given_to_a_log_line_is_logged_as_its_summary(  # typ
     with caplog.at_level(logging.WARNING, logger="cloudoptics.log_hygiene"):
         log.warning("not saved: %s", error)
         log.warning("not saved: %(error)s", {"error": error})
+        log.warning(error)  # the exception as the message, as uvicorn logs a failed bind
         try:
             raise error
         except IntegrityError:
@@ -261,7 +263,7 @@ async def test_an_exception_given_to_a_log_line_is_logged_as_its_summary(  # typ
     said = formatted(caplog.records)
     assert not leaked(said), said
     summary = "IntegrityError (UniqueViolation, SQLSTATE 23505, constraint app_user_email_key)"
-    assert said.count(summary) >= 3, said
+    assert said.count(summary) >= 4, said
     assert "Traceback (most recent call last)" in said and "test_log_hygiene.py" in said
 
 
@@ -528,6 +530,9 @@ def test_the_summary_names_only_the_class_sqlstate_and_constraint() -> None:
 
     assert error_summary(Faked(f"duplicate {EMAIL}")) == "Faked"
     assert error_summary(ValueError(EMAIL)) == "ValueError"
+    in_use = errno.errorcode[errno.EADDRINUSE]  # EADDRINUSE; WSAEADDRINUSE on Windows
+    assert error_summary(OSError(errno.EADDRINUSE, f"{EMAIL} in use")) == f"OSError ({in_use})"
+    assert error_summary(OSError(EMAIL)) == "OSError"
     group = ExceptionGroup("two", [ValueError(EMAIL), KeyError(TOKEN)])
     assert error_summary(group) == "ExceptionGroup (ValueError; KeyError)"
     statement = DataError("SELECT 1", {"e": EMAIL}, ValueError(EMAIL))

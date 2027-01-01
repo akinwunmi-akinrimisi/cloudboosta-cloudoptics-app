@@ -18,7 +18,8 @@ request data too (a validation error's input, a URL's query). So:
   makes every log record of the process safe, whoever logs it, uvicorn and Procrastinate
   included:
 
-  - an exception passed as an argument (``log.warning("...: %s", exc)``) is logged as its
+  - an exception passed as an argument (``log.warning("...: %s", exc)``), or as the message
+    itself (``log.error(exc)``, as uvicorn logs a port it cannot bind), is logged as its
     ``error_summary``;
   - a traceback (``exc_info``, ``log.exception``) keeps its frames (file, line, function,
     code line) and each exception's ``error_summary``: no message, no notes, no local variables;
@@ -43,6 +44,7 @@ used as the traceback); structlog 26.1.0 ``ConsoleRenderer(exception_formatter=.
 
 from __future__ import annotations
 
+import errno
 import logging
 import re
 import sys
@@ -111,7 +113,8 @@ def _one_line(text: str) -> str:
 def error_summary(exc: BaseException) -> str:
     """What a failure is logged as: the exception's class and, for a database error, the
     driver's class, the SQLSTATE and the constraint's name, never the message:
-    ``IntegrityError (UniqueViolation, SQLSTATE 23505, constraint app_user_email_key)``.
+    ``IntegrityError (UniqueViolation, SQLSTATE 23505, constraint app_user_email_key)``; an
+    ``OSError`` adds its errno's name (``OSError (EADDRINUSE)``).
     An ``OwnWords`` exception adds its message: ``RolesAnywhereError: CreateSession failed``."""
     name = type(exc).__name__
     if isinstance(exc, OwnWords):
@@ -125,6 +128,8 @@ def error_summary(exc: BaseException) -> str:
                 details.extend(_db_details(orig))
     elif isinstance(exc, psycopg.Error):
         details.extend(_db_details(exc))
+    elif isinstance(exc, OSError) and isinstance(exc.errno, int):
+        details.append(errno.errorcode.get(exc.errno, f"errno {exc.errno}"))
     elif isinstance(exc, BaseExceptionGroup):
         inner = [error_summary(e) for e in exc.exceptions[:MAX_GROUP]]
         more = len(exc.exceptions) - len(inner)
@@ -217,6 +222,8 @@ class SafeLogRecord(logging.LogRecord):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         try:
+            if isinstance(self.msg, BaseException):
+                self.msg = error_summary(self.msg)
             self.args = _safe_args(self.args)
             if self.name == ACCESS_LOGGER:
                 self.args = _no_query(self.args)
