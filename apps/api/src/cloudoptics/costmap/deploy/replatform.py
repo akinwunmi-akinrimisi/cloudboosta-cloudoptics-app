@@ -79,7 +79,7 @@ import math
 import time
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import date
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from functools import cache
 from typing import Literal
@@ -1180,13 +1180,14 @@ def m25_assemblies(
     gate: GateResult | None = None,
 ) -> OptionEval:
     """The cheapest unblocked M25 assembly (§6.2) for ``variant`` (default: the present's
-    architecture), without break-even (``evaluate_replatform`` adds it)."""
+    architecture), without break-even (``evaluate_replatform`` adds it), as of today's UTC
+    date."""
     job = _job(
         ctx,
         tuned,
         gate or GateResult("pass", None, Decimal(1), None),
         shared,
-        date.today(),
+        datetime.now(UTC).date(),
         (),
         None,
     )
@@ -1245,8 +1246,10 @@ def evaluate_replatform(
     ``days`` and ``observed_share`` are the held commitments' daily figures and the moved
     usage's observed discount (``commitments.effective_cost``). ``only`` restricts the
     (option, variant) pairs worked out (the daily drift check's targets); each option draws
-    on its own stream (X10), so the others' numbers don't change with it."""
-    job = _job(ctx, tuned, gate, shared, today or date.today(), days, observed_share)
+    on its own stream (X10), so the others' numbers don't change with it. ``today`` defaults to
+    the UTC date, not the process's local one; the planner and the drift check pass
+    ``ctx.rates.today``."""
+    job = _job(ctx, tuned, gate, shared, today or datetime.now(UTC).date(), days, observed_share)
     out: list[OptionEval] = []
     for move_id in REPLATFORM_MOVES:
         move = ctx.moves.moves.get(move_id)

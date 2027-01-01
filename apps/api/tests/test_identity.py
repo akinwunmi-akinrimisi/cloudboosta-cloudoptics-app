@@ -24,11 +24,13 @@ async def test_rejects_a_forged_token(client: AsyncClient) -> None:
 
 
 async def test_first_request_provisions_the_user(client: AsyncClient, login) -> None:
-    headers = await login("ada@example.com")
+    # An address of its own: another test signs in as ada@example.com and makes workspaces.
+    email = f"ada-{uuid.uuid4().hex[:6]}@example.com"
+    headers = await login(email)
     r = await client.get("/v1/me", headers=headers)
     assert r.status_code == 200
     me = r.json()
-    assert me["email"] == "ada@example.com"
+    assert me["email"] == email
     assert me["currency"] == "USD"
     assert me["memberships"] == []
 
