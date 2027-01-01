@@ -22,14 +22,17 @@ creation time reads exactly as before.
 
 from __future__ import annotations
 
+import json
 import uuid
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
 
 import pytest
+from botocore.utils import parse_timestamp
 
+from cloudoptics.costmap import profile_jobs, snapshots
 from cloudoptics.costmap.deploy.workloads import Workload, workload_id
 from cloudoptics.costmap.model import MapNodeRecord
 from cloudoptics.costmap.profile import calibrate as cal
@@ -76,6 +79,9 @@ TG_API = f"arn:aws:elasticloadbalancing:{R}:{A}:targetgroup/api/73e2d6bc24d8a068
 WEB_DIM = "targetgroup/web/73e2d6bc24d8a067"
 LISTENER = LB_ARN.replace(":loadbalancer/", ":listener/") + "/f2f7dc8efc522ab2"
 PLAIN = LB_ARN.replace(":loadbalancer/", ":listener/") + "/0467ef3c8400ae65"
+#: The Regions whose load balancers, listeners, rules and target groups the snapshot read in
+#: full (``plan.elb_read_regions`` of its coverage).
+READ = frozenset({R})
 
 
 def _key(namespace: str, metric: str, dims: str, stat: str) -> str:
@@ -152,12 +158,12 @@ def test_sole_group_of_a_load_balancer_with_one_forward_path() -> None:
     stands in for that group. A port-80 listener that only redirects (no target is chosen, so
     its requests are not in ``RequestCount``; they are ``HTTP_Redirect_Count``) keeps it so."""
     w, nodes = _layout()
-    assert plan.sole_groups([w], nodes) == {LB_DIM: WEB_DIM}
+    assert plan.sole_groups([w], nodes, read=READ) == {LB_DIM: WEB_DIM}
     redirect = [{"Type": "redirect", "TargetGroupArns": []}]
     w, nodes = _layout(
         _listener(PLAIN, redirect, port=80), _rule(PLAIN, "d2", redirect, default=True)
     )
-    assert plan.sole_groups([w], nodes) == {LB_DIM: WEB_DIM}
+    assert plan.sole_groups([w], nodes, read=READ) == {LB_DIM: WEB_DIM}
 
 
 def test_no_sole_group_when_the_load_balancer_serves_another_group() -> None:
@@ -171,7 +177,7 @@ def test_no_sole_group_when_the_load_balancer_serves_another_group() -> None:
         (api,),
     ):
         _, nodes = _layout(*extra)
-        assert plan.sole_groups([w], nodes) == {}, extra
+        assert plan.sole_groups([w], nodes, read=READ) == {}, extra
 
 
 def test_no_sole_group_when_the_layout_was_not_read_in_full() -> None:
@@ -180,12 +186,55 @@ def test_no_sole_group_when_the_layout_was_not_read_in_full() -> None:
     wasn't read): not known, so the hours stay unknown."""
     w, nodes = _layout()
     no_rules = {k: n for k, n in nodes.items() if n.kind != "listener_rule"}
-    assert plan.sole_groups([w], no_rules) == {}
+    assert plan.sole_groups([w], no_rules, read=READ) == {}
     no_listeners = {k: n for k, n in no_rules.items() if n.kind != "listener"}
-    assert plan.sole_groups([w], no_listeners) == {}
+    assert plan.sole_groups([w], no_listeners, read=READ) == {}
     # A second listener whose rules weren't read: the first one's alone don't show the layout.
     _, more = _layout(_listener(PLAIN, _forward(TG_WEB), port=80))
-    assert plan.sole_groups([w], more) == {}
+    assert plan.sole_groups([w], more, read=READ) == {}
+
+
+def test_no_sole_group_when_a_forward_names_no_group() -> None:
+    """Review round 1 N4: a forward action kept with no target group (not read in full) is not
+    "no group": the layout is unknown, whatever the other paths and groups say."""
+    w, _ = _layout()
+    blank = [{"Type": "forward", "TargetGroupArns": []}]
+    _, nodes = _layout(
+        _listener(PLAIN, _forward(TG_WEB), port=80), _rule(PLAIN, "d2", blank, default=True)
+    )
+    assert plan.sole_groups([w], nodes, read=READ) == {}
+    _, nodes = _layout(_rule(LISTENER, "r1", blank, default=False))
+    assert plan.sole_groups([w], nodes, read=READ) == {}
+
+
+def test_no_sole_group_unless_the_collection_read_every_load_balancer_call() -> None:
+    """Review round 1 N1: the layout must have been read in full, as the snapshot's coverage
+    says. A DescribeRules page lost (throttled, denied, an error) can hide a rule to another
+    group and that group's ``LoadBalancerArns`` with it; "one group" is then not known."""
+    w, nodes = _layout()
+    assert plan.sole_groups([w], nodes, read=frozenset()) == {}
+    assert plan.sole_groups([w], nodes, read=frozenset({"us-east-1"})) == {}
+    ok = {"calls": {a: {R: "ok", "us-east-1": "ok"} for a in plan.ELB_READS}}
+    assert plan.elb_read_regions(ok) == {R, "us-east-1"}
+    for action in plan.ELB_READS:
+        for verdict in ("throttled", "denied", "error", "not_called"):
+            calls = {a: {R: verdict if a == action else "ok"} for a in plan.ELB_READS}
+            assert plan.elb_read_regions({"calls": calls}) == frozenset(), (action, verdict)
+        missing = {a: {R: "ok"} for a in plan.ELB_READS if a != action}
+        assert plan.elb_read_regions({"calls": missing}) == frozenset(), action
+    assert plan.elb_read_regions({}) == frozenset()
+    # The job's own path: the map's facts carry no stand-in without the read.
+    qs = plan.queries_for(
+        [w],
+        nodes,
+        now=NOW,
+        tiers=frozenset({"H"}),
+        cwagent=frozenset(),
+        container_insights=frozenset(),
+        predictive=frozenset(),
+    )
+    assert profile_jobs.map_facts(w, nodes, qs, frozenset()).sole == {}
+    assert profile_jobs.map_facts(w, nodes, qs, READ).sole == {LB_DIM: WEB_DIM}
 
 
 LB_REQ = _key("AWS/ApplicationELB", "RequestCount", "LoadBalancer=app/a/1", "Sum")
@@ -194,6 +243,12 @@ TG_REQ = _key(
     "AWS/ApplicationELB", "RequestCount", "LoadBalancer=app/a/1;TargetGroup=targetgroup/t/9", "Sum"
 )
 TG2_REQ = TG_REQ.replace("targetgroup/t/9", "targetgroup/u/8")
+TG_HEALTHY = _key(
+    "AWS/ApplicationELB",
+    "HealthyHostCount",
+    "LoadBalancer=app/a/1;TargetGroup=targetgroup/t/9",
+    "Minimum",
+)
 CPU = _key("AWS/EC2", "CPUUtilization", "AutoScalingGroupName=g", "Average")
 UNITS = _key("AWS/AutoScaling", "GroupInServiceInstances", "AutoScalingGroupName=g", "Average")
 SOLE = Known(sole={"app/a/1": "targetgroup/t/9"})
@@ -240,14 +295,45 @@ def test_load_balancer_does_not_stand_in_for_one_of_two_groups() -> None:
     assert got is not None and got.start == START + timedelta(hours=SWAP)
 
 
-def test_profile_and_calibration_read_the_stand_in_hours() -> None:
-    """The profile's month and the calibration's 28 days: the load balancer's hours count.
-    CPU follows 360 + 0.5 r vCPU-seconds all along; with the stand-in the fit has every hour of
-    the 28 days, not only the group's 10."""
+def test_stand_in_ends_at_the_groups_first_request_not_its_registration() -> None:
+    """Review round 1 T1 (blue/green): the new group's targets were registered 12 days ago (its
+    ``HealthyHostCount``, "Reported if there are registered targets", starts then), its first
+    request came 10 days ago, and the load balancer sent 100 an hour to the app all along (the
+    old group, then the new one). Between registration and the first request the group is
+    quiet, and the load balancer's requests are the app's: no phantom idle hours."""
+    registered, first = N - 12 * 24, N - 10 * 24
+    series = {
+        (LB_REQ, 3600): Series(START, 3600, (100.0,) * N),
+        (LCUS, 3600): Series(START, 3600, (0.5,) * N),
+        (TG_REQ, 3600): Series(START, 3600, tuple(None if i < first else 100.0 for i in range(N))),
+        (TG_HEALTHY, 3600): Series(
+            START, 3600, tuple(None if i < registered else 2.0 for i in range(N))
+        ),
+        (CPU, 3600): Series(START, 3600, (30.0,) * N),
+    }
+    got = demand(None, series, now=NOW, known=SOLE)
+    assert got is not None and got.start == START
+    assert set(got.values) == {100.0}
+    w = _w("asg", _node("asg", "g", name="g"))
+    feats = compute(w, series, STATIC, now=NOW, tz="UTC", known=SOLE)
+    assert feats.zero_hour_share == 0
+    assert feats.req_month == pytest.approx(100.0 * 30 * 24)
+    # Without the map, as before: unknown before the group's registration, quiet after it.
+    old = compute(w, series, STATIC, now=NOW, tz="UTC")
+    assert old.zero_hour_share == pytest.approx(48 / (12 * 24))
+
+
+def _served_another_app() -> tuple[dict[SeriesKey, Series], list[float]]:
+    """Review round 1 T2, the known gap: the load balancer also served another app's group at
+    9,000 an hour until 20 days ago (the map, today's layout, no longer shows it); this app's
+    group was replaced 10 days ago. The app's requests swing 1,000-3,300 an hour and its CPU
+    follows them only: 360 + 0.5 r vCPU-seconds on 2 instances of 2 vCPU."""
+    gone = N - 20 * 24
     r = [1000.0 + 100 * (i % 24) for i in range(N)]
+    other = [9000.0 if i < gone else 0.0 for i in range(N)]
     pct = tuple((360 + 0.5 * x) / (2 * 2 * 3600) * 100 for x in r)
     series = {
-        (LB_REQ, 3600): Series(START, 3600, tuple(r)),
+        (LB_REQ, 3600): Series(START, 3600, tuple(x + y for x, y in zip(r, other, strict=True))),
         (LCUS, 3600): Series(START, 3600, (0.5,) * N),
         (TG_REQ, 3600): Series(
             START, 3600, tuple(None if i < SWAP else x for i, x in enumerate(r))
@@ -255,15 +341,43 @@ def test_profile_and_calibration_read_the_stand_in_hours() -> None:
         (CPU, 3600): Series(START, 3600, pct),
         (UNITS, 3600): Series(START, 3600, (2.0,) * N),
     }
+    return series, r
+
+
+def test_calibration_fits_the_groups_own_hours_never_the_stand_in() -> None:
+    """Review round 1 T2: the stand-in can hold another app's requests (too many), which makes
+    the CPU per request too low, the unsafe side for sizing. So the calibration never reads
+    it: it fits the group's own 240 hours, exactly as with no map. The profile's features may
+    keep it: too many requests there only makes a move look dearer (conservative)."""
+    series, r = _served_another_app()
     w = _w("asg", _node("asg", "g", name="g"))
     got = cal.calibration_for(w, series, STATIC, now=NOW, known=SOLE)
-    assert got is not None and got.n == 28 * 24
+    assert got is not None and got.n == 10 * 24
     assert got.b == pytest.approx(0.5) and got.a == pytest.approx(360.0)
-    old = cal.calibration_for(w, series, STATIC, now=NOW)
-    assert old is not None and old.n == 10 * 24
+    assert got == cal.calibration_for(w, series, STATIC, now=NOW)
     feats = compute(w, series, STATIC, now=NOW, tz="UTC", known=SOLE)
-    assert feats.req_month == pytest.approx(sum(r[-30 * 24 :]))
+    assert feats.req_month > sum(r[-30 * 24 :])
     assert feats.coverage_share == pytest.approx(1.0)
+    # The profile job's own path reads the same calibration.
+    _, calibration = profile_jobs.profile_of(w, series, STATIC, now=NOW, tz="UTC", known=SOLE)
+    assert calibration == got
+
+
+def test_a_group_with_fewer_than_72_own_hours_calibrates_as_on_main() -> None:
+    """A group replaced 48 hours ago: 48 of its own hours are not enough, and the load
+    balancer's year does not make up the rest. The calibration and its reason are exactly what
+    a new group gets with no map."""
+    series, _ = _served_another_app()
+    late = N - 48
+    series[(TG_REQ, 3600)] = Series(
+        START,
+        3600,
+        tuple(None if i < late else v for i, v in enumerate(series[(LB_REQ, 3600)].values)),
+    )
+    w = _w("asg", _node("asg", "g", name="g"))
+    got = cal.calibration_with_reason(w, series, STATIC, now=NOW, known=SOLE)
+    assert got == cal.calibration_with_reason(w, series, STATIC, now=NOW)
+    assert got == (None, None)
 
 
 # --- DEMAND-RECREATE: hours before the resource was created are unknown ----------------------
@@ -374,10 +488,13 @@ def _recreatable() -> tuple[list[Workload], dict[str, MapNodeRecord]]:
 
 
 def test_plan_keeps_each_series_own_resources_creation_time() -> None:
-    """``plan.born_of``: the creation time of every series of the queue, the service (its ECS
-    and Container Insights series) and the API; none for the function (Lambda gives none), the
-    load balancer or its target group (a target group's series are planned on its load
-    balancer, whose creation time is not the group's)."""
+    """``plan.born_of``: the creation time of every series of the queue, the service (its
+    ``AWS/ECS`` series) and the API; none for the function (Lambda gives none), the load
+    balancer or its target group (a target group's series are planned on its load balancer,
+    whose creation time is not the group's), nor the service's Container Insights series
+    (review round 1 E1: "Metrics do not appear before Container Insights has been set up
+    completely", CloudWatch User Guide, read 1 Jan 2027; the service's creation is not when
+    Container Insights was turned on)."""
     ws, nodes = _recreatable()
     qs = plan.queries_for(
         ws,
@@ -390,18 +507,118 @@ def test_plan_keeps_each_series_own_resources_creation_time() -> None:
     )
     born = plan.born_of(qs)
     assert set(born.values()) == {CREATED}
-    assert {k.split("|")[2] for k in born} == {
-        "AWS/SQS",
-        "AWS/ECS",
-        "ECS/ContainerInsights",
-        "AWS/ApiGateway",
-    }
+    assert {k.split("|")[2] for k in born} == {"AWS/SQS", "AWS/ECS", "AWS/ApiGateway"}
     everything = {q.metric_key.split("|")[2] for q in qs}
-    assert {"AWS/Lambda", "AWS/ApplicationELB"} <= everything - {k.split("|")[2] for k in born}
+    assert {"AWS/Lambda", "AWS/ApplicationELB", "ECS/ContainerInsights"} <= everything - {
+        k.split("|")[2] for k in born
+    }
     # Each queue, service and API series has it.
     for q in qs:
-        if q.namespace in ("AWS/SQS", "AWS/ECS", "ECS/ContainerInsights", "AWS/ApiGateway"):
+        if q.namespace in ("AWS/SQS", "AWS/ECS", "AWS/ApiGateway"):
             assert born[q.metric_key] == CREATED, q.metric_key
+
+
+SVC_DIMS = "ClusterName=main;ServiceName=web"
+ECS_CPU = _key("AWS/ECS", "CPUUtilization", SVC_DIMS, "Average")
+ECS_MEM = _key("AWS/ECS", "MemoryUtilization", SVC_DIMS, "Average")
+ECS_LB = _key("AWS/ApplicationELB", "RequestCount", "LoadBalancer=app/web/1", "Sum")
+ECS_LCUS = _key("AWS/ApplicationELB", "ConsumedLCUs", "LoadBalancer=app/web/1", "Sum")
+TASKS = _key("ECS/ContainerInsights", "RunningTaskCount", SVC_DIMS, "Average")
+CPU_RESERVED = _key("ECS/ContainerInsights", "CpuReserved", SVC_DIMS, "Average")
+
+
+def _ecs(insights_hours: int) -> dict[SeriesKey, Series]:
+    """An ECS service with 2 tasks of 2 vCPU all 60 days behind a load balancer; CPU follows
+    360 + 0.5 r vCPU-seconds an hour. Container Insights was turned on ``insights_hours`` ago:
+    its series have no point before ("Metrics do not appear before Container Insights has been
+    set up completely")."""
+    r = [1000.0 + 100 * (i % 24) for i in range(N)]
+    pct = tuple((360 + 0.5 * x) / (2 * 2 * 3600) * 100 for x in r)
+
+    def on(v: float) -> Series:
+        return Series(START, 3600, tuple(None if i < N - insights_hours else v for i in range(N)))
+
+    return {
+        (ECS_LB, 3600): Series(START, 3600, tuple(r)),
+        (ECS_LCUS, 3600): Series(START, 3600, (0.5,) * N),
+        (ECS_CPU, 3600): Series(START, 3600, pct),
+        (TASKS, 3600): on(2.0),
+        (CPU_RESERVED, 3600): on(4096.0),
+    }
+
+
+def test_container_insights_is_known_from_its_own_first_point_not_the_service() -> None:
+    """Review round 1 E1: a service created a year ago whose Container Insights was turned on
+    10 days ago. Its running tasks are known from the later of the service's creation and the
+    count's own first point, never from the creation alone: not 1,200 hours of zero tasks (a
+    line 3x too flat), but the 240 Container Insights hours, exactly as with no map. Whether
+    the map hands the count the creation time (the plan no longer does) or not."""
+    created = END - timedelta(days=365)
+    w = _w("ecs_service", _node("ecs_service", "web", name="web"))
+    with_map = (
+        Known(born={ECS_CPU: created, ECS_MEM: created}),
+        Known(born={ECS_CPU: created, ECS_MEM: created, TASKS: created, CPU_RESERVED: created}),
+    )
+    truth = cal.calibration_with_reason(w, _ecs(10 * 24), STATIC, now=NOW)
+    assert truth[0] is not None and truth[0].n == 240 and truth[1] is None
+    assert truth[0].a == pytest.approx(360.0) and truth[0].b == pytest.approx(0.5)
+    for known in with_map:
+        assert cal.calibration_with_reason(w, _ecs(10 * 24), STATIC, now=NOW, known=known) == truth
+        [tasks] = [p for p in parsed(_ecs(10 * 24), 3600, known) if p.key.metric.startswith("Run")]
+        assert tasks.known_from == START + timedelta(hours=N - 10 * 24)
+        # On for 48 hours: the 72-hour words, not a line fitted on zero tasks.
+        got = cal.calibration_with_reason(w, _ecs(48), STATIC, now=NOW, known=known)
+        assert got == (None, cal.CI_NEW)
+    # A service made again 48 hours ago keeps its cut: no count before its creation.
+    fresh = END - timedelta(hours=48)
+    known = Known(born={ECS_CPU: fresh, TASKS: fresh})
+    [tasks] = [p for p in parsed(_ecs(N), 3600, known) if p.key.metric.startswith("Run")]
+    assert tasks.known_from == START + timedelta(hours=N - 48)
+    assert tasks.series.start == START + timedelta(hours=N - 48)
+
+
+def test_the_plan_and_the_map_read_container_insights_from_when_it_was_on() -> None:
+    """E1 end to end: the map's ``createdAt`` through ``plan.queries_for`` and ``born_of`` (as
+    the jobs build ``Known``) gives the 240-hour line."""
+    created = END - timedelta(days=365)
+    svc = _node(
+        "ecs_service", f"arn:aws:ecs:{R}:{A}:service/main/web", name="web",
+        attrs={"clusterArn": f"arn:aws:ecs:{R}:{A}:cluster/main", "createdAt": str(created)},
+    )  # fmt: skip
+    w = _w("ecs_service", svc)
+    qs = plan.queries_for(
+        [w],
+        {svc.node_id: svc},
+        now=NOW,
+        tiers=frozenset({"H"}),
+        cwagent=frozenset(),
+        container_insights=frozenset({"main/web"}),
+        predictive=frozenset(),
+    )
+    known = profile_jobs.map_facts(w, {svc.node_id: svc}, qs, READ)
+    assert ECS_CPU in known.born and TASKS not in known.born
+    got, why = cal.calibration_with_reason(w, _ecs(10 * 24), STATIC, now=NOW, known=known)
+    assert got is not None and why is None and got.n == 240
+    assert got.b == pytest.approx(0.5)
+
+
+def test_a_boto3_timestamp_survives_the_snapshot() -> None:
+    """Review round 1 N2: ECS ``createdAt`` is "Type: Timestamp" (ECS API Reference, Service,
+    read 1 Jan 2027), which boto3 gives as a ``datetime`` in the local time zone
+    (``botocore.utils.parse_timestamp``). The snapshot stores the node's attributes with
+    ``json.dumps(attrs, default=str)`` (``snapshots.node_rows``); read back, the plan finds the
+    same instant in UTC."""
+    made = parse_timestamp(1781515800.123)
+    assert isinstance(made, datetime) and made.tzinfo is not None
+    for at in (made, made.astimezone(timezone(timedelta(hours=-5)))):
+        svc = _node(
+            "ecs_service", f"arn:aws:ecs:{R}:{A}:service/main/web", name="web",
+            attrs={"clusterArn": f"arn:aws:ecs:{R}:{A}:cluster/main", "createdAt": at},
+        )  # fmt: skip
+        [row] = snapshots.node_rows(uuid.uuid4(), uuid.uuid4(), [svc])
+        back = replace(svc, attrs=json.loads(row["attrs"]))
+        assert isinstance(back.attrs["createdAt"], str)
+        assert plan._born(back) == datetime(2026, 6, 15, 9, 30, 0, 123000, tzinfo=UTC)
 
 
 def test_plan_without_creation_times_has_none() -> None:

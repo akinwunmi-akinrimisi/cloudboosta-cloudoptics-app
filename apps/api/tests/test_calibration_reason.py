@@ -29,7 +29,7 @@ from cloudoptics.costmap.deploy.types import UnitSize
 from cloudoptics.costmap.deploy.workloads import Workload
 from cloudoptics.costmap.deploy_views import _option_reason
 from cloudoptics.costmap.profile import calibrate as cal
-from cloudoptics.costmap.profile.features import StaticFacts
+from cloudoptics.costmap.profile.features import Known, StaticFacts
 from cloudoptics.costmap.profile.series import Series, SeriesKey
 from cloudoptics.costmap.report.copy import REASON_TEXT, REPLATFORM_COULDNT_CHECK
 
@@ -102,11 +102,15 @@ def _series(tasks_hours: int | None, requests_hours: int = N) -> dict[SeriesKey,
     return out
 
 
-def _options_text(kind: str, series: dict[SeriesKey, Series]) -> set[str]:
+def _options_text(
+    kind: str, series: dict[SeriesKey, Series], known: Known | None = None
+) -> set[str]:
     """The profile job's features and calibration for the series, stored and read back as the
     report does, then the sentences of the options that couldn't be checked for want of the
     calibration."""
-    features, calib = profile_jobs.profile_of(_workload(kind), series, STATIC, now=NOW, tz="UTC")
+    features, calib = profile_jobs.profile_of(
+        _workload(kind), series, STATIC, now=NOW, tz="UTC", known=known
+    )
     assert calib is None
     stored = json.loads(json.dumps(profile_jobs._features_json(features), sort_keys=True))
     back = deploy_jobs.features_of(stored)
@@ -130,10 +134,9 @@ def _options_text(kind: str, series: dict[SeriesKey, Series]) -> set[str]:
     c = replace(c, calib=None)
     texts = set()
     for e in evaluate_replatform(c, c.present, PASS, shared(c), today=TODAY):
-        if (
-            e.reason_key in ("not_enough_history",)
-            or (e.reason_key or "").startswith("couldnt_check:container_insights")
-            or e.reason_key == "couldnt_check:capacity_history"
+        key = e.reason_key or ""
+        if key == "not_enough_history" or (
+            key.startswith("couldnt_check:") and key.split(":", 1)[1] in cal.REFUSALS
         ):
             row = {"status": e.status, "reason_key": e.reason_key, "vetoes": []}
             text = _option_reason(row)
@@ -200,7 +203,75 @@ def test_a_profile_from_before_the_reason_reads_as_before() -> None:
     assert not any("container_insights" in (k or "") for k in keys)
 
 
-@pytest.mark.parametrize("key", ["container_insights_off", "container_insights_new"])
+def _young(hours: int) -> dict[SeriesKey, Series]:
+    """A service that started ``hours`` ago on a cluster with Container Insights on for a year:
+    its own CPU and running tasks only from then (the load balancer is older)."""
+    out = _series(hours)
+    cpu = out[(CPU, 3600)]
+    out[(CPU, 3600)] = _from(hours, [v or 0.0 for v in cpu.values])
+    return out
+
+
+def test_a_new_service_says_the_service_is_new() -> None:
+    """Review round 1 E2: a service 48 hours old on a cluster whose Container Insights has been
+    on for a year has 48 hours of running tasks, like a service whose Container Insights was
+    turned on 48 hours ago, but the cause is the service's age. The words say the service is
+    new, not that Container Insights was turned on."""
+    series = _young(48)
+    got, why = cal.calibration_with_reason(_workload("ecs_service"), series, STATIC, now=NOW)
+    assert got is None and why == cal.SERVICE_NEW
+    text = REPLATFORM_COULDNT_CHECK[cal.SERVICE_NEW]
+    assert _options_text("ecs_service", series) == {text}
+    assert "72 hours" in text and "turned on" not in text and "28 days" not in text
+    # A same-name service made again 48 hours ago: the map's createdAt cuts its AWS/ECS
+    # series (the plan gives Container Insights' series none, so the old service's running
+    # tasks stay): still the service's age.
+    created = END - timedelta(hours=48)
+    for born in ({CPU: created}, {CPU: created, TASKS: created}):
+        known = Known(born=born)
+        got, why = cal.calibration_with_reason(
+            _workload("ecs_service"), _series(N), STATIC, now=NOW, known=known
+        )
+        assert got is None and why == cal.SERVICE_NEW, born
+        assert _options_text("ecs_service", _series(N), known) == {text}
+
+
+def test_container_insights_new_needs_72_hours_of_the_service() -> None:
+    """``container_insights_new`` only where the service's own ``AWS/ECS`` hours reach 72 and
+    its running tasks don't; 72 hours of the service and of Container Insights fit."""
+    series = _young(72)
+    got, why = cal.calibration_with_reason(_workload("ecs_service"), series, STATIC, now=NOW)
+    assert got is not None and got.n == 72 and why is None
+    series = _young(72)
+    series[(TASKS, 3600)] = _from(48, [2.0] * N)
+    got, why = cal.calibration_with_reason(_workload("ecs_service"), series, STATIC, now=NOW)
+    assert got is None and why == cal.CI_NEW
+    series = _young(71)
+    got, why = cal.calibration_with_reason(_workload("ecs_service"), series, STATIC, now=NOW)
+    assert got is None and why == cal.SERVICE_NEW
+
+
+def test_no_container_insights_words_when_the_size_is_unknown() -> None:
+    """Review round 1 N5 (X19): with the task size unknown, turning Container Insights on would
+    not give a line, so the words must not ask the customer to turn it on (and pay for it)."""
+    unsized = replace(STATIC, vcpu=None)
+    for series in (_series(None), _series(48), _young(48)):
+        got = cal.calibration_with_reason(_workload("ecs_service"), series, unsized, now=NOW)
+        assert got == (None, None)
+
+
+def test_container_insights_turned_off_long_ago_says_off() -> None:
+    """Review round 1 N5 (X20): running tasks stored only from before the 28 days (Container
+    Insights turned off 30 days ago, so the store's series ends then): off, not new and not
+    short history."""
+    series = _series(None)
+    series[(TASKS, 3600)] = Series(START, 3600, (2.0,) * (N - 30 * 24))
+    got, why = cal.calibration_with_reason(_workload("ecs_service"), series, STATIC, now=NOW)
+    assert got is None and why == cal.CI_OFF
+    assert _options_text("ecs_service", series) == {REPLATFORM_COULDNT_CHECK[cal.CI_OFF]}
+
+
+@pytest.mark.parametrize("key", ["container_insights_off", "container_insights_new", "service_new"])
 def test_reason_words_are_plain(key: str) -> None:
     text = REPLATFORM_COULDNT_CHECK[key].lower()
     for banned in ("finops", "calibration", "regression", "p50", "metric key"):
