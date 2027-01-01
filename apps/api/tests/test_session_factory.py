@@ -487,10 +487,13 @@ def test_3a_3_renewal_failures_come_with_their_age_and_can_be_given_back() -> No
     again = factory.renewal_failures()
     assert [str(failure.error) for failure, _ in again] == ["0", "1", "2", "6"]
     assert [age for _, age in again] == [timedelta(minutes=m) for m in (6, 5, 4, 0)]
-    many = [failure for failure, _ in again] * 10
+    many = [
+        aws.RenewalFailure(NOW, "broker_role", RuntimeError(str(n)))
+        for n in range(aws.RENEWAL_FAILURES_KEPT + 5)
+    ]
     factory.give_back_renewal_failures(many)
-    kept = factory.renewal_failures()
-    assert [failure for failure, _ in kept] == many[-aws.RENEWAL_FAILURES_KEPT :]
+    kept = [str(failure.error) for failure, _ in factory.renewal_failures()]
+    assert kept == [str(n) for n in range(5, aws.RENEWAL_FAILURES_KEPT + 5)]
 
 
 @pytest.mark.parametrize(

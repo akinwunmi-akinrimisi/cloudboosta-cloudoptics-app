@@ -900,6 +900,12 @@ async def test_3a_3_ourside_refused_for_10_minutes_with_no_other_sweep_between( 
     assert (await ourside.run(at(12))).access == "unknown"
     assert incidents(owner_sql) == []
     assert (await ourside.run(at(22))).access == "failing"
+    clear(owner_sql)
+
+    # A check that got no answer does not: only the sweeps' own calls start it again.
+    signal(owner_sql, 0)
+    signal(owner_sql, 5, "no_answer", "EndpointConnectionError", source="check")
+    assert (await ourside.run(at(10))).access == "failing"
 
 
 async def test_3a_3_ourside_two_one_off_refusals_open_nothing(  # type: ignore[no-untyped-def]
@@ -1275,6 +1281,17 @@ async def test_3a_3_ourside_first_seen_within_a_day_sends_only_the_1_day_warning
     use_broker()
     assert (await ourside.run(expires - timedelta(hours=20))).sent == 2
     assert {m.subject for m in outbox.sent} == {ourside.CERTIFICATE_SUBJECTS[1]}
+
+
+def test_3a_3_ourside_a_certificate_expiring_now_gets_no_warning() -> None:
+    """At its expiry the certificate gets no third warning: CreateSession fails, which is the
+    failing email. One second before, the 1-day warning is still due."""
+    expires = START + timedelta(days=30)
+    cert = ourside.Certificate(expires, "0123456789abcdef")
+    assert ourside._warning_due(cert, expires) is None
+    assert ourside._warning_due(cert, expires - timedelta(seconds=1)) == 1
+    assert ourside._warning_due(cert, expires - timedelta(days=7)) == 7
+    assert ourside._warning_due(cert, expires - timedelta(days=7, seconds=1)) is None
 
 
 async def test_3a_3_ourside_iam_user_has_no_certificate_to_warn_about(  # type: ignore[no-untyped-def]
