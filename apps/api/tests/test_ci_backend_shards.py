@@ -701,6 +701,24 @@ TIMING_BY_HAND = {
             "(1 <= most_waiting), which depends on how the threads are scheduled"
         ),
     },
+    "test_price_quota.py": {
+        "test_two_jobs_fetching_at_once_stay_inside_the_accounts_bucket": (
+            "the fake's wall-clock call times must stay inside AWS's bucket with 0.4 s of slack "
+            "(JITTER_S) for the thread that makes each call"
+        ),
+        "test_the_limit_holds_across_two_processes": (
+            "two processes' wall-clock call times must stay inside AWS's bucket with 0.4 s of "
+            "slack (JITTER_S), and the two must overlap"
+        ),
+        "test_a_reservation_far_ahead_is_a_clock_that_moved_back": (
+            "the wait the database hands back must fall within 0.1 s of the 3.2 s it reserved, "
+            "less the round trip"
+        ),
+        "test_without_the_database_a_job_paces_itself_and_says_so": (
+            "eleven takes of the job's own bucket must run within a few hundredths of a second, "
+            "after a connect that fails"
+        ),
+    },
     "test_session_factory.py": {
         "test_3a_3_a_caller_that_waited_on_a_failed_renewal_gets_its_failure": (
             "the second caller is given 0.2 s to reach its wait on the renewal in progress "

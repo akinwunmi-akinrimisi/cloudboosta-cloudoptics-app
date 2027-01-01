@@ -44,8 +44,13 @@ This module turns what the report job read into the ones nothing else writes:
   absent when a summed line lacks it (never a partial sum, X9);
 - ``bill.qty:<driver>``: Σ usage quantity of the lines each driver of the workload's option
   names (``gate.billed_quantities``), absent when a line can't be told apart (fail closed);
-- ``bill.extended_support_hours`` (EKS), ``bill.aurora_io_optimized`` and ``bill.io_share``
-  (Aurora) from those drivers.
+- ``bill.extended_support_hours`` (EKS), ``bill.aurora_io_optimized`` and ``bill.aurora_mixed``
+  (Aurora) from those drivers;
+- ``bill.io_share`` (Aurora Standard): the I/O lines' list cost over the list cost of every
+  AmazonRDS line of the cluster and its instances (backup, Backtrack, replicated write I/O and
+  Extended Support included, review #262 RN4), as AWS's 25% is of "total Aurora database
+  spending" (Amazon Aurora storage, read 1 Jan 2027); unknown when one of them has no list
+  cost.
 
 **History** (``history_of``): the hours the Monte Carlo draws pick whole local days from, with
 their local hour and weekday, and the UTC hour of the week of the drawn month's hour 0 (local
@@ -99,6 +104,9 @@ BILL_OPTION: Mapping[str, str] = {
     "rds": "rds_instance",
     "eks_nodegroup": "eks_control_plane",
 }
+#: The CUR product code (and Price List service code) of Aurora's lines: instances, storage,
+#: I/O, backup, Backtrack, replicated write I/O, Extended Support.
+AURORA_SERVICE = "AmazonRDS"
 #: The Aurora options' variants (aurora_provisioned.yaml): engine x storage configuration.
 AURORA_ENGINES: Mapping[str, str] = {"aurora-mysql": "mysql", "aurora-postgresql": "postgresql"}
 AURORA_STORAGE: Mapping[str, str] = {
@@ -383,7 +391,7 @@ def bill_facts(
         "io_optimized",
     }:
         # Review #262 B1: lines the switch reprices that no term counts (another instance
-        # class, Serverless capacity) count in the cluster's spend, and M23 can't price them.
+        # class, Serverless capacity) make the cluster mixed: M23 can't price them.
         repriced = {u: c for u, c in billed.unnamed.items() if _repriced(u)}
         classes = {*billed.usage_types.get("instance_hours", ())}
         classes |= {u for u in repriced if u.startswith("instanceusage")}
@@ -394,7 +402,16 @@ def bill_facts(
         elif storage == {"standard"}:
             out["aurora_io_optimized"] = False
             out["aurora_mixed"] = mixed
-            costs = [*billed.list_usd.values(), *repriced.values()]
+            # AURORA-IO-SHARE (review #262 RN4): the share is of the cluster's whole Aurora
+            # bill, every AmazonRDS line of its cluster and instances, not only the lines the
+            # switch reprices: AWS's 25% is of "total Aurora database spending" (backup,
+            # Backtrack, replicated write I/O and Extended Support too). A line without its
+            # list cost leaves the whole, and the share, unknown (X9).
+            costs = [
+                x.list_cost_usd if x.list_complete else None
+                for x in lines
+                if x.service_code == AURORA_SERVICE
+            ]
             io = billed.list_usd.get("io_requests", Decimal(0))
             if io is not None and all(c is not None for c in costs):
                 whole = sum((c for c in costs if c is not None), Decimal(0))

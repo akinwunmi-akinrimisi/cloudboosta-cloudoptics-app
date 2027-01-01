@@ -1764,7 +1764,7 @@ def test_pricing_jobs_registered(app) -> None:  # type: ignore[no-untyped-def]
 # --- only the worker writes the price tables ----------------------------------------------------
 
 WRITE = re.compile(
-    r"\b(INSERT\s+INTO|UPDATE|DELETE\s+FROM|TRUNCATE)\s+(aws_price_rate|aws_spot_price|aws_spot_fetch|catalogue_price_check|aws_price_miss|aws_price_listed|aws_price_attempt)\b",
+    r"\b(INSERT\s+INTO|UPDATE|DELETE\s+FROM|TRUNCATE)\s+(aws_price_rate|aws_spot_price|aws_spot_fetch|catalogue_price_check|aws_price_miss|aws_price_listed|aws_price_attempt|aws_price_quota)\b",
     re.IGNORECASE,
 )
 

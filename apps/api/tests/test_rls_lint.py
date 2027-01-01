@@ -49,6 +49,9 @@ SHARED_TABLES: dict[str, str] = {
     "aws_price_attempt": (
         "public AWS Price List data, no workspace data (0088, the planner's last ask per ref)"
     ),
+    "aws_price_quota": (
+        "our account's AWS API quota, no workspace data (0095, GetProducts' next start time)"
+    ),
     "billing_event": (
         "payment webhook inbox (0085): a provider event id or body hash, the event type and the "
         "provider object to read; no workspace id, body or personal data"

@@ -1089,6 +1089,22 @@ MESSAGES = [
         "costmap/price_source.py",
         "costmap.prices.stale_version",
     ),
+    # RB-28: the account's shared GetProducts bucket (PRICE-QUOTA).
+    (
+        "`costmap.prices.fetch_failed service=… region=… error=<type>`",
+        "costmap/price_source.py",
+        "costmap.prices.fetch_failed",
+    ),
+    (
+        "`costmap.prices.widen_failed service=… region=… error=<type>`",
+        "costmap/price_source.py",
+        "costmap.prices.widen_failed",
+    ),
+    (
+        "`costmap.prices.quota_unshared error=<type>`",
+        "costmap/price_source.py",
+        "costmap.prices.quota_unshared",
+    ),
     ("`group_busy`", "costmap/price_source.py", "group_busy"),
     ("`stale_version`", "costmap/price_source.py", "stale_version"),
     ("(`partial_version`)", "costmap/price_source.py", "partial_version"),
