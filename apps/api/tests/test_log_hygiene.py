@@ -19,14 +19,19 @@ import ast
 import asyncio
 import base64
 import contextlib
+import copy
 import errno
+import gc
 import inspect
 import io
+import json
 import logging
+import os
 import re
 import secrets
 import subprocess
 import sys
+import threading
 import uuid
 import warnings
 from collections.abc import AsyncIterator, Iterator, Mapping
@@ -364,6 +369,81 @@ async def test_an_uncaught_exception_is_printed_without_its_values(app, database
     assert "IntegrityError (UniqueViolation, SQLSTATE 23505" in said
 
 
+class PlantedError(Exception):
+    """An exception whose text is the planted values."""
+
+
+def test_a_handler_s_own_failure_is_printed_without_the_values(monkeypatch, capsys) -> None:  # type: ignore[no-untyped-def]
+    """Review round 2, S5: a log call whose format string does not match its arguments, made
+    while an exception is handled. ``logging.Handler.handleError`` prints the failure's
+    traceback, whose context is the handled exception, and the call's message and arguments."""
+    from cloudoptics.platform import logs
+
+    monkeypatch.setattr(logging, "raiseExceptions", True)  # Python's default
+    logs.install()
+    stream = io.StringIO()
+    handler = logging.StreamHandler(stream)
+    log = logging.getLogger("cloudoptics.log_hygiene.broken")
+    monkeypatch.setattr(log, "propagate", False)  # pytest's own handler raises instead
+    log.addHandler(handler)
+    try:
+        try:
+            raise PlantedError(f"{EMAIL} {TOKEN}")
+        except PlantedError:
+            log.warning("failed: %s %s", EMAIL)  # one argument for two places
+    finally:
+        log.removeHandler(handler)
+    said = capsys.readouterr().err + stream.getvalue()
+    assert not leaked(said), said
+    assert "--- Logging error ---" in said and "TypeError" in said and "PlantedError" in said, said
+    assert "test_log_hygiene.py" in said, said  # where the call was made
+
+
+def test_an_exception_in_a_finaliser_is_printed_without_its_values(monkeypatch, capsys) -> None:  # type: ignore[no-untyped-def]
+    """Review round 2, S5: an exception in ``__del__`` or a finaliser goes to
+    ``sys.unraisablehook``; Python's prints the object's repr and the full traceback."""
+    from cloudoptics.platform import logs
+
+    monkeypatch.setattr(sys, "unraisablehook", sys.__unraisablehook__)
+    logs.install()
+
+    class Dropped:
+        def __del__(self) -> None:
+            raise PlantedError(f"{EMAIL} {TOKEN}")
+
+    dropped = Dropped()
+    del dropped
+    gc.collect()
+    said = capsys.readouterr().err
+    assert not leaked(said), said
+    assert "Exception ignored in: " in said and "Dropped.__del__" in said, said
+    assert "PlantedError" in said, said
+
+
+def test_an_exception_in_a_thread_is_printed_without_its_values(monkeypatch, capsys) -> None:  # type: ignore[no-untyped-def]
+    """Review round 2, S5: Python's ``threading.excepthook`` prints a thread's exception with
+    its text (it does not go through ``sys.excepthook``)."""
+    from cloudoptics.platform import logs
+
+    monkeypatch.setattr(threading, "excepthook", threading.__excepthook__)
+    logs.install()
+
+    def fails() -> None:
+        raise PlantedError(f"{EMAIL} {TOKEN}")
+
+    def leaves() -> None:
+        raise SystemExit(TOKEN)  # a thread that exits is not an error (Python's rule)
+
+    for target, name in ((fails, "log-hygiene-fails"), (leaves, "log-hygiene-leaves")):
+        thread = threading.Thread(target=target, name=name)
+        thread.start()
+        thread.join()
+    said = capsys.readouterr().err
+    assert not leaked(said), said
+    assert "Exception in thread log-hygiene-fails:" in said and "PlantedError" in said, said
+    assert "log-hygiene-leaves" not in said, said
+
+
 async def test_text_made_from_an_exception_is_replaced_by_its_summary(
     app, database, caplog
 ) -> None:  # type: ignore[no-untyped-def]
@@ -402,11 +482,24 @@ async def test_text_made_from_an_exception_is_replaced_by_its_summary(
                 raise RuntimeError("not saved") from inner
         except RuntimeError as exc:
             log.warning("because: " + str(exc.__cause__))
+        # Review round 2, N14: text made from the context of the exception being handled (an
+        # exception raised in another's handler), and from a member of a group.
+        try:
+            try:
+                raise error
+            except IntegrityError:
+                raise RuntimeError("not saved")  # noqa: B904 - the context is the point
+        except RuntimeError as exc:
+            log.warning("during: " + str(exc.__context__))
+        try:
+            raise ExceptionGroup("not saved", [error])
+        except ExceptionGroup as group:
+            log.warning("first: " + str(group.exceptions[0]))
     said = "\n".join(lines) + "\n" + formatted(caplog.records)
     assert not leaked(said), said
     # The built record's line and traceback, the record with the exception as its message,
-    # and 5 lines.
-    assert said.count(SUMMARY) >= 8, said
+    # and 7 lines.
+    assert said.count(SUMMARY) >= 10, said
 
 
 async def test_a_warning_or_an_info_with_a_traceback_is_made_safe(app, database, caplog) -> None:  # type: ignore[no-untyped-def]
@@ -567,12 +660,14 @@ def uvicorn_output() -> Iterator[io.StringIO]:
 
 
 @contextlib.asynccontextmanager
-async def served(asgi: Any) -> AsyncIterator[tuple[str, io.StringIO]]:
-    """``asgi`` on a real uvicorn server on a free local port: its base URL and what
-    uvicorn's handlers wrote."""
+async def served(asgi: Any, **options: Any) -> AsyncIterator[tuple[str, io.StringIO]]:
+    """``asgi`` on a real uvicorn server on a free local port (with uvicorn's ``options``): its
+    base URL and what uvicorn's handlers wrote."""
     import uvicorn
 
-    config = uvicorn.Config(asgi, host="127.0.0.1", port=0, lifespan="off", log_level="info")
+    config = uvicorn.Config(
+        asgi, host="127.0.0.1", port=0, lifespan="off", log_level="info", **options
+    )
     server = uvicorn.Server(config)
     with uvicorn_output() as output:
         task = asyncio.create_task(server.serve())
@@ -635,6 +730,54 @@ def test_the_image_serves_no_websockets(app) -> None:  # type: ignore[no-untyped
     [command] = re.findall(r"^CMD (\[.*\])$", dockerfile, flags=re.M)
     argv = ast.literal_eval(command)
     assert argv[0] == "uvicorn" and argv[argv.index("--ws") + 1] == "none", argv
+
+
+async def test_an_upgrade_request_logs_only_its_access_line(app) -> None:  # type: ignore[no-untyped-def]
+    """Review round 2, N13: with ``--ws none`` (test above), uvicorn warns "Unsupported upgrade
+    request." and "No supported WebSocket library detected..." for any request with an
+    ``Upgrade`` header, which anyone can send, and the second misleads. The rules make both
+    fixed lines DEBUG; the access line records the request, without its query."""
+    from cloudoptics.main import create_app
+
+    api = create_app()  # the process the image runs
+    async with served(api, ws="none") as (base, output):
+        host, port = base.removeprefix("http://").split(":")
+        reader, writer = await asyncio.open_connection(host, int(port))
+        key = base64.b64encode(secrets.token_bytes(16)).decode()
+        writer.write(
+            (
+                f"GET /healthz?invite={TOKEN} HTTP/1.1\r\nHost: {host}\r\n"
+                "Upgrade: websocket\r\nConnection: Upgrade\r\n"
+                f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
+            ).encode()
+        )
+        await writer.drain()
+        answer = await asyncio.wait_for(reader.readline(), timeout=30)
+        writer.close()
+        await writer.wait_closed()
+    said = output.getvalue()
+    assert answer.startswith(b"HTTP/1.1 200"), answer
+    assert not leaked(said), said
+    assert "upgrade request" not in said and "WebSocket library" not in said, said
+    assert '"GET /healthz?[query hidden] HTTP/1.1" 200' in said, said
+    # With uvicorn at DEBUG (``--log-level debug``), the two lines are kept, at DEBUG.
+    stream = io.StringIO()
+    handler = logging.StreamHandler(stream)
+    handler.setFormatter(logging.Formatter("%(levelname)s %(message)s"))
+    error_log = logging.getLogger("uvicorn.error")
+    level = error_log.level
+    error_log.addHandler(handler)
+    error_log.setLevel(logging.DEBUG)
+    try:
+        error_log.warning("Unsupported upgrade request.")
+        error_log.warning("Unsupported upgrade request, and more.")  # not uvicorn's line
+    finally:
+        error_log.removeHandler(handler)
+        error_log.setLevel(level)
+    assert stream.getvalue().splitlines() == [
+        "DEBUG Unsupported upgrade request.",
+        "WARNING Unsupported upgrade request, and more.",
+    ]
 
 
 def test_no_api_route_takes_a_secret_or_a_person_s_details_in_its_url(app) -> None:  # type: ignore[no-untyped-def]
@@ -711,7 +854,10 @@ async def test_a_failed_job_logs_neither_its_arguments_nor_its_error_s_values(  
 NOT_PERSONAL = {
     "stack_name": "the CloudFormation stack's name (connection.verify_removed)",
 }
-PERSONAL = re.compile(r"email|name|address|phone|token|secret|password|subject|body|message")
+PERSONAL = re.compile(
+    r"email|name|address|phone|token|secret|password|subject|body|message"
+    r"|code|pin|otp|birth|dob|postcode|zip"
+)
 
 
 def test_no_job_argument_carries_personal_data_or_a_secret() -> None:
@@ -783,6 +929,26 @@ def test_the_api_makes_its_logs_safe_when_it_is_created(app) -> None:  # type: i
         sys.excepthook = before[1]
     assert getattr(seen[0], "__name__", "") == "SafeLogRecord"
     assert seen[1] is not sys.__excepthook__
+
+
+def test_every_test_runs_under_the_log_rules() -> None:
+    """Review round 2, N15: ``conftest`` installs the rules for the whole session, so a test's
+    result does not depend on which test ran first. Checked in a fresh pytest process running
+    only this test, where no fixture (``app``, ``database``) has installed them."""
+    if os.environ.get("CLOUDOPTICS_LOG_RULES_ALONE") == "1":
+        assert getattr(logging.getLogRecordFactory(), "__name__", "") == "SafeLogRecord"
+        return
+    alone = f"{Path(__file__).name}::test_every_test_runs_under_the_log_rules"
+    done = subprocess.run(  # noqa: S603 - this test, alone, in a fresh pytest
+        [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-W", "ignore", alone],
+        cwd=Path(__file__).parent,
+        env={**os.environ, "CLOUDOPTICS_LOG_RULES_ALONE": "1"},
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=False,
+    )
+    assert done.returncode == 0, done.stdout[-2000:]  # pytest exits 5 when nothing ran
 
 
 def test_each_console_tool_makes_its_logs_safe() -> None:
@@ -861,6 +1027,38 @@ def test_a_refused_setting_names_the_setting_to_fix(monkeypatch, capsys) -> None
     assert "settings refused: auth_mode=dev is not allowed in staging" in refused()
 
 
+def test_a_refused_billing_catalogue_names_the_field_not_its_value() -> None:
+    """Review round 2, N12: a refused catalogue ends the start-up (``Settings``'s billing
+    check, RB-18). A value pasted into the wrong place (a key as a ``provider_ref``) would
+    reach the deploy log, so each refusal names the price's position and the field only."""
+    from cloudoptics.billing.catalogue import PLACEHOLDER_FILE, CatalogueError, parse
+
+    base = json.loads(PLACEHOLDER_FILE.read_text(encoding="utf-8"))
+
+    def refusal(index: int, field: str, value: Any) -> str:
+        doc = copy.deepcopy(base)
+        doc["prices"][index][field] = value
+        with pytest.raises(CatalogueError) as caught:
+            parse(json.dumps(doc))
+        said = str(caught.value)
+        assert not leaked(said), said
+        return said
+
+    for field in ("plan", "currency", "interval", "amount", "provider_ref"):
+        assert refusal(0, field, TOKEN).startswith(f"prices[0].{field} "), field
+    assert refusal(0, TOKEN, 1).startswith("prices[0] has unknown price fields")
+    assert refusal(1, "amount", 1).startswith("prices[1].amount must be a decimal string")
+    currency = base["prices"][0]["currency"]
+    assert refusal(0, "amount", "1.00001") == "prices[0].amount is not a plain decimal string"
+    assert refusal(0, "amount", "1.001") == (
+        f"prices[0].amount has more digits than {currency}'s minor unit"
+    )
+    assert refusal(0, "amount", "0") == "prices[0].amount must be above zero"
+    twin = base["prices"][0]["provider_ref"]
+    said = refusal(1, "provider_ref", twin)
+    assert said == "prices[1].provider_ref is used twice" and twin not in said
+
+
 async def run_jobs(queue: procrastinate.App, caplog: pytest.LogCaptureFixture) -> str:
     """``queue``'s jobs run once by a real worker with the platform's deadline middleware, and
     what Procrastinate logged, as a handler writes it."""
@@ -919,16 +1117,26 @@ async def test_a_job_past_its_deadline_names_the_task_and_the_seconds(
 
 def test_a_job_line_shows_ids_periods_and_short_numbers_only() -> None:
     """Review round 1, N1: besides ids, a job line shows a period or a date, a list of ids and
-    a short number given as text; any other value stays hidden (read it by the job's id)."""
-    from cloudoptics.platform.logs import safe_call_string
+    a short number given as text (up to 3 digits: an attempt, never a one-time code, a PIN or
+    a postcode; review round 2, N11); any other value stays hidden (read it by the job's id)."""
+    from cloudoptics.platform.logs import MAX_IDS, safe_call_string
 
     one, two = str(uuid.uuid4()), str(uuid.uuid4())
     shown = {"period": "2026-12", "day": "2026-12-31", "ids": [one, two], "attempt": "3"}
-    hidden = {"email": EMAIL, "tag": "abc", "long": "1234567", "mixed": [one, TOKEN], "map": {}}
+    hidden = {
+        "email": EMAIL,
+        "tag": "abc",
+        "code": "1234",
+        "mixed": [one, TOKEN],
+        "map": {},
+        "dated": f"2026-12 {EMAIL}",  # a period's start is not a period (review round 2, N14)
+        "many": [one] * (MAX_IDS + 1),
+    }
     job = {"task_name": "log_hygiene.mixed", "id": 7, "task_kwargs": {**shown, **hidden}}
     assert safe_call_string(job) == (
         f"log_hygiene.mixed[7](period='2026-12', day='2026-12-31', ids=['{one}', '{two}'], "
-        "attempt='3', email=[hidden], tag=[hidden], long=[hidden], mixed=[hidden], map=[hidden])"
+        "attempt='3', email=[hidden], tag=[hidden], code=[hidden], mixed=[hidden], "
+        "map=[hidden], dated=[hidden], many=[hidden])"
     )
 
 
@@ -1018,7 +1226,9 @@ OWN_WORDS = {
     "ProviderCredentialError": "ProviderError's: our words and an HTTP status",
     "TokenRefusedError": "four fixed reasons a token is refused (identity/auth.py)",
     "StartupRefusedError": "setting names, the environment, our broker role's name and our "
-    "validators' or pydantic's words, no value (platform/settings.py); RB-18 acts on them",
+    "validators' or pydantic's words, no value; a refused billing catalogue names a price's "
+    "position and field, no value (platform/settings.py, billing/catalogue.py); RB-18 acts on "
+    "them",
     "JobDeadlineError": "a task name and seconds (platform/jobs.py); RB-12 quotes it",
 }
 

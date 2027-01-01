@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import os
 import secrets
+import sys
+import threading
 from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
 
@@ -41,6 +43,33 @@ API_DIR = Path(__file__).resolve().parents[1]
 
 def _with_db(url: str, db: str) -> str:
     return url.rsplit("/", 1)[0] + f"/{db}"
+
+
+#: pytest's hooks for an exception in ``__del__`` and in a thread.
+PytestHooks = tuple[Callable[..., object], Callable[..., object]]
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _log_rules() -> PytestHooks:
+    """Every test sees the log rules production runs with (``logs.install``, as the API, the
+    worker and the migrations set them), whichever test runs first (PR #270 review, N15).
+    pytest's own hooks for an exception in ``__del__`` or in a thread are kept (they make it a
+    test warning); test_log_hygiene.py installs and checks ours. Returns pytest's hooks."""
+    from cloudoptics.platform import logs
+
+    hooks = sys.unraisablehook, threading.excepthook
+    logs.install()
+    sys.unraisablehook, threading.excepthook = hooks
+    return hooks
+
+
+@pytest.fixture(autouse=True)
+def _pytest_hooks_stay(_log_rules: PytestHooks) -> Iterator[None]:
+    """pytest's two hooks (``_log_rules``) back in place around each test: the ``app`` and
+    ``database`` fixtures and some tests run ``logs.install`` again."""
+    sys.unraisablehook, threading.excepthook = _log_rules
+    yield
+    sys.unraisablehook, threading.excepthook = _log_rules
 
 
 @pytest.fixture(scope="session")

@@ -53,9 +53,9 @@ class StartupRefusedError(OwnWords, RuntimeError):
     """The API or the worker refuses to start: a setting is refused (``get_settings``), or the
     AWS connection settings are not ours (staging and production). Its message is setting
     names, the environment, our broker role's name and our validators' words (or pydantic's,
-    which never quote the input), never a setting's value, except that a refused billing
-    catalogue may quote one of its own prices or plan names: logged with its type, so a deploy
-    that fails its health check says what to fix (docs/11g RB-18)."""
+    which never quote the input), never a setting's value; a refused billing catalogue names
+    the price's position and the field (``billing/catalogue.py``): logged with its type, so a
+    deploy that fails its health check says what to fix (docs/11g RB-18)."""
 
 
 def _addresses(value: str) -> frozenset[str]:

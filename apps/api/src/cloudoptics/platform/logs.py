@@ -38,9 +38,27 @@ request data too (a validation error's input, a URL's query). So:
   - structlog renders tracebacks the same way (its own default shows local variables when
     Rich is installed, as it is in development and CI), and an exception given as a field is
     logged as its ``error_summary``;
-  - an uncaught exception (``sys.excepthook``) is printed the same way;
+  - an uncaught exception (``sys.excepthook``), an exception in a thread
+    (``threading.excepthook``), one Python cannot raise (in ``__del__`` or a finaliser,
+    ``sys.unraisablehook``) and a handler's own failure (a format string that does not match
+    its arguments, ``logging.Handler.handleError``) are printed the same way: no message, no
+    object's repr, no log call's arguments;
   - a warning is logged (``py.warnings``) as its category and where it was raised, never its
-    text (a serialisation warning can quote an input).
+    text (a serialisation warning can quote an input);
+  - uvicorn's two fixed warnings about an upgrade request it does not serve ("Unsupported
+    upgrade request." and "No supported WebSocket library detected...", which misleads: the
+    image turns WebSockets off) are DEBUG: anyone can send an ``Upgrade`` header, and the
+    access line records the request.
+
+What this cannot do (review of PR #270, 1 Jan 2027): text made from an exception is found by
+matching its whole ``str`` and ``repr``, so only part of that text (``str(exc)[:40]``, or
+escaped), or an exception kept and logged later, outside its ``except`` block and without
+``exc_info``, is not recognised. The source scan (``tests/test_log_hygiene.py``) keeps our own
+handlers from doing either. Three paths are not used and must stay so: a formatter or shipper
+that emits a record's extra fields (Procrastinate's ``extra`` holds the raw job and
+``exception=str(exc)``), asyncio's debug mode (``PYTHONASYNCIODEBUG``, ``-X dev``: it prints a
+callback's arguments), and pickling records (``SocketHandler``: the handled exception travels
+as ``_log_hygiene_handled``).
 
 Sources (read 31 Dec 2026): SQLAlchemy 2.1 engine option ``hide_parameters`` and
 ``StatementError``; psycopg 3.3 ``psycopg.Error.sqlstate`` and ``Diagnostic.constraint_name``;
@@ -56,15 +74,21 @@ Read 1 Jan 2027: Python ``logging.makeLogRecord`` (fields set after the factory 
 ``exception``, ``future``, ``task``) and CPython 3.13 ``asyncio/base_futures.py``
 (``exception={exc!r}`` in a task's repr); Procrastinate 3.12.0 ``worker.py`` ("Side task ...
 failed with exception: {exc}") and ``utils.py`` ("{name} error: {error!r}"); botocore
-``ClientError.response["Error"]["Code"]`` and ``operation_name``.
+``ClientError.response["Error"]["Code"]`` and ``operation_name``; Python
+``logging.Handler.handleError`` and ``raiseExceptions``, ``sys.unraisablehook``
+(``UnraisableHookArgs``) and ``threading.excepthook`` (``ExceptHookArgs``, ``SystemExit`` is
+ignored); uvicorn 0.58.0 ``protocols/http/httptools_impl.py`` and ``h11_impl.py``
+(``_unsupported_upgrade_warning``, logger ``uvicorn.error``).
 """
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import logging
 import re
 import sys
+import threading
 import traceback
 import warnings
 from collections.abc import Mapping, MutableMapping
@@ -100,14 +124,23 @@ _UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}
 #: API operation (``AssumeRole``): never an account id or a message.
 _AWS_CODE = re.compile(r"[A-Za-z][A-Za-z0-9.]{0,63}|\d{3}")
 _AWS_OPERATION = re.compile(r"[A-Za-z][A-Za-z0-9]{0,63}")
-#: Job arguments shown besides ids: a period or a date, and a short number given as text.
+#: Job arguments shown besides ids: a period or a date, and a short number given as text (an
+#: attempt; never long enough for a one-time code, a PIN or a postcode).
 _PERIOD = re.compile(r"\d{4}-\d{2}(?:-\d{2})?")
-_SHORT_NUMBER = re.compile(r"\d{1,6}")
+_SHORT_NUMBER = re.compile(r"\d{1,3}")
 #: The most ids a job line shows in a list argument, and how deep a value is looked into.
 MAX_IDS = 50
 MAX_DEPTH = 4
 #: Text of an exception shorter than this is not looked for in a message (too common).
 MIN_TEXT = 4
+#: A function's or a class's qualified name (``Dropped.__del__``, ``f.<locals>.g``).
+_QUALNAME = re.compile(r"[A-Za-z_][\w.<>]{0,199}")
+#: uvicorn's logger for what is not a request line, and its two fixed warnings about an
+#: upgrade request it does not serve (0.58.0, ``_unsupported_upgrade_warning``): the first
+#: whole, the start of the second (it goes on to name pip packages).
+UVICORN_ERROR_LOGGER = "uvicorn.error"
+UNSUPPORTED_UPGRADE = "Unsupported upgrade request."
+NO_WEBSOCKET_LIBRARY = "No supported WebSocket library detected."
 _CAUSE = "The above exception was the direct cause of the following exception:"
 _CONTEXT = "During handling of the above exception, another exception occurred:"
 
@@ -434,10 +467,78 @@ def structlog_processors() -> list[Any]:
     ]
 
 
+def _print(text: str) -> None:
+    """Write ``text`` to stderr as Python's own printers do (nothing if there is none)."""
+    if sys.stderr is not None:
+        sys.stderr.write(text + "\n")
+
+
 def _excepthook(
     exc_type: type[BaseException], exc: BaseException, tb: TracebackType | None
 ) -> None:
-    sys.stderr.write(traceback_text((exc_type, exc, tb)) + "\n")
+    _print(traceback_text((exc_type, exc, tb)))
+
+
+def _handle_error(self: logging.Handler, record: logging.LogRecord) -> None:
+    """``logging.Handler.handleError``: a handler failed (a format string that does not match
+    its arguments). Python prints the failure's traceback, whose context is the exception being
+    handled, and the log call's message and arguments; this prints ``traceback_text`` and where
+    the call was made, and, like Python's, nothing when ``logging.raiseExceptions`` is off."""
+    if not logging.raiseExceptions:
+        return
+    exc = sys.exception()
+    info: ExcInfo = (type(exc), exc, exc.__traceback__) if exc is not None else (None, None, None)
+    with contextlib.suppress(OSError):  # stderr is gone (Python's own ignores this too)
+        _print(
+            "--- Logging error ---\n"
+            + traceback_text(info)
+            + "\n"
+            + _one_line(f"Logged from file {record.filename}, line {record.lineno}")
+        )
+
+
+def _unraisablehook(unraisable: sys.UnraisableHookArgs) -> None:
+    """``sys.unraisablehook``: an exception Python cannot raise (in ``__del__``, a finaliser,
+    a callback). Python prints the object's repr, which can hold its data; this prints the
+    object's qualified name (or its type's) and ``traceback_text``."""
+    exc = unraisable.exc_value
+    where = _one_line(unraisable.err_msg or "Exception ignored in")
+    if unraisable.object is not None:
+        name = getattr(unraisable.object, "__qualname__", None)
+        if not (isinstance(name, str) and _QUALNAME.fullmatch(name)):
+            name = type(unraisable.object).__qualname__
+        where += f": {name}"
+    tb = unraisable.exc_traceback
+    _print(where + "\n" + traceback_text((unraisable.exc_type, exc, tb)))
+
+
+def _thread_excepthook(args: threading.ExceptHookArgs) -> None:
+    """``threading.excepthook``: a thread's uncaught exception as ``traceback_text`` (Python's
+    prints its text); ``SystemExit`` is ignored, as Python's does."""
+    if args.exc_type is SystemExit:
+        return
+    name = args.thread.name if args.thread is not None else threading.get_ident()
+    traceback_ = traceback_text((args.exc_type, args.exc_value, args.exc_traceback))
+    _print(_one_line(f"Exception in thread {name}:") + "\n" + traceback_)
+
+
+class _UpgradeWarnings(logging.Filter):
+    """On uvicorn's ``uvicorn.error`` logger: its two fixed upgrade warnings (module docstring)
+    become DEBUG records, dropped unless that logger shows DEBUG."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        msg = record.msg
+        if (
+            record.levelno == logging.WARNING
+            and isinstance(msg, str)
+            and (msg == UNSUPPORTED_UPGRADE or msg.startswith(NO_WEBSOCKET_LIBRARY))
+        ):
+            record.levelno, record.levelname = logging.DEBUG, "DEBUG"
+            return logging.getLogger(record.name).isEnabledFor(logging.DEBUG)
+        return True
+
+
+_UPGRADE_WARNINGS = _UpgradeWarnings()
 
 
 def _showwarning(
@@ -459,5 +560,10 @@ def install() -> None:
     logging.setLogRecordFactory(SafeLogRecord)
     structlog.configure(processors=structlog_processors())
     sys.excepthook = _excepthook
+    sys.unraisablehook = _unraisablehook
+    threading.excepthook = _thread_excepthook
+    logging.Handler.handleError = _handle_error  # type: ignore[method-assign]
     logging.captureWarnings(True)  # logging's bookkeeping, so captureWarnings(False) restores
     warnings.showwarning = _showwarning
+    # uvicorn's logging configuration keeps a logger's filters; adding one twice adds it once.
+    logging.getLogger(UVICORN_ERROR_LOGGER).addFilter(_UPGRADE_WARNINGS)
