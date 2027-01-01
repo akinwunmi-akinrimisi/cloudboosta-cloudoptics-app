@@ -31,7 +31,7 @@ request data too (a validation error's input, a URL's query). So:
     logged as its ``error_summary``;
   - an uncaught exception (``sys.excepthook``) is printed the same way.
 
-Sources (read 31 Dec 2026): SQLAlchemy 2.1 ``create_engine.hide_parameters`` and
+Sources (read 31 Dec 2026): SQLAlchemy 2.1 engine option ``hide_parameters`` and
 ``StatementError``; psycopg 3.3 ``psycopg.Error.sqlstate`` and ``Diagnostic.constraint_name``;
 Python 3.13 ``logging.setLogRecordFactory`` and ``Formatter.format`` (a set ``exc_text`` is
 used as the traceback); structlog 26.1.0 ``ConsoleRenderer(exception_formatter=...)``,
