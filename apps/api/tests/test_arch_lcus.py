@@ -213,11 +213,11 @@ async def test_map_ac5_m9_reads_each_albs_capacity_units_once_then_prices_the_mo
     try:
         assert (await m9(client, w, gid))["reason"] == detect.LCU_READING
         assert len(lcu) == 1
-        now = datetime.now(UTC)
-        assert await run(w, gid, now=now) == "read"
+        assert await run(w, gid) == "read"
         [call] = cw.calls
-        start, end = lcus.window(now)
-        assert (call["StartTime"], call["EndTime"]) == (start, end)
+        # 14 days of whole hours (``lcus.window``), ending on the hour.
+        start, end = call["StartTime"], call["EndTime"]
+        assert end - start == timedelta(days=lcus.DAYS) and (end.minute, end.second) == (0, 0)
         stats = [q["MetricStat"] for q in call["MetricDataQueries"]]
         assert {(s["Metric"]["MetricName"], s["Stat"], s["Period"]) for s in stats} == {
             ("ConsumedLCUs", "Sum", 3600)
@@ -230,13 +230,13 @@ async def test_map_ac5_m9_reads_each_albs_capacity_units_once_then_prices_the_mo
         assert ":role/" in arn and name.endswith("-map-moves")
         assert used(owner_sql, w) == (2, False)
         # Stored: the next run and the next read ask CloudWatch nothing.
-        assert await run(w, gid, now=now) == "fresh" and len(cw.calls) == 1
+        assert await run(w, gid) == "fresh" and len(cw.calls) == 1
         lcu.clear()
         card = await m9(client, w, gid)
         assert (card["status"], card["reason"], lcu) == ("couldnt_check", detect.NOT_CACHED, [])
         payload = prices[-1]  # the first read's asked for the NAT gateway moves' prices too
         assert "AWSELB" in {r.service for r, _ in arch_jobs.decode(payload)}
-        assert await arch_jobs.arch_prices_run(payload, fetch=price_list, now=now) >= 1
+        assert await arch_jobs.arch_prices_run(payload, fetch=price_list) >= 1
         card = await m9(client, w, gid)
         want = (ALB_HOUR * 730).quantize(Decimal("0.01"))
         assert (card["status"], card["money"]["highUsd"]) == ("recommended", str(want))
