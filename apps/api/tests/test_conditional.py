@@ -70,6 +70,9 @@ UNVERSIONED = {
     "jira_issue_link",  # a recommendation's Jira issue, read by its own uncached route
     "weekly_review",  # PRD v2 REV (0094): the week's review actions, read by its uncached route
     "review_link",  # a review email's one-click links, read only by the link's page
+    "spike_setting",  # 4b-ALR (0099): the spike warning's settings, read by uncached routes
+    "spike_episode",  # the spike episodes, written by the hourly job, listed uncached
+    "spike_check",  # each connection's last spike check, read by the uncached settings route
     "notification",
     "notification_preference",
     "resource_metric",

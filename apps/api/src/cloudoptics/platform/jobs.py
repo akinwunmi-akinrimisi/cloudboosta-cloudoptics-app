@@ -91,6 +91,12 @@ TASK_TIMEOUTS: dict[str, int] = {
     "costmap:pricing.missing_refs": 15 * 60,
     # The region planner's missing prices (ADR-035): at most 100 refs a run, the same pacing.
     "location:location.prices": 15 * 60,
+    # 4b-ALR (ADR-039): one workspace's hourly check. Per AWS connection, ListMetrics and a few
+    # GetMetricData calls per account, Region and source (each reserved against the accepted
+    # limit first), at most one Price List fetch of the missing prices, then one email.
+    "spikes:spikes.check": 10 * 60,
+    # Lists the workspaces with an accepted AWS connection and queues them: no AWS calls.
+    "spikes:spikes.poll": 5 * 60,
     # S5b judges (plan Task 38): one connection's back-test and its Compute Optimizer reads (3 a
     # second per account and Region), under one 15-minute job deadline (deploy_jobs.
     # JUDGE_DEADLINE_S, #180 review I1). The monthly tick only lists connections and queues them.
@@ -262,6 +268,7 @@ def get_job_app() -> procrastinate.App:
     from cloudoptics.privacy.jobs import blueprint as privacy_jobs
     from cloudoptics.recommendations.jobs import blueprint as recommendation_jobs
     from cloudoptics.reporting.jobs import blueprint as reporting_jobs
+    from cloudoptics.spikes.jobs import blueprint as spike_jobs
 
     settings = get_settings()
     app = procrastinate.App(
@@ -292,6 +299,7 @@ def get_job_app() -> procrastinate.App:
     app.add_tasks_from(costmap_deploy_jobs, namespace="costmap")
     app.add_tasks_from(costmap_arch_jobs, namespace="costmap")
     app.add_tasks_from(location_jobs, namespace="location")
+    app.add_tasks_from(spike_jobs, namespace="spikes")
     app.add_tasks_from(jira_jobs, namespace="integrations")
     app.add_tasks_from(blueprint, namespace="platform")
     return app

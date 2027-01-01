@@ -121,6 +121,9 @@ CROSS_TENANT_POLICIES: dict[tuple[str, str], str] = {
     ),
     ("map_snapshot", "scheduler_read"): "the build sweep finds unbuilt newest snapshots (0054)",
     ("map_setting", "scheduler_read"): "the build sweep finds settings newer than the map (0055)",
+    ("spike_setting", "scheduler_read"): (
+        "the hourly spike poll finds the workspaces that turned the warning on (0099, ADR-039)"
+    ),
     ("export_job", "scheduler_expire_read"): "the cleanup job finds expired exports",
     ("export_job", "scheduler_expire_delete"): "the cleanup job deletes expired exports",
     ("review_link", "scheduler_expire_read"): "the daily clean-up finds expired review links",

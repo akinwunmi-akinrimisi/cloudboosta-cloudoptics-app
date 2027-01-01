@@ -168,6 +168,11 @@ TABLES: dict[str, TenantTable] = {
     # deleted one is left out when the review is read).
     "review_link": TenantTable("recommendation_event"),
     "weekly_review": TenantTable(None),
+    # 4b-ALR (0099, ADR-039): the spike warning's settings are workspace-wide; its episodes and
+    # each connection's last check go with their connection (ON DELETE CASCADE).
+    "spike_setting": TenantTable(None),
+    "spike_episode": TenantTable("connection_id"),
+    "spike_check": TenantTable("connection_id"),
     "anomaly": TenantTable("account"),
     # Shared by every connection's cost rows; unused ones go with a connection's data.
     "tag_set": TenantTable(None),

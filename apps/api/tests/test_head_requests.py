@@ -666,6 +666,7 @@ async def world(  # type: ignore[no-untyped-def]
         "data_location",
         "billing_enabled",
         "weekly_review",
+        "spike_warning",
         "guardrail_check",
         "costmap_split_offer",
         "fx_stale_alerts",
