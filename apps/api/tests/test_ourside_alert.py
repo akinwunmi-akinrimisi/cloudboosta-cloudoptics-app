@@ -131,7 +131,7 @@ def staff(app, owner_sql, monkeypatch: pytest.MonkeyPatch) -> Iterator[Settings]
     another test, the AWS session factory put back afterwards, and the test's clock (``at``)
     started at the database's time, which the refusals the checks record carry."""
     global START
-    START = owner_sql("SELECT now()")[0][0]
+    START = owner_sql("SELECT now()")[0][0].astimezone(UTC)
     settings = get_settings()
     monkeypatch.setattr(settings, "ourside_alerts", True)
     monkeypatch.setattr(settings, "ourside_alert_emails", "")
@@ -545,7 +545,7 @@ async def test_3a_3_ourside_a_signal_that_cannot_be_written_never_changes_the_ch
 def certificate(expires: datetime) -> tuple[str, str, datetime]:
     key = ec.generate_private_key(ec.SECP256R1())
     name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "ourside-test")])
-    expires = expires.replace(microsecond=0)
+    expires = expires.astimezone(UTC).replace(microsecond=0)
     cert = (
         x509.CertificateBuilder()
         .subject_name(name)
