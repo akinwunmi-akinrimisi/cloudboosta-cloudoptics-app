@@ -5,8 +5,12 @@
     <root>/<export>/expectations/BILLING_PERIOD=YYYY-MM.json   (fixture only)
 
 A restatement overwrites the same billing period, as AWS does. The manifest carries an
-``executionId`` that changes per version, which is what ingestion keys on. The manifest is
-a simplified version of the real one; verify field names against a real export in Sprint 0.
+``executionId`` that changes per version, which is what ingestion keys on. Its fields are the
+ones AWS documents (Data Exports, "Data Exports manifest file reference", read 1 Jan 2027):
+``executionId``, ``exportArn``, ``columns``, ``dataFiles``, ``additionalOutputFiles`` and
+``additionalInfo`` with the ``rowCount``. One difference: ``dataFiles`` lists keys relative to
+the export prefix, as a folder source reads them, where AWS lists full ``s3://`` URIs (ingestion
+reads both).
 """
 
 from __future__ import annotations
@@ -50,16 +54,14 @@ def write_export(
     pq.write_table(fixture.table, data_file, **options)
 
     manifest = {
-        "exportName": export_name,
         "executionId": f"{fixture.period.label}-v{fixture.version}",
-        "billingPeriod": {
-            "start": fixture.period.start.isoformat(),
-            "end": fixture.period.end.isoformat(),
-        },
+        # The documentation's example account (111122223333) and a made-up export id.
+        "exportArn": f"arn:aws:bcm-data-exports:us-east-1:111122223333:export/{export_name}",
+        "columns": [{"name": f.name, "type": str(f.type)} for f in fixture.table.schema],
         # A key as the bucket has it: "/" on every OS (str() gives "\" on Windows).
         "dataFiles": [data_file.relative_to(root).as_posix()],
-        "numRows": fixture.table.num_rows,
-        "columns": [{"name": f.name, "type": str(f.type)} for f in fixture.table.schema],
+        "additionalOutputFiles": [],
+        "additionalInfo": {"rowCount": fixture.table.num_rows},
     }
     manifest_path = meta_dir / f"{export_name}-Manifest.json"
     manifest_path.write_text(json.dumps(manifest, indent=2))

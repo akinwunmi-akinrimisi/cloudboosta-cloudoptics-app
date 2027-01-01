@@ -114,7 +114,16 @@ def test_writer_layout_and_manifest(tmp_path: Path) -> None:
     manifest = json.loads(manifest_path.read_text())
     assert manifest["executionId"] == "2026-09-v2"
     data = pq.read_table(tmp_path / manifest["dataFiles"][0])
-    assert data.num_rows == manifest["numRows"]
+    assert data.num_rows == manifest["additionalInfo"]["rowCount"]
+    # AWS's documented top-level fields, and no others (Data Exports manifest file reference).
+    assert sorted(manifest) == [
+        "additionalInfo",
+        "additionalOutputFiles",
+        "columns",
+        "dataFiles",
+        "executionId",
+        "exportArn",
+    ]
     expectations = tmp_path / "cloudoptics-cur2" / "expectations" / "BILLING_PERIOD=2026-09.json"
     assert expectations.exists()
 

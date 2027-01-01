@@ -6,11 +6,13 @@ transaction, so readers see either the old or the new numbers (docs/11b §2.5). 
 that fails a blocking check is recorded as failed and the previous good one stays live.
 
 What goes wrong on one version is that version's alone (CUR-CONTINUE): an error from the bill
-or the bucket (``LOAD_ERRORS``, code ``load_failed``) or from our own code reading or storing it
-(code ``internal``) is recorded, the version is not stored, and the run goes on with the next,
-so a version our code cannot read never stops the newer months. The next poll tries it again.
-Only the database, a time limit or a cancellation (the job's deadline) stops the run
-(``STOPS_A_LOAD``, ``STOPS_A_STORE``): it is recorded, and ``ingest_connection`` raises it. The
+or the bucket (``LOAD_ERRORS``, code ``load_failed``; a time limit reading S3 included), or from
+our own code reading or storing it, or a database error that its own values caused
+(``from_its_values``; code ``internal``), is recorded, the version is not stored, and the run
+goes on with the next, so such a version never stops the newer months. The next poll tries it
+again. Only the rest of the database's errors (its connection, a deadlock, a lock or statement
+time limit, a shutdown...) or a cancellation (the job's deadline) stop the run
+(``STOPS_A_LOAD``, ``stops_a_store``): it is recorded, and ``ingest_connection`` raises it. The
 job (``jobs.ingest``) gets it in ``IngestResult.stopped`` instead, queues the follow-ups of the
 months stored before it, and then raises it, so the job fails and its retry runs (the retry skips
 those months, as they are loaded).
@@ -24,7 +26,15 @@ Python 3.13 asyncio: ``CancelledError`` "must be re-raised" in almost all situat
 ``asyncio.timeout()`` turns the cancellation into ``TimeoutError`` outside its block
 (https://docs.python.org/3.13/library/asyncio-exceptions.html, asyncio-task.html).
 Procrastinate's documentation, ``howto/advanced/retry``: "jobs will be retried on any type of
-exceptions".
+exceptions". PostgreSQL 16 documentation, Appendix A "PostgreSQL Error Codes": "the first two
+characters of an error code denote a class of errors"; class 22 is "Data Exception" and 23
+"Integrity Constraint Violation". psycopg 3 documentation, "errors": ``sqlstate`` is "The code
+of the error, if received from the server" (``None`` for an error raised client-side); class 22
+maps to ``DataError``, 23 to ``IntegrityError``, and 08, 40, 53 and 57 to ``OperationalError``.
+Boto3 guide, "Retries" (https://docs.aws.amazon.com/boto3/latest/guide/retries.html): the
+standard and adaptive modes retry the transient errors ``ConnectionError`` and
+``HTTPClientError`` (botocore's ``ConnectTimeoutError`` and ``ReadTimeoutError`` are of these)
+before they reach us.
 """
 
 from __future__ import annotations
@@ -43,7 +53,7 @@ import psycopg
 import pyarrow as pa
 from botocore.exceptions import BotoCoreError, ClientError
 from sqlalchemy import text
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
@@ -76,12 +86,15 @@ LOAD_ERRORS = (ClientError, BotoCoreError, ManifestError, OSError, pa.ArrowExcep
 INTERNAL = "internal"
 #: The database (SQLAlchemy wraps the driver's errors; psycopg's own are listed too).
 DATABASE_ERRORS: tuple[type[Exception], ...] = (SQLAlchemyError, psycopg.Error)
-#: What stops the run while a version is read (in a worker thread, no database): the database
-#: and a time limit. ``TimeoutError`` is an ``OSError``, so it is matched before ``LOAD_ERRORS``.
+#: The SQLSTATE classes of a database error that the values sent cause (PostgreSQL Appendix A):
+#: 22 "Data Exception" (a value the column's type refuses or cannot hold) and 23 "Integrity
+#: Constraint Violation" (a CHECK, NOT NULL, unique or foreign key).
+VALUE_CLASSES = frozenset({"22", "23"})
+#: What stops the run while a version is read (in a worker thread, no database): the database.
+#: A time limit reading S3 is the bucket's, as a manifest's is (``LOAD_ERRORS``: botocore's
+#: timeouts are ``OSError`` and ``BotoCoreError``, retried by the client first; review #277 N3).
 #: A cancellation (the job's deadline reaches the run as one) is no ``Exception``: it always stops.
-STOPS_A_LOAD: tuple[type[Exception], ...] = (*DATABASE_ERRORS, TimeoutError)
-#: What stops the run while a version is stored: the database, and the connection to it.
-STOPS_A_STORE: tuple[type[Exception], ...] = (*DATABASE_ERRORS, OSError)
+STOPS_A_LOAD: tuple[type[Exception], ...] = DATABASE_ERRORS
 # How long recording a failed run may take, in seconds. After the deadline has cancelled the
 # load nothing else bounds it (the app's connections have no statement_timeout), so a database
 # that stops answering would hold the job, its worker slot and its bills:<connection> lock past
@@ -128,7 +141,7 @@ class IngestResult:
     loaded_periods: list[date] = field(default_factory=list)
     #: A version or manifest failed on our side and was skipped (``error_code`` ``internal``).
     internal: bool = False
-    #: What stopped the run (the database, a time limit, a cancellation), recorded already:
+    #: What stopped the run (the database, a cancellation), recorded already:
     #: ``ingest_connection`` raises it; the job raises it after queuing the follow-ups of
     #: ``loaded_periods`` (CUR-CONTINUE).
     stopped: BaseException | None = None
@@ -182,9 +195,32 @@ def is_absent(exc: Exception) -> bool:
     return isinstance(exc, FileNotFoundError)
 
 
+def from_its_values(exc: BaseException) -> bool:
+    """A database error that the values of the version being stored caused (review #277 S1):
+    the server's SQLSTATE class 22 or 23 (``VALUE_CLASSES``), or the driver refusing a value
+    before it is sent (psycopg: no ``sqlstate``; a ``DataError``, such as a NUL in a text, or a
+    ``ProgrammingError``, such as a type it cannot adapt). The same values fail the same way
+    at every poll, so it is that version's error, as our own code's would be."""
+    error = exc.orig if isinstance(exc, DBAPIError) else exc
+    if not isinstance(error, psycopg.Error):
+        return False
+    if error.sqlstate is None:
+        return isinstance(error, psycopg.DataError | psycopg.ProgrammingError)
+    return error.sqlstate[:2] in VALUE_CLASSES
+
+
+def stops_a_store(exc: Exception) -> bool:
+    """What stops the run while a version is stored: the database, except an error the
+    version's own values caused (``from_its_values``), and the connection to it (``OSError``).
+    The version's transaction is rolled back either way, so the next one starts clean."""
+    if isinstance(exc, DATABASE_ERRORS):
+        return not from_its_values(exc)
+    return isinstance(exc, OSError)
+
+
 async def ingest_connection(tenant_id: uuid.UUID, connection_id: uuid.UUID) -> IngestResult:
     """Load every export version of one connection that is not loaded yet. Raises what stopped
-    the run (the database, a time limit, a cancellation), after recording it."""
+    the run (the database, a cancellation), after recording it."""
     result = await run_ingest(tenant_id, connection_id)
     if result.stopped is not None:
         raise result.stopped
@@ -238,8 +274,8 @@ async def run_ingest(tenant_id: uuid.UUID, connection_id: uuid.UUID) -> IngestRe
             await _record_run(maker, tenant_id, connection_id, started, result)
             return result
         for period, (key, unread) in sorted(unreadable.items()):
-            if isinstance(unread, LOAD_ERRORS):
-                result.errors.append(f"{key}: {unread}")
+            if isinstance(unread, LOAD_ERRORS):  # S3's code or the type, never a message (N1)
+                result.errors.append(f"{key}: {_error_code(unread)}")
             else:
                 _our_side(result, connection_id, period, key, unread)
 
@@ -269,9 +305,11 @@ async def run_ingest(tenant_id: uuid.UUID, connection_id: uuid.UUID) -> IngestRe
                 async with maker() as session, session.begin():
                     await scope(session, tenant_id=tenant_id)
                     await _store(session, tenant_id, conn, loaded)
-            except STOPS_A_STORE:
-                raise
-            except Exception as exc:  # our own code storing it: rolled back with its transaction
+            except Exception as exc:
+                if stops_a_store(exc):
+                    raise
+                # Our own code storing it, or a database error its own values caused: rolled
+                # back with its transaction (the version is its own), and skipped.
                 _our_side(result, connection_id, manifest.billing_period, label, exc)
                 continue
             if loaded.ok:
@@ -281,7 +319,7 @@ async def run_ingest(tenant_id: uuid.UUID, connection_id: uuid.UUID) -> IngestRe
             else:
                 result.rejected.append(label)
     except (Exception, asyncio.CancelledError) as exc:
-        # The database, a time limit or a cancellation (the job's deadline) stopped the run, or
+        # The database or a cancellation (the job's deadline) stopped the run, or
         # our code failed outside any one version. Recorded before the job fails, so the
         # connection's runs never miss a failed load (CUR-ROBUST; shape 41): by the error's
         # type, SQLSTATE and constraint (error_summary), never its message, which can carry

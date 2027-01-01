@@ -47,13 +47,15 @@ poll queues none and a job queued before reloads nothing. Bounded:
   figures until an admin reloads them.
 
 **What goes wrong on one month** is that month's alone (CUR-CONTINUE), as in an ingest
-(``service``): a read or checks failure, and an error of our own code reading or storing the
-month (``failed``, detail ``internal: <type>``, never the message), so a month our code cannot
-read never stops the others. An automatic run counts it as a try. Only the database, a time
-limit or a cancellation (the job's deadline) stops the run: the run's row is left as a run cut
-off leaves it (``running``, then ``interrupted`` or "did not finish"), and ``run_reload`` hands
-it back in ``stopped`` after the months reloaded before it, whose follow-ups the job queues
-before it raises it (``reload_connection`` raises it at once).
+(``service``): a read or checks failure, an error of our own code reading or storing the
+month, and a database error its own values caused (``service.from_its_values``) (``failed``,
+detail ``internal: <type>``, never the message), so such a month never stops the others. An
+automatic run counts it as a try. Only the rest of the database's errors or a cancellation (the
+job's deadline) stop the run: the run's row is left as a run cut off leaves it (``running``,
+then ``interrupted`` or "did not finish"), and ``run_reload`` hands it back in ``stopped`` after
+the months reloaded before it, whose follow-ups the job queues before it raises it
+(``reload_connection`` raises it at once). So does a failure to record the run's outcome at the
+end (review #277 S2): the months are reloaded, and ``cur.reload`` has no retry.
 
 A reload is recorded in ``sync_run`` (``cur.reload``, ``scope.reason`` ``requested`` or
 ``mapping_change``, ``scope.mapping``): ``running`` from the request, committed before the job is
@@ -158,7 +160,7 @@ class ReloadResult:
     #: mapping that wait for their next try (``held_periods``), so the page does not say
     #: nothing was left (review #240 N9).
     held: list[date] = field(default_factory=list)
-    #: What stopped the run (the database, a time limit, a cancellation): ``reload_connection``
+    #: What stopped the run (the database, a cancellation): ``reload_connection``
     #: raises it; the job raises it after queuing the follow-ups of ``reloaded`` (CUR-CONTINUE).
     stopped: BaseException | None = None
 
@@ -1026,9 +1028,11 @@ async def run_reload(
                     await service._store(
                         session, tenant_id, conn, loaded, reload=(p, version) in loaded_before
                     )
-            except service.STOPS_A_STORE:
-                raise
-            except Exception as exc:  # our own code storing it: rolled back with its transaction
+            except Exception as exc:
+                if service.stops_a_store(exc):
+                    raise
+                # Our own code storing it, or a database error its own values caused: rolled
+                # back with its transaction (the month is its own), and failed.
                 result.periods.append(PeriodResult(p, "failed", version, _ours(exc)))
                 continue
             if loaded.ok:
@@ -1040,7 +1044,7 @@ async def run_reload(
                     PeriodResult(p, "failed", version, "Failed the checks: " + ", ".join(failed))
                 )
     except (Exception, asyncio.CancelledError) as exc:
-        # The database, a time limit or a cancellation (the job's deadline) stopped the run.
+        # The database or a cancellation (the job's deadline) stopped the run.
         # Its row is left as a run cut off leaves it (``attempted``: a try of the months begun),
         # and the months reloaded before it are handed back with it, for their follow-ups.
         result.stopped = exc
@@ -1048,7 +1052,13 @@ async def run_reload(
     result.periods.extend(PeriodResult(p, "not_in_bucket") for p in sorted(missing))
     result.periods.sort(key=lambda r: r.period)
     result.status = _status(result, period)
-    await _finish_run(maker, tenant_id, run_id, result)
+    try:
+        await _finish_run(maker, tenant_id, run_id, result)
+    except (Exception, asyncio.CancelledError) as exc:
+        # The months are reloaded: the run stops here, and the job still queues their
+        # follow-ups (review #277 S2; ``cur.reload`` has no retry, and a second reload finds
+        # them unchanged). The row is left as a run cut off leaves it.
+        result.stopped = exc
     return result
 
 
