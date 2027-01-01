@@ -247,7 +247,7 @@ def test_3d_4_a_door_with_5_weeks_of_readings_covers_5_weeks() -> None:
 
 
 def test_3d_4_weeks_covered_is_whole_weeks_up_to_12() -> None:
-    days = (28, 34, 35, 83, 84, 90)
+    days = (28, 34, 35, 83, 84, 100)  # 100: never more than the window's 12
     got = [weeks_covered(LAST - timedelta(days=n - 1), LAST) for n in days]
     assert got == [4, 4, 5, 11, 12, 12]
 
