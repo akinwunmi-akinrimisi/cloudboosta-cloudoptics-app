@@ -8,7 +8,9 @@ that fails a blocking check is recorded as failed and the previous good one stay
 
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -40,8 +42,18 @@ from cloudoptics.platform.db import get_sessionmaker, scope
 from cloudoptics.platform.ids import uuid7
 from cloudoptics.platform.settings import get_settings
 
+log = logging.getLogger(__name__)
+
 INGESTABLE = ("healthy", "degraded")
+#: What a bill or the bucket can cause: the run goes on with the next version (``load_failed``).
 LOAD_ERRORS = (ClientError, BotoCoreError, ManifestError, OSError, pa.ArrowException)
+#: ``sync_run.error_code`` of a run that any other error stopped (CUR-ROBUST): our side failed.
+INTERNAL = "internal"
+# How long recording a failed run may take, in seconds. After the deadline has cancelled the
+# load nothing else bounds it (the app's connections have no statement_timeout), so a database
+# that stops answering would hold the job, its worker slot and its bills:<connection> lock past
+# the deadline (review #273 S1). TimeoutError is an Exception: the warning below reports it.
+RECORD_S = 30
 
 SourceFactory = Callable[[Any, uuid.UUID], ExportSource]
 
@@ -155,39 +167,61 @@ async def ingest_connection(tenant_id: uuid.UUID, connection_id: uuid.UUID) -> I
         return IngestResult("skipped")
 
     result = IngestResult("up_to_date")
+    label = ""  # the version being loaded, for the run's detail
     try:
-        source = await run_in_threadpool(_source_factory, conn, tenant_id)
-        manifests, result.errors = await run_in_threadpool(_discover, source, conn)
-    except LOAD_ERRORS as exc:
-        result.status = "failed"
-        result.errors.append(_error_code(exc))
-        await _record_run(maker, tenant_id, connection_id, started, result)
-        return result
-
-    settings = get_settings()
-    norm_base = (
-        Path(settings.normalised_dir) / f"tenant={tenant_id}" if settings.normalised_dir else None
-    )
-    for manifest in manifests:
-        if (manifest.billing_period, manifest.export_version) in done:
-            continue
-        label = f"{manifest.billing_period:%Y-%m}@{manifest.export_version}"
         try:
-            loaded = await run_in_threadpool(
-                load_export, source, manifest, norm_base, conn.provider
-            )
+            source = await run_in_threadpool(_source_factory, conn, tenant_id)
+            manifests, result.errors = await run_in_threadpool(_discover, source, conn)
         except LOAD_ERRORS as exc:
-            result.errors.append(f"{label}: {_error_code(exc)}")
-            continue
-        async with maker() as session, session.begin():
-            await scope(session, tenant_id=tenant_id)
-            await _store(session, tenant_id, conn, loaded)
-        if loaded.ok:
-            result.loaded.append(label)
-            result.loaded_periods.append(manifest.billing_period)
-            result.records += loaded.row_count
-        else:
-            result.rejected.append(label)
+            result.status = "failed"
+            result.errors.append(_error_code(exc))
+            await _record_run(maker, tenant_id, connection_id, started, result)
+            return result
+
+        settings = get_settings()
+        norm_base = (
+            Path(settings.normalised_dir) / f"tenant={tenant_id}"
+            if settings.normalised_dir
+            else None
+        )
+        for manifest in manifests:
+            if (manifest.billing_period, manifest.export_version) in done:
+                continue
+            label = f"{manifest.billing_period:%Y-%m}@{manifest.export_version}"
+            try:
+                loaded = await run_in_threadpool(
+                    load_export, source, manifest, norm_base, conn.provider
+                )
+            except LOAD_ERRORS as exc:
+                result.errors.append(f"{label}: {_error_code(exc)}")
+                continue
+            async with maker() as session, session.begin():
+                await scope(session, tenant_id=tenant_id)
+                await _store(session, tenant_id, conn, loaded)
+            if loaded.ok:
+                result.loaded.append(label)
+                result.loaded_periods.append(manifest.billing_period)
+                result.records += loaded.row_count
+            else:
+                result.rejected.append(label)
+    except (Exception, asyncio.CancelledError) as exc:
+        # Anything else (a fault on our side: a bug, the database, the job deadline cancelling
+        # the load) is recorded too before the job fails, so the connection's runs never miss
+        # a failed load (CUR-ROBUST; shape 41). The error type only: a message can carry bill
+        # data. Re-raised, so the job fails (and retries) as before. The versions stored
+        # before it stay, and this version is not in ingest_batch, so the next run tries it.
+        result.errors.append(f"{label}: {type(exc).__name__}" if label else type(exc).__name__)
+        result.status = "partial" if result.loaded else "failed"
+        try:
+            async with asyncio.timeout(RECORD_S):  # works in a cancelled task (3.11+)
+                await _record_run(maker, tenant_id, connection_id, started, result, code=INTERNAL)
+        except Exception as record_exc:  # the original error is the one the job reports
+            log.warning(
+                "cur.ingest: the failed run of %s was not recorded (%s)",
+                connection_id,
+                type(record_exc).__name__,
+            )
+        raise
 
     if result.errors or result.rejected:
         result.status = "partial" if result.loaded else "failed"
@@ -429,7 +463,11 @@ async def _record_run(
     connection_id: uuid.UUID,
     started: datetime,
     result: IngestResult,
+    *,
+    code: str | None = None,
 ) -> None:
+    """One ``sync_run`` row per ingest. ``code``: the error code when the caller knows it
+    (``INTERNAL``); else it follows from the result."""
     async with maker() as session, session.begin():
         await scope(session, tenant_id=tenant_id)
         await session.execute(
@@ -447,9 +485,12 @@ async def _record_run(
                 "status": "succeeded" if result.status == "up_to_date" else result.status,
                 "started": started,
                 "records": result.records,
-                "code": "quality_check_failed"
-                if result.rejected and not result.errors
-                else ("load_failed" if result.errors else None),
+                "code": code
+                or (
+                    "quality_check_failed"
+                    if result.rejected and not result.errors
+                    else ("load_failed" if result.errors else None)
+                ),
                 "detail": "; ".join(result.errors)[:2000] or None,
             },
         )

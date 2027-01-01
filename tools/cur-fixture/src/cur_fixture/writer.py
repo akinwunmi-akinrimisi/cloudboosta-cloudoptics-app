@@ -13,13 +13,27 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pyarrow.parquet as pq
 
 from cur_fixture.generator import Fixture
 
+# The data page version is stated, not left to pyarrow: 27.0 changed its default from "1.0" to
+# "2.0". "1.0" is what this fixture wrote before that and parquet-java's default writer version
+# (DEFAULT_WRITER_VERSION = PARQUET_1_0). AWS does not say which its exports use, so a test in
+# apps/api loads the same bill written both ways (CUR-ROBUST).
+DATA_PAGE_VERSION = "1.0"
 
-def write_export(fixture: Fixture, root: Path, export_name: str = "cloudoptics-cur2") -> Path:
+
+def write_export(
+    fixture: Fixture,
+    root: Path,
+    export_name: str = "cloudoptics-cur2",
+    **parquet_options: Any,
+) -> Path:
+    """``parquet_options``: passed to ``pyarrow.parquet.write_table`` over the defaults
+    (snappy, ``DATA_PAGE_VERSION`` data pages), for example ``data_page_version="2.0"``."""
     period = f"BILLING_PERIOD={fixture.period.label}"
     data_dir = root / export_name / "data" / period
     meta_dir = root / export_name / "metadata" / period
@@ -28,7 +42,12 @@ def write_export(fixture: Fixture, root: Path, export_name: str = "cloudoptics-c
         d.mkdir(parents=True, exist_ok=True)
 
     data_file = data_dir / f"{export_name}-00001.snappy.parquet"
-    pq.write_table(fixture.table, data_file, compression="snappy")
+    options: dict[str, Any] = {
+        "compression": "snappy",
+        "data_page_version": DATA_PAGE_VERSION,
+        **parquet_options,
+    }
+    pq.write_table(fixture.table, data_file, **options)
 
     manifest = {
         "exportName": export_name,
@@ -37,7 +56,8 @@ def write_export(fixture: Fixture, root: Path, export_name: str = "cloudoptics-c
             "start": fixture.period.start.isoformat(),
             "end": fixture.period.end.isoformat(),
         },
-        "dataFiles": [str(data_file.relative_to(root))],
+        # A key as the bucket has it: "/" on every OS (str() gives "\" on Windows).
+        "dataFiles": [data_file.relative_to(root).as_posix()],
         "numRows": fixture.table.num_rows,
         "columns": [{"name": f.name, "type": str(f.type)} for f in fixture.table.schema],
     }

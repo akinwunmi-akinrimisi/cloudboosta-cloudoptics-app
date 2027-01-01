@@ -12,7 +12,7 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 import pytest
 
-from cloudoptics.ingestion.aggregate import DailyAggregator, DailyCost, tag_hash
+from cloudoptics.ingestion.aggregate import DailyAggregator, DailyCost, none_first, tag_hash
 from cloudoptics.ingestion.focus import normalise
 from cloudoptics.ingestion.pipeline import load_export
 from cloudoptics.ingestion.quality import QualityChecks, blocked
@@ -438,3 +438,173 @@ def test_only_real_account_ids_become_accounts() -> None:
     agg = DailyAggregator()
     agg.update(focus.set_column(idx, "SubAccountId", pa.array(ids)))
     assert set(agg.accounts) == {"111111111111", "222222222222", "333333333333"}
+
+
+# --- CUR-ROBUST: a missing key value never stops a load; V1 and V2 data pages -------------
+
+
+def with_line(table: pa.Table, **changes: object) -> pa.Table:
+    """The bill with one more line: a copy of its first Usage line with a resource ID, with
+    ``changes``. The copy's ID is its own, so the duplicate check passes."""
+    usage = table.filter(
+        pc.and_(
+            pc.equal(table["line_item_line_item_type"], "Usage"),
+            pc.not_equal(table["line_item_resource_id"], ""),
+        )
+    )
+    row = usage.slice(0, 1).to_pylist()[0] | {"identity_line_item_id": "cur-robust-extra"}
+    return pa.concat_tables([table, pa.Table.from_pylist([row | changes], schema=table.schema)])
+
+
+#: A Usage line with no usage type (CUR writes "" for "not applicable"), 1.25 USD for 2 units.
+NO_USAGE_TYPE = {
+    "line_item_usage_type": "",
+    "line_item_unblended_cost": 1.25,
+    "line_item_net_unblended_cost": 1.25,
+    "pricing_public_on_demand_cost": 1.25,
+    "line_item_usage_amount": 2.0,
+}
+
+
+def test_none_first_orders_none_before_every_value() -> None:
+    day1, day2 = date(2026, 9, 1), date(2026, 9, 2)
+    keys = [("b", day2), (None, day2), ("a", None), ("a", day1), (None, None)]
+    with pytest.raises(TypeError):
+        sorted(keys)  # the plain key
+    assert sorted(keys, key=lambda k: none_first(*k)) == [
+        (None, None),
+        (None, day2),
+        ("a", None),
+        ("a", day1),
+        ("b", day2),
+    ]
+    plain = [("b", day2), ("a", day2), ("a", day1)]
+    assert sorted(plain, key=lambda k: none_first(*k)) == sorted(plain)  # order kept
+
+
+def test_cur_robust_a_usage_line_with_no_usage_type_keeps_its_own_rows() -> None:
+    """DEP-TRIAGE-2 finding b: the resource has another usage type that day, so the plain sort
+    compared None with a str and the whole export failed (TypeError)."""
+    bill = generate(SEPT).table
+    extra = with_line(bill, **NO_USAGE_TYPE)
+    line = extra.slice(extra.num_rows - 1).to_pylist()[0]
+    day = line["line_item_usage_start_date"].date()
+    before, after = DailyAggregator(), DailyAggregator()
+    before.update(focus_of(bill))
+    after.update(focus_of(extra))
+
+    rows = after.resource_rows()
+    same = [
+        r for r in rows if (r.resource_id, r.usage_date) == (line["line_item_resource_id"], day)
+    ]
+    blank = same[0]
+    assert blank.usage_type == ""  # None first, stored as "" (NOT NULL column)
+    assert len({r.usage_type for r in same}) == len(same) >= 2  # its own row, not merged
+    assert (blank.effective_cost, blank.usage_quantity, blank.list_cost) == (
+        Decimal("1.250000"),
+        Decimal("2.000000"),
+        Decimal("1.250000"),
+    )
+    assert [r for r in rows if r is not blank] == before.resource_rows()  # nothing else moves
+
+    # The daily totals count it, in its own group (usage type null), nothing dropped.
+    def own(r: DailyCost) -> bool:
+        return (r.usage_date, r.account_id, r.service_code, r.charge_category, r.usage_type) == (
+            day,
+            line["line_item_usage_account_id"],
+            line["line_item_product_code"],
+            "Usage",
+            None,
+        )
+
+    daily = after.finish()
+    assert [(r.billed_cost, r.effective_cost) for r in daily if own(r)] == [
+        (Decimal("1.250000"), Decimal("1.250000"))
+    ]
+    assert not [r for r in before.finish() if own(r)]
+    assert [r for r in daily if not own(r)] == before.finish()
+
+
+def test_cur_robust_daily_rows_sort_with_no_account() -> None:
+    """A line with no account: the nulls check blocks such a bill, but the aggregator is shared
+    (Azure bills too), so its sort must not fail either."""
+    agg = DailyAggregator()
+    agg.update(focus_of(with_line(generate(SEPT).table, line_item_usage_account_id=None)))
+    rows = agg.finish()
+    assert rows[0].usage_date == date(2026, 9, 1)
+    assert rows[0].account_id is None
+    assert all(r.account_id is not None for r in rows[1:])
+
+
+def test_cur_robust_split_rows_sort_with_no_date() -> None:
+    bill = generate(SEPT, split=True).table
+    splits = bill.filter(pc.not_equal(bill["split_line_item_parent_resource_id"], ""))
+    row = splits.slice(0, 1).to_pylist()[0] | {
+        "identity_line_item_id": "cur-robust-split",
+        "line_item_usage_start_date": None,
+    }
+    agg = DailyAggregator()
+    agg.update(focus_of(pa.concat_tables([bill, pa.Table.from_pylist([row], schema=bill.schema)])))
+    rows = agg.split_rows()
+    assert rows[0].usage_date is None
+    assert all(r.usage_date is not None for r in rows[1:])
+
+
+def test_cur_robust_a_repeated_tag_key_with_no_value_keeps_the_value() -> None:
+    tags = [("user_env", "prod"), ("user_env", None), ("user_app", "web")]
+    digest, pairs = tag_hash(tags)
+    assert pairs == {"user_app": "web", "user_env": "prod"}
+    assert digest == tag_hash([("user_app", "web"), ("user_env", "prod")])[0]
+
+
+#: PageHeader field 1 (``type``) in Thrift's compact protocol: 0x15 (field 1, i32), then the
+#: zigzag varint of DATA_PAGE (0) or DATA_PAGE_V2 (3) (parquet-format parquet.thrift).
+PAGE_VERSION = {b"\x15\x00": "1.0", b"\x15\x06": "2.0"}
+
+
+def data_page_versions(path: Path) -> set[str]:
+    """The version of every column chunk's first data page, read from the page headers."""
+    with pq.ParquetFile(path) as parquet:
+        meta = parquet.metadata
+    found: set[str] = set()
+    with path.open("rb") as raw:
+        for g in range(meta.num_row_groups):
+            for c in range(meta.num_columns):
+                raw.seek(meta.row_group(g).column(c).data_page_offset)
+                found.add(PAGE_VERSION.get(raw.read(2), "other"))
+    return found
+
+
+def test_cur_robust_v1_and_v2_data_pages_load_the_same(tmp_path: Path) -> None:
+    """AWS does not document the data page version of its exports (dataexports-export-delivery,
+    read 1 Jan 2027). pyarrow 26 writes V1 pages by default and 27 writes V2, so CI would load
+    only one kind: this bill is written both ways, in several row groups and small pages (V2
+    pages start on a row boundary, which the map columns test), and must load the same."""
+    fixture = generate(SEPT, split=True, capacity_reservation=True)
+    loads = {}
+    for version in ("1.0", "2.0"):
+        root = tmp_path / version
+        write_export(
+            fixture,
+            root / "cloudoptics",
+            data_page_version=version,
+            data_page_size=4096,
+            row_group_size=300,
+        )
+        (data,) = root.rglob("*.snappy.parquet")
+        assert data_page_versions(data) == {version}
+        source = LocalExportSource(root)
+        (key,) = manifest_keys(source.list_keys("cloudoptics/")).values()
+        manifest = parse_manifest(key, source.read_text(key), bucket=None, prefix="cloudoptics")
+        loads[version] = load_export(source, manifest)
+
+    v1, v2 = loads["1.0"], loads["2.0"]
+    assert v1.ok
+    assert v1.rows and v1.resource_rows and v1.split_rows and v1.tag_sets
+    assert (v2.row_count, v2.rows, v2.resource_rows, v2.split_rows) == (
+        v1.row_count,
+        v1.rows,
+        v1.resource_rows,
+        v1.split_rows,
+    )
+    assert (v2.checks, v2.tag_sets, v2.accounts) == (v1.checks, v1.tag_sets, v1.accounts)

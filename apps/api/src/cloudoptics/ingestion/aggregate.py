@@ -176,11 +176,34 @@ class _Sums:
             self.quantity = (self.quantity or 0.0) + other.quantity
 
 
+def none_first(*values: Any) -> tuple[Any, ...]:
+    """A sort key over ``values`` that puts None before every other value, at each position.
+
+    Python cannot order None against a str, a date or bytes (``TypeError``), and any text key
+    from the bill can be None: ``focus._text`` reads CUR's "" ("not applicable") as null. One
+    line could stop the whole load: a Usage line with a resource ID and no usage type, on a
+    resource with another usage type that day (DEP-TRIAGE-2 finding b, CUR-ROBUST).
+
+    Each value is preceded by whether it is set: ``(False, None)`` sorts before ``(True, v)``,
+    and two Nones are equal (never compared with ``<``). Values that are never None keep the
+    order they had. Flat, one tuple per row: a sort of 400,000 resource rows takes about a
+    quarter longer than with the plain key (a tuple of pairs took more than twice as long)."""
+    key: list[Any] = []
+    for value in values:
+        key.append(value is not None)
+        key.append(value)
+    return tuple(key)
+
+
 def tag_hash(tags: list[tuple[str, str]] | None) -> tuple[bytes | None, dict[str, str]]:
-    """SHA-256 of the sorted tag pairs; ``None`` for untagged rows."""
+    """SHA-256 of the sorted tag pairs; ``None`` for untagged rows.
+
+    AWS writes a key only when it has a value (resource_tags, CUR 2.0 data dictionary, read
+    1 Jan 2027), so keys are unique. A map that repeats a key with a null value would have
+    compared None with a str; sorted None first, the last value (a real one) is kept."""
     if not tags:
         return None, {}
-    pairs = dict(sorted(tags))
+    pairs = dict(sorted(tags, key=lambda kv: none_first(*kv)))
     canonical = json.dumps(pairs, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode()).digest(), pairs
 
@@ -343,7 +366,7 @@ class DailyAggregator:
             if key[1] and ACCOUNT_ID.fullmatch(key[1])
         ]
         rows.sort(
-            key=lambda r: (
+            key=lambda r: none_first(
                 r.usage_date,
                 r.account_id,
                 r.parent_resource_id,
@@ -362,13 +385,22 @@ class DailyAggregator:
         return [",".join(sorted(v)) if n == lines else None for n, v in seen]
 
     def resource_rows(self) -> list[ResourceDailyCost]:
-        rows = [
+        """Sorted by day, account, resource and usage type, None first (``none_first``).
+
+        A Usage line with no usage type keeps its own row, with usage type "" (what CUR wrote;
+        ``cost_resource_daily.usage_type`` is NOT NULL, as split rows store it), so its cost is
+        neither dropped nor added to another usage type's row."""
+        keyed = sorted(
+            self._resource_sums.items(),
+            key=lambda item: none_first(item[0][0], item[0][1], item[0][5], item[0][4]),
+        )
+        return [
             ResourceDailyCost(
                 usage_date=key[0],
                 account_id=key[1],
                 service_code=key[2],
                 region_id=key[3],
-                usage_type=key[4],
+                usage_type=key[4] or "",
                 resource_id=key[5],
                 tag_set_hash=key[6],
                 effective_cost=_money(cost),
@@ -379,12 +411,8 @@ class DailyAggregator:
                 capacity_reservation_status=self._capacity_reservation(key, lines)[0],
                 capacity_reservation_type=self._capacity_reservation(key, lines)[1],
             )
-            for key, (cost, quantity, list_cost, list_n, sp, ri, lines) in (
-                self._resource_sums.items()
-            )
+            for key, (cost, quantity, list_cost, list_n, sp, ri, lines) in keyed
         ]
-        rows.sort(key=lambda r: (r.usage_date, r.account_id, r.resource_id, r.usage_type))
-        return rows
 
     def _amortise_commitment_fees(self) -> dict[tuple[Any, ...], _Sums]:
         """The sums with each day's used commitment taken off that day's recurring fees.
@@ -436,5 +464,7 @@ class DailyAggregator:
             )
             for key, s in merged.items()
         ]
-        rows.sort(key=lambda r: (r.usage_date, r.account_id, r.service_code, r.charge_category))
+        rows.sort(
+            key=lambda r: none_first(r.usage_date, r.account_id, r.service_code, r.charge_category)
+        )
         return rows
