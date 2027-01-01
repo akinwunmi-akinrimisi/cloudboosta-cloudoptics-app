@@ -24,12 +24,14 @@ from cloudoptics.costmap.profile.features import (
     MIN_HISTORY_DAYS,
     QUIET_SHARE,
     ZERO_TRAFFIC_METRICS,
+    Parsed,
     StaticFacts,
     compute,
     demand,
+    first_hour,
     zone,
 )
-from cloudoptics.costmap.profile.series import Series, SeriesKey
+from cloudoptics.costmap.profile.series import Series, SeriesKey, parse_key
 
 FIXTURES = Path(__file__).parent / "fixtures" / "profile"
 COSTMAP = Path(__file__).parents[1] / "src" / "cloudoptics" / "costmap"
@@ -508,6 +510,25 @@ def test_demand_of_a_door_with_no_request_in_the_whole_read_is_zero_from_first_s
     got = demand(None, series, now=NOW)
     assert got is not None and got.start == END - timedelta(hours=n)
     assert set(got.values) == {0.0} and len(got.values) == n
+
+
+def test_first_hour_reads_counts_only() -> None:
+    """#274 review round 1 N4: the hour a count's zeros start comes from counts only. A CPU
+    series read with it (none is today, but nothing stops a caller) never starts a count's
+    zeros, even carrying a start of its own."""
+    early, late = END - timedelta(days=20), END - timedelta(days=5, minutes=30)
+    cpu = Parsed(
+        parse_key(_key("AWS/EC2", "CPUUtilization", "AutoScalingGroupName=g", "Average")),
+        _hours(24, 30.0),
+        known_from=early,
+    )
+    req = Parsed(
+        parse_key(_key("AWS/ApplicationELB", "RequestCount", "LoadBalancer=app/a/1", "Sum")),
+        _hours(24, 1.0),
+        known_from=late,
+    )
+    assert first_hour([cpu]) is None
+    assert first_hour([cpu, req]) == END - timedelta(days=5, hours=1)
 
 
 def test_capacity_weighted_cpu_counts_busy_hours_by_their_capacity() -> None:

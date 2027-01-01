@@ -334,6 +334,23 @@ def test_backtest_door_that_existed_but_was_quiet_at_the_years_start() -> None:
     assert got is not None and got[:33] == [0.0] * 33 and got[33] == 50.0
 
 
+def test_backtest_target_groups_series_show_its_load_balancer() -> None:
+    """The resource rule's direction (round 1 mutant R3): a target group's series carry its
+    load balancer's dimension too, so they show the load balancer was there; a door read at
+    the load balancer, quiet for the year's first 30 hours, reads those hours as zero when its
+    target group's healthy hosts were read then. (The other way round, the load balancer's
+    series never show a target group: see the test above.)"""
+    y = year()
+    hours = sum(y.months)
+    quiet = tuple(None if h < 30 else v for h, v in enumerate(y.requests))
+    stored = {k: v for k, v in y.stored().items() if k[0] != REQUESTS}
+    stored[(LB_REQUESTS, 3600)] = Series(y.start, 3600, quiet)
+    assert deploy_jobs.year_demand(stored, y.start, hours) is None
+    stored[(HEALTHY, 3600)] = Series(y.start, 3600, (3.0,) * hours)
+    got = deploy_jobs.year_demand(stored, y.start, hours)
+    assert got is not None and got[:30] == [0.0] * 30 and got[30:] == y.requests[30:]
+
+
 def test_backtest_quiet_door_is_reported_when_its_target_group_was_there() -> None:
     """The same, through the back-test: the door's first request 30 hours into the year, its
     target group's healthy hosts read from the year's first hour."""
