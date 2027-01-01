@@ -54,7 +54,10 @@ def _log_rules() -> PytestHooks:
     """Every test sees the log rules production runs with (``logs.install``, as the API, the
     worker and the migrations set them), whichever test runs first (PR #270 review, N15).
     pytest's own hooks for an exception in ``__del__`` or in a thread are kept (they make it a
-    test warning); test_log_hygiene.py installs and checks ours. Returns pytest's hooks."""
+    test warning); test_log_hygiene.py installs and checks ours. Those two print an
+    exception's text in the warnings summary (public CI logs): acceptable because a test's data
+    is made up, so never put a real secret or a real person's data in a test. Returns pytest's
+    hooks."""
     from cloudoptics.platform import logs
 
     hooks = sys.unraisablehook, threading.excepthook

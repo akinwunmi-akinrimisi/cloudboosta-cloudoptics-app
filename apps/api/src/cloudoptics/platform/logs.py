@@ -53,8 +53,10 @@ request data too (a validation error's input, a URL's query). So:
 What this cannot do (review of PR #270, 1 Jan 2027): text made from an exception is found by
 matching its whole ``str`` and ``repr``, so only part of that text (``str(exc)[:40]``, or
 escaped), or an exception kept and logged later, outside its ``except`` block and without
-``exc_info``, is not recognised. The source scan (``tests/test_log_hygiene.py``) keeps our own
-handlers from doing either. Three paths are not used and must stay so: a formatter or shipper
+``exc_info``, is not recognised. structlog's fields are made safe only at the top: text made
+from an exception inside a dict or list field (``detail={"why": str(exc)}``) is printed. The
+source scan (``tests/test_log_hygiene.py``) keeps our own handlers from doing any of these.
+Three paths are not used and must stay so: a formatter or shipper
 that emits a record's extra fields (Procrastinate's ``extra`` holds the raw job and
 ``exception=str(exc)``), asyncio's debug mode (``PYTHONASYNCIODEBUG``, ``-X dev``: it prints a
 callback's arguments), and pickling records (``SocketHandler``: the handled exception travels
@@ -92,7 +94,14 @@ import threading
 import traceback
 import warnings
 from collections.abc import Mapping, MutableMapping
-from types import TracebackType
+from types import (
+    AsyncGeneratorType,
+    BuiltinFunctionType,
+    CoroutineType,
+    FunctionType,
+    GeneratorType,
+    TracebackType,
+)
 from typing import Any, TextIO
 
 import psycopg
@@ -135,6 +144,17 @@ MAX_DEPTH = 4
 MIN_TEXT = 4
 #: A function's or a class's qualified name (``Dropped.__del__``, ``f.<locals>.g``).
 _QUALNAME = re.compile(r"[A-Za-z_][\w.<>]{0,199}")
+#: The objects whose own qualified name an unraisable exception's line shows: code names them
+#: (none of these types can be subclassed, so the attribute is theirs); any other object is
+#: named by its type. A class's name is read through ``type``'s own descriptor.
+_NAMED_BY_CODE = (
+    FunctionType,
+    BuiltinFunctionType,
+    GeneratorType,
+    CoroutineType,
+    AsyncGeneratorType,
+)
+_TYPE_QUALNAME = vars(type)["__qualname__"]
 #: Words only: the ``err_msg`` Python gives an unraisable exception ("Exception ignored while
 #: finalizing generator"). Python 3.14 can add an object's repr to it, which is not shown.
 _WORDS = re.compile(r"[A-Za-z][A-Za-z ]{0,199}")
@@ -500,21 +520,44 @@ def _handle_error(self: logging.Handler, record: logging.LogRecord) -> None:
         )
 
 
+def _object_name(obj: object) -> str:
+    """How an unraisable exception's line names the object it came from: a function's, a
+    class's, a generator's or a coroutine's qualified name, else its type's, each only with a
+    name's shape. Nothing the object computes is read: a proxy's ``__getattr__`` could answer
+    with data, or fail with it."""
+    kind = type(obj)
+    try:
+        if issubclass(kind, _NAMED_BY_CODE):
+            name = obj.__qualname__  # type: ignore[attr-defined]
+        elif issubclass(kind, type):
+            name = _TYPE_QUALNAME.__get__(obj)
+        else:
+            name = _TYPE_QUALNAME.__get__(kind)
+        if isinstance(name, str) and _QUALNAME.fullmatch(name):
+            return name
+    except Exception:  # noqa: S110 - named by its type below
+        pass
+    name = _TYPE_QUALNAME.__get__(kind)
+    return name if isinstance(name, str) and _QUALNAME.fullmatch(name) else "object"
+
+
 def _unraisablehook(unraisable: sys.UnraisableHookArgs) -> None:
     """``sys.unraisablehook``: an exception Python cannot raise (in ``__del__``, a finaliser,
     a callback). Python prints the object's repr, which can hold its data (a callback's
-    arguments); this prints the object's qualified name (or its type's), Python's message if it
-    is words only, and ``traceback_text``."""
-    exc = unraisable.exc_value
-    msg = unraisable.err_msg
-    where = msg if isinstance(msg, str) and _WORDS.fullmatch(msg) else "Exception ignored in"
-    if unraisable.object is not None:
-        name = getattr(unraisable.object, "__qualname__", None)
-        if not (isinstance(name, str) and _QUALNAME.fullmatch(name)):
-            name = type(unraisable.object).__qualname__
-        where += f": {name}"
-    tb = unraisable.exc_traceback
-    _print(where + "\n" + traceback_text((unraisable.exc_type, exc, tb)))
+    arguments); this prints the object's name (``_object_name``), Python's message if it is
+    words only, and ``traceback_text``. It never fails itself: Python would print that failure
+    with its text."""
+    try:
+        msg = unraisable.err_msg
+        where = msg if isinstance(msg, str) and _WORDS.fullmatch(msg) else "Exception ignored in"
+        if unraisable.object is not None:
+            where += f": {_object_name(unraisable.object)}"
+        info: ExcInfo = (unraisable.exc_type, unraisable.exc_value, unraisable.exc_traceback)
+        text = where + "\n" + traceback_text(info)
+    except Exception:
+        text = f"Exception ignored: {WITHHELD}"
+    with contextlib.suppress(Exception):
+        _print(text)
 
 
 def _thread_excepthook(args: threading.ExceptHookArgs) -> None:

@@ -451,6 +451,71 @@ def test_an_exception_in_a_finaliser_is_printed_without_its_values(monkeypatch, 
     assert watch() is None
 
 
+def test_the_unraisable_hook_names_an_object_only_by_its_code(monkeypatch, capsys) -> None:  # type: ignore[no-untyped-def]
+    """Nits round, R2-N1: the object an unraisable exception came from is named by its own
+    qualified name only when it is a function, a type, a generator or a coroutine (a name our
+    code or a library set), and only when that has a name's shape; anything else by its type.
+    An object that fails on any attribute (with data in the failure) or answers any attribute
+    with data reveals nothing, and the hook itself never fails: Python would print that
+    failure with its text."""
+    from cloudoptics.platform import logs
+
+    monkeypatch.setattr(sys, "unraisablehook", sys.__unraisablehook__)
+    logs.install()
+    person = "JaneLeakprobeSmith"  # a name's shape, and a person's
+
+    class Watched:
+        """Its weak reference's callback fails when it goes."""
+
+    class Failing:
+        """A callback that fails, as does reading any attribute it lacks, with data."""
+
+        def __call__(self, _ref: object) -> None:
+            raise PlantedError("callback failed")
+
+        def __getattr__(self, name: str) -> Any:
+            raise PlantedError(f"{EMAIL} {TOKEN}")
+
+    class Answering:
+        """A callback that fails, and answers any attribute it lacks with a person's name."""
+
+        def __call__(self, _ref: object) -> None:
+            raise PlantedError("callback failed")
+
+        def __getattr__(self, name: str) -> Any:
+            return person
+
+    def renamed(_ref: object) -> None:
+        raise PlantedError("callback failed")
+
+    renamed.__qualname__ = f"notify {EMAIL}"  # code can set any text here
+    watches = []
+    for callback in (Failing(), Answering(), renamed):
+        watched = Watched()
+        watches.append(weakref.ref(watched, callback))
+        del watched
+    gc.collect()
+    # The hook's own failure (here a traceback that cannot be read) is not passed on.
+    sys.unraisablehook(
+        SimpleNamespace(  # type: ignore[arg-type]
+            exc_type=PlantedError,
+            exc_value=PlantedError(TOKEN),
+            exc_traceback=Failing(),
+            err_msg=None,
+            object=None,
+        )
+    )
+    said = capsys.readouterr().err
+    assert not leaked(said) and person not in said, said
+    lines = said.splitlines()
+    assert "Exception ignored in: " + Failing.__qualname__ in lines, said
+    assert "Exception ignored in: " + Answering.__qualname__ in lines, said
+    assert "Exception ignored in: function" in lines, said
+    assert lines.count("PlantedError") == 3, said
+    assert lines[-1] == f"Exception ignored: {logs.WITHHELD}", said
+    assert [w() for w in watches] == [None, None, None]
+
+
 def test_an_exception_in_a_thread_is_printed_without_its_values(monkeypatch, capsys) -> None:  # type: ignore[no-untyped-def]
     """Review round 2, S5: Python's ``threading.excepthook`` prints a thread's exception with
     its text (it does not go through ``sys.excepthook``)."""
