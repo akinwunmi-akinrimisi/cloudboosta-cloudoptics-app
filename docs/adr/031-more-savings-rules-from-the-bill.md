@@ -1070,11 +1070,11 @@ Decision:
    credited later." (review round 2: n-r1-3). Never credited; the analysis reopens it if the
    changed rule finds it again.
    - Only a row the latest run did not find moves on `rule_changed` (`Item.stale`; review
-     round 2: S-r1-1). The daily check (`jobs.run`, 06:23 UTC) has no run of its own, so it
-     reads the workspace's newest run stored (`NEWEST_RUN`: the highest `generation_id`, as
-     each run stamps every row it finds). A row that run still found was found by the old
-     version, which shows nothing about the new one, so it waits for a run under the new
-     version. As built in round 1, the daily check read every row of a bumped rule as no
+     round 2: S-r1-1). The daily check (`jobs.run`, 06:23 UTC) has no run of its own, so for
+     the rows whose rule changed it reads the workspace's newest run stored (`NEWEST_RUN`: the
+     highest `generation_id`, as each run stamps every row it finds). A row that run still
+     found was found by the old version, which shows nothing about the new one, so it waits
+     for a run under the new version. As built in round 1, the daily check read every row of a bumped rule as no
      longer found. So after a deploy and before the next run, or for good in a workspace
      whose connection failed (it gets daily checks but no runs), a done row 10 days old
      ended `expired` while the rule still found it, and the next run opened it again. A run
@@ -1082,6 +1082,24 @@ Decision:
      an early end, though a done row's check can then read `unchanged` in the daily check
      and `rule_changed` after a run, until a run finds something again (no table records a
      workspace's runs; one would need a migration).
+   - The daily check leaves the rows of unchanged rules to the runs, as before round 2: the
+     run that no longer finds one closes it by its own check (review round 3: S-r2-1). Round
+     2 read the newest run for every row, and a run took its generation from the worker's
+     clock (`time.time()`), so a run stored by a worker whose clock ran ahead stayed the
+     newest run after later ones. The daily check then read every row the later run found as
+     no longer found: in the reviewer's probe (one run 60 seconds ahead, a resource deleted,
+     the next run on a right clock) it verified an R7 row that run had just found, crediting
+     $5.10 a month (a verified row is never opened again), and closed 10 others as resolved
+     outside Cloudoptics. Two changes, both made: a run now stores at the greater of the clock
+     and `NEWEST_RUN` + 1, read in its own transaction, so a later run always has the higher
+     generation whatever the clock (this also lets that run's own check see the rows it did
+     not find, which a lower generation hid); and the daily check uses the newest run only
+     where it is needed, the rows whose rule changed. One workspace's runs are one at a time:
+     the job's run lock (`analysis.jobs.defer_analysis`, shared with the daily check), and
+     staging and production run only queued jobs (`jobs_mode = "queue"`). In the inline mode
+     of local runs and tests two requests can still run at once, as before. After a clock
+     that ran ahead, the generation stays a step above the last one until the clock catches
+     up: it is an order, and nothing reads it as a time.
    - A row the run opens again forgets its earlier mark, check and saving (`done_at`, the
      baseline, `verification`, `verified_at`, the change date and the realised saving), as a
      reopen by hand does (`routes.SET_STATUS`; review round 2: S-r1-2). It kept them, so when
@@ -1119,9 +1137,10 @@ Decision:
      `registry.ENGINE_VERSION`: CI fails with "bump the engine version" otherwise, and
      decision 2 then reads every row the next run does not find as `rule_changed`. Not in it:
      the rules (each has its own entry), verification, and the loaders the rules' entries
-     already cover (`ENGINE_LEAVES` in `rule_digests.py` gives the reason for each). Round 2
-     recorded it once at the same version, with the reason in the file: the upsert's reopen
-     forgets more columns (decision 4, S-r1-2), which changes no finding, key or status.
+     already cover (`ENGINE_LEAVES` in `rule_digests.py` gives the reason for each). Rounds 2
+     and 3 recorded it at the same version, with the reason in the file: the upsert's reopen
+     forgets more columns (decision 4, S-r1-2), and a run's generation is above the newest
+     stored (decision 4, S-r2-1). Neither changes a finding, key or status.
    - R8 (S3): it sizes the plan from the bill less the savings of the open R4-R7 and R16
      recommendations (`commitments.service.netted_savings`, primaries only), so how those
      rules size a saving decides what R8 finds. AWS Cost Optimization Hub does the same ("stopping an
