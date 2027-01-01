@@ -850,6 +850,34 @@ async def test_cur_continue_n2_a_run_not_recorded_is_logged_without_any_message(
     assert not any(EMAIL in r.getMessage() for r in caplog.records)
 
 
+async def test_cur_continue_months_stored_by_a_run_that_cannot_be_recorded_get_their_follow_ups(
+    client: AsyncClient, login, owner_sql, bucket, monkeypatch, follow_ups
+) -> None:
+    """Both months store, then recording the run meets a database error: the job fails (its
+    retry runs) after queuing both months' follow-ups. The retry finds them loaded and
+    queues nothing, so this is the only time they are queued."""
+    from cloudoptics.platform.db import get_sessionmaker
+
+    tenant, connection, _ = await connected(client, login, owner_sql)
+    for period in (AUG, SEPT):
+        write_export(generate(period), bucket / "cloudoptics")
+    real_record = service._record_run
+
+    async def record_fails(*args, **kwargs):  # type: ignore[no-untyped-def]
+        async with get_sessionmaker()() as session, session.begin():
+            await session.execute(text("SELECT CAST(:v AS date)"), {"v": EMAIL})
+
+    monkeypatch.setattr(service, "_record_run", record_fails)
+    with pytest.raises(DBAPIError) as raised:
+        await jobs.ingest(tenant, connection)
+    assert raised.value.orig.sqlstate == "22007"  # type: ignore[union-attr]
+    assert follow_ups == [[month(AUG), month(SEPT)]]
+
+    monkeypatch.setattr(service, "_record_run", real_record)
+    assert await jobs.ingest(tenant, connection) == "up_to_date"
+    assert follow_ups == [[month(AUG), month(SEPT)]]
+
+
 @pytest.mark.parametrize(
     ("step", "error"),
     [("load_export", TimeoutError), ("_store", ConnectionResetError)],
