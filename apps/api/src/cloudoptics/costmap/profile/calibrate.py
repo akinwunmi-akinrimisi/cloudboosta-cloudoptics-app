@@ -226,9 +226,9 @@ def _aligned(
     r_parts = demand_parts(items)
     if not r_parts:
         return None
-    # YEAR-DEMAND: ``hourly`` leaves a count's hours before its own first point unknown, so the
-    # hours before a new door (or before Container Insights was on) are not fitted as hours of
-    # no requests (or no tasks) at whatever CPU the compute ran then.
+    # YEAR-DEMAND: ``hourly`` leaves a count's hours unknown until its resource is known to
+    # exist, so the hours before a new door (or before Container Insights was on) are not fitted
+    # as hours of no requests (or no tasks) at whatever CPU the compute ran then.
     r_h = hourly(r_parts, f)
     cpu_avg_h = fleet_cpu(items, f)
     if workload.kind == "asg":

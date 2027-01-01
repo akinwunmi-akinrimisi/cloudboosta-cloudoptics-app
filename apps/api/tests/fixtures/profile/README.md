@@ -13,3 +13,6 @@ fixture's `working` lines) and checked to 1e-9.
   100 requests an hour, every other hour 10. Minute tier: 1 a minute, ten minutes at 101.
 - `spiky_worker.json`: a Lambda function fed by an SQS queue, 28 days. 3,600 messages at
   02:00-02:59 UTC each day, none otherwise; minute tier 60 a minute in that hour.
+  The queue's depth and age have points from 00:00 on the first day, so the queue existed
+  and its first two hours are zero messages (YEAR-DEMAND review round 1 S2). No series of
+  the function has a point before 02:00, so its concurrency is read over 670 hours.

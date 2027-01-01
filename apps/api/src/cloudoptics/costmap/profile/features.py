@@ -6,10 +6,11 @@ did not measure (S49).
 
 **Missing points.** For the ``ZERO_TRAFFIC_METRICS`` (request, message, invocation and task
 counts, which CloudWatch publishes only when non-zero, ADR-024 §2.2) a missing point inside the
-series' window is a zero from the count's own first point on (``first_hour``, the oldest of
-the series read together; with no point at all, from the workload's first seen). Before it
-the hour is unknown: a load balancer, queue or Container Insights series newer than the
-compute has no point before it existed (YEAR-DEMAND). For every other metric
+series' window is a zero from the hour its resource is known to exist (``first_hour``: the
+first point of any stored series of the same load balancer, target group, queue, API or
+function, the oldest of the series read together; with no point at all, from the workload's
+first seen). Before it the hour is unknown: a load balancer, queue or Container Insights series
+newer than the compute has no point before it existed (YEAR-DEMAND). For every other metric
 (utilisation, latency) a missing point is "couldn't check", never a zero.
 
 **Windows.** All end on the last whole hour the stored tier-H series reach (at most ``now``).
@@ -214,19 +215,61 @@ def _present(values: Values) -> list[float]:
     return [v for v in values if v is not None]
 
 
+def _counts(key: Key) -> bool:
+    return f"{key.namespace}/{key.metric}" in ZERO_TRAFFIC_METRICS
+
+
 @dataclass(frozen=True)
 class Parsed:
     key: Key
     series: Series
+    #: A count's resource is known to exist from here (``exists_from``); ``None`` for a metric
+    #: that is not a count, or when no stored series of the resource has a point.
+    known_from: datetime | None = None
 
     @property
     def zero_traffic(self) -> bool:
-        return f"{self.key.namespace}/{self.key.metric}" in ZERO_TRAFFIC_METRICS
+        return _counts(self.key)
+
+
+def _of_resource(count: Key, other: Key) -> bool:
+    """``other`` is a series of ``count``'s resource or of a part of it: the same account,
+    Region and namespace, and every dimension of the count with the same value. A target
+    group's series carry its load balancer's dimension too, so they show the load balancer
+    existed; the load balancer's own series do not show that a target group did (it can be
+    newer). Another namespace is another resource (``AWS/ECS`` CPU is read before Container
+    Insights is on)."""
+    return (other.account_id, other.region, other.namespace) == (
+        count.account_id,
+        count.region,
+        count.namespace,
+    ) and all(other.dimensions.get(d) == v for d, v in count.dimensions.items())
+
+
+def exists_from(count: Key, firsts: Sequence[tuple[Key, datetime]]) -> datetime | None:
+    """The first point of any stored series of ``count``'s resource (``firsts``: each stored
+    series' key and first point, at any period), or ``None``.
+
+    A count has no point while nothing flows, so its own first point is the first request, not
+    the resource's start. Other series of the same resource are reported whether or not
+    anything flows: an ALB's ``ConsumedLCUs`` ("Reporting criteria: Always reported"), a target
+    group's ``HealthyHostCount`` ("Reported if there are registered targets"), an SQS queue's
+    depth and age ("Reported if the queue is active"). Where the resource has none (API
+    Gateway, CloudFront and Lambda report only on requests; Container Insights has no point
+    before it is on), this is the count's own first point (YEAR-DEMAND review round 1 S2;
+    ADR-024 §2.4)."""
+    seen = [t for key, t in firsts if _of_resource(count, key)]
+    return min(seen) if seen else None
 
 
 def parsed(series: Mapping[SeriesKey, Series], period: int) -> list[Parsed]:
+    """The stored series of ``period``, each count with the hour its resource is known from
+    (over the stored series of every period: a minute series' resource is known from its
+    hourly series too)."""
+    keys = {k: parse_key(k) for k, _ in series}
+    firsts = [(keys[k], t) for (k, _), s in series.items() if (t := _first_point(s)) is not None]
     return [
-        Parsed(parse_key(k), s)
+        Parsed(keys[k], s, exists_from(keys[k], firsts) if _counts(keys[k]) else None)
         for (k, p), s in sorted(series.items(), key=lambda kv: kv[0])
         if p == period
     ]
@@ -329,28 +372,31 @@ def combine(columns: Sequence[Values], how: Callable[[list[float]], float]) -> V
 
 
 def first_hour(items: Sequence[Parsed]) -> datetime | None:
-    """The hour the series read together start: the first point of the oldest of them (an older
-    and a newer target group: the older one's), on the hour; ``None`` when none has a point.
+    """The hour the counts among ``items`` are known from: the earliest ``known_from`` of them
+    (an older and a newer target group: the older one's), on the hour; ``None`` when no count
+    among them is known. Only counts: a missing point of any other metric is never a zero.
 
     No collector stores when a load balancer, target group, queue or function was created, so a
     series is read a year back and stored from the read's start, with no point before the
     resource existed (``cw_reader.read_call``). A count's hours before this one are unknown,
     never zero (ADR-024 §2.4, §4.5.1; #261 review S2, YEAR-DEMAND). The one rule every reader of
     a count shares: ``hourly`` (the profile's features and calibration, judge (c)'s window), the
-    report's demand series (``demand``) and the back-test's year (``deploy_jobs.year_demand``)."""
-    seen = [t for p in items if (t := _first_point(p.series)) is not None]
+    minutes (``_minutes``), the report's demand series (``demand``) and the back-test's year
+    (``deploy_jobs.year_demand``)."""
+    seen = [p.known_from for p in items if p.zero_traffic and p.known_from is not None]
     return _floor(min(seen), HOUR) if seen else None
 
 
 def hourly(items: Sequence[Parsed], f: Frame, how: Callable[[list[float]], float] = sum) -> Values:
     """``items`` on ``f``'s hours, combined by ``how``. A zero-traffic count's gap is 0 only
-    from the items' own first point (``first_hour``): a quiet hour, since CloudWatch reports no
-    point while nothing flows. Before it the hour is unknown (``None``), so a load balancer,
-    queue or Container Insights series newer than the workload's first seen never reads as
-    months of zero. With no point at all, from the workload's first seen (a door with no
-    request in the whole read, a function never invoked)."""
+    from the hour its resource is known to exist (``first_hour``): a quiet hour, since
+    CloudWatch reports no count while nothing flows. Before it the hour is unknown (``None``),
+    so a load balancer, queue or Container Insights series newer than the workload's first seen
+    never reads as months of zero. With no point at all, from the workload's first seen (a door
+    with no request in the whole read and nothing else of it stored, a function never
+    invoked)."""
     since = f.first_seen
-    if any(p.zero_traffic for p in items) and (first := first_hour(items)) is not None:
+    if (first := first_hour(items)) is not None:
         since = max(since, first)
     return combine([on_grid(p, f.start, f.hours, HOUR, since) for p in items], how)
 
@@ -383,13 +429,15 @@ def demand(
 ) -> Series | None:
     """Hourly (or, with ``period=60``, per-minute) demand of the workload, on one grid.
 
-    The series starts at the demand metric's own first point (``first_hour``), not the
-    workload's: a front door newer than the compute (a load balancer or target group added or
-    replaced) has no point before it existed, and those hours are unknown, not zero traffic
-    (ADR-024 §4.5.1; PR #261 review S2). Zero-traffic gaps are 0 only from there on. With no
-    point at all, the workload's first seen stands (a door with no request in the whole read).
-    Only the report job calls this (``deploy_jobs``); the profile's own features read
-    ``hourly`` on the workload's frame, with the same first point (YEAR-DEMAND)."""
+    The series starts where the demand's resource is known to exist (``first_hour``: its
+    first point, or an earlier point of the load balancer's, target group's or queue's other
+    series), not where the workload is: a front door newer than the compute (a load balancer or
+    target group added or replaced) has no point before it existed, and those hours are
+    unknown, not zero traffic (ADR-024 §4.5.1; PR #261 review S2). Zero-traffic gaps are 0
+    only from there on. With no point at all, the workload's first seen stands (a door with no
+    request in the whole read and nothing else of it stored). Only the report job calls this
+    (``deploy_jobs``); the profile's own features read ``hourly`` on the workload's frame, with
+    the same rule (YEAR-DEMAND)."""
     del workload  # the series are already the workload's own (``queries_for([w])``)
     f = frame(series, now=now or datetime.now(UTC), tz="UTC")
     parts = demand_parts(parsed(series, period))
@@ -509,16 +557,17 @@ def _concurrency(items: Sequence[Parsed], f: Frame, r: Values) -> Values:
     return []
 
 
-def _minutes(
-    items_m: Sequence[Parsed], f: Frame, first: datetime | None
-) -> tuple[Values, str | None]:
+def _minutes(items_m: Sequence[Parsed], f: Frame) -> tuple[Values, str | None]:
     """Tier F's minutes, at most ``F_DAYS`` back from the frame's end and never past it: the
     store keeps minutes read after the profile's ``now`` (a later run, or the store's 15 days),
     and they must not enter a profile worked out as of an earlier time (a stored-only rewrite).
 
-    ``first``: the hourly demand's ``first_hour``. Minutes before it are unknown, not zero
-    (YEAR-DEMAND); it comes from tier H because the minutes are kept only 15 days, so their own
-    first point is where the store begins, not where the door does."""
+    Minutes before their own resource is known to exist (``first_hour`` of these minute
+    series) are unknown, not zero (YEAR-DEMAND). ``parsed`` takes that from every stored series
+    of the resource, hourly ones included: the minutes are kept only 15 days, so their own first
+    point is where the store begins, not where the door does. It is the minutes' own resource
+    (the load balancer's; a target group has no per-minute read, ``plan._alb``), not the hourly
+    demand's, which can be a newer target group (review round 1 S1)."""
     parts = demand_parts(items_m)
     if not parts:
         return [], None
@@ -527,6 +576,7 @@ def _minutes(
     if start >= end:
         return [], None
     n = int((end - start).total_seconds() // MINUTE)
+    first = first_hour(parts)
     since = f.first_seen if first is None else max(f.first_seen, first)
     cols = [on_grid(p, start, n, MINUTE, since) for p in parts]
     return combine(cols, sum), (end - timedelta(seconds=MINUTE)).date().isoformat()
@@ -677,7 +727,7 @@ def compute(
             sum(a / 60 for a, _ in conns), sum(n / HOUR for _, n in conns)
         )
 
-    minutes, f_date = _minutes(parsed(series, MINUTE), f, first_hour(r_parts))
+    minutes, f_date = _minutes(parsed(series, MINUTE), f)
     if minutes:
         out.update(_minute_features(minutes))
     elif r_parts:

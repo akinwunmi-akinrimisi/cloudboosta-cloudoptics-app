@@ -403,9 +403,11 @@ BACKTEST_REASON: Mapping[str, tuple[str, str]] = MappingProxyType(
     {
         "not_enough_history": (
             # YEAR-DEMAND: also when the front door is newer than the year (its months before
-            # are unknown, never zero traffic).
+            # are unknown, never zero traffic), or nothing read shows it was there a year ago
+            # (no request all year, and no other series of it: review round 1 N1).
             "We have less than 12 whole months of this workload's traffic readings: reading "
-            "started later, or its load balancer, API or queue is newer than that.",
+            "started later, its load balancer, API or queue is newer than that, or no reading "
+            "shows it was there a year ago.",
             "Nothing to change: it is back-tested once 12 whole months of its traffic have been "
             "read. Keep traffic reading on for the account.",
         ),
