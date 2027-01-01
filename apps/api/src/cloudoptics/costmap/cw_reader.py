@@ -313,6 +313,55 @@ def _listed(client: Any, namespace: str) -> frozenset[str]:
             return frozenset(found)
 
 
+#: ListMetrics pages followed for one active-metrics listing (``list_active``) before it is
+#: refused: 500 metrics a page, far beyond one workspace's Bedrock models or NAT gateways.
+MAX_ACTIVE_PAGES = 20
+
+
+def _active(
+    client: Any, namespace: str, metric: str, dimensions: tuple[tuple[str, str], ...]
+) -> list[dict[str, str]]:
+    found: list[dict[str, str]] = []
+    token: str | None = None
+    for _ in range(MAX_ACTIVE_PAGES):
+        page = client.list_metrics(
+            Namespace=namespace,
+            MetricName=metric,
+            RecentlyActive="PT3H",
+            **(
+                {"Dimensions": [{"Name": k, "Value": v} for k, v in dimensions]}
+                if dimensions
+                else {}
+            ),
+            **({"NextToken": token} if token else {}),
+        )
+        for m in page.get("Metrics", []):
+            found.append({d["Name"]: d["Value"] for d in m.get("Dimensions", [])})
+        token = page.get("NextToken")
+        if not token:
+            return found
+    raise PlanError(f"ListMetrics {namespace} {metric}: more than {MAX_ACTIVE_PAGES} pages")
+
+
+async def list_active(
+    aws: AssumedSession,
+    region: str,
+    namespace: str,
+    metric: str,
+    dimensions: Sequence[tuple[str, str]] = (),
+) -> list[dict[str, str]]:
+    """The dimensions of each ``metric`` in ``namespace`` that published in about the past three
+    hours (``RecentlyActive`` ``PT3H``: "only metrics that have had data points published in the
+    past three hours", with "a low probability" of up to 50 minutes more; a page "can contain
+    few or no metrics and still include a ``NextToken``", so every page is followed: ListMetrics
+    API reference, read 1 Jan 2027). Filtered by ``dimensions`` (name, value) when given. Used by
+    the spike warning (ADR-039 §2): a metric with no recent point has no hour to judge.
+    ListMetrics is a standard API request, not billed per metric."""
+    await bucket(aws, region).take()
+    client = aws.client("cloudwatch", region)
+    return await run_in_threadpool(_active, client, namespace, metric, tuple(dimensions))
+
+
 async def list_metrics(
     aws: AssumedSession,
     region: str,

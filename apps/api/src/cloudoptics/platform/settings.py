@@ -338,6 +338,14 @@ class Settings(BaseSettings):
     # infra/digitalocean/app.yaml does not set it (test_review.py ties the two). Env
     # CLOUDOPTICS_WEEKLY_REVIEW.
     weekly_review: bool = False
+    # The early spike warning (PRD v2 4b-ALR, ADR-039): hourly usage metrics read through the
+    # accepted CloudWatch limit, an email when an hour's estimate is well above usual. Off, the
+    # job reads nothing and the routes answer 404; on, each workspace still turns it on in its
+    # settings (off by default) and, with billing on, needs the Growth plan. Carried by
+    # Staging/Production setup from the GitHub variables SPIKE_WARNING and
+    # PRODUCTION_SPIKE_WARNING; infra/digitalocean/app.yaml does not set it (test_spike_warning.py
+    # ties the two). Env CLOUDOPTICS_SPIKE_WARNING.
+    spike_warning: bool = False
     # The application diagram's AWS Architecture Icons (ADR-023 section 7, Q6). On during the
     # beta (founder S4-F3, 16 Dec 2026); false swaps every AWS icon for a neutral glyph on screen
     # and in every export, if counsel says no. Env CLOUDOPTICS_COSTMAP_AWS_ICONS.

@@ -166,6 +166,7 @@ jobs:
           MAPPING_RELOAD_ENABLED: ${{ vars.PRODUCTION_MAPPING_RELOAD_ENABLED }}
           NARRATIVE_ENABLED: ${{ vars.PRODUCTION_NARRATIVE_ENABLED }}
           WEEKLY_REVIEW: ${{ vars.PRODUCTION_WEEKLY_REVIEW }}
+          SPIKE_WARNING: ${{ vars.PRODUCTION_SPIKE_WARNING }}
           BILLING_ENABLED: ${{ vars.PRODUCTION_BILLING_ENABLED }}
           # What the app refuses to start without when billing is on (docs/11g RB-26), from the
           # names the provision step reads, checked only when BILLING_ENABLED is true. Stricter
@@ -193,7 +194,7 @@ jobs:
           fi
           # A switch is true or false, any case, spaces around it ignored; empty: not set.
           bad=""
-          for switch in JIRA_ISSUES COSTMAP_MOVES DATA_LOCATION FX_STALE_ALERTS MAPPING_RELOAD_ENABLED NARRATIVE_ENABLED WEEKLY_REVIEW BILLING_ENABLED; do
+          for switch in JIRA_ISSUES COSTMAP_MOVES DATA_LOCATION FX_STALE_ALERTS MAPPING_RELOAD_ENABLED NARRATIVE_ENABLED WEEKLY_REVIEW SPIKE_WARNING BILLING_ENABLED; do
             value=${!switch}
             [ -n "$value" ] || continue
             value=${value,,}
@@ -372,6 +373,7 @@ jobs:
           MAPPING_RELOAD_ENABLED: ${{ vars.PRODUCTION_MAPPING_RELOAD_ENABLED }}
           NARRATIVE_ENABLED: ${{ vars.PRODUCTION_NARRATIVE_ENABLED }}
           WEEKLY_REVIEW: ${{ vars.PRODUCTION_WEEKLY_REVIEW }}
+          SPIKE_WARNING: ${{ vars.PRODUCTION_SPIKE_WARNING }}
           BILLING_ENABLED: ${{ vars.PRODUCTION_BILLING_ENABLED }}
           # Billing (ADR-032 §10, docs/11g RB-18): Stripe's and Paystack's test keys and webhook
           # secrets (the Paystack signing secret is optional, RB-26), the design partners'

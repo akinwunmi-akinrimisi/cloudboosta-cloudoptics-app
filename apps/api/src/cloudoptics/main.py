@@ -65,6 +65,7 @@ from cloudoptics.providers.gcp import routes as gcp_routes
 from cloudoptics.recommendations import routes as recommendation_routes
 from cloudoptics.reporting import review_routes
 from cloudoptics.reporting import routes as reporting_routes
+from cloudoptics.spikes import routes as spike_routes
 from cloudoptics.support import routes as support_routes
 from cloudoptics.trends import routes as trend_routes
 
@@ -293,6 +294,7 @@ def create_app() -> FastAPI:
     app.include_router(billing_routes.webhook_router)
     app.include_router(anomaly_routes.router)
     app.include_router(anomaly_routes.settings_router)
+    app.include_router(spike_routes.router)
     app.include_router(notification_routes.router)
     app.include_router(reporting_routes.router)
     app.include_router(reporting_routes.reports_router)

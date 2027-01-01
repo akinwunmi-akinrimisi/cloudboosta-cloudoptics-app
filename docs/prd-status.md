@@ -8,9 +8,9 @@ Caveat: the number after each item is how many tests the manifest cites, not a m
 
 ## All items
 
-done 56, gated 29, partial 30, todo 24, owner 11, phase7 12
+done 56, gated 34, partial 28, todo 21, owner 11, phase7 12
 
-Stages 3a to 6c: done 7, gated 15, partial 16, todo 17, owner 8, phase7 0
+Stages 3a to 6c: done 7, gated 16, partial 15, todo 17, owner 8, phase7 0
 
 Items proven only by samples: 9
 
@@ -134,9 +134,9 @@ done 0, gated 3, partial 0, todo 0, owner 1, phase7 0
 
 ## Stage 4b · Faster alerts and integrations
 
-done 0, gated 1, partial 1, todo 2, owner 0, phase7 0
+done 0, gated 2, partial 0, todo 2, owner 0, phase7 0
 
-- `4b-1` partial (2 tests): Early spike warning from usage metrics (ALR)
+- `4b-1` gated (7 tests): Early spike warning from usage metrics (ALR)
 - `4b-2` todo (0 tests): Slack, Microsoft Teams, WhatsApp delivery (ALR)
 - `4b-3` gated (33 tests): Jira ticket from a recommendation
 - `4b-gate` todo (0 tests): A test spike reaches Slack within 30 minutes of the usage metric.
@@ -289,13 +289,13 @@ done 0, gated 5, partial 0, todo 0, owner 0, phase7 0
 
 ## Spec ALR — Early spike warning and channels (stage 4b)
 
-done 0, gated 0, partial 2, todo 3, owner 0, phase7 0
+done 0, gated 4, partial 1, todo 0, owner 0, phase7 0
 
-- `ALR-AC1` partial (1 test): Reads usage metrics read-only (for example request and token counts, instance counts) for the services that spike most, starting with AI model APIs, compute and data transfer.
-- `ALR-AC2` todo (0 tests): Estimates cost per hour from the metric and current prices, marked as an estimate until the bill confirms it.
-- `ALR-AC3` partial (1 test): Sends to email, Slack, Microsoft Teams and WhatsApp, chosen per workspace.
-- `ALR-AC4` todo (0 tests): States plainly that bills arrive late and this is an early estimate.
-- `ALR-AC5` todo (0 tests): Quiet hours and a per-day cap on messages.
+- `ALR-AC1` gated (5 tests): Reads usage metrics read-only (for example request and token counts, instance counts) for the services that spike most, starting with AI model APIs, compute and data transfer.
+- `ALR-AC2` gated (9 tests): Estimates cost per hour from the metric and current prices, marked as an estimate until the bill confirms it.
+- `ALR-AC3` partial (5 tests): Sends to email, Slack, Microsoft Teams and WhatsApp, chosen per workspace.
+- `ALR-AC4` gated (2 tests): States plainly that bills arrive late and this is an early estimate.
+- `ALR-AC5` gated (4 tests): Quiet hours and a per-day cap on messages.
 
 ## Spec CLW — Card-limit warning (stage 4c)
 

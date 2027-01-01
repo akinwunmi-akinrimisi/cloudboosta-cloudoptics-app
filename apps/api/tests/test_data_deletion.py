@@ -365,6 +365,24 @@ def seed_connection(owner_sql: Sql, tenant: str, conn: str, account: str) -> Non
             report,
         ),
         (
+            # 4b-ALR (0099): a spike episode of one line of the connection, and its last check.
+            "INSERT INTO spike_episode (id, tenant_id, connection_id, account_id, region, source, "
+            "item, started_at, last_spike_at, first_usd, first_baseline_usd, peak_usd, "
+            "peak_baseline_usd, peak_at) VALUES (%s, %s, %s, %s, 'us-east-1', 'nat', "
+            "'nat-0123456789abcdef0', '2026-12-20T09:00:00Z', '2026-12-20T09:00:00Z', 9, 1, 9, 1, "
+            "'2026-12-20T09:00:00Z')",
+            uuid.uuid4(),
+            tenant,
+            conn,
+            account,
+        ),
+        (
+            "INSERT INTO spike_check (tenant_id, connection_id, checked_hour, status) "
+            "VALUES (%s, %s, '2026-12-20T09:00:00Z', 'checked')",
+            tenant,
+            conn,
+        ),
+        (
             # S5b.9 (0073): the daily drift check's state of one item of the connection.
             "INSERT INTO map_drift_state (tenant_id, connection_id, workload_id, option_id, "
             "state, days_in_state, last_margin, since, data_end) VALUES (%s, %s, "
@@ -564,6 +582,8 @@ def seed_workspace(owner_sql: Sql, tenant: str) -> None:
         # PRD v2 stage 3c (0087): a design partner and one answer, deleted with the workspace.
         # The answers are read only in the staff scope (0087's staff_notes): the deletion
         # job's counts must still see this one.
+        # 4b-ALR (0099): the spike warning's settings.
+        ("INSERT INTO spike_setting (tenant_id) VALUES (%s) ON CONFLICT DO NOTHING", tenant),
         (
             # PRD v2 REV (0094): the week's review actions (recommendation ids only).
             "INSERT INTO weekly_review (tenant_id, week_start, recommendation_ids) "

@@ -883,11 +883,16 @@ items:
     note: "Passes in CI against fakes that answer with the vendors' documented objects. The gate itself is run on staging in each vendor's test mode once the owner has set up the test accounts, keys and webhook endpoints (ADR-032, owner actions)."
   - id: 4b-1
     text: "Early spike warning from usage metrics (ALR)"
-    status: partial
+    status: gated
     tests:
-      - "apps/api/tests/test_metrics.py::test_first_pull_backfills_32_days_for_running_servers_and_databases"
-      - "apps/api/tests/test_metrics.py::test_pulled_usage_feeds_the_idle_rules"
-    note: "Usage metrics are pulled (daily, for idle rules). The hourly spike warning is not; anomalies are bill-based."
+      - "apps/api/tests/test_spike_warning.py::test_alr_ac1_reads_hourly_usage_only_where_the_bill_shows_spend"
+      - "apps/api/tests/test_spike_warning.py::test_alr_ac2_a_spike_in_a_complete_hour_is_warned_once"
+      - "apps/api/tests/test_spike_warning.py::test_alr_ac3_one_email_per_episode_which_ends_after_three_quiet_hours"
+      - "apps/api/tests/test_spike_warning.py::test_alr_ac5_quiet_hours_hold_then_one_summary"
+      - "apps/api/tests/test_spike_warning.py::test_alr_needs_growth_when_billing_is_on"
+      - "apps/api/tests/test_spike_warning.py::test_alr_switch_is_off_by_default_and_carried_by_both_setups"
+      - "apps/api/tests/test_spike_warning.py::test_alr_the_hourly_poll_queues_one_check_per_accepted_aws_workspace"
+    note: "Hourly Amazon Bedrock tokens, EC2 On-Demand vCPUs and NAT gateway bytes, estimated from stored list prices and emailed once per episode (ADR-039). Email only; Slack, Teams and WhatsApp are 4b-2. Built but off (ADR-039): CLOUDOPTICS_SPIKE_WARNING is off by default and no deployment spec sets it; turning it on is an owner decision per deployment (the GitHub variable SPIKE_WARNING, in production PRODUCTION_SPIKE_WARNING, then that environment's setup run), and each workspace's admin then turns it on (Growth plan while billing is on)."
   - id: 4b-2
     text: "Slack, Microsoft Teams, WhatsApp delivery (ALR)"
     status: todo
@@ -1862,28 +1867,54 @@ items:
     note: "Every term the review may use has a plain meaning, and the page lists the meaning of each term it used; the check reads every rule's titles, console steps and checklists from source, so a new rule cannot add an unexplained term. Values inside titles (server types other than AWS's, Azure disk kinds) are not checked. Built but off (ADR-038): CLOUDOPTICS_WEEKLY_REVIEW is off by default and no deployment spec sets it; turning it on is an owner decision per deployment (the GitHub variable WEEKLY_REVIEW, in production PRODUCTION_WEEKLY_REVIEW, then that environment's setup run)."
   - id: ALR-AC1
     text: "Reads usage metrics read-only (for example request and token counts, instance counts) for the services that spike most, starting with AI model APIs, compute and data transfer."
-    status: partial
+    status: gated
     tests:
-      - "apps/api/tests/test_metrics.py::test_first_pull_backfills_32_days_for_running_servers_and_databases"
-    note: "Daily usage pull for idle rules only."
+      - "apps/api/tests/test_spike_warning.py::test_alr_ac1_reads_hourly_usage_only_where_the_bill_shows_spend"
+      - "apps/api/tests/test_spike_warning.py::test_alr_ac1_no_read_over_the_accepted_limit"
+      - "apps/api/tests/test_spike_warning.py::test_alr_ac1_no_limit_row_is_never_made_up"
+      - "apps/api/tests/test_spike_warning.py::test_alr_ac1_a_role_that_may_not_read_is_couldnt_check"
+      - "apps/api/tests/test_spike_warning.py::test_alr_ac2_compute_is_priced_from_the_accounts_own_instances"
+    note: "Read-only, hourly, through cw_reader within the accepted monthly CloudWatch limit and the daily budget, only in the Regions and services the bill or inventory shows in use: AWS/Bedrock tokens per model, AWS/Usage On-Demand vCPUs per class, AWS/NATGateway bytes per gateway. No new permission. EC2 NetworkOut and load balancer bytes are left out (ADR-039). Built but off (ADR-039): CLOUDOPTICS_SPIKE_WARNING is off by default and no deployment spec sets it; turning it on is an owner decision per deployment (the GitHub variable SPIKE_WARNING, in production PRODUCTION_SPIKE_WARNING, then that environment's setup run), and each workspace's admin then turns it on (Growth plan while billing is on)."
   - id: ALR-AC2
     text: "Estimates cost per hour from the metric and current prices, marked as an estimate until the bill confirms it."
-    status: todo
-    tests: []
+    status: gated
+    tests:
+      - "apps/api/tests/test_spike_warning.py::test_alr_ac2_a_spike_in_a_complete_hour_is_warned_once"
+      - "apps/api/tests/test_spike_warning.py::test_alr_ac2_a_partial_hour_is_never_judged"
+      - "apps/api/tests/test_spike_warning.py::test_alr_ac2_a_spike_needs_the_dollar_floor_too"
+      - "apps/api/tests/test_spike_warning.py::test_alr_ac2_a_missing_price_is_couldnt_estimate_never_zero"
+      - "apps/api/tests/test_spike_warning.py::test_alr_ac2_compute_is_priced_from_the_accounts_own_instances"
+      - "apps/api/tests/test_spike_warning.py::test_alr_ac2_the_billed_figure_shows_once_the_days_bill_is_in"
+      - "apps/api/tests/test_spike_warning.py::test_alr_ac2_the_newest_complete_hour_waits_for_late_points"
+      - "apps/api/tests/test_spike_warning.py::test_alr_ac2_baseline_is_the_higher_of_the_hour_of_day_and_hour_of_week_medians"
+      - "apps/api/tests/test_spike_warning.py::test_alr_ac2_a_spike_needs_both_the_ratio_and_the_floor"
+    note: "Usage times the stored Price List price (a missing price is couldn't estimate, never zero); complete hours only, 20 minutes after each ends; usual is the higher of the 14-day hour-of-day and 4-week hour-of-week medians; a spike needs both the ratio and the dollar floor; every figure is an estimate, with the day's billed amount shown next to it once that day's bill is in. Built but off (ADR-039): CLOUDOPTICS_SPIKE_WARNING is off by default and no deployment spec sets it; turning it on is an owner decision per deployment (the GitHub variable SPIKE_WARNING, in production PRODUCTION_SPIKE_WARNING, then that environment's setup run), and each workspace's admin then turns it on (Growth plan while billing is on)."
   - id: ALR-AC3
     text: "Sends to email, Slack, Microsoft Teams and WhatsApp, chosen per workspace."
     status: partial
     tests:
-      - "apps/api/tests/test_anomalies.py::test_failed_email_is_tried_again"
-    note: "Email only."
+      - "apps/api/tests/test_spike_warning.py::test_alr_ac3_one_email_per_episode_which_ends_after_three_quiet_hours"
+      - "apps/api/tests/test_spike_warning.py::test_alr_ac3_an_unclear_outcome_is_never_sent_again"
+      - "apps/api/tests/test_spike_warning.py::test_alr_ac3_a_refused_email_is_tried_again"
+      - "apps/api/tests/test_spike_warning.py::test_alr_ac3_recipients_are_the_anomaly_alerts_recipients"
+      - "apps/api/tests/test_spike_warning.py::test_alr_ac3_no_recipient_marks_the_episode_skipped"
+    note: "Email only, to the anomaly alerts' recipients, once per episode through the email-once outbox (ADR-039 §5); the message is one rendered alert so Slack, Microsoft Teams and WhatsApp (4b-2, 4b-CHAN) add senders without changing the detector. Built but off (ADR-039): CLOUDOPTICS_SPIKE_WARNING is off by default and no deployment spec sets it; turning it on is an owner decision per deployment (the GitHub variable SPIKE_WARNING, in production PRODUCTION_SPIKE_WARNING, then that environment's setup run), and each workspace's admin then turns it on (Growth plan while billing is on)."
   - id: ALR-AC4
     text: "States plainly that bills arrive late and this is an early estimate."
-    status: todo
-    tests: []
+    status: gated
+    tests:
+      - "apps/api/tests/test_spike_warning.py::test_alr_ac4_the_email_says_estimate_not_charge_and_why_bills_come_later"
+      - "apps/api/tests/test_spike_warning.py::test_alr_ac2_a_spike_in_a_complete_hour_is_warned_once"
+    note: "Every email says each amount is an estimate from hourly usage and list prices, not a charge, and that AWS updates its cost and usage data at least once a day so the bill comes later (CUR and Data Exports delivery, ADR-039 §7). Built but off (ADR-039): CLOUDOPTICS_SPIKE_WARNING is off by default and no deployment spec sets it; turning it on is an owner decision per deployment (the GitHub variable SPIKE_WARNING, in production PRODUCTION_SPIKE_WARNING, then that environment's setup run), and each workspace's admin then turns it on (Growth plan while billing is on)."
   - id: ALR-AC5
     text: "Quiet hours and a per-day cap on messages."
-    status: todo
-    tests: []
+    status: gated
+    tests:
+      - "apps/api/tests/test_spike_warning.py::test_alr_ac5_quiet_hours_hold_then_one_summary"
+      - "apps/api/tests/test_spike_warning.py::test_alr_ac5_the_daily_cap_holds_the_rest_for_the_next_allowed_message"
+      - "apps/api/tests/test_spike_warning.py::test_alr_ac5_quiet_hours_and_days_follow_the_zone_across_dst"
+      - "apps/api/tests/test_spike_warning.py::test_alr_settings_are_an_admins_and_checked"
+    note: "Quiet hours (default 22:00-07:00) in the workspace's IANA time zone hold messages for one summary; at most 3 messages a local day by default, the rest in the next allowed message; DST handled by zoneinfo (ADR-039 §6). Settings by API only (the web bundle is at its budget). Built but off (ADR-039): CLOUDOPTICS_SPIKE_WARNING is off by default and no deployment spec sets it; turning it on is an owner decision per deployment (the GitHub variable SPIKE_WARNING, in production PRODUCTION_SPIKE_WARNING, then that environment's setup run), and each workspace's admin then turns it on (Growth plan while billing is on)."
   - id: CLW-AC1
     text: "An admin can enter the card's remaining dollar limit for the period and its reset date."
     status: todo
