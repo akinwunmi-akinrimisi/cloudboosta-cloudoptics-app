@@ -1323,10 +1323,14 @@ def test_m9_removes_one_less_than_the_load_balancers() -> None:
 @pytest.mark.parametrize("downtime", ["minutes", "hours"])
 def test_m9_never_for_a_live_application_with_low_tolerance(downtime: str) -> None:
     """ADR-023 §6 gate: M9 lowers Reliability (one load balancer for all), so never for a live
-    application that can be down for minutes or hours; a day is fine."""
+    application that can be down for minutes or hours; a day is fine. The application's own
+    answers also make ``arch.alb_users_tolerant`` false, so the gate itself is checked too."""
     nodes = lb_world("web", "api")
     assert not cards(make_plan(lb_input(nodes, {**LIVE, "downtime": downtime}), CARD), "M9")
     assert cards(make_plan(lb_input(nodes, {**LIVE, "downtime": "day"}), CARD), "M9")
+    m9 = load_moves().moves["M9"]
+    assert plan.gate(m9, {**LIVE, "downtime": downtime}) == "drop"
+    assert plan.gate(m9, {**LIVE, "downtime": "day"}) == "keep"
 
 
 def test_m9_needs_answers_when_unanswered() -> None:
