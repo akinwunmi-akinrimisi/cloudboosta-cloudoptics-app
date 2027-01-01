@@ -69,6 +69,7 @@ from cloudoptics.costmap.deploy.gate import (
     judge_workload,
 )
 from cloudoptics.costmap.deploy.joined import (
+    aurora_variant,
     bill_facts,
     bill_option,
     history_of,
@@ -131,6 +132,7 @@ from cloudoptics.costmap.options.rates import (
     Rate,
     RateCard,
     concrete,
+    rds_engine,
 )
 from cloudoptics.costmap.options.schema import PLACEHOLDERS, Option, PriceRef
 from cloudoptics.costmap.profile.calibrate import Calibration, calibration_for
@@ -249,24 +251,31 @@ def _admins() -> list[str]:
 
 def checkable_refs(option: Option) -> list[PriceRef]:
     """The option's price refs the weekly check can price with no workload: those whose only
-    placeholder is ``$variant`` (Spot is not in the Price List). A ref with ``by_variant``
-    filters becomes one concrete ref per variant, so each variant's product is fetched and
-    checked with its own exact filters."""
+    placeholders are ``$variant`` and ``$db_engine`` (Spot is not in the Price List). A ref
+    with ``by_variant`` filters becomes one concrete ref per variant, so each variant's product
+    is fetched and checked with its own exact filters; a ``$db_engine`` ref, one per engine it
+    is listed for (``PriceRef.engines``, review #262 S4)."""
     refs = []
     for term in option.cost:
         ref = term.price_ref
         if ref is None or ref.service == SPOT_SERVICE:
             continue
         placeholders = {v for v in ref.filters.values() if v in PLACEHOLDERS}
-        if not placeholders <= {"$variant"}:
+        if not placeholders <= {"$variant", "$db_engine"}:
             continue
-        if not ref.by_variant:
-            refs.append(ref)
-            continue
-        for variant in sorted(ref.by_variant):
-            filled = concrete(ref, variant, None)
-            if isinstance(filled, PriceRef):
-                refs.append(filled)
+        engines: list[str | None] = list(ref.engines) if "$db_engine" in placeholders else [None]
+        for engine in engines:
+            each = ref
+            if engine is not None:
+                filters = {k: engine if v == "$db_engine" else v for k, v in ref.filters.items()}
+                each = ref.model_copy(update={"filters": filters, "engines": []})
+            if not each.by_variant:
+                refs.append(each)
+                continue
+            for variant in sorted(each.by_variant):
+                filled = concrete(each, variant, None)
+                if isinstance(filled, PriceRef):
+                    refs.append(filled)
     return refs
 
 
@@ -1065,6 +1074,45 @@ def missing_refs(
     return [out[k] for k in sorted(out)]
 
 
+#: M23's option: its refs are a tune move's, not a present's (``aurora_refs``).
+AURORA_OPTION = "aurora_provisioned"
+
+
+def aurora_refs(
+    workloads: Sequence[tuple[str, Mapping[str, object]]],
+    cat: Catalogue,
+    card: RateCard,
+    misses: Mapping[tuple[str, str, str], str] | None = None,
+) -> list[tuple[PriceRef, str]]:
+    """M23's Price List refs for each Aurora cluster of one class, by (Region, joined facts):
+    its class under both storage configurations and the storage and I/O rows, those the cache
+    cannot answer and the daily price job has not looked for in vain (``misses``). The report
+    records them with the presents' (``missing_prices``), so the daily run fetches them and
+    records them as asked (review #262 S4): no present names a database's refs."""
+    option = cat.options.get(AURORA_OPTION)
+    if option is None:
+        return []
+    refs = [term.price_ref for term in option.cost if term.price_ref is not None]
+    out: dict[tuple[str, str, str], tuple[PriceRef, str]] = {}
+    for region, facts in workloads:
+        db_class = facts.get("node.db_class")
+        if facts.get("workload.kind") != "aurora" or not isinstance(db_class, str) or not db_class:
+            continue
+        engine = facts.get("node.db_engine")
+        for storage in ("standard", "io_optimized"):
+            variant = aurora_variant(engine, storage)
+            for ref in refs if variant is not None else ():
+                filled = concrete(ref, variant, {"$db_class": db_class})
+                if isinstance(filled, CouldntPrice):
+                    continue
+                key = price_source.ref_key(filled, region)
+                got = card.resolve(filled, region, None)
+                uncached = isinstance(got, CouldntPrice) and got.reason in UNCACHED
+                if uncached and key not in (misses or {}):
+                    out[key] = (filled, region)
+    return [out[k] for k in sorted(out)]
+
+
 def ref_json(ref: PriceRef, region: str) -> dict[str, Any]:
     return {
         "service": ref.service,
@@ -1417,6 +1465,13 @@ def workload_facts(
     return out
 
 
+def _needs_engine(option: Option) -> bool:
+    return any(
+        term.price_ref is not None and "$db_engine" in term.price_ref.filters.values()
+        for term in option.cost
+    )
+
+
 def _bill(
     w: Workload,
     present: OptionConfig | CouldntCheck,
@@ -1440,6 +1495,15 @@ def _bill(
         # The operating system pins EC2's SKU; unknown, two SKUs match and nothing is counted.
         os_name = {"linux": "Linux", "windows": "Windows"}.get(str(static.platform))
         context = {"$operating_system": os_name} if os_name else {}
+    # The engine pins an RDS instance's SKU the same way (ADR-024 §3.3). An option whose refs
+    # need it is never counted without it: an Aurora engine, a licensed one or none read leaves
+    # the bill uncounted, never another engine's rows (review #262 S2).
+    option = cat.options.get(option_id) if option_id is not None else None
+    if option is not None and "$db_engine" not in context and _needs_engine(option):
+        engine = rds_engine(joined.get("node.db_engine"))
+        if isinstance(engine, CouldntPrice):
+            return bill_facts(lines, engine, days)
+        context = {**context, "$db_engine": engine}
     billed = (
         billed_quantities(lines, cat.options[option_id], w.region, card, context=context)
         if option_id is not None and option_id in cat.options
@@ -1575,7 +1639,12 @@ def work_out(
         for c in out.contexts
         if isinstance(c.present, OptionConfig) and c.present.option_id in cat.options
     ]
-    out.missing_prices = [ref_json(ref, region) for ref, region in missing_refs(configs, card)]
+    facts = [(c.region, c.extra_facts) for c in out.contexts]
+    wanted = {
+        price_source.ref_key(ref, region): (ref, region)
+        for ref, region in (*missing_refs(configs, card), *aurora_refs(facts, cat, card, misses))
+    }
+    out.missing_prices = [ref_json(*wanted[k]) for k in sorted(wanted)]
     return out
 
 

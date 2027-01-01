@@ -115,7 +115,16 @@ REGION_PREFIXES = frozenset(
 )
 _REGION_PREFIX = re.compile(r"^(?:" + "|".join(sorted(REGION_PREFIXES)) + r")-")
 
-Reason = Literal["no_sku", "many_skus", "tiered", "stale", "region_missing", "refresh_failed"]
+Reason = Literal[
+    "no_sku",
+    "many_skus",
+    "tiered",
+    "stale",
+    "region_missing",
+    "refresh_failed",
+    "edge_location",
+    "licensed_engine",
+]
 
 
 @dataclass(frozen=True)
@@ -216,18 +225,55 @@ def bare_usage_type(usage_type: str) -> str:
     return strip_region_prefix(usage_type).lower()
 
 
+#: Price List ``databaseEngine`` of an RDS DB instance per ``Engine`` as DescribeDBInstances
+#: returns it (CreateDBInstance "Valid Values", read 31 Dec 2026): the open-source engines only.
+#: An Aurora engine (``aurora-mysql``, ``aurora-postgresql``) is priced by the Aurora options,
+#: never as an RDS DB instance (review #262 S2): an Aurora instance read as its own workload
+#: (its cluster not read) is not counted under ``rds_instance``.
+RDS_ENGINES: Mapping[str, str] = {
+    "mysql": "MySQL",
+    "postgres": "PostgreSQL",
+    "mariadb": "MariaDB",
+}
+#: Oracle, SQL Server and Db2 are priced by licence model and edition, and RDS Custom
+#: (``custom-oracle-*``, ``custom-sqlserver-*``) is its own product: not priced yet, with its own
+#: reason (review #262 N6).
+LICENSED_ENGINES = ("oracle-", "sqlserver-", "db2-", "custom-")
+LICENSED = "Oracle, SQL Server, Db2 and RDS Custom are priced by licence and edition"
+#: Why a CloudFront price can't be picked: AWS charges by the edge location that served the
+#: viewer, and the customer's Region doesn't say which (ADR-024 §3.3).
+EDGE_LOCATION = "CloudFront is charged by where the viewers are served from, which isn't read yet"
+
+
+def rds_engine(engine: object) -> str | CouldntPrice:
+    """The ``$db_engine`` value of an RDS DB instance's ``Engine`` as read, or why it isn't
+    priced: a licensed engine (``licensed_engine``), an Aurora engine, another engine or none
+    read (``no_sku``: no RDS DB instance product is picked for it)."""
+    name = engine.strip().lower() if isinstance(engine, str) else ""
+    if name in RDS_ENGINES:
+        return RDS_ENGINES[name]
+    if name.startswith(LICENSED_ENGINES):
+        return CouldntPrice("licensed_engine", f"AmazonRDS: {LICENSED}")
+    if name.startswith("aurora"):
+        return CouldntPrice("no_sku", "AmazonRDS: an Aurora engine is priced by the Aurora options")
+    return CouldntPrice("no_sku", "AmazonRDS: the engine is needed to pick a price")
+
+
 def concrete(
     ref: PriceRef, variant: str | None, context: Mapping[str, str] | None
 ) -> PriceRef | CouldntPrice:
     """Fill the placeholders of a ref: ``$variant`` from ``variant``, the others from
     ``context``, and add the variant's ``by_variant`` filters. A placeholder left empty, or a
-    variant the ref has no filters for, is not guessed: the ref couldn't be priced."""
+    variant the ref has no filters for, is not guessed: the ref couldn't be priced. An edge
+    location is never filled from the Region: ``edge_location``."""
     values = dict(context or {})
     if variant is not None:
         values["$variant"] = variant
     filters: dict[str, str] = {}
     for key, value in ref.filters.items():
         if value in PLACEHOLDERS:
+            if value == "$edge_location" and not values.get(value):
+                return CouldntPrice("edge_location", f"{ref.service}: {EDGE_LOCATION}")
             if not values.get(value):
                 return CouldntPrice("no_sku", f"{ref.service}: {value} is needed to pick a price")
             filters[key] = values[value]

@@ -160,50 +160,56 @@ def rates() -> RateCard:
             "0.60",
             {"usagetype": "USE1-AmazonEKS-Hours:extendedSupport"},
         ),
-        rds(
-            "SKU-AUR-STD",
-            "0.29",
-            {
-                "instanceType": "db.r6g.large",
-                "databaseEngine": "Aurora MySQL",
-                "storage": "standard",
-            },
-            "Hrs",
+        # Real us-east-1 rows (AmazonRDS 20261218175724; tests/fixtures/pricing/
+        # price_list_rds_four_regions.json, PRICES-2): each engine and storage configuration
+        # has its own instance product; storage and I/O are priced from the "Any" engine rows.
+        *(
+            rds(
+                sku,
+                usd,
+                {
+                    "productFamily": "Database Instance",
+                    "instanceType": "db.r6g.large",
+                    "databaseEngine": engine,
+                    "usagetype": f"{usage}:db.r6g.large",
+                },
+                "Hrs",
+            )
+            for sku, usd, engine, usage in (
+                ("SVB4AAU3H83DPGMK", "0.26", "Aurora MySQL", "InstanceUsage"),
+                ("WJD7AAF57MBUC6E6", "0.338", "Aurora MySQL", "InstanceUsageIOOptimized"),
+                ("4U9P9G87PY8QVQH5", "0.26", "Aurora PostgreSQL", "InstanceUsage"),
+                ("7CFEGM5J3GVAWQ6J", "0.338", "Aurora PostgreSQL", "InstanceUsageIOOptimized"),
+            )
         ),
         rds(
-            "SKU-AUR-IO",
-            "0.377",
-            {
-                "instanceType": "db.r6g.large",
-                "databaseEngine": "Aurora MySQL",
-                "storage": "io_optimized",
-            },
-            "Hrs",
-        ),
-        rds(
-            "SKU-AUR-ST-STD",
+            "VCW4CP6PUZ5JN68T",
             "0.10",
             {
                 "productFamily": "Database Storage",
+                "databaseEngine": "Any",
                 "usagetype": "Aurora:StorageUsage",
-                "storage": "standard",
             },
             "GB-Mo",
         ),
         rds(
-            "SKU-AUR-ST-IO",
+            "657RUPPEV3YQSGDA",
             "0.225",
             {
                 "productFamily": "Database Storage",
-                "usagetype": "Aurora:StorageUsage",
-                "storage": "io_optimized",
+                "databaseEngine": "Any",
+                "usagetype": "Aurora:IO-OptimizedStorageUsage",
             },
             "GB-Mo",
         ),
         rds(
-            "SKU-AUR-IOR",
+            "Z9GWDW2S5DY72YDV",
             "0.0000002",
-            {"productFamily": "System Operation", "usagetype": "Aurora:StorageIOUsage"},
+            {
+                "productFamily": "System Operation",
+                "databaseEngine": "Any",
+                "usagetype": "Aurora:StorageIOUsage",
+            },
             "IOs",
         ),
     ]
@@ -755,6 +761,40 @@ def test_snapshot_facts_unread_name_what_clears_them() -> None:
     assert "not_read_yet" not in TUNE_REASON
 
 
+def test_m23_prices_the_clusters_own_engine() -> None:
+    """PRICES-2: Aurora MySQL and Aurora PostgreSQL are separate instance products (real
+    us-east-1 rows, the same price today), so M23 prices the cluster's own engine: with only
+    one engine's rows cached, that engine's cluster prices and the other's says couldn't price,
+    never the other engine's price (review #262 N9). An engine not read, or one that is not
+    Aurora MySQL or PostgreSQL, is the snapshot's to clear."""
+    extra = fixture("m23")["extra"]
+    full = rates()
+    for engine, listed, other in (
+        ("aurora-postgresql", "Aurora PostgreSQL", "aurora-mysql"),
+        ("aurora-mysql", "Aurora MySQL", "aurora-postgresql"),
+    ):
+        rows = [
+            r
+            for r in full.rows
+            if r.attrs.get("productFamily") != "Database Instance"
+            or r.attrs.get("databaseEngine") == listed
+        ]
+        card = replace(full, rows=rows)
+        got = run(
+            build("m23", rates=card, extra_facts={**extra, "node.db_engine": engine}), ("M23",)
+        )
+        assert got["M23"].status == "recommended", engine
+        assert str(got["M23"].saving.p50) == fixture("m23")["expect"]["saving_p50"]  # type: ignore[union-attr]
+        got = run(
+            build("m23", rates=card, extra_facts={**extra, "node.db_engine": other}), ("M23",)
+        )
+        assert got["M23"].status == "couldnt_price", other
+    for engine in (None, "", "aurora", "mysql"):
+        facts = {**extra, "node.db_engine": engine}
+        got = run(build("m23", extra_facts=facts), ("M23",))
+        assert (got["M23"].status, got["M23"].reason_key) == ("couldnt_check", "snapshot"), engine
+
+
 def test_tune_facts_are_declared() -> None:
     """#176 review I3: every fact the tune moves read is in facts.yaml with a source."""
     from cloudoptics.costmap.options.expr import fact_specs
@@ -764,6 +804,7 @@ def test_tune_facts_are_declared() -> None:
         "node.az_ids",
         "node.ebs_gb_per_instance",
         "node.db_class",
+        "node.db_engine",
         "scaling.default_warmup_s",
         "bill.read",
     ):
@@ -884,6 +925,15 @@ def test_m23_at_exactly_a_quarter_and_never_costs_more_where_it_is() -> None:
     assert run(build("m23", bill=bill), ("M23",))["M23"].status == "recommended"
     on_io = {**bill, "aurora_io_optimized": True}
     assert "M23" not in run(build("m23", bill=on_io), ("M23",))
+
+
+def test_m23_without_the_class_count_of_the_bill_is_couldnt_check() -> None:
+    """Review #262 B1: M23 prices one instance class's hours, so a bill that does not say
+    whether it holds one class (``bill.aurora_mixed`` unknown) is couldn't check, never priced
+    as if it did."""
+    bill = {k: v for k, v in _bill(fixture("m23")["bill"]).items() if k != "aurora_mixed"}
+    got = run(build("m23", bill=bill), ("M23",))["M23"]
+    assert (got.status, got.reason_key) == ("couldnt_check", "bill")
 
 
 def test_m18_not_shown_below_28_days() -> None:

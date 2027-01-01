@@ -51,6 +51,27 @@ until their own fetch of it succeeds. Each listed ref is rebuilt from its ``filt
 (``listed_ref``); no migration. Rows cached before 0088 recorded no ref and are not covered
 (S5b's daily missing-refs run fetches them again).
 
+**Bounded widening** (PRICES-2, #239 follow-up n2). A listed ref is covered only while a caller
+asks for it: each ref a caller fetches records ``asked_at`` (migration 0098); a widened fetch
+moves its version, never its ``asked_at``. A ref no caller asked for in ``LISTED_ASKED_DAYS`` is
+not fetched again by a switch, so refs nobody reads stop costing Price List calls. One write
+widens at most ``MAX_WIDEN_REFS`` refs, the most recently asked first; the others are left out
+of the switch (logged, ``RefreshResult.deferred``) and do not hold it. Either way such a ref
+keeps its rows under the old version and reads as couldn't price until its own caller asks for
+it again (S5b's daily missing-refs run, the planner's next read). A widened ref that could not
+be read (``RefreshResult.unfetched``, n3) is also recorded in ``aws_price_attempt`` with its
+error code, so the planner's cooldown and the page see it.
+
+**Reading the current version** (n1, measured 31 Dec 2026 on 410,400 rows: four Regions, 30
+services, 12 versions, 334 MB). Each (service, Region) group's current version is found on the
+index ``aws_price_rate_version_idx`` (region, service, publication_date DESC, version DESC,
+fetched_at DESC; 0098): ``CURRENT_SKUS`` reads one index entry, and ``CURRENT_RATES`` walks the
+services of each Region on it (a recursive query, as 0093), then reads each group's current
+rows. The old index (region, service, fetched_at DESC) could not order by publication date, so
+both read every row of every version: 85 ms and 4.2 s before, 19 ms and 283 ms after. Old
+versions are kept: pruning them needs a DELETE grant the app role has never had (0064) and was
+slower (713 ms on the pruned table).
+
 **Which version is current** (review #239 S1). The card reads, per (service, Region), the newest
 version AWS published: the latest ``publicationDate`` ("The date and time in UTC format when a
 service price list file was published"), then the greatest ``version`` ("Each time a new file
@@ -105,7 +126,7 @@ import json
 import re
 import time
 from collections import defaultdict
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
@@ -149,6 +170,19 @@ SPOT_MAX_PAGES = 500
 #: before it refuses the version switch (PRICE-GROUP). Each round fetches only the refs that the
 #: last one found missing: normally one round; more only while another writer records refs.
 MAX_WIDEN_ROUNDS = 3
+#: At most this many refs widened by one write of one price group (service, Region), across its
+#: rounds (module doc, bounded widening; review #262 N3, RN2). It is per group, not per job: a
+#: job whose refs switch several groups can widen this many in each. The widen fetches one ref
+#: at a time, so N refs take about N x max(0.2 s, one GetProducts round trip), no less than the
+#: bucket's (N - 10) / 5 s: at least about 78 s for 400 (an estimate; no widen was timed). The
+#: smallest caller deadline is ``costmap.arch_prices``' 5 minutes, whose own fetch is at most 40
+#: refs (6 s); the others have 15 or 30. A job cut off by its deadline writes nothing for that
+#: group, so the old version stays for every caller. ADR-024 puts a busy group at pilot scale
+#: at about 300 listed refs: a cap of 100 would leave about 200 of them reading "price not
+#: cached yet" after each EC2 switch.
+MAX_WIDEN_REFS = 400
+#: A listed ref no caller asked for in this many days is no longer widened (module doc).
+LISTED_ASKED_DAYS = 60
 
 Fetch = Callable[[PriceRef, str], Awaitable[list[str]]]
 
@@ -308,8 +342,12 @@ class RefreshResult:
     empty: set[tuple[str, str, str]] = field(default_factory=set)
     #: Refs a written switch fetched again and could not read, with the error code: a failure
     #: that would come back every time (``REPEATING_ERRORS``; review #239 S2). Their rows stay
-    #: under the old version, so their callers read them as couldn't price, never zero.
+    #: under the old version, so their callers read them as couldn't price, never zero. Each is
+    #: also an ``aws_price_attempt`` row with that code (#239 follow-up n3).
     unfetched: dict[tuple[str, str, str], str] = field(default_factory=dict)
+    #: Refs a written switch should have widened beyond ``MAX_WIDEN_REFS``: not fetched, left
+    #: under the old version until their own caller asks again (#239 follow-up n2).
+    deferred: set[tuple[str, str, str]] = field(default_factory=set)
 
 
 INSERT_RATE = text(
@@ -331,20 +369,30 @@ def group_lock_key(service: str, region: str) -> str:
 
 
 #: A record moves forward only (review #239 S1): versions are the publication time in digits.
+#: A ref a caller asked for: its ``asked_at`` moves too (n2).
 RECORD_LISTED = text(
-    "INSERT INTO aws_price_listed (service, region, filters_key, version, fetched_at)"
-    " VALUES (:service, :region, :filters_key, :version, :fetched_at)"
+    "INSERT INTO aws_price_listed (service, region, filters_key, version, fetched_at, asked_at)"
+    " VALUES (:service, :region, :filters_key, :version, :fetched_at, :fetched_at)"
     " ON CONFLICT (service, region, filters_key)"
-    " DO UPDATE SET version = EXCLUDED.version, fetched_at = EXCLUDED.fetched_at"
+    " DO UPDATE SET version = EXCLUDED.version, fetched_at = EXCLUDED.fetched_at,"
+    " asked_at = EXCLUDED.asked_at"
     " WHERE aws_price_listed.version <= EXCLUDED.version"
+)
+#: A ref a switch widened (it has a record: ``GROUP_LISTED`` found it): its version only.
+RECORD_WIDENED = text(
+    "UPDATE aws_price_listed SET version = :version, fetched_at = :fetched_at"
+    " WHERE service = :service AND region = :region AND filters_key = :filters_key"
+    " AND version <= :version"
 )
 LISTED = text(
     "SELECT service, region, filters_key, version FROM aws_price_listed"
     " WHERE region = ANY(:regions)"
 )
+#: The group's records a caller asked for since ``:since``, the most recently asked first (n2).
 GROUP_LISTED = text(
     "SELECT filters_key, version FROM aws_price_listed"
-    " WHERE service = :service AND region = :region ORDER BY filters_key"
+    " WHERE service = :service AND region = :region AND asked_at > :since"
+    " ORDER BY asked_at DESC, filters_key"
 )
 
 
@@ -385,6 +433,7 @@ class _Fetched:
     listed: set[Key] = field(default_factory=set)
     empty: set[Key] = field(default_factory=set)
     unfetched: dict[Key, str] = field(default_factory=dict)
+    deferred: set[Key] = field(default_factory=set)
 
 
 async def _fetch_refs(
@@ -432,12 +481,18 @@ def _older(got: _Fetched, current: Sequence[Any]) -> bool:
 
 
 async def _not_covered(
-    db: AsyncSession, service: str, region: str, version: str, have: Mapping[Key, PriceRef]
+    db: AsyncSession,
+    service: str,
+    region: str,
+    version: str,
+    have: Collection[Key],
+    since: datetime,
 ) -> dict[Key, PriceRef]:
-    """The refs fetched in full under ``version`` (the group's current one) that this write has
-    not fetched: a new version must cover them too. In the write's transaction."""
+    """The refs fetched in full under ``version`` (the group's current one), and asked for by a
+    caller since ``since``, that this write has not fetched (nor left out: ``have``): a new
+    version must cover them too. The most recently asked first. In the write's transaction."""
     out: dict[Key, PriceRef] = {}
-    params = {"service": service, "region": region}
+    params = {"service": service, "region": region, "since": since}
     for row in (await db.execute(GROUP_LISTED, params)).all():
         key = (service, region, str(row.filters_key))
         if str(row.version) != version or key in have:
@@ -464,6 +519,7 @@ async def _write_group(
     PRICE-GROUP): the transaction ends, they are fetched with none open, and it starts again.
     A fetch older than the current version is never written ("stale_version")."""
     widened: dict[Key, PriceRef] = {}
+    since = fetched_at - timedelta(days=LISTED_ASKED_DAYS)
     for rounds in range(MAX_WIDEN_ROUNDS + 1):
         versions = {r.version for r in got.rows.values()}
         if len(versions) > 1:
@@ -482,8 +538,10 @@ async def _write_group(
                 return "stale_version"
             need: dict[Key, PriceRef] = {}
             if switching:
-                have = {**members, **widened}
-                need = await _not_covered(db, service, region, str(current[0].version), have)
+                have = {*members, *widened, *got.deferred}
+                cur = str(current[0].version)
+                need = await _not_covered(db, service, region, cur, have, since)
+                _cap(need, MAX_WIDEN_REFS - len(widened), got, service, region)
             if not need:
                 return await _write_rows(
                     db, service, region, members, got, current, switching, fetched_at
@@ -501,6 +559,18 @@ async def _write_group(
     # publishing, so no miss; the next run asks again.
     log.warning("costmap.prices.switch_refused", service=service, region=region)
     return "group_busy"
+
+
+def _cap(need: dict[Key, PriceRef], room: int, got: _Fetched, service: str, region: str) -> None:
+    """Keep the first ``room`` refs of ``need`` (the most recently asked); the rest are left out
+    of this switch (``got.deferred``) and do not hold it (module doc, bounded widening)."""
+    over = list(need)[max(room, 0) :]
+    if not over:
+        return
+    for key in over:
+        del need[key]
+    got.deferred.update(over)
+    log.warning("costmap.prices.widen_deferred", service=service, region=region, refs=len(over))
 
 
 async def _write_rows(
@@ -546,18 +616,21 @@ async def _write_rows(
                 "fetched_at": row.fetched_at,
             },
         )
-    # Same transaction: a ref counts as fetched in full only if its rows are stored.
-    for _, _, filters_key in sorted(got.listed if new_version is not None else ()):
+    # Same transaction: a ref counts as fetched in full only if its rows are stored. A ref a
+    # caller asked for is asked again; a widened one only moves to the new version (n2).
+    for key in sorted(got.listed if new_version is not None else ()):
         await db.execute(
-            RECORD_LISTED,
+            RECORD_LISTED if key in members else RECORD_WIDENED,
             {
                 "service": service,
                 "region": region,
-                "filters_key": filters_key,
+                "filters_key": key[2],
                 "version": new_version,
                 "fetched_at": fetched_at,
             },
         )
+    # A widened ref that could not be read is an attempt that failed, with its code (n3).
+    await record_attempts(db, got.unfetched, fetched_at)
     return None
 
 
@@ -594,6 +667,7 @@ async def refresh_prices(
         result.ok.append((service, region))
         result.empty |= got.empty
         result.unfetched.update(got.unfetched)
+        result.deferred |= got.deferred
     return result
 
 
@@ -835,15 +909,33 @@ async def record_attempts(
 
 
 #: Each (service, Region)'s newest version AWS published (module doc, "Which version is
-#: current"; review #239 S1: never the run that started last).
+#: current"; review #239 S1: never the run that started last). The services of each Region are
+#: walked on ``aws_price_rate_version_idx``, one index entry each: the first in the Region, then
+#: the first after the last service found ("Using RECURSIVE, a WITH query can refer to its own
+#: output", PostgreSQL 16 §7.8.2), the same rows as ``DISTINCT ON (service, region)`` in that
+#: order without reading every version (module doc, n1). ``OFFSET 0`` keeps each group's read
+#: a scan of its own rows.
 CURRENT_RATES = text(
-    "WITH cur AS ("
-    " SELECT DISTINCT ON (service, region) service, region, version FROM aws_price_rate"
-    " WHERE region = ANY(:regions)"
-    " ORDER BY service, region, publication_date DESC, version DESC, fetched_at DESC)"
+    "WITH RECURSIVE cur AS ("
+    " SELECT f.service, f.region, f.version"
+    " FROM (SELECT DISTINCT unnest(CAST(:regions AS text[])) AS region) AS q"
+    " CROSS JOIN LATERAL ("
+    " SELECT service, region, version FROM aws_price_rate WHERE region = q.region"
+    " ORDER BY region, service, publication_date DESC, version DESC, fetched_at DESC"
+    " LIMIT 1) AS f"
+    " UNION ALL"
+    " SELECT n.service, n.region, n.version FROM cur"
+    " CROSS JOIN LATERAL ("
+    " SELECT service, region, version FROM aws_price_rate"
+    " WHERE region = cur.region AND service > cur.service"
+    " ORDER BY region, service, publication_date DESC, version DESC, fetched_at DESC"
+    " LIMIT 1) AS n)"
     " SELECT r.service, r.region, r.sku, r.term, r.unit, r.usd, r.attrs, r.version,"
     " r.publication_date, r.effective_date, r.fetched_at"
-    " FROM aws_price_rate r JOIN cur USING (service, region, version)"
+    " FROM cur CROSS JOIN LATERAL ("
+    " SELECT * FROM aws_price_rate x"
+    " WHERE x.region = cur.region AND x.service = cur.service AND x.version = cur.version"
+    " OFFSET 0) AS r"
 )
 RECENT_SPOT = text(
     "SELECT region, az_id, instance_type, product_description, at, usd FROM aws_spot_price"

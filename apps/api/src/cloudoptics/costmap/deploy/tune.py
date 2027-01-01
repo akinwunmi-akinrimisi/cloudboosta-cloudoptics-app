@@ -147,6 +147,7 @@ from cloudoptics.costmap.deploy.draws import (
     to_range,
 )
 from cloudoptics.costmap.deploy.gate import GateResult
+from cloudoptics.costmap.deploy.joined import aurora_variant
 from cloudoptics.costmap.deploy.payback import PaybackRange, cash_one_off, one_off, payback
 from cloudoptics.costmap.deploy.simulate import (
     HOURS_PER_MONTH,
@@ -218,6 +219,7 @@ SNAPSHOT_FACTS: dict[str, str] = {
     "node.az_ids": "snapshot",
     "node.ebs_gb_per_instance": "volumes",
     "node.db_class": "snapshot",
+    "node.db_engine": "snapshot",
 }
 _FAMILY = re.compile(r"^([a-z]+?)(\d+)([a-z-]*)\.(\S+)$")
 _PROCESSOR = frozenset("aig")
@@ -388,6 +390,8 @@ def _price_reason(cp: CouldntPrice) -> str:
         return "price_stale"
     if cp.reason in ("many_skus", "tiered"):
         return "price_ambiguous"
+    if cp.reason == "edge_location":
+        return "edge_location"
     return "price_not_cached"
 
 
@@ -996,18 +1000,38 @@ def _m22(run: _Run, f: Mapping[str, object], partial: bool) -> _Outcome | _Stop:
 
 
 def _m23(run: _Run, f: Mapping[str, object], partial: bool) -> _Outcome | _Stop | None:
+    # The switch is priced on one instance class's hours (review #262 B1): a bill of several
+    # classes, or of Serverless capacity, is couldn't check, never one class's price for all.
+    # Checked before the quantities (RN1): a Serverless-only bill has no instance hours, and
+    # "fills in at the next daily cost update" would never come true.
+    mixed = f.get("bill.aurora_mixed")
+    if mixed is True:
+        return _Stop("couldnt_check", "aurora_mixed")
+    # AWS charges no I/O on I/O-Optimized storage, so such a bill has no I/O line to price
+    # Standard storage with; that too is for good, not for the next update (RN1).
+    if (
+        f.get("bill.aurora_io_optimized") is True
+        and _dec(run.ctx.bill.get("qty:io_requests")) is None
+    ):
+        return _Stop("couldnt_check", "aurora_io_not_billed")
     q = _bill_qty(run, "instance_hours", "storage_gb_months", "io_requests")
     if isinstance(q, _Stop):
         return q
+    if mixed is not False:
+        return _Stop("couldnt_check", "bill")
     db_class = f.get("node.db_class")
     if not isinstance(db_class, str) or not db_class:
         return _Stop("couldnt_check", SNAPSHOT_FACTS["node.db_class"])
+    standard = aurora_variant(f.get("node.db_engine"), "standard")
+    optimized = aurora_variant(f.get("node.db_engine"), "io_optimized")
+    if standard is None or optimized is None:  # each engine has its own instance price
+        return _Stop("couldnt_check", SNAPSHOT_FACTS["node.db_engine"])
     option = run.ctx.catalogue.options["aurora_provisioned"]
     context = {"$db_class": db_class}
     qf = {k: float(v) for k, v in q.items()}
-    std = price(qf, option, "standard", run.ctx.region, run.ctx.rates, context=context)
+    std = price(qf, option, standard, run.ctx.region, run.ctx.rates, context=context)
     no_io = {k: v for k, v in qf.items() if k != "io_requests"}  # I/O-Optimized: no I/O charge
-    io = price(no_io, option, "io_optimized", run.ctx.region, run.ctx.rates, context=context)
+    io = price(no_io, option, optimized, run.ctx.region, run.ctx.rates, context=context)
     for p in (std, io):
         if isinstance(p, CouldntPrice):
             return _Stop("couldnt_price", _price_reason(p))

@@ -703,6 +703,45 @@ def test_work_out_reads_a_ref_aws_does_not_list() -> None:
     assert present.list_month_usd is None
 
 
+def test_work_out_asks_for_an_aurora_clusters_m23_prices() -> None:
+    """Review #262 S4: no present names a database's refs, so an Aurora cluster's M23 prices
+    (its class under both storage configurations, the storage and I/O rows) are recorded on the
+    report while the cache has none, for the daily price job to fetch and record as asked; once
+    that job looked for them in vain, they are not asked for again."""
+    read, rates = fixed_asg_read()
+    acct, region = "111122223333", "us-east-1"
+    cluster, member = (
+        MapNodeRecord(f"aws:{acct}:{region}:{native}", kind, native, acct, region, attrs=attrs)
+        for kind, native, attrs in (
+            ("rds_cluster", "cluster:c-1", {"Engine": "aurora-mysql"}),
+            ("rds_instance", "db:db-1", {"DBInstanceClass": "db.r6g.large"}),
+        )
+    )
+    db = workload("db", cluster.node_id, nodes=(cluster.node_id, member.node_id))
+    read = replace(
+        read,
+        workloads=[*read.workloads, db],
+        nodes={cluster.node_id: cluster, member.node_id: member},
+        lines={**read.lines, db.workload_id: []},
+    )
+    got = work_out(read, rates, load_catalogue(), load_moves())
+    rds = [m for m in got.missing_prices if m["service"] == "AmazonRDS"]
+    assert {m["region"] for m in rds} == {"us-east-1"}
+    assert len(rds) == 5  # two instance rows, two storage rows, one I/O row
+    instance = [m["filters"] for m in rds if "instanceType" in m["filters"]]
+    assert sorted(f["usagetype__contains"] for f in instance) == [
+        "InstanceUsage:",
+        "InstanceUsageIOOptimized:",
+    ]
+    assert {(f["instanceType"], f["databaseEngine"]) for f in instance} == {
+        ("db.r6g.large", "Aurora MySQL")
+    }
+    refs = [deploy_jobs.ref_from_json(m) for m in rds]
+    keys = {price_source.ref_key(*r): "no_product" for r in refs if r is not None}
+    again = work_out(read, rates, load_catalogue(), load_moves(), misses=keys)
+    assert [m for m in again.missing_prices if m["service"] == "AmazonRDS"] == []
+
+
 async def test_reports_queued_after_cost_and_profile(monkeypatch: Any) -> None:
     """#172 review M6 (plan Task 15): the report is queued after ``costmap.cost`` as well as
     after ``costmap.profile``, only when the run produced something new."""

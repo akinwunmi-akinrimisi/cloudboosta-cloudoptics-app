@@ -3,18 +3,33 @@ title: Amazon Aurora Serverless v2
 family: data
 status: open
 role: [present, target]
-variants: [standard, io_optimized]
+# Engine and storage configuration, as aurora_provisioned (ADR-024 §3.3).
+variants: [mysql_standard, mysql_io_optimized, postgresql_standard, postgresql_io_optimized]
 drivers:
   - {name: acu_hours, unit: ACU-hours}
   - {name: storage_gb_months, unit: GB-month}
   - {name: io_requests, unit: I/O requests}
 cost:
   - driver: acu_hours
-    price_ref: {service: AmazonRDS, filters: {usagetype__contains: "Aurora:ServerlessV2Usage", storage: $variant}}  # T17
+    price_ref:
+      service: AmazonRDS
+      filters: {productFamily: ServerlessV2}  # T17
+      by_variant:
+        mysql_standard: {databaseEngine: Aurora MySQL, usagetype__bare: "Aurora:ServerlessV2Usage"}
+        mysql_io_optimized: {databaseEngine: Aurora MySQL, usagetype__bare: "Aurora:ServerlessV2IOOptimizedUsage"}
+        postgresql_standard: {databaseEngine: Aurora PostgreSQL, usagetype__bare: "Aurora:ServerlessV2Usage"}
+        postgresql_io_optimized: {databaseEngine: Aurora PostgreSQL, usagetype__bare: "Aurora:ServerlessV2IOOptimizedUsage"}
   - driver: storage_gb_months
-    price_ref: {service: AmazonRDS, filters: {productFamily: Database Storage, usagetype__contains: "Aurora:StorageUsage", storage: $variant}}  # T17
+    price_ref:
+      service: AmazonRDS
+      filters: {productFamily: Database Storage, databaseEngine: Any}  # T17
+      by_variant:
+        mysql_standard: {usagetype__bare: "Aurora:StorageUsage"}
+        mysql_io_optimized: {usagetype__bare: "Aurora:IO-OptimizedStorageUsage"}
+        postgresql_standard: {usagetype__bare: "Aurora:StorageUsage"}
+        postgresql_io_optimized: {usagetype__bare: "Aurora:IO-OptimizedStorageUsage"}
   - driver: io_requests
-    price_ref: {service: AmazonRDS, filters: {productFamily: System Operation, usagetype__contains: "Aurora:StorageIOUsage"}}  # T17
+    price_ref: {service: AmazonRDS, filters: {productFamily: System Operation, databaseEngine: Any, usagetype__bare: "Aurora:StorageIOUsage"}}  # T17
 billing_rules:
   - {rule: acus_billed_per_second, source: aurora_acu}
 idle_cost: {kind: computed, note: "min 0 and paused: storage only; min 0.5: 0.5 ACU × hours"}

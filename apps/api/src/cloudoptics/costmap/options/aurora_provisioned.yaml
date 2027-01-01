@@ -6,18 +6,36 @@ title: Amazon Aurora provisioned (Standard or I/O-Optimized)
 family: data
 status: open
 role: [present, target]
-variants: [standard, io_optimized]
+# Engine (MySQL- or PostgreSQL-compatible) and storage configuration (Standard or I/O-Optimized):
+# each pair is its own instance product (Price List AmazonRDS 20261218175724, read 31 Dec 2026).
+# Storage and I/O are priced from the "Any" engine row: AWS lists no Aurora MySQL Standard
+# storage or I/O row, and each engine row it lists costs what "Any" costs (ADR-024 §3.3).
+variants: [mysql_standard, mysql_io_optimized, postgresql_standard, postgresql_io_optimized]
 drivers:
   - {name: instance_hours, unit: instance-hours}
   - {name: storage_gb_months, unit: GB-month}
   - {name: io_requests, unit: I/O requests}
 cost:
   - driver: instance_hours
-    price_ref: {service: AmazonRDS, filters: {instanceType: $db_class, databaseEngine: Aurora MySQL, storage: $variant}}  # T17
+    price_ref:
+      service: AmazonRDS
+      filters: {productFamily: Database Instance, instanceType: $db_class}  # T17
+      by_variant:
+        mysql_standard: {databaseEngine: Aurora MySQL, usagetype__contains: "InstanceUsage:"}
+        mysql_io_optimized: {databaseEngine: Aurora MySQL, usagetype__contains: "InstanceUsageIOOptimized:"}
+        postgresql_standard: {databaseEngine: Aurora PostgreSQL, usagetype__contains: "InstanceUsage:"}
+        postgresql_io_optimized: {databaseEngine: Aurora PostgreSQL, usagetype__contains: "InstanceUsageIOOptimized:"}
   - driver: storage_gb_months
-    price_ref: {service: AmazonRDS, filters: {productFamily: Database Storage, usagetype__contains: "Aurora:StorageUsage", storage: $variant}}  # T17
+    price_ref:
+      service: AmazonRDS
+      filters: {productFamily: Database Storage, databaseEngine: Any}  # T17
+      by_variant:
+        mysql_standard: {usagetype__bare: "Aurora:StorageUsage"}
+        mysql_io_optimized: {usagetype__bare: "Aurora:IO-OptimizedStorageUsage"}
+        postgresql_standard: {usagetype__bare: "Aurora:StorageUsage"}
+        postgresql_io_optimized: {usagetype__bare: "Aurora:IO-OptimizedStorageUsage"}
   - driver: io_requests
-    price_ref: {service: AmazonRDS, filters: {productFamily: System Operation, usagetype__contains: "Aurora:StorageIOUsage"}}  # T17
+    price_ref: {service: AmazonRDS, filters: {productFamily: System Operation, databaseEngine: Any, usagetype__bare: "Aurora:StorageIOUsage"}}  # T17
 billing_rules:
   - {rule: io_optimized_when_io_over_quarter_of_spend, source: aurora_io_rule}
 idle_cost: {kind: computed, note: "24 × 7"}

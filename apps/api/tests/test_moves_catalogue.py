@@ -489,7 +489,11 @@ def test_architecture_schema_rules(
 #: to an S5b option or move updates these values (and asks S5b's approvals again, as it should).
 #: S5b PRICES (26 Dec 2026): ``cross_az_transfer`` priced from the one charged product (T17,
 #: DC21; components.yaml) moved the options version from oc9ddf9561df5; moves unchanged.
-MAIN_OPTIONS_VERSION = "o85a3bd551aef"
+#: PRICES-2 (31 Dec 2026): each price ref names one SKU per variant (API Gateway cache sizes,
+#: Aurora engine and storage, RDS engine and deployment, RDS Proxy, CloudFront by edge
+#: location) moved it from o85a3bd551aef; review #262 (the RDS refs' engines, the Aurora
+#: ``aurora_mixed`` fact) to its value here; moves unchanged.
+MAIN_OPTIONS_VERSION = "o2eb9b435fe0b"
 MAIN_MOVES_VERSION = "mbbce0d44b974"
 
 

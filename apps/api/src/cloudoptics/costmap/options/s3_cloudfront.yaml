@@ -14,10 +14,11 @@ cost:
   - driver: s3_get_requests
     price_ref: {service: AmazonS3, filters: {group: S3-API-Tier2, usagetype__bare: "Requests-Tier2"}}  # T17
   - driver: cf_gb_out
-    price_ref: {service: AmazonCloudFront, filters: {transferType: CloudFront Outbound}}  # T17
+    price_ref: {service: AmazonCloudFront, filters: {transferType: CloudFront Outbound, fromLocation: $edge_location}}  # T17, ADR-024 §3.3
   - driver: cf_requests
-    price_ref: {service: AmazonCloudFront, filters: {usagetype__contains: "Requests-Tier1"}}  # T17
+    price_ref: {service: AmazonCloudFront, filters: {location: $edge_location, usagetype__contains: "Requests-Tier1"}}  # T17, ADR-024 §3.3
 billing_rules:
+  - {rule: charged_by_the_viewers_edge_location, source: cf_edge}
   - {rule: s3_storage_billed, source: s3_storage}
   - {rule: s3_requests_billed, source: s3_requests}
   - {rule: origin_fetch_from_s3_free, source: cf_origin}
@@ -28,6 +29,7 @@ migration:
   - {from: static, effort_days: [0.5, 1, 3], dual_run_days: [1, 3], basis: estimate}
 regions: {rule: price_list_presence}
 sources:
+  - {key: cf_edge, url: "https://aws.amazon.com/cloudfront/pricing/pay-as-you-go/", retrieved: 2026-12-31, quote: "You will only be charged fees specific to the edge locations from which the content was actually delivered"}
   - {key: s3_storage, url: "https://aws.amazon.com/s3/pricing/", retrieved: 2026-12-20, quote: "You pay for storing objects in your S3 buckets."}
   - {key: s3_requests, url: "https://aws.amazon.com/s3/pricing/", retrieved: 2026-12-20, quote: "You pay for requests made against your S3 buckets and objects."}
   - {key: cf_origin, url: "https://aws.amazon.com/cloudfront/pricing/pay-as-you-go/", retrieved: 2026-12-20, quote: "Free for origin fetches from any AWS origin such as Amazon Simple Storage Service (S3)"}

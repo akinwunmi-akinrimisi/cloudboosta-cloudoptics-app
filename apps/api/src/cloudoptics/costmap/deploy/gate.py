@@ -270,11 +270,19 @@ def _line_rate(
 class Billed:
     """The bill lines an option's terms name, by driver (plan Task 25, the ``bill.qty:<driver>``
     facts): Σ usage quantity and Σ list cost (``None`` when a summed line has none, X9), and the
-    option variants whose SKUs the lines matched (Aurora Standard or I/O-Optimized)."""
+    option variants the lines tell apart: those a line matched when other variants didn't
+    (Aurora's instance and storage lines name its storage configuration; its I/O line, which
+    every variant prices alike, names none). ``usage_types``: per driver, the usage types
+    (without their Region prefix) of the lines it counts; ``unnamed``: the lines no term names,
+    by usage type, with their list cost (``None`` when one has none), left out of the
+    quantities (review #262 B1: an Aurora cluster's second instance class or its Serverless
+    capacity)."""
 
     quantity: Mapping[str, Decimal]
     list_usd: Mapping[str, Decimal | None]
     variants: frozenset[str]
+    usage_types: Mapping[str, frozenset[str]] = field(default_factory=dict)
+    unnamed: Mapping[str, Decimal | None] = field(default_factory=dict)
 
 
 def billed_quantities(
@@ -295,10 +303,13 @@ def billed_quantities(
     quantity: dict[str, Decimal] = defaultdict(Decimal)
     listed: dict[str, Decimal | None] = {}
     variants: set[str] = set()
+    types: dict[str, set[str]] = defaultdict(set)
+    unnamed: dict[str, Decimal | None] = {}
     for line in sorted(lines, key=lambda x: (x.node_id, x.usage_type, x.service_code)):
         drivers: set[str] = set()
         tried: list[str | None] = list(option.variants) or [None]
         skipped: list[CouldntPrice] = []
+        named: list[str] = []
         for variant in tried:
             found = _line_skus(line, option, region, rates, variant, context or {}, skipped)
             if isinstance(found, CouldntPrice):
@@ -308,19 +319,31 @@ def billed_quantities(
             if found:
                 drivers.add(next(iter(found.values()))[0])
                 if variant is not None:
-                    variants.add(variant)
+                    named.append(variant)
+        if len(named) < len(tried):
+            variants.update(named)
+        cost = line.list_cost_usd if line.list_complete else None
+        usage = bare_usage_type(line.usage_type)
         if not drivers:
             if skipped:
                 return skipped[0]
+            before = unnamed.get(usage, Decimal(0))
+            unnamed[usage] = None if before is None or cost is None else before + cost
             continue
         if len(drivers) > 1:
             return CouldntPrice("many_skus", f"{line.usage_type} names {len(drivers)} drivers")
         driver = drivers.pop()
         quantity[driver] += line.usage_quantity
-        cost = line.list_cost_usd if line.list_complete else None
+        types[driver].add(usage)
         before = listed.get(driver, Decimal(0))
         listed[driver] = None if before is None or cost is None else before + cost
-    return Billed(dict(quantity), listed, frozenset(variants))
+    return Billed(
+        dict(quantity),
+        listed,
+        frozenset(variants),
+        {driver: frozenset(found) for driver, found in types.items()},
+        unnamed,
+    )
 
 
 def price_check(

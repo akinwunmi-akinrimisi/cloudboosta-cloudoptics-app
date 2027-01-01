@@ -548,10 +548,15 @@ def test_each_app_role_block_prints_its_rows_through_the_console_template(
 
 
 def _order_by(sql_text: str) -> str:
-    """The order that picks each (service, Region)'s current version."""
-    found = re.search(r"ORDER BY (service, region, [^)\n;]+)", sql_text)
-    assert found, sql_text
-    return " ".join(found[1].split())
+    """The order that picks each (service, Region)'s current version: the keys after the
+    service and the Region (``CURRENT_RATES`` walks its index Region first, in both steps)."""
+    found = set(
+        re.findall(
+            r"ORDER BY (?:service, region|region, service), (\w+ DESC(?:, \w+ DESC)*)", sql_text
+        )
+    )
+    assert len(found) == 1, sql_text
+    return " ".join(found.pop().split())
 
 
 def test_p1_reads_the_version_the_reports_read(seeded: Seeded) -> None:
@@ -721,7 +726,7 @@ def _provision() -> Any:
 #: snippets' own variables.
 CONSTANTS = {
     "costmap/options/rates.py": {"STALE_AFTER_DAYS"},
-    "costmap/price_source.py": {"CURRENT_RATES"},
+    "costmap/price_source.py": {"CURRENT_RATES", "LISTED_ASKED_DAYS", "MAX_WIDEN_REFS"},
     "connectors/validation.py": {"CE_CALL_COST_USD"},
     "costmap/graph.py": {"GRAPH_VERSION"},
     "costmap/costs.py": {"COST_VERSION"},
@@ -953,6 +958,11 @@ MESSAGES = [
         "costmap.prices.widen",
     ),
     (
+        "`costmap.prices.widen_deferred service=… region=… refs=N`",
+        "costmap/price_source.py",
+        "costmap.prices.widen_deferred",
+    ),
+    (
         "`costmap.prices.switch_refused service=… region=…`",
         "costmap/price_source.py",
         "costmap.prices.switch_refused",
@@ -1074,7 +1084,7 @@ def test_each_log_key_quoted_is_the_codes(quoted: str, module: str, code: str) -
 
 
 def test_every_structured_log_line_quoted_is_key_checked() -> None:
-    assert len(LOG_LINES) == 13
+    assert len(LOG_LINES) == 14
 
 
 def test_procrastinates_failure_line_is_as_quoted() -> None:
@@ -1234,6 +1244,17 @@ def thresholds() -> list[tuple[str, str]]:
             f"{deploy_jobs.MISSING_REFS_DAYS} days lacked",
         ),
         ("RB-28", f"last fetched more than {days} days ago (`STALE_AFTER_DAYS`"),
+        (
+            "RB-28",
+            f"asked for in the last {price_source.LISTED_ASKED_DAYS} days (`LISTED_ASKED_DAYS`), "
+            f"at most {price_source.MAX_WIDEN_REFS} of them (`MAX_WIDEN_REFS`)",
+        ),
+        (
+            "RB-28",
+            f"not asked for in {price_source.LISTED_ASKED_DAYS} days, or past the "
+            f"{price_source.MAX_WIDEN_REFS})",
+        ),
+        ("RB-28", f"past the {price_source.MAX_WIDEN_REFS} it fetches"),
         ("RB-28", f"Spot follows the same {days} days"),
         ("RB-28", f"A price past {days} days stays refused"),
         ("RB-28", f"past the {days}-day rule"),

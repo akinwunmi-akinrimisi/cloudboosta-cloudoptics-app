@@ -81,7 +81,17 @@ REASON_TEXT: Mapping[str, str] = MappingProxyType(
         ),
         "unmatched_lines": "part of this bill isn't modelled yet",
         "price_not_cached": "price not cached yet",
+        # ADR-024 §3.3: CloudFront charges by the edge location that served each viewer.
+        "edge_location": (
+            "CloudFront charges by where your viewers are, and we can't tell that from your "
+            "account yet, so we don't guess a price."
+        ),
         "price_not_listed": "AWS lists no price for this",
+        # Review #262 N6: Oracle, SQL Server and Db2 are priced by licence and edition.
+        "licensed_engine": (
+            "Oracle, SQL Server and Db2 databases are priced by their licence and edition, "
+            "which we don't price yet."
+        ),
         "price_version_partial": (
             "AWS is publishing new prices; we'll check this one again within a week"
         ),
@@ -298,6 +308,18 @@ TUNE_REASON: Mapping[str, str] = MappingProxyType(
             "makes it react to real load. We don't put an amount on that."
         ),
         "price_stale": "prices are out of date; we'll try again",
+        # Review #262 B1: M23 prices the switch for one instance class's hours only.
+        "aurora_mixed": (
+            "This cluster's bill shows more than one instance size, or Aurora Serverless "
+            "capacity, and we can only work out the storage switch for one instance size so "
+            "far, so we don't show an amount."
+        ),
+        # Review #262 RN1: AWS charges no I/O on I/O-Optimized storage.
+        "aurora_io_not_billed": (
+            "This cluster uses I/O-Optimized storage, where AWS doesn't charge for I/O, so your "
+            "bill doesn't show how much I/O it does and we can't work out what Standard storage "
+            "would cost."
+        ),
         "price_ambiguous": (
             "AWS lists more than one price for this; we'll show it once our price mapping is "
             "checked"
@@ -530,7 +552,17 @@ BACKTEST_PRICE_REASON: Mapping[str, tuple[str, str]] = MappingProxyType(
 #: The price lookup reasons (``options.rates.CouldntPrice``) and the simulated price that
 #: couldn't be worked out.
 PRICE_LOOKUP_KEYS = frozenset(
-    {"no_sku", "many_skus", "region_missing", "stale", "refresh_failed", "tiered", "couldnt_price"}
+    {
+        "no_sku",
+        "many_skus",
+        "region_missing",
+        "stale",
+        "refresh_failed",
+        "tiered",
+        "edge_location",
+        "licensed_engine",
+        "couldnt_price",
+    }
 )
 
 

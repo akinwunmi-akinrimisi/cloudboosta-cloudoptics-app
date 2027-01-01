@@ -121,14 +121,25 @@ def test_db_facts_kind_class_engine_and_licence() -> None:
     w = workload(kind="db", primary=cluster.node_id, nodes=tuple(nodes))
     got = snapshot_facts(w, nodes, [], {})
     assert got["workload.kind"] == "aurora"
-    assert got["node.db_class"] == "db.r6g.large"  # the most common class
+    # Review #262 B1: M23 prices one class's hours, so an Aurora cluster's class is the one its
+    # instances share; two classes, or a Serverless v2 instance, leave it unknown.
+    assert got["node.db_class"] is None
     assert got["node.db_engine"] == "aurora-postgresql"
     assert got["node.db_licence"] is None  # one instance's licence unread: unknown
+    same = {n.node_id: n for n in (cluster, writer, reader)}
+    w = workload(kind="db", primary=cluster.node_id, nodes=tuple(same))
+    assert snapshot_facts(w, same, [], {})["node.db_class"] == "db.r6g.large"
+    serverless = node("rds_instance", "s", DBInstanceClass="db.serverless")
+    for mix in ((writer, serverless), (serverless,)):
+        some = {n.node_id: n for n in (cluster, *mix)}
+        w = workload(kind="db", primary=cluster.node_id, nodes=tuple(some))
+        assert snapshot_facts(w, some, [], {})["node.db_class"] is None
     single = node("rds_instance", "db", Engine="mysql", DBInstanceClass="db.m6g.large",
                   LicenseModel="general-public-license")  # fmt: skip
     w = workload(kind="db", primary=single.node_id)
     got = snapshot_facts(w, {single.node_id: single}, [], {})
     assert (got["workload.kind"], got["node.db_licence"]) == ("rds", "general-public-license")
+    assert got["node.db_class"] == "db.m6g.large"
 
 
 @pytest.mark.parametrize(
