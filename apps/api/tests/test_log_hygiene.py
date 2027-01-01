@@ -767,6 +767,24 @@ async def test_the_worker_makes_its_logs_safe_before_it_runs_a_job(monkeypatch) 
     assert seen["hook"] is not sys.__excepthook__
 
 
+def test_the_api_makes_its_logs_safe_when_it_is_created(app) -> None:  # type: ignore[no-untyped-def]
+    """``create_app`` installs the rules itself. The suite's migrations (``conftest`` runs
+    ``migrations/env.py`` in this process) install them too, so they are taken away first."""
+    from cloudoptics.main import create_app
+
+    before = logging.getLogRecordFactory(), sys.excepthook
+    logging.setLogRecordFactory(logging.LogRecord)
+    sys.excepthook = sys.__excepthook__
+    try:
+        create_app()
+        seen = logging.getLogRecordFactory(), sys.excepthook
+    finally:
+        logging.setLogRecordFactory(before[0])
+        sys.excepthook = before[1]
+    assert getattr(seen[0], "__name__", "") == "SafeLogRecord"
+    assert seen[1] is not sys.__excepthook__
+
+
 def test_each_console_tool_makes_its_logs_safe() -> None:
     """Review round 1, N8: ``python -m cloudoptics.connectors.reencrypt`` runs in the worker
     console on production data (RB-20); the perf tools run in public CI."""
