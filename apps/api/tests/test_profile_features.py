@@ -330,6 +330,70 @@ def test_calibration_for_an_auto_scaling_group() -> None:
     assert cal.calibration_for(_workload("lambda_fn"), series, STATIC, now=NOW) is None
 
 
+#: YEAR-DEMAND: a load balancer added (or replaced by IaC, a new metric key) 10 days ago, in
+#: front of instances with CPU for 60 days. Both series as the profile job stores them: from
+#: the read's start, with no point for the door before it existed (no creation time is kept).
+NEW_DOOR_DAYS, CPU_DAYS = 10, 60
+
+
+def _new_door() -> dict[SeriesKey, Series]:
+    req = _key("AWS/ApplicationELB", "RequestCount", "LoadBalancer=app/new/2", "Sum")
+    cpu = _key("AWS/EC2", "CPUUtilization", "AutoScalingGroupName=g", "Average")
+    n = CPU_DAYS * 24
+    born = n - NEW_DOOR_DAYS * 24
+    # The door's minutes: 14 days read, the first 4 before it existed.
+    m = 14 * 1440
+    m_born = m - NEW_DOOR_DAYS * 1440
+    requests = tuple(None if i < born else 100.0 for i in range(n))
+    return {
+        (req, 3600): Series(END - timedelta(hours=n), 3600, requests),
+        (cpu, 3600): _hours(n, 30.0),
+        (req, 60): Series(
+            END - timedelta(days=14), 60, tuple(None if i < m_born else 2.0 for i in range(m))
+        ),
+    }
+
+
+def test_profile_of_a_door_newer_than_the_compute_reads_only_its_own_hours() -> None:
+    """YEAR-DEMAND: the hours before the door's first point are unknown, not zero traffic. So
+    the month's requests are scaled up from the door's own 10 days (as any short history is),
+    no recent hour reads as idle, the 12-week trend has too few whole weeks, the recent hours
+    with demand are the door's only, and the minutes before it are not zero."""
+    got = compute(_workload("asg"), _new_door(), STATIC, now=NOW, tz="UTC")
+    assert got.req_month == pytest.approx(100.0 * 30 * 24)
+    assert got.rate_mean_h == pytest.approx(100.0)
+    assert got.zero_hour_share == 0.0 and got.quiet_hour_share == 0.0
+    assert got.trend_month_pct is None
+    assert got.coverage_share == pytest.approx(NEW_DOOR_DAYS / 28)
+    assert got.peak_to_mean_m == pytest.approx(1.0) and got.burst_cv_m == pytest.approx(0.0)
+    assert got.rate_p50_m == pytest.approx(2.0)
+    # The workload itself was first seen with its CPU (unchanged).
+    assert got.history_days == CPU_DAYS
+
+
+def test_calibration_of_a_door_newer_than_the_fit_window_fits_only_its_own_hours() -> None:
+    """YEAR-DEMAND: an Auto Scaling group whose CPU follows 360 + 0.5 r vCPU-seconds all along,
+    behind a load balancer replaced 10 days ago (the old one's requests are under a key the
+    map no longer has). The 18 days before the new door's first point are not hours of zero
+    requests at the old CPU: they are left out, and the line is the true one."""
+    req = _key("AWS/ApplicationELB", "RequestCount", "LoadBalancer=app/new/2", "Sum")
+    cpu = _key("AWS/EC2", "CPUUtilization", "AutoScalingGroupName=g", "Average")
+    units = _key("AWS/AutoScaling", "GroupInServiceInstances", "AutoScalingGroupName=g", "Average")
+    n = 28 * 24
+    born = n - NEW_DOOR_DAYS * 24
+    r = [1000.0 + 100 * (i % 24) for i in range(n)]
+    pct = [(360 + 0.5 * x) / (2 * 2 * 3600) * 100 for x in r]
+    start = END - timedelta(hours=n)
+    series = {
+        (req, 3600): Series(start, 3600, tuple(None if i < born else x for i, x in enumerate(r))),
+        (cpu, 3600): Series(start, 3600, tuple(pct)),
+        (units, 3600): _hours(n, 2.0),
+    }
+    got = cal.calibration_for(_workload("asg"), series, STATIC, now=NOW)
+    assert got is not None and got.n == NEW_DOOR_DAYS * 24
+    assert got.b == pytest.approx(0.5) and got.a == pytest.approx(360.0)
+
+
 def test_capacity_weighted_cpu_counts_busy_hours_by_their_capacity() -> None:
     """#172 review I5: quiet hours at the group's minimum (1 instance at 10%) and busy hours at
     4 instances at 70%. The plain mean is 40%; weighted by capacity it is

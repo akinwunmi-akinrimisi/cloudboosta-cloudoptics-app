@@ -207,6 +207,87 @@ def compute(inp: _BacktestInput, y: Year) -> dict[str, Any]:
     return deploy_jobs._backtest_compute(inp, y.start, y.months)
 
 
+# --- YEAR-DEMAND: the hours before the front door existed are unknown, never zero traffic ----
+
+#: A second target group behind the same load balancer (#261 review N10).
+NEW_TG = REQUESTS.replace("targetgroup/web/1", "targetgroup/web/2")
+
+
+def born_at(y: Year, hour: int, key: str = REQUESTS) -> dict[Any, Series]:
+    """The year's stored series, with the front door ``key`` first reported at ``hour``.
+
+    CloudWatch has no point for a load balancer before it existed, and the profile job stores
+    what ``cw_reader.read_call`` returns: the read's whole grid from its start, ``None`` where
+    there is no point. So the stored series still starts at the year's start (no collector
+    stores a creation time, ``profile/plan.py``); it only has no point before ``hour``."""
+    out = y.stored()
+    values = tuple(None if h < hour else v for h, v in enumerate(y.requests))
+    out[(key, 3600)] = Series(y.start, 3600, values)
+    return out
+
+
+def test_backtest_door_newer_than_the_year_is_not_enough_history() -> None:
+    """A load balancer whose first CloudWatch point is 5 months into the back-test year, in
+    front of instances with CPU all year (an ALB added or replaced by IaC: a new metric key).
+    Its first 5 months are unknown, not zero traffic, so the back-test says "not enough
+    history" instead of calibrating on traffic that never happened."""
+    y = year()
+    five = sum(y.months[:5])
+    stored = born_at(y, five)
+    assert deploy_jobs.year_demand(stored, y.start, sum(y.months)) is None
+    got = compute(inputs(y, stored=stored), y)
+    assert got == {"workload_id": got["workload_id"], "status": "not_enough_history"}
+    # The same door with a point from the year's first hour is back-tested.
+    assert compute(inputs(y), y)["status"] == "reported"
+
+
+def test_backtest_door_must_reach_the_years_first_hour_on_a_real_point() -> None:
+    """The boundary: a first point on the year's first hour is enough, one an hour later is
+    not (the stored series reaching back is not: it starts at the read's start)."""
+    y = year()
+    hours = sum(y.months)
+    got = deploy_jobs.year_demand(born_at(y, 0), y.start, hours)
+    assert got is not None and got == y.requests
+    assert deploy_jobs.year_demand(born_at(y, 1), y.start, hours) is None
+    # A series from before the year whose first point is before the year's start: enough,
+    # and the hours before the year are not in it.
+    lead = 30 * DAY
+    early = Series(
+        y.start - timedelta(hours=lead),
+        3600,
+        (None,) * (lead - 10 * DAY) + (1.0,) * (10 * DAY) + tuple(y.requests),
+    )
+    got = deploy_jobs.year_demand({**y.stored(), (REQUESTS, 3600): early}, y.start, hours)
+    assert got == y.requests
+
+
+def test_backtest_keeps_genuine_zeros_inside_the_door_series() -> None:
+    """An idle night after the door's first point is zero traffic (the load balancer reports
+    nothing while no request flows), not unknown: those hours read 0."""
+    y = year()
+    quiet = range(100, 106)
+    values = tuple(None if h in quiet else v for h, v in enumerate(y.requests))
+    stored = {**y.stored(), (REQUESTS, 3600): Series(y.start, 3600, values)}
+    got = deploy_jobs.year_demand(stored, y.start, sum(y.months))
+    assert got is not None and [got[h] for h in quiet] == [0.0] * len(quiet)
+    assert got[99] == y.requests[99] and got[106] == y.requests[106]
+
+
+def test_backtest_older_and_newer_target_group_start_at_the_older() -> None:
+    """#261 review N10's shape in the back-test: a target group read all year and one added in
+    month 6. The demand reaches the year's start on the older one's points; the newer one adds
+    nothing before it existed. The newer one alone would not reach back."""
+    y = year()
+    six = sum(y.months[:5])
+    stored = born_at(y, six, key=NEW_TG)
+    got = deploy_jobs.year_demand(stored, y.start, sum(y.months))
+    assert got is not None
+    assert got[:six] == y.requests[:six]
+    assert got[six:] == [2 * v for v in y.requests[six:]]
+    alone = {k: v for k, v in stored.items() if k[0] != REQUESTS}
+    assert deploy_jobs.year_demand(alone, y.start, sum(y.months)) is None
+
+
 # --- I2: the billed side --------------------------------------------------------------------
 
 

@@ -1206,6 +1206,30 @@ def test_series_facts_from_the_stored_profile() -> None:
     assert same.facts == t.facts
 
 
+def test_series_facts_door_newer_than_our_window_is_unknown_not_a_change() -> None:
+    """YEAR-DEMAND: a load balancer first reported 10 days ago, in front of instances with CPU
+    for 40 days. The 18 days of our 28 before it existed are unknown, not zero traffic, so the
+    first half of the window has no demand and the window change is unknown (None: the
+    ``lookback`` check is unchecked), never the 2.8 times a zero-filled start would say."""
+    from cloudoptics.costmap.profile.series import Series
+
+    now = datetime(2027, 1, 1, 6, 30, tzinfo=UTC)
+    end = datetime(2027, 1, 1, 6, tzinfo=UTC)
+    start = end - timedelta(days=40)
+    n = 40 * 24
+    born = n - 10 * 24
+    acct, region = "111122223333", "us-east-1"
+    req = f"{acct}|{region}|AWS/ApplicationELB|RequestCount|LoadBalancer=app/w/2;TargetGroup=tg|Sum"
+    cpu = f"{acct}|{region}|AWS/EC2|CPUUtilization|InstanceId=i-a|Average"
+    stored = {
+        (req, 3600): Series(start, 3600, tuple(None if i < born else 100.0 for i in range(n))),
+        (cpu, 3600): Series(start, 3600, tuple(10.0 for _ in range(n))),
+    }
+    got = deploy_jobs.series_facts(stored, now)
+    assert got.window_change is None
+    assert got.cpu_max == {"i-a": 10.0}
+
+
 async def test_judge_fills_co_facts_from_the_backtest_read(  # type: ignore[no-untyped-def]
     client: AsyncClient, login, owner_sql, monkeypatch, co_factory
 ) -> None:
