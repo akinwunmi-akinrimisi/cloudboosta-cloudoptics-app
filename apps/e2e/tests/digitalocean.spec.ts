@@ -60,7 +60,9 @@ test('an admin connects DigitalOcean with a read-only token and sees its costs',
     const tile = page.getByText('Month-to-date spend', { exact: true }).locator('xpath=following-sibling::p[1]')
     await expect(tile).toHaveText(/^\$[\d,]+\.\d{2}/)
     const amount = Number((await tile.innerText()).split(' · ')[0].replace(/[$,]/g, ''))
-    // Month to date counts whole days: on the 1st (UTC) there is none yet, so $0.00 is right.
+    // Known gap (follow-up DO-MTD): the tile adds up DigitalOcean's daily figures, not the
+    // balance's month-to-date total, so on the 1st (UTC), before any daily figure, it reads
+    // $0.00. Relaxed for the 1st only until DO-MTD shows the balance's total.
     expect(amount).toBeGreaterThanOrEqual(new Date().getUTCDate() === 1 ? 0 : 0.01)
   })
 
@@ -123,7 +125,9 @@ test('an admin connects DigitalOcean by signing in and sees its costs', async ({
     const tile = page.getByText('Month-to-date spend', { exact: true }).locator('xpath=following-sibling::p[1]')
     await expect(tile).toHaveText(/^\$[\d,]+\.\d{2}/)
     const amount = Number((await tile.innerText()).split(' · ')[0].replace(/[$,]/g, ''))
-    // Month to date counts whole days: on the 1st (UTC) there is none yet, so $0.00 is right.
+    // Known gap (follow-up DO-MTD): the tile adds up DigitalOcean's daily figures, not the
+    // balance's month-to-date total, so on the 1st (UTC), before any daily figure, it reads
+    // $0.00. Relaxed for the 1st only until DO-MTD shows the balance's total.
     expect(amount).toBeGreaterThanOrEqual(new Date().getUTCDate() === 1 ? 0 : 0.01)
   })
 
