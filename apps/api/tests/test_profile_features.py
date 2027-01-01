@@ -132,8 +132,10 @@ def test_features_match_fixtures(name: str) -> None:
             _approx(wbusy if h // 24 < 5 and 9 <= h % 24 <= 16 else wother) for h in range(168)
         )
     else:
-        assert got.diurnal == tuple(_approx(24.0 if h == 2 else 0.0) for h in range(24))
-        assert got.weekly == tuple(_approx(24.0 if h % 24 == 2 else 0.0) for h in range(168))
+        # 670 / 28: the demand's first point is 02:00 on its first day (YEAR-DEMAND, working).
+        peak = data["expected"]["diurnal_amplitude"]
+        assert got.diurnal == tuple(_approx(peak if h == 2 else 0.0) for h in range(24))
+        assert got.weekly == tuple(_approx(peak if h % 24 == 2 else 0.0) for h in range(168))
 
 
 def _hours(n: int, value: float | None, end: datetime = END) -> Series:
@@ -392,6 +394,49 @@ def test_calibration_of_a_door_newer_than_the_fit_window_fits_only_its_own_hours
     got = cal.calibration_for(_workload("asg"), series, STATIC, now=NOW)
     assert got is not None and got.n == NEW_DOOR_DAYS * 24
     assert got.b == pytest.approx(0.5) and got.a == pytest.approx(360.0)
+
+
+def test_calibration_of_an_ecs_service_before_container_insights_was_on() -> None:
+    """YEAR-DEMAND, the same rule for every count (``features.hourly``): Container Insights
+    turned on 10 days ago. ``RunningTaskCount`` has no point before that, and those hours are
+    unknown, not hours with no task running at the service's CPU (which would fit as zero
+    vCPU-seconds for real requests)."""
+    req = _key("AWS/ApplicationELB", "RequestCount", "LoadBalancer=app/a/1", "Sum")
+    cpu = _key("AWS/ECS", "CPUUtilization", "ClusterName=c;ServiceName=s", "Average")
+    tasks = _key(
+        "ECS/ContainerInsights", "RunningTaskCount", "ClusterName=c;ServiceName=s", "Average"
+    )
+    n = 28 * 24
+    on = n - NEW_DOOR_DAYS * 24
+    r = [1000.0 + 100 * (i % 24) for i in range(n)]
+    pct = [(360 + 0.5 * x) / (2 * 2 * 3600) * 100 for x in r]
+    start = END - timedelta(hours=n)
+    series = {
+        (req, 3600): Series(start, 3600, tuple(r)),
+        (cpu, 3600): Series(start, 3600, tuple(pct)),
+        (tasks, 3600): Series(start, 3600, tuple(None if i < on else 2.0 for i in range(n))),
+    }
+    got = cal.calibration_for(_workload("ecs_service"), series, STATIC, now=NOW)
+    assert got is not None and got.n == NEW_DOOR_DAYS * 24
+    assert got.b == pytest.approx(0.5) and got.a == pytest.approx(360.0)
+
+
+def test_lambda_concurrency_of_a_function_newer_than_its_api() -> None:
+    """YEAR-DEMAND, the same rule for ``ConcurrentExecutions``: a function replaced 10 days
+    ago (a new name, so a new metric key) behind an API read for 60 days. Its hours before its
+    first point are unknown, not zero in flight, so the mean is over its own hours."""
+    api = _key("AWS/ApiGateway", "Count", "ApiId=a1", "Sum")
+    conc = _key("AWS/Lambda", "ConcurrentExecutions", "FunctionName=f2", "Maximum")
+    n = CPU_DAYS * 24
+    born = n - NEW_DOOR_DAYS * 24
+    series = {
+        (api, 3600): _hours(n, 3600.0),
+        (conc, 3600): Series(
+            END - timedelta(hours=n), 3600, tuple(None if i < born else 4.0 for i in range(n))
+        ),
+    }
+    got = compute(_workload("lambda_fn"), series, STATIC, now=NOW, tz="UTC")
+    assert got.concurrency_mean == pytest.approx(4.0) and got.busy_share == pytest.approx(1.0)
 
 
 def test_capacity_weighted_cpu_counts_busy_hours_by_their_capacity() -> None:

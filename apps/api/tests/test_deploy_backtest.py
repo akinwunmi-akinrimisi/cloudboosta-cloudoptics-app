@@ -26,6 +26,7 @@ from cloudoptics.costmap.model import MapNodeRecord, ScalingRow
 from cloudoptics.costmap.moves.catalogue import load_moves
 from cloudoptics.costmap.options.catalogue import load_catalogue
 from cloudoptics.costmap.profile.series import Series
+from cloudoptics.costmap.report.copy import BACKTEST_REASON
 
 D = Decimal
 ACCT, REGION = "111122223333", "us-east-1"
@@ -239,6 +240,10 @@ def test_backtest_door_newer_than_the_year_is_not_enough_history() -> None:
     assert got == {"workload_id": got["workload_id"], "status": "not_enough_history"}
     # The same door with a point from the year's first hour is back-tested.
     assert compute(inputs(y), y)["status"] == "reported"
+    # The words say why in this case too: not only "reading started later".
+    text, fix = BACKTEST_REASON["not_enough_history"]
+    assert "newer" in text and "load balancer" in text
+    assert "12 whole months of its traffic" in fix
 
 
 def test_backtest_door_must_reach_the_years_first_hour_on_a_real_point() -> None:

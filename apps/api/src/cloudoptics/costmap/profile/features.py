@@ -6,7 +6,10 @@ did not measure (S49).
 
 **Missing points.** For the ``ZERO_TRAFFIC_METRICS`` (request, message, invocation and task
 counts, which CloudWatch publishes only when non-zero, ADR-024 §2.2) a missing point inside the
-series' window and after the workload was first seen is a zero. For every other metric
+series' window is a zero from the count's own first point on (``first_hour``, the oldest of
+the series read together; with no point at all, from the workload's first seen). Before it
+the hour is unknown: a load balancer, queue or Container Insights series newer than the
+compute has no point before it existed (YEAR-DEMAND). For every other metric
 (utilisation, latency) a missing point is "couldn't check", never a zero.
 
 **Windows.** All end on the last whole hour the stored tier-H series reach (at most ``now``).
@@ -325,8 +328,31 @@ def combine(columns: Sequence[Values], how: Callable[[list[float]], float]) -> V
     return out
 
 
+def first_hour(items: Sequence[Parsed]) -> datetime | None:
+    """The hour the series read together start: the first point of the oldest of them (an older
+    and a newer target group: the older one's), on the hour; ``None`` when none has a point.
+
+    No collector stores when a load balancer, target group, queue or function was created, so a
+    series is read a year back and stored from the read's start, with no point before the
+    resource existed (``cw_reader.read_call``). A count's hours before this one are unknown,
+    never zero (ADR-024 §2.4, §4.5.1; #261 review S2, YEAR-DEMAND). The one rule every reader of
+    a count shares: ``hourly`` (the profile's features and calibration, judge (c)'s window), the
+    report's demand series (``demand``) and the back-test's year (``deploy_jobs.year_demand``)."""
+    seen = [t for p in items if (t := _first_point(p.series)) is not None]
+    return _floor(min(seen), HOUR) if seen else None
+
+
 def hourly(items: Sequence[Parsed], f: Frame, how: Callable[[list[float]], float] = sum) -> Values:
-    return combine([on_grid(p, f.start, f.hours, HOUR, f.first_seen) for p in items], how)
+    """``items`` on ``f``'s hours, combined by ``how``. A zero-traffic count's gap is 0 only
+    from the items' own first point (``first_hour``): a quiet hour, since CloudWatch reports no
+    point while nothing flows. Before it the hour is unknown (``None``), so a load balancer,
+    queue or Container Insights series newer than the workload's first seen never reads as
+    months of zero. With no point at all, from the workload's first seen (a door with no
+    request in the whole read, a function never invoked)."""
+    since = f.first_seen
+    if any(p.zero_traffic for p in items) and (first := first_hour(items)) is not None:
+        since = max(since, first)
+    return combine([on_grid(p, f.start, f.hours, HOUR, since) for p in items], how)
 
 
 def _has_tg(key: Key) -> bool:
@@ -357,19 +383,21 @@ def demand(
 ) -> Series | None:
     """Hourly (or, with ``period=60``, per-minute) demand of the workload, on one grid.
 
-    The series starts at the demand metric's own first point, not the workload's: a front door
-    newer than the compute (a load balancer or target group added or replaced) has no point
-    before it existed, and those hours are unknown, not zero traffic (ADR-024 §4.5.1; PR #261
-    review S2). Zero-traffic gaps are 0 only from there on. With no point at all, the workload's
-    first seen stands (a door with no request in the whole read). Only the report job calls this
-    (``deploy_jobs``): the profile's own features read ``hourly`` from the workload's frame."""
+    The series starts at the demand metric's own first point (``first_hour``), not the
+    workload's: a front door newer than the compute (a load balancer or target group added or
+    replaced) has no point before it existed, and those hours are unknown, not zero traffic
+    (ADR-024 §4.5.1; PR #261 review S2). Zero-traffic gaps are 0 only from there on. With no
+    point at all, the workload's first seen stands (a door with no request in the whole read).
+    Only the report job calls this (``deploy_jobs``); the profile's own features read
+    ``hourly`` on the workload's frame, with the same first point (YEAR-DEMAND)."""
     del workload  # the series are already the workload's own (``queries_for([w])``)
     f = frame(series, now=now or datetime.now(UTC), tz="UTC")
     parts = demand_parts(parsed(series, period))
     if f is None or not parts:
         return None
-    seen = [t for p in parts if (t := _first_point(p.series)) is not None]
-    first = _floor(min(seen), HOUR) if seen else f.first_seen
+    first = first_hour(parts)
+    if first is None:
+        first = f.first_seen
     if period == HOUR:
         own = Frame(max(f.start, first), f.end, first, f.tz)
         if own.start >= own.end:
@@ -481,10 +509,16 @@ def _concurrency(items: Sequence[Parsed], f: Frame, r: Values) -> Values:
     return []
 
 
-def _minutes(items_m: Sequence[Parsed], f: Frame) -> tuple[Values, str | None]:
+def _minutes(
+    items_m: Sequence[Parsed], f: Frame, first: datetime | None
+) -> tuple[Values, str | None]:
     """Tier F's minutes, at most ``F_DAYS`` back from the frame's end and never past it: the
     store keeps minutes read after the profile's ``now`` (a later run, or the store's 15 days),
-    and they must not enter a profile worked out as of an earlier time (a stored-only rewrite)."""
+    and they must not enter a profile worked out as of an earlier time (a stored-only rewrite).
+
+    ``first``: the hourly demand's ``first_hour``. Minutes before it are unknown, not zero
+    (YEAR-DEMAND); it comes from tier H because the minutes are kept only 15 days, so their own
+    first point is where the store begins, not where the door does."""
     parts = demand_parts(items_m)
     if not parts:
         return [], None
@@ -493,7 +527,8 @@ def _minutes(items_m: Sequence[Parsed], f: Frame) -> tuple[Values, str | None]:
     if start >= end:
         return [], None
     n = int((end - start).total_seconds() // MINUTE)
-    cols = [on_grid(p, start, n, MINUTE, f.first_seen) for p in parts]
+    since = f.first_seen if first is None else max(f.first_seen, first)
+    cols = [on_grid(p, start, n, MINUTE, since) for p in parts]
     return combine(cols, sum), (end - timedelta(seconds=MINUTE)).date().isoformat()
 
 
@@ -642,7 +677,7 @@ def compute(
             sum(a / 60 for a, _ in conns), sum(n / HOUR for _, n in conns)
         )
 
-    minutes, f_date = _minutes(parsed(series, MINUTE), f)
+    minutes, f_date = _minutes(parsed(series, MINUTE), f, first_hour(r_parts))
     if minutes:
         out.update(_minute_features(minutes))
     elif r_parts:
