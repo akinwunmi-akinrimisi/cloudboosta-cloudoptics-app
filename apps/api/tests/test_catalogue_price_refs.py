@@ -741,6 +741,114 @@ def test_m23_serverless_capacity_counts_in_the_share_and_is_never_priced_as_prov
     assert (got.status, got.reason_key) == ("couldnt_check", "aurora_mixed")
 
 
+def _cluster_m23(classes: tuple[str, ...], lines: list[PricedLine]) -> tuple[Any, ...]:
+    """The snapshot facts of an Aurora MySQL cluster with instances of ``classes``, the report
+    job's bill facts of ``lines`` (``deploy_jobs._bill``), M23 on both, and the refs the report
+    asks for (``aurora_refs``), as the report job joins them (review #262 RN6: the reviewer's
+    R1, R2 and R7)."""
+    from dataclasses import replace
+
+    from deploy_helpers import static, workload
+    from test_deploy_tune import build, run
+
+    from cloudoptics.costmap.deploy.joined import snapshot_facts
+    from cloudoptics.costmap.deploy.types import CouldntCheck
+    from cloudoptics.costmap.deploy_jobs import _bill, aurora_refs
+    from cloudoptics.costmap.model import MapNodeRecord
+
+    region, acct = "eu-west-2", "111122223333"
+
+    def node(kind: str, native: str, **attrs: Any) -> MapNodeRecord:
+        return MapNodeRecord(
+            f"aws:{acct}:{region}:{native}", kind, native, acct, region, attrs=attrs
+        )
+
+    cluster = node("rds_cluster", "cluster:c1", Engine="aurora-mysql")
+    members = [
+        node("rds_instance", f"db:i{i}", DBInstanceClass=c, Engine="aurora-mysql")
+        for i, c in enumerate(classes)
+    ]
+    nodes = {n.node_id: n for n in (cluster, *members)}
+    w = replace(workload(kind="db", primary=cluster.node_id, nodes=tuple(nodes)), region=region)
+    snap = snapshot_facts(w, nodes, [], {})
+    card = _rds_card(region)
+    facts = _bill(w, CouldntCheck("x", "x"), static(), snap, {}, lines, card, CATALOGUE, 30)
+    bill = {k: v for k, v in facts.items() if k != "read"}
+    got = run(build("m23", rates=card, region=region, bill=bill, extra_facts=dict(snap)), ("M23",))
+    return snap, facts, got.get("M23"), aurora_refs([(region, snap)], CATALOGUE, card)
+
+
+AURORA_STORAGE_LINE = _line("EUW2-Aurora:StorageUsage", "200", "20")
+HEAVY_IO_LINE = _line("EUW2-Aurora:StorageIOUsage", "15000000000", "3000")
+
+
+def test_m23_on_a_mixed_cluster_gives_the_bills_reason_before_the_snapshots() -> None:
+    """Review #262 RN6, the reviewer's R1 (mutant K2): a writer db.r6g.large, a reader
+    db.r6g.4xlarge and a Serverless v2 reader, I/O-heavy (real eu-west-2 rates). Its snapshot
+    class is unknown too, so M23 must give the reason that says why (``aurora_mixed``), not the
+    snapshot's; and the report asks for no price."""
+    lines = [
+        _line("EUW2-InstanceUsage:db.r6g.large", "720", "218.88"),
+        _line("EUW2-InstanceUsage:db.r6g.4xl", "720", "1752.48"),
+        _line("EUW2-Aurora:ServerlessV2Usage", "2920", "408.80"),
+        AURORA_STORAGE_LINE,
+        HEAVY_IO_LINE,
+    ]
+    classes = ("db.r6g.large", "db.r6g.4xlarge", "db.serverless")
+    snap, facts, got, asked = _cluster_m23(classes, lines)
+    assert snap["node.db_class"] is None and facts["aurora_mixed"] is True
+    assert (got.status, got.reason_key) == ("couldnt_check", "aurora_mixed")
+    assert asked == []
+
+
+def test_m23_two_serverless_readers_both_count_in_the_share() -> None:
+    """Review #262 RN6, the reviewer's R7 (mutant K3): two Serverless v2 readers bill the same
+    usage type on two lines; both ACU costs count in the I/O share."""
+
+    def acu(reader: str) -> PricedLine:
+        usage = "EUW2-Aurora:ServerlessV2Usage"
+        return PricedLine(reader, usage, Decimal(2920), Decimal("408.80"), True, "AmazonRDS")
+
+    one = _line("EUW2-InstanceUsage:db.r6g.large", "720", "218.88")
+    lines = [one, acu("db-2"), acu("db-3"), AURORA_STORAGE_LINE, HEAVY_IO_LINE]
+    _, facts, got, _ = _cluster_m23(("db.r6g.large", "db.serverless", "db.serverless"), lines)
+    whole = Decimal("218.88") + 2 * Decimal("408.80") + Decimal(20) + Decimal(3000)
+    assert facts["aurora_mixed"] is True
+    assert facts["io_share"] == _q(Decimal(3000) / whole)
+    assert (got.status, got.reason_key) == ("couldnt_check", "aurora_mixed")
+
+
+def test_m23_on_a_serverless_only_cluster_says_why_never_later() -> None:
+    """Review #262 RN1, the reviewer's R2: a cluster whose only instances are Serverless v2
+    bills no instance hours. M23 says why it can't price the switch (``aurora_mixed``), never
+    that the bill fills in at the next daily cost update, which it never would."""
+    lines = [_line("EUW2-Aurora:ServerlessV2Usage", "8760", "1226.40"), AURORA_STORAGE_LINE]
+    lines.append(HEAVY_IO_LINE)
+    _, facts, got, asked = _cluster_m23(("db.serverless", "db.serverless"), lines)
+    assert facts["aurora_mixed"] is True and "qty:instance_hours" not in facts
+    assert (got.status, got.reason_key) == ("couldnt_check", "aurora_mixed")
+    assert asked == []
+
+
+def test_m23_on_an_io_optimized_cluster_says_its_bill_counts_no_io() -> None:
+    """Review #262 RN1: an I/O-Optimized cluster's bill has no I/O line (AWS charges no I/O
+    there), so M23 can't price the way back to Standard storage. It says so, for good, never
+    that the bill fills in at the next daily cost update (real eu-west-2 rates: 0.395 an
+    instance-hour, 0.225 a GB-month)."""
+    from cloudoptics.costmap.deploy.tune import reason_text
+
+    lines = [
+        _line("EUW2-InstanceUsageIOOptimized:db.r6g.large", "1440", "568.80"),
+        _line("EUW2-Aurora:IO-OptimizedStorageUsage", "200", "45"),
+    ]
+    _, facts, got, _ = _cluster_m23(("db.r6g.large", "db.r6g.large"), lines)
+    assert facts["aurora_io_optimized"] is True and facts["aurora_mixed"] is False
+    assert "qty:io_requests" not in facts
+    assert (got.status, got.reason_key) == ("couldnt_check", "aurora_io_not_billed")
+    words = reason_text("aurora_io_not_billed")
+    assert "I/O-Optimized" in words and "daily" not in words
+
+
 def test_m23_couldnt_check_has_words() -> None:
     from cloudoptics.costmap.deploy.tune import reason_text
 

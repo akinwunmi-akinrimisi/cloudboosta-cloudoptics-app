@@ -18,7 +18,10 @@ This module turns what the report job read into the ones nothing else writes:
   (``RootVolumeId``, kept by the collector), else the one volume attached to an instance with no
   other block device (``NonRootVolumes`` = 0); its ``Size`` is DescribeVolumes'. Unknown when
   any instance's root volume can't be told (M16 prices the stopped pool's disks).
-- ``node.db_class``: the most common ``DBInstanceClass`` of the database's instances (M23).
+- ``node.db_class``: the ``DBInstanceClass`` of the database's instances: of an RDS database the
+  most common one; of an Aurora cluster the one class all its instances share, else unknown (two
+  classes, or a Serverless v2 instance, ``db.serverless``), as M23 prices one class's hours
+  (review #262 B1).
 - ``node.db_engine`` and ``node.db_licence``: the primary database's ``Engine`` and its
   instances' ``LicenseModel`` (one value, else unknown), so an RDS reservation's engine and
   licence are compared (``commitments.carries_over``).

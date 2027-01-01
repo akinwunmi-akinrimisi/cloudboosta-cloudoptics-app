@@ -1000,14 +1000,25 @@ def _m22(run: _Run, f: Mapping[str, object], partial: bool) -> _Outcome | _Stop:
 
 
 def _m23(run: _Run, f: Mapping[str, object], partial: bool) -> _Outcome | _Stop | None:
+    # The switch is priced on one instance class's hours (review #262 B1): a bill of several
+    # classes, or of Serverless capacity, is couldn't check, never one class's price for all.
+    # Checked before the quantities (RN1): a Serverless-only bill has no instance hours, and
+    # "fills in at the next daily cost update" would never come true.
+    mixed = f.get("bill.aurora_mixed")
+    if mixed is True:
+        return _Stop("couldnt_check", "aurora_mixed")
+    # AWS charges no I/O on I/O-Optimized storage, so such a bill has no I/O line to price
+    # Standard storage with; that too is for good, not for the next update (RN1).
+    if (
+        f.get("bill.aurora_io_optimized") is True
+        and _dec(run.ctx.bill.get("qty:io_requests")) is None
+    ):
+        return _Stop("couldnt_check", "aurora_io_not_billed")
     q = _bill_qty(run, "instance_hours", "storage_gb_months", "io_requests")
     if isinstance(q, _Stop):
         return q
-    # The switch is priced on one instance class's hours (review #262 B1): a bill of several
-    # classes, or of Serverless capacity, is couldn't check, never one class's price for all.
-    mixed = f.get("bill.aurora_mixed")
     if mixed is not False:
-        return _Stop("couldnt_check", "aurora_mixed" if mixed is True else "bill")
+        return _Stop("couldnt_check", "bill")
     db_class = f.get("node.db_class")
     if not isinstance(db_class, str) or not db_class:
         return _Stop("couldnt_check", SNAPSHOT_FACTS["node.db_class"])

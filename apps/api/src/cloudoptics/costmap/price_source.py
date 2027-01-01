@@ -170,12 +170,16 @@ SPOT_MAX_PAGES = 500
 #: before it refuses the version switch (PRICE-GROUP). Each round fetches only the refs that the
 #: last one found missing: normally one round; more only while another writer records refs.
 MAX_WIDEN_ROUNDS = 3
-#: At most this many refs widened by one write, across its rounds (module doc, bounded
-#: widening; review #262 N3). The bucket paces N refs at about (N - 10) / 5 seconds: 400 take
-#: about 78 s. The smallest caller deadline is ``costmap.arch_prices``' 5 minutes, whose own
-#: fetch is at most 40 refs (6 s), so a widen of 400 leaves it over 3 minutes; the others have
-#: 15 or 30. ADR-024 puts a busy group at pilot scale at about 300 listed refs: a cap of 100
-#: would leave about 200 of them reading "price not cached yet" after each EC2 switch.
+#: At most this many refs widened by one write of one price group (service, Region), across its
+#: rounds (module doc, bounded widening; review #262 N3, RN2). It is per group, not per job: a
+#: job whose refs switch several groups can widen this many in each. The widen fetches one ref
+#: at a time, so N refs take about N x max(0.2 s, one GetProducts round trip), no less than the
+#: bucket's (N - 10) / 5 s: at least about 78 s for 400 (an estimate; no widen was timed). The
+#: smallest caller deadline is ``costmap.arch_prices``' 5 minutes, whose own fetch is at most 40
+#: refs (6 s); the others have 15 or 30. A job cut off by its deadline writes nothing for that
+#: group, so the old version stays for every caller. ADR-024 puts a busy group at pilot scale
+#: at about 300 listed refs: a cap of 100 would leave about 200 of them reading "price not
+#: cached yet" after each EC2 switch.
 MAX_WIDEN_REFS = 400
 #: A listed ref no caller asked for in this many days is no longer widened (module doc).
 LISTED_ASKED_DAYS = 60
