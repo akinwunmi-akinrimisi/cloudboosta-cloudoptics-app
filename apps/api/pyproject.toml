@@ -14,7 +14,7 @@ dependencies = [
     "fastapi>=0.115",
     "httpx>=0.29.0",
     "procrastinate>=3.0",
-    "pyarrow>=26.0.1",
+    "pyarrow>=27.0.0",
     "psycopg[binary,pool]>=3.3.11",
     # Capacity simulator and Monte Carlo (costmap/deploy); pinned exactly and recorded in each
     # report so the same facts give the same numbers (S49).
