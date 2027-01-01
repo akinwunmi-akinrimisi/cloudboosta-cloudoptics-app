@@ -1,0 +1,44 @@
+{
+  "NatGateways": [
+    {
+      "NatGatewayId": "nat-0regional0000001",
+      "VpcId": "vpc-0ee975135dEXAMPLE",
+      "State": "available",
+      "ConnectivityType": "public",
+      "AvailabilityMode": "regional",
+      "AutoProvisionZones": "enabled",
+      "AutoScalingIps": "enabled",
+      "RouteTableId": "rtb-0regionalnat00001",
+      "NatGatewayAddresses": [
+        {
+          "AllocationId": "eipalloc-0regional000000a",
+          "NetworkInterfaceId": "eni-0regional000000a",
+          "PrivateIp": "10.0.1.20",
+          "PublicIp": "203.0.113.20",
+          "AssociationId": "eipassoc-0regional00000a",
+          "IsPrimary": true,
+          "Status": "succeeded",
+          "AvailabilityZone": "us-east-1a",
+          "AvailabilityZoneId": "use1-az1"
+        },
+        {
+          "AllocationId": "eipalloc-0regional000000b",
+          "NetworkInterfaceId": "eni-0regional000000b",
+          "PrivateIp": "10.0.2.20",
+          "PublicIp": "203.0.113.21",
+          "AssociationId": "eipassoc-0regional00000b",
+          "IsPrimary": true,
+          "Status": "succeeded",
+          "AvailabilityZone": "us-east-1b",
+          "AvailabilityZoneId": "use1-az2"
+        }
+      ],
+      "Tags": [
+        {
+          "Key": "Name",
+          "Value": "MyRegionalNat"
+        }
+      ]
+    }
+  ]
+}

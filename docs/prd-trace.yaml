@@ -1163,15 +1163,17 @@ items:
       - "apps/api/tests/test_arch_moves.py::test_linked_moves_take_the_recommendation_saving_as_is"
       - "apps/api/tests/test_arch_moves.py::test_plan_bytes_ignore_input_order"
       - "apps/api/tests/test_arch_routes.py::test_a_viewer_reads_the_moves_in_the_conflict_order"
+      - "apps/api/tests/test_arch_moves.py::test_m9_saving_is_the_removed_load_balancers_hours"
+      - "apps/api/tests/test_arch_lcus.py::test_m9_reads_each_albs_capacity_units_once_then_prices_the_move"
       - "apps/web/src/api/archCaptures.test.ts::the route capture parses as ArchMovesView"
-    note: "The catalogue schema and moves M13 to M36 (minus three left out on purpose) exist. Moves M1 to M8 and M10 to M12 are built behind the costmap_moves setting, which is off (25 Dec 2026). M9 (CloudWatch) is not built yet; it is the next PR."
+    note: "The catalogue schema and moves M13 to M36 (minus three left out on purpose) exist. Moves M1 to M12 are built behind the costmap_moves setting, which is off (M9 on 1 Jan 2027, 5b-MOVES PR A2: it reads each ALB's ConsumedLCUs within the accepted CloudWatch limit). Partial until the owner tests (T6, T13, T14) check the figures on a real account and bill."
   - id: 5b-2
     text: "Deployment-model recommendations (ADR-024) are delivered earlier, in stage 3d, with the catalogue schema, planner and report page they need; the moves M1 to M12 and the report diagrams stay here"
     status: partial
     tests:
       - "apps/api/tests/test_arch_moves.py::test_order_follows_adr_023_conflict_order"
       - "apps/api/tests/test_arch_routes.py::test_a_viewer_reads_the_moves_in_the_conflict_order"
-    note: "This bullet says M1 to M12 and the report diagrams stay in 5b. M1 to M8 and M10 to M12 are built behind the costmap_moves setting, which is off (25 Dec 2026). M9 and the report diagrams are not built."
+    note: "This bullet says M1 to M12 and the report diagrams stay in 5b. M1 to M12 are built behind the costmap_moves setting, which is off (M9 on 1 Jan 2027). The report diagrams are not built."
   - id: 5b-3
     text: "\"What we couldn't see\" on every map"
     status: done
@@ -1935,8 +1937,9 @@ items:
       - "apps/api/tests/test_arch_moves.py::test_total_is_each_counted_card_once"
       - "apps/api/tests/test_arch_moves.py::test_m4_couldnt_check_without_cached_prices_and_asks_for_them"
       - "apps/api/tests/test_arch_routes.py::test_a_viewer_reads_the_moves_in_the_conflict_order"
+      - "apps/api/tests/test_arch_moves.py::test_m9_saving_is_the_removed_load_balancers_hours"
       - "apps/web/src/api/archCaptures.test.ts::the capture covers each status the route sent"
-    note: "The catalogue is fixed and reviewed for M1 to M8 and M10 to M36. M1 to M8 and M10 to M12 show the saving, the six pillars, assumptions, confidence, steps, code and rollback, behind the costmap_moves setting, which is off (25 Dec 2026). M9 is not built yet."
+    note: "The catalogue is fixed and reviewed for M1 to M36. M1 to M12 show the saving, the six pillars, assumptions, confidence, steps, code and rollback, behind the costmap_moves setting, which is off (M9 on 1 Jan 2027). Partial until the owner tests check the figures on a real account and bill."
   - id: MAP-AC6
     text: "Includes moves that cost more where a live application lacks resilience."
     status: partial

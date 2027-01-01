@@ -807,6 +807,8 @@ Built from `map_snapshot.coverage` and the cost join, on every map and report:
   | T10 | EC2 MaxResults 1000 for DescribeInstances and 500 for DescribeVolumes accepted (no InvalidParameterValue) |
   | T11 | Update the `cloudoptics-access` stack in place to 2.2.0 with `IncludeSplitCostAllocationData=true`: the update completes without replacing `CurExport` (same export ARN) and `GetExport` shows `INCLUDE_SPLIT_COST_ALLOCATION_DATA = TRUE`; back to `false` works too. Only then is `CLOUDOPTICS_COSTMAP_SPLIT_OFFER` turned on. |
   | T12 | With split data on (ECS on EC2, a NAT gateway with the optional policy): the `line_item_resource_id` form of ECS task split rows and Fargate task lines; that `aws:ecs:serviceName` reaches `resource_tags`; the NAT allocated-row resource id at `eni` granularity. |
+  | T13 | M9: for one ALB over a week, the hourly `Sum` of CloudWatch `ConsumedLCUs` against the bill's `LCUUsage` hours for the same hours (the docs don't say they are equal; the move reads them so). |
+  | T14 | A regional NAT gateway in a real VPC: `DescribeNatGateways` returns `AvailabilityMode` `regional`, `AutoProvisionZones` and no `SubnetId`, and the private subnets' routes name its id (A2 reads it so from the API reference). |
 
 ## 13. Stages (PR-sized)
 
@@ -1082,6 +1084,77 @@ choices the ADR left open. M9 needs CloudWatch (`ConsumedLCUs`) and comes in PR 
   move. M1 adds a free *gateway* endpoint; it is not the 4c rule R15, which removes idle
   *interface* endpoints.
 
+## Amendments for S5 moves A2 (1 Jan 2027)
+
+5b-MOVES PR A2 builds M9 and reads regional NAT gateways, behind the same `CLOUDOPTICS_COSTMAP_MOVES`
+setting (still off). The route's `deferred` list is now empty and the order is §10.3's whole list:
+M11, M12, M6, M10, M7, M9, M8, M2, M3, M4, M5, M1.
+
+- **M9, as built.** The application's serving ALBs in one account, Region, VPC and scheme (an
+  internal and an internet-facing one never merge), two or more, after M10 removed the idle ones.
+  The move is found when each is *low*, the merged one fits the ALB quotas, and every application
+  on those ALBs tolerates it (as M7: not live, or down a day or longer; the system "Shared" group
+  is not an application). Kept: the busiest. Saving: (n − 1) × the ALB hour (Price List
+  `AWSELB` `LoadBalancerUsage`, `options/alb.yaml`'s reference) × 730, confidence medium.
+  Capacity units are not counted: each hour is charged on its busiest dimension ("You are
+  charged only on the dimension with the highest usage"), so the merged ALB's are at most the
+  sum of theirs, though more rules on one listener can add rule evaluations ("The first 10
+  processed rules are free"). The card says so, and that certificates (25 an ALB) and security
+  groups are not compared and the removed ALBs' public IPv4 charges are not counted.
+- **Low.** The busiest hour over the last 14 days is at most 1 LCU (25 new connections a second,
+  3,000 active connections a minute, 1 GB an hour for EC2, container or IP targets, or 1,000 rule
+  evaluations a second: the LCU "measures the dimensions on which the Application Load Balancer
+  processes your traffic (averaged over an hour)"). One busy ALB rules the move out. Fewer than
+  7 days of points, or none read, is "couldn't check" with the reason, never "low".
+- **Where `ConsumedLCUs` comes from.** The series the workload profile stores already
+  (`profile/plan.py` `_alb`: `AWS/ApplicationELB` `ConsumedLCUs`, `Sum`, one-hour periods,
+  dimension `LoadBalancer`, the same series key), so an ALB the profile covers is never read
+  twice. When an ALB of an M9 group has no series reaching within 2 days, the route queues
+  `costmap.arch_lcus` after its commit (one per application; one run per connection at a time)
+  and says "being read". The job reads only those ALBs, 14 days of hours in one
+  `GetMetricData` query each, through `cw_reader` with the resource role: each call is reserved
+  against the connection's month read limit (`map_cw_budget`) and the workspace's daily metrics
+  budget first, and priced from the rate card. It never creates or raises a limit: a new month
+  carries the last accepted limit over, as the profile job does, and without one it reads
+  nothing. A refused month pauses the month as the profile does; a refused day waits for the
+  next UTC day; a failed call is logged with its class and AWS's code only
+  (`logs.error_summary`) and asked again after 15 minutes, an hour and four hours, then left
+  until the next read. Nothing is read unless an admin accepted the CloudWatch charge
+  (`cw_accepted_at`), the connection is usable and the account has the resource role; each of
+  those, and a reached limit, is the card's reason instead. A HEAD of the route queues nothing
+  (`platform/head.py`, as for the prices) and says the same.
+- **Quotas.** From the inventory the map keeps (`listener`, `listener_rule`, `target_group`
+  nodes): the merged ALB holds every ALB's non-default rules, plus one rule for each listener of
+  a removed ALB on a port the kept one listens on already (its default action becomes a rule);
+  a listener on another port stays a listener. At most 100 rules ("Rules per Application Load
+  Balancer (excluding default rules)"), 100 target groups (not adjustable) and 50 listeners.
+  When `DescribeListeners`, `DescribeRules` or `DescribeTargetGroups` was not read in the Region
+  (the snapshot's coverage), the quota check is unknown: the card says "couldn't check" and
+  names it, never a pass.
+- **No rule twin.** M9 has no analysis rule. `R2_idle_lb` is M10's, and M10 runs first: an ALB
+  it removes is not counted again by M9, so the ALB's hours are never saved twice.
+- **Regional NAT gateways.** The collector keeps `AvailabilityMode` (`zonal` or `regional`) and
+  `AutoProvisionZones` ("For regional NAT gateways only: Indicates whether AWS automatically
+  manages AZ coverage"). A regional one has no subnet. M7 folds zonal public NAT gateways only:
+  a regional one is never counted or removed, and a NAT gateway whose mode can't be told (no
+  mode and no subnet) makes M7 "couldn't check". M11 proposes nothing for subnets routed to a
+  regional NAT gateway in automatic mode, which "associates EIPs in all AZs where your VPC has
+  subnets"; in manual mode it says "couldn't check" (which zones it serves is not read). A
+  regional one in automatic mode in the VPC serves the other zones, so M11 is then a route change
+  with no money.
+- **Private NAT gateways (#233 nit).** A subnet routed to a private NAT gateway has no way to
+  the internet: M1, M7 and M11 no longer read it as the subnet's internet route.
+- **Versions.** `arch_version` moves (m9.yaml, the new facts, COST06-BP04 in
+  `arch_wa_ids.yaml`). S5b's `options_version` and `moves_version` keep main's values; a test
+  edits m9.yaml and checks only `arch_version` changes.
+- **Real-account tests.** T6 (NAT CloudWatch namespace) stays an owner test: M9 reads no NAT
+  metric. T13 (`ConsumedLCUs` against the bill's LCU hours) and T14 (a regional NAT gateway's
+  describe shape) are added.
+- **Not built.** A regional NAT gateway in manual mode: the zones it serves (its addresses'
+  `AvailabilityZone`) are not kept, so M11 says "couldn't check". The diagram draws no edge from
+  a regional NAT gateway to the internet gateway (it has no subnet; AWS gives it its own route
+  table). M9 does not suggest merging an ALB into one of another application.
+
 ## Amendment: dates are UTC days (31 Dec 2026)
 
 - A rate card's age (`options/rates.py`, Price List and Spot), the price date of a profile
@@ -1248,6 +1321,7 @@ All accessed 15 Dec 2026.
 - Gateway endpoints; NAT gateway pricing and basics: https://docs.aws.amazon.com/vpc/latest/privatelink/gateway-endpoints.html , https://docs.aws.amazon.com/vpc/latest/userguide/nat-gateway-pricing.html , https://docs.aws.amazon.com/vpc/latest/userguide/nat-gateway-basics.html
 - NAT gateways, public and private connectivity (public is the default; a private NAT gateway's traffic routed to an internet gateway is dropped), read 25 Dec 2026: https://docs.aws.amazon.com/vpc/latest/userguide/vpc-nat-gateway.html
 - RDS Multi-AZ; stopping an RDS instance: https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Concepts.MultiAZ.html , https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_StopInstance.html
+
 - Well-Architected REL10-BP01: https://docs.aws.amazon.com/wellarchitected/latest/framework/rel10-bp01.html
 - ALB target group health checks (requests go "only to the healthy targets"; with only unhealthy targets the load balancer fails open): https://docs.aws.amazon.com/elasticloadbalancing/latest/application/target-group-health-checks.html
 - Trusted Advisor's Idle Load Balancers check ("only checks for Classic Load Balancer type"; context for M10, not R2's test), read again 25 Dec 2026: https://docs.aws.amazon.com/awssupport/latest/user/cost-optimization-checks.html
@@ -1256,6 +1330,16 @@ All accessed 15 Dec 2026.
 - Idle load balancer: R2 (and M10) call a load balancer idle when it is active with no healthy targets; Trusted Advisor calls one idle on no back-end instances or under 100 requests a day for 7 days, and checks Classic Load Balancers only. The ALB health check page says a target group with only unhealthy targets still gets requests (fail-open), so M10's steps check `RequestCount` before deleting.
 - Inter-AZ transfer: the CUR guide charges `DataTransfer-Regional-Bytes` "for both inbound and outbound traffic", while the Price List lists the `xAZ-In`/`xAZ-Out` rows at 0.00. M7's × 2 follows the CUR guide and is stated on the card as an assumption until a real bill (T7/T9) shows the NAT traffic's lines.
 - ElastiCache Graviton: the supported node types page lists `cache.m7g`, `m6g`, `r7g`, `r6g` and `t4g` in its tables but names only T4g in a sentence; the features page's Graviton sentence is about R6gd data tiering, which M4 does not offer. M4 cites the node types page.
+
+**S5 moves A2 (read 1 Jan 2027; 5b-MOVES PR A2)**
+- Elastic Load Balancing pricing (LCU dimensions "averaged over an hour", "The first 10 processed rules are free", "You are charged only on the dimension with the highest usage", "Each partial Application Load Balancer hour used is billed as a full hour."): https://aws.amazon.com/elasticloadbalancing/pricing/
+- ALB CloudWatch metrics (`ConsumedLCUs`: "The number of load balancer capacity units (LCU) used by your load balancer. You pay for the number of LCUs that you use per hour.", always reported, 60-second intervals, dimension `LoadBalancer`): https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-cloudwatch-metrics.html
+- ALB quotas (rules per ALB excluding default rules 100; target groups per ALB 100, not adjustable; listeners per ALB 50; load balancers per target group 1): https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-limits.html
+- Well-Architected COST06-BP04 "Consider using shared resources" (risk Medium; "You reserve dedicated resources for critical workloads and share resources for less critical ones."): https://docs.aws.amazon.com/wellarchitected/latest/framework/cost06-bp04.html
+- Regional NAT gateways (automatic and manual mode; no subnet; "Regional NAT gateways do not support private NAT"): https://docs.aws.amazon.com/vpc/latest/userguide/nat-gateways-regional.html
+- EC2 API `NatGateway` (`availabilityMode`, `autoProvisionZones`, `autoScalingIps`, `routeTableId`) and `NatGatewayAddress` (`availabilityZone`); `DescribeNatGateways`: https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_NatGateway.html , https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_NatGatewayAddress.html , https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DescribeNatGateways.html
+- Amazon VPC pricing (a regional NAT gateway is charged for each hour it is configured in each Availability Zone): https://aws.amazon.com/vpc/pricing/
+- NAT gateways, public and private connectivity (a private NAT gateway's traffic routed to an internet gateway is dropped): https://docs.aws.amazon.com/vpc/latest/userguide/vpc-nat-gateway.html
 
 **Dates (read 31 Dec 2026; amendment above)**
 - PostgreSQL 16, Date/Time Types §8.5.1.3 (a `timestamptz` is output in the current `TimeZone`): https://www.postgresql.org/docs/16/datatype-datetime.html

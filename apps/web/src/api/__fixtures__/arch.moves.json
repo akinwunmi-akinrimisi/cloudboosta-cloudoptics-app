@@ -1,5 +1,5 @@
 {
-  "archVersion": "ada6a35cb7f27",
+  "archVersion": "ac837b4703e07",
   "cards": [
     {
       "assumptions": [],
@@ -335,9 +335,7 @@
       ]
     }
   ],
-  "deferred": [
-    "M9"
-  ],
+  "deferred": [],
   "groupId": "00000000-0000-4000-8000-000000000002",
   "notes": [],
   "order": [
@@ -346,6 +344,7 @@
     "M6",
     "M10",
     "M7",
+    "M9",
     "M8",
     "M2",
     "M3",

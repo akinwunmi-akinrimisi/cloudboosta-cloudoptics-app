@@ -41,6 +41,15 @@ class LambdaUse:
 
 
 @dataclass(frozen=True)
+class LcuRead:
+    """An ALB's stored hourly ``ConsumedLCUs`` (Sum) over the last ``lcus.DAYS`` days (M9): the
+    busiest hour, None when no hour has a point, and how many hours have one."""
+
+    peak: Decimal | None
+    hours: int
+
+
+@dataclass(frozen=True)
 class ArchInput:
     """One application on its costed snapshot.
 
@@ -48,8 +57,11 @@ class ArchInput:
     gateway endpoints of its VPCs). ``shares``: the application's share of each node it uses
     (``map_membership``); a node absent here is not the application's. ``cost``: each node's
     bill over the period by usage group (``map_cost``, the whole node). ``users``: for a NAT
-    gateway, the answers of every application using it. ``answers``: this application's
-    (``live``, ``downtime``, ``sensitivity``; None when unanswered)."""
+    gateway or an ALB, the answers of every application using it. ``answers``: this
+    application's (``live``, ``downtime``, ``sensitivity``; None when unanswered). ``lcus``: each
+    ALB's ``ConsumedLCUs`` read (M9); an ALB absent here wasn't read, and ``lcu_reason`` says
+    why. ``calls``: the snapshot's verdict of each describe call by Region (``coverage``
+    ``calls``: ``ok``, ``denied``, ...), so a list that wasn't read is never read as empty."""
 
     nodes: tuple[MapNodeRecord, ...]
     shares: Mapping[str, Decimal]
@@ -59,6 +71,9 @@ class ArchInput:
     users: Mapping[str, tuple[Mapping[str, str | None], ...]] = field(default_factory=dict)
     recs: tuple[Rec, ...] = ()
     lambda_use: Mapping[str, LambdaUse] = field(default_factory=dict)
+    lcus: Mapping[str, LcuRead] = field(default_factory=dict)
+    lcu_reason: str | None = None
+    calls: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)

@@ -6,6 +6,7 @@
       "VpcId": "vpc-0ee975135dEXAMPLE",
       "State": "available",
       "ConnectivityType": "public",
+      "AvailabilityMode": "zonal",
       "NatGatewayAddresses": [
         {
           "AllocationId": "eipalloc-8f409cb1",

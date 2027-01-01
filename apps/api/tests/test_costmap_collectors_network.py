@@ -599,7 +599,13 @@ EXPECTED_ATTRS: dict[str, set[str]] = {
     "route_table": {"Routes", "Associations"},
     "igw": {"VpcIds"},
     "eigw": {"VpcIds"},
-    "nat_gateway": {"State", "ConnectivityType", "AllocationIds"},
+    "nat_gateway": {
+        "State",
+        "ConnectivityType",
+        "AvailabilityMode",
+        "AutoProvisionZones",
+        "AllocationIds",
+    },
     "vpce_gateway": {
         "ServiceName",
         "VpcEndpointType",
@@ -671,11 +677,36 @@ EXPECTED_ATTRS: dict[str, set[str]] = {
 }
 
 
+REGIONAL_NAT = "ec2_describe_nat_gateways_regional"
+
+
+def test_a_regional_nat_gateway_keeps_its_mode_and_has_no_subnet() -> None:
+    """5b-MOVES A2. EC2 API Reference, NatGateway (read 1 Jan 2027): ``availabilityMode``
+    "Indicates whether this is a zonal (single-AZ) or regional (multi-AZ) NAT gateway" and
+    ``autoProvisionZones``, regional only, "Indicates whether AWS automatically manages AZ
+    coverage". A regional one has no subnet ("You do not need to specify any subnets when you
+    choose regional availability", nat-gateways-regional.html). The moves read the mode, so M7
+    never folds it and M11 never asks for a gateway per zone beside it."""
+    zonal = one(run_network(), "nat-05a4fd8a2a3e2574d")
+    assert zonal.attrs["AvailabilityMode"] == "zonal" and "AutoProvisionZones" not in zonal.attrs
+    nat = one(run_network({"describe_nat_gateways": [REGIONAL_NAT]}), "nat-0regional0000001")
+    assert nat.subnet_id is None and nat.vpc_id == "vpc-0ee975135dEXAMPLE"
+    assert nat.attrs == {
+        "State": "available",
+        "ConnectivityType": "public",
+        "AvailabilityMode": "regional",
+        "AutoProvisionZones": "enabled",
+        "AllocationIds": ["eipalloc-0regional000000a", "eipalloc-0regional000000b"],
+    }
+    assert "203.0.113" not in str(nat.attrs) and "10.0." not in str(nat.attrs)
+
+
 def test_every_emitted_kind_keeps_exactly_its_allow_listed_attrs() -> None:
     pages = ["ec2_describe_instances_page1", "ec2_describe_instances_page2"]
     nodes = (
         run_network().nodes
         + run_network({"describe_instances": pages}).nodes  # a Windows instance
+        + run_network({"describe_nat_gateways": [REGIONAL_NAT]}).nodes
         + run_compute().nodes
         + run_compute(services=capacity_provider_services()).nodes
     )

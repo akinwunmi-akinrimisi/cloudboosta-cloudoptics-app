@@ -77,7 +77,7 @@ describe('5b-MOVES captures', () => {
     // Read as the declared types: the fields the screens will use are there.
     const view = moves as unknown as ArchMovesView
     const card = pricedCard as unknown as ArchMoveCard
-    expect(view.deferred).toEqual(['M9'])
+    expect(view.deferred).toEqual([])
     expect(card.prices.map((p) => p.sku)).toHaveLength(3)
     expect(card.money?.direction).toBe('saves')
     expect(card.moveId).toBe('M7')

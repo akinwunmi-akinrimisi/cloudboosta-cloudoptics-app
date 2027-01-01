@@ -37,8 +37,8 @@ ADR = (
     / "024-aws-deployment-model-recommendations.md"
 )
 ADR_023 = ADR.with_name("023-aws-application-cost-map.md")
-#: M9 (consolidate ALBs) needs CloudWatch and comes in the follow-up PR (5b-MOVES A2).
-ARCHITECTURE = [f"M{n}" for n in (*range(1, 9), 10, 11, 12)]
+#: M1-M12; M9 (consolidate ALBs, CloudWatch ConsumedLCUs) came with 5b-MOVES A2.
+ARCHITECTURE = [f"M{n}" for n in range(1, 13)]
 EXPECTED = [*ARCHITECTURE, *(f"M{n}" for n in (*range(13, 30), 31, 32, 35, 36))]
 #: DC13 (read 20 Dec 2026): the question-level ids the ADR cites until DC13, and the best
 #: practice chosen for each (wa_ids.yaml records the pages).
@@ -54,6 +54,7 @@ SAFE = {
     "M6": "yes",
     "M7": "no",
     "M8": "yes",
+    "M9": "no",
     "M10": "yes",
     "M11": "no",
     "M12": "no",
@@ -438,10 +439,20 @@ def test_architecture_moves_gates_in_catalogue() -> None:
     costs_more = {i for i, m in arch.items() if int(m.pillars[4].score) < 0}
     assert costs_more == {"M11", "M12"}
     lowers_reliability = {i for i, m in arch.items() if int(m.pillars[2].score) < 0}
-    assert lowers_reliability == {"M7"}  # M9 joins it in A2
+    assert lowers_reliability == {"M7", "M9"}
     for move_id in costs_more | lowers_reliability:
         assert {"answers.live", "answers.downtime"} <= set(arch[move_id].requires), move_id
-    assert {i for i, m in arch.items() if m.changes_network} == {"M1", "M6", "M7", "M10", "M11"}
+    assert {i for i, m in arch.items() if m.changes_network} == {
+        "M1",
+        "M6",
+        "M7",
+        "M9",
+        "M10",
+        "M11",
+    }
+    # M9: "COST06-BP04 Consider using shared resources" (consolidated framework, read 1 Jan 2027),
+    # kept with the architecture ids so S5b's moves version stays as it was.
+    assert cat.moves["M9"].wa_bp == ["COST06-BP04"]
     assert cat.moves["M3"].conflicts_with == ["M8"] and cat.moves["M7"].conflicts_with == ["M11"]
 
 
@@ -518,6 +529,7 @@ def _edited(tmp_path: Path, name: str, change: Callable[[str], str]) -> Path:
     [
         ("m1.yaml", lambda s: s.replace("Watch the NAT gateway's", "Watch the NAT gateway's own")),
         ("m12.yaml", lambda s: s + "# an edit\n"),
+        ("m9.yaml", lambda s: s + "# an edit\n"),
         ("arch_facts.yaml", lambda s: s + "# an edit\n"),
         ("arch_wa_ids.yaml", lambda s: s + "# an edit\n"),
     ],
@@ -559,7 +571,7 @@ def test_architecture_facts_and_wa_ids_live_apart() -> None:
     own = yaml.safe_load((MOVES_DIR / "arch_wa_ids.yaml").read_text(encoding="utf-8"))
     s5b_ids = {i["id"] for i in s5b["ids"]}
     own_ids = {i["id"] for i in own["ids"]}
-    assert not s5b_ids & own_ids and len(own_ids) == 5
+    assert not s5b_ids & own_ids and len(own_ids) == 6  # COST06-BP04 came with M9 (A2)
     cited = {i: set(m.wa_bp) for i, m in cat.moves.items()}
     assert (
         own_ids

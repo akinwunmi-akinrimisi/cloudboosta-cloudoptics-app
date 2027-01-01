@@ -210,7 +210,7 @@ async def test_a_viewer_reads_the_moves_in_the_conflict_order(  # type: ignore[n
     await costmap_jobs.settle()
 
     assert view["state"] == "ready" and view["order"] == list(plan.ORDER)
-    assert view["deferred"] == ["M9"] and view["periodDays"] == 29
+    assert view["deferred"] == [] and view["periodDays"] == 29
     assert view["archVersion"] == load_moves().arch_version and view["notes"] == []
     shown = [c["moveId"] for c in view["cards"]]
     assert shown == sorted(shown, key=plan.ORDER.index)
@@ -569,7 +569,13 @@ def test_m5_a_resource_less_savings_plan_negation_does_not_change_gb_seconds() -
     resource ID (cur-sp.html, read 26 Dec 2026). M5's GB-seconds are the function's lines
     summed per resource (``cost_resource_daily``, joined to the map by resource ID), which keeps
     only lines with a resource ID: the negation never reaches them, so a covered function's
-    GB-seconds are its usage, as an uncovered one's."""
+    GB-seconds are its usage, as an uncovered one's.
+
+    #233 nit (a), a third control: were a negation ever written with the function's resource
+    ID, the sum would still be its usage, because the FOCUS normaliser zeroes a
+    SavingsPlanNegation line's ``ConsumedQuantity`` (``ingestion/focus.py``, ``is_negation``:
+    ``pc.if_else(is_negation, zero, line_item_usage_amount)``, FOCUS mapping cur2-focus-2). The
+    raw usage amounts of that bill sum to zero, so the zeroing is what keeps it."""
     month = fn_month(("EUW2-Lambda-GB-Second", 24_000.0, True))
     negations = month.filter(pc.equal(month["line_item_line_item_type"], "SavingsPlanNegation"))
     assert negations.num_rows == 30  # one a day: the bill has them, in AWS's shape
@@ -577,3 +583,81 @@ def test_m5_a_resource_less_savings_plan_negation_does_not_change_gb_seconds() -
     assert all(u < 0 for u in negations["line_item_usage_amount"].to_pylist())
     use = lambda_bill(month)
     assert use["fn-node"].x86_gb_seconds == Decimal(24_000) * 30  # November, once
+    # Control 2: an uncovered function's bill gives the same GB-seconds.
+    plain = lambda_bill(fn_month(("EUW2-Lambda-GB-Second", 24_000.0, False)))
+    assert plain["fn-node"].x86_gb_seconds == use["fn-node"].x86_gb_seconds
+    # Control 3: the negations moved onto the function's resource ID.
+    kinds = month["line_item_line_item_type"]
+    is_negation = pc.equal(kinds, "SavingsPlanNegation")
+    ids = month["line_item_resource_id"]
+    moved = month.set_column(
+        month.schema.get_field_index("line_item_resource_id"),
+        "line_item_resource_id",
+        pc.if_else(is_negation, pa.scalar(FN, ids.type), ids),
+    )
+    mine = moved.filter(pc.equal(moved["line_item_resource_id"], FN))
+    assert pc.sum(pc.equal(mine["line_item_line_item_type"], "SavingsPlanNegation")).as_py() == 30
+    raw = mine.filter(
+        pc.invert(pc.equal(mine["line_item_line_item_type"], "SavingsPlanRecurringFee"))
+    )
+    assert pc.sum(raw["line_item_usage_amount"]).as_py() == pytest.approx(0)
+    assert lambda_bill(moved)["fn-node"].x86_gb_seconds == Decimal(24_000) * 30
+
+
+async def test_m5_through_the_route_over_a_savings_plan_covered_bill(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch
+) -> None:
+    """#233 nit (b): M5 through the route. The serverless account's function is billed by the
+    CUR fixture as covered by a Compute Savings Plan, with the SavingsPlanNegation lines
+    FIXTURE-SP (#241) writes in AWS's shape, and ingested as an export is. Its GB-seconds are its
+    usage, once (the negation has no resource ID), and its cost is the Savings Plan's effective
+    cost: 24,000 GB-seconds a day at 0.0000166667 is 0.400001 a day, 72% of it 0.288001."""
+    arn = f"arn:aws:lambda:us-east-1:{ACCT}:function:orders-create"
+    covered = Resource(
+        "orders-create",
+        (ACCT, "map-fixture"),
+        "us-east-1",
+        "",
+        "AWSLambda",
+        "USE1-Lambda-GB-Second",
+        "Invoke",
+        arn,
+        "Lambda-GB-Second",
+        0.0000166667,
+        24_000.0,
+        sp_covered=True,
+    )
+    w = await workspace(client, login, owner_sql, "serverless", bill([covered]))
+    [(node,)] = owner_sql(
+        "SELECT node_id FROM map_node WHERE snapshot_id = %s AND kind = 'lambda' AND arn = %s",
+        str(w.snapshot),
+        arn,
+    )
+    gid = member_group(owner_sql, w, node)
+    on(monkeypatch, w.tenant)
+    answer(owner_sql, w, gid, QUIET)
+    # The Price List rows are eu-west-2's (see the module docstring).
+    owner_sql("UPDATE map_node SET region = 'eu-west-2' WHERE snapshot_id = %s", str(w.snapshot))
+    owner_sql("TRUNCATE aws_price_rate, aws_price_miss")
+    queued: list[str] = []
+
+    async def capture(payload: str) -> None:
+        queued.append(payload)
+
+    monkeypatch.setattr(get_settings(), "jobs_mode", "queue")
+    monkeypatch.setattr(arch_jobs, "defer_prices", capture)
+    try:
+        [m5] = by_move(await get(client, w, gid), "M5")
+        await costmap_jobs.settle()
+        assert (m5["status"], m5["reason"]) == ("couldnt_check", detect.NOT_CACHED)
+        [payload] = queued
+        assert await arch_jobs.arch_prices_run(payload, fetch=price_list) == 2
+        view = await get(client, w, gid)
+        [m5] = by_move(view, "M5")
+        month = Decimal("0.288001") * 730 / 24  # a day's effective cost, over 730 hours
+        ratio = Decimal("0.0000133334") / Decimal("0.0000166667")  # arm64 / x86, first tier
+        want = (month * (1 - ratio)).quantize(Decimal("0.01"), ROUND_HALF_EVEN)
+        assert (m5["status"], m5["money"]["highUsd"]) == ("recommended", str(want))
+        assert m5["money"]["basis"] == "bill_and_price_list" and m5["counted"] is True
+    finally:
+        owner_sql("TRUNCATE aws_price_rate, aws_price_miss")

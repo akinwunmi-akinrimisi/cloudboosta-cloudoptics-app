@@ -262,7 +262,10 @@ def collect(ec2: Any, *, account_id: str, region: str) -> Collected:
         )
 
     for n in _call(ec2, out, "DescribeNatGateways", "describe_nat_gateways", "NatGateways"):
-        attrs = keep(n, ("State", "ConnectivityType"))
+        # AvailabilityMode zonal or regional, and AutoProvisionZones (regional only: AWS
+        # manages its zones); a regional one has no subnet (EC2 API Reference, NatGateway,
+        # read 1 Jan 2027). The architecture moves never read a regional one as one zone's.
+        attrs = keep(n, ("State", "ConnectivityType", "AvailabilityMode", "AutoProvisionZones"))
         # Allocation ids only: the public and private addresses are not needed to draw it.
         attrs["AllocationIds"] = [
             x["AllocationId"] for x in n.get("NatGatewayAddresses", []) if x.get("AllocationId")

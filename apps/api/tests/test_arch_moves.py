@@ -29,7 +29,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from cloudoptics.costmap.arch import detect, plan, prices
-from cloudoptics.costmap.arch.model import ArchInput, LambdaUse, Money, Rec
+from cloudoptics.costmap.arch.model import ArchInput, LambdaUse, LcuRead, Money, Rec
 from cloudoptics.costmap.arch.plan import make_plan, plan_bytes
 from cloudoptics.costmap.deploy.plan import CONFLICT_ORDER
 from cloudoptics.costmap.model import MapNodeRecord
@@ -249,6 +249,7 @@ def cash(card: plan.Card) -> Money:
         (prices.rds_storage("mysql", "gp3", multi_az=True), "UQH6HKXMH75J2EYA"),
         (prices.cache_node("redis", "cache.r6g.large"), "ACBQ3M4QSS563W5A"),
         (prices.cache_node("valkey", "cache.r6g.large"), "W9E4HZEGAVBC5R4A"),
+        (prices.alb_hours(), "6AP766DZF74JPTE2"),
     ],
 )
 def test_each_ref_names_one_real_sku(ref: Any, sku: str) -> None:
@@ -952,7 +953,8 @@ def test_gate_function() -> None:
 
 
 def test_order_follows_adr_023_conflict_order() -> None:
-    assert tuple(m for m in CONFLICT_ORDER if m != "M9") == plan.ORDER
+    """5b-MOVES A2: M9 is built, so the order is ADR-023 §10.3's whole list."""
+    assert CONFLICT_ORDER == plan.ORDER and plan.DEFERRED == ()
     nodes = [*two_zones_one_nat(), rds("db1"), n("vol-node", "ebs_volume", "vol-1")]
     recs = (rec("v", "R3_gp2_gp3", "vol-1", "1"),)
     p = make_plan(inp(nodes, LIVE, recs=recs), CARD)
@@ -1067,6 +1069,369 @@ def test_eks_node_group_subnets_not_read_are_couldnt_check(
     assert {c.move_id for c in unseen} == moves
     assert all(c.status == "couldnt_check" and c.money is None for c in unseen)
     assert all(c.subject == ("ng-node",) for c in unseen)
+
+
+# --- private and regional NAT gateways (5b-MOVES A2) ----------------------------------------------
+
+
+def regional_nat(nid: str, zones: str | None = "enabled") -> MapNodeRecord:
+    """A regional NAT gateway as the collector keeps it: ``AvailabilityMode`` regional and no
+    subnet (EC2 API Reference, NatGateway, read 1 Jan 2027: "You do not need to specify any
+    subnets when you choose regional availability"); ``AutoProvisionZones`` enabled is the
+    automatic mode that "associates EIPs in all AZs where your VPC has subnets"."""
+    attrs: dict[str, Any] = {
+        "State": "available",
+        "ConnectivityType": "public",
+        "AvailabilityMode": "regional",
+    }
+    if zones is not None:
+        attrs["AutoProvisionZones"] = zones
+    return n(f"nat-node-{nid}", "nat_gateway", nid, vpc_id="vpc-1", attrs=attrs)
+
+
+def two_zones_one_private_nat() -> list[MapNodeRecord]:
+    """Zones a and b both route 0.0.0.0/0 to a private NAT gateway: no way to the internet
+    ("the internet gateway drops the traffic"), so nothing a NAT move could change."""
+    return [
+        x if x.node_id != "nat-node-nat-1" else private_nat("nat-1", "subnet-pub-a")
+        for x in two_zones_one_nat()
+    ]
+
+
+def test_m11_not_for_subnets_routed_to_a_private_nat_gateway() -> None:
+    """#233 nit (c): ``_routed`` read a private NAT gateway as the zones' way out; M11 then
+    proposed public gateways for traffic that never reaches the internet."""
+    p = make_plan(inp(two_zones_one_private_nat(), LIVE), CARD)
+    assert not cards(p, "M11") and p.costs_more == 0
+
+
+def test_m1_not_for_subnets_routed_to_a_private_nat_gateway() -> None:
+    """A private NAT gateway carries no S3 or DynamoDB traffic to save on (it reaches no public
+    endpoint), so M1 has no NAT processing to move to a gateway endpoint."""
+    bucket = MapNodeRecord(
+        node_id="s3-node", kind="s3_bucket", native_id="b", account_id=ACCT, region=REGION
+    )
+    nodes = [*two_zones_one_private_nat(), bucket]
+    cost = {"nat-node-nat-1": {"data_processing": Decimal("72.00")}}
+    assert not cards(make_plan(inp(nodes, QUIET, cost=cost), CARD), "M1")
+
+
+def test_m11_not_for_a_regional_nat_gateway() -> None:
+    """A regional NAT gateway in automatic mode already serves each zone that has subnets: M11
+    proposes no zonal gateway per zone for it (read as zonal, it would ask for its zone)."""
+    nodes = [
+        *(x for x in two_zones_one_nat() if x.kind != "nat_gateway"),
+        regional_nat("nat-1"),
+    ]
+    p = make_plan(inp(nodes, LIVE), CARD)
+    assert not cards(p, "M11") and p.costs_more == 0
+
+
+@pytest.mark.parametrize("zones", ["disabled", None])
+def test_m11_couldnt_check_a_regional_nat_gateway_in_manual_mode(zones: str | None) -> None:
+    """In manual mode "you must manually manage which AZs the NAT gateway supports": which
+    zones it serves isn't read, so M11 says so rather than guess."""
+    nodes = [
+        *(x for x in two_zones_one_nat() if x.kind != "nat_gateway"),
+        regional_nat("nat-1", zones),
+    ]
+    card = one(make_plan(inp(nodes, LIVE), CARD), "M11")
+    assert (card.status, card.reason, card.money) == ("couldnt_check", detect.REGIONAL_ZONES, None)
+
+
+def test_m11_a_regional_nat_gateway_in_the_vpc_serves_the_other_zones() -> None:
+    """Zone b routes to nat-1 in zone a; a regional NAT gateway in the VPC already serves zone
+    b, so only the route changes and nothing is added to the bill."""
+    p = make_plan(inp([*two_zones_one_nat(), regional_nat("nat-r")], LIVE), CARD)
+    card = one(p, "M11")
+    assert (card.status, card.money, card.counted) == ("recommended", None, False)
+    assert any("regional NAT gateway" in a for a in card.assumptions), card.assumptions
+    assert p.costs_more == 0
+
+
+def test_m7_never_folds_a_regional_nat_gateway() -> None:
+    """A regional NAT gateway is no one zone's: M7 folds the two zonal ones only and keeps the
+    busier (nat-1). One removed: 0.05 x 730 = 36.50 minus nat-2's 730 GB x 0.02 = 21.90."""
+    nodes = [
+        *(x for x in three_nats() if x.node_id != "nat-node-nat-3"),
+        regional_nat("nat-3"),
+    ]
+    users = {f"nat-node-nat-{i}": (QUIET,) for i in (1, 2, 3)}
+    card = one(make_plan(inp(nodes, QUIET, cost=m7_cost(), users=users), CARD), "M7")
+    assert card.facts["arch.nat_count"] == 2 and card.subject == ("nat-node-nat-2",)
+    assert cash(card).high == usd("21.90")
+
+
+def test_m7_couldnt_check_a_nat_gateway_whose_mode_isnt_read() -> None:
+    """No ``AvailabilityMode`` and no subnet (a regional one collected before the mode was
+    kept): it may be regional, so M7 can't count the zonal gateways."""
+    unread = replace(regional_nat("nat-3"), attrs={"State": "available"})
+    nodes = [*(x for x in three_nats() if x.node_id != "nat-node-nat-3"), unread]
+    users = {f"nat-node-nat-{i}": (QUIET,) for i in (1, 2, 3)}
+    card = one(make_plan(inp(nodes, QUIET, cost=m7_cost(), users=users), CARD), "M7")
+    assert (card.status, card.reason) == ("couldnt_check", detect.NAT_MODE_UNREAD)
+    assert card.facts["arch.nat_count"] is None
+
+
+# --- M9 consolidate load balancers (5b-MOVES A2) --------------------------------------------------
+
+ELB = f"arn:aws:elasticloadbalancing:{REGION}:{ACCT}"
+#: The ELB describe calls as the snapshot's coverage records them (``collectors/compute.py``),
+#: all read.
+ELB_READ = {
+    f"elasticloadbalancing:{call}": {REGION: "ok"}
+    for call in ("DescribeListeners", "DescribeRules", "DescribeTargetGroups")
+}
+
+
+def lb_arn(name: str) -> str:
+    return f"{ELB}:loadbalancer/app/{name}/{name}0001"
+
+
+def tg_arn(name: str) -> str:
+    return f"{ELB}:targetgroup/{name}/{name}0001"
+
+
+def alb(name: str, scheme: str = "internet-facing", vpc: str = "vpc-1") -> MapNodeRecord:
+    return n(
+        f"alb-{name}",
+        "alb",
+        lb_arn(name),
+        arn=lb_arn(name),
+        name=name,
+        vpc_id=vpc,
+        attrs={"Scheme": scheme, "Type": "application", "State": "active"},
+    )
+
+
+def listener(lb: str, port: int, tg: str) -> MapNodeRecord:
+    arn = f"{ELB}:listener/app/{lb}/{lb}0001/{port:016x}"
+    return n(
+        f"lis-{lb}-{port}",
+        "listener",
+        arn,
+        arn=arn,
+        vpc_id="vpc-1",
+        attrs={
+            "LoadBalancerArn": lb_arn(lb),
+            "Port": port,
+            "Protocol": "HTTPS",
+            "Actions": [{"Type": "forward", "TargetGroupArns": [tg_arn(tg)]}],
+        },
+    )
+
+
+def rules(lb: str, port: int, count: int, tg: str) -> list[MapNodeRecord]:
+    """``count`` path rules and the default rule on one listener (DescribeRules lists both)."""
+    lis = f"{ELB}:listener/app/{lb}/{lb}0001/{port:016x}"
+    out = []
+    for i in range(count + 1):
+        arn = f"{lis.replace(':listener/', ':listener-rule/')}/{i:016x}"
+        out.append(
+            n(
+                f"rule-{lb}-{port}-{i}",
+                "listener_rule",
+                arn,
+                arn=arn,
+                vpc_id="vpc-1",
+                attrs={
+                    "Priority": "default" if i == count else str(i + 1),
+                    "IsDefault": i == count,
+                    "ListenerArn": lis,
+                    "Conditions": [] if i == count else [{"Field": "path-pattern"}],
+                    "Actions": [{"Type": "forward", "TargetGroupArns": [tg_arn(tg)]}],
+                },
+            )
+        )
+    return out
+
+
+def tgroups(lb: str, *names: str) -> list[MapNodeRecord]:
+    return [
+        n(
+            f"tg-{t}",
+            "target_group",
+            tg_arn(t),
+            arn=tg_arn(t),
+            name=t,
+            vpc_id="vpc-1",
+            attrs={"TargetType": "instance", "LoadBalancerArns": [lb_arn(lb)]},
+        )
+        for t in names
+    ]
+
+
+def lb_world(*names: str, rule_counts: tuple[int, ...] = ()) -> list[MapNodeRecord]:
+    """One internet-facing ALB per name in vpc-1, each with an HTTPS 443 listener forwarding to
+    its own target group and ``rule_counts[i]`` path rules."""
+    out: list[MapNodeRecord] = []
+    for i, name in enumerate(names):
+        count = rule_counts[i] if i < len(rule_counts) else 0
+        out += [
+            alb(name),
+            listener(name, 443, f"{name}-tg"),
+            *rules(name, 443, count, f"{name}-tg"),
+            *tgroups(name, f"{name}-tg"),
+        ]
+    return out
+
+
+def lcu(peak: str, hours: int = 336) -> LcuRead:
+    return LcuRead(Decimal(peak), hours)
+
+
+def lb_input(
+    nodes: list[MapNodeRecord],
+    answers: Mapping[str, str | None] = QUIET,
+    lcus: Mapping[str, LcuRead] | None = None,
+    **kw: Any,
+) -> ArchInput:
+    albs = [x.node_id for x in nodes if x.kind == "alb"]
+    reads = dict(lcus) if lcus is not None else {i: lcu("0.40") for i in albs}
+    kw.setdefault("calls", ELB_READ)
+    return inp(nodes, answers, lcus=reads, **kw)
+
+
+def test_m9_saving_is_the_removed_load_balancers_hours() -> None:
+    """MAP-AC5: two quiet ALBs in one VPC, each at most 1 LCU in its busiest hour: keep the
+    busier one; (2 - 1) x 0.02646 (eu-west-2 ALB hour, SKU 6AP766DZF74JPTE2) x 730 = 19.3158."""
+    nodes = lb_world("web", "api")
+    lcus = {"alb-web": lcu("0.80"), "alb-api": lcu("0.30")}
+    p = make_plan(lb_input(nodes, lcus=lcus), CARD)
+    card = one(p, "M9")
+    assert (card.status, card.counted, card.confidence) == ("recommended", True, "medium")
+    assert cash(card).high == cash(card).low == usd("19.32")
+    assert (cash(card).direction, cash(card).basis) == ("saves", "price_list")
+    assert [u.sku for u in card.prices] == ["6AP766DZF74JPTE2"]
+    assert card.subject == ("alb-api", "alb-web") and card.iac == ("alb",)
+    assert card.facts == {
+        "arch.alb_count": 2,
+        "arch.alb_users_tolerant": True,
+        "arch.albs_low_lcu": True,
+        "arch.albs_within_quotas": True,
+    }
+    assert any("busiest hour" in a for a in card.assumptions), card.assumptions
+    assert p.saves_high == usd("19.32")
+
+
+def test_m9_removes_one_less_than_the_load_balancers() -> None:
+    """Three: two removed, (3 - 1) x 0.02646 x 730 = 38.6316."""
+    card = one(make_plan(lb_input(lb_world("web", "api", "admin")), CARD), "M9")
+    assert cash(card).high == usd("38.63")
+
+
+@pytest.mark.parametrize("downtime", ["minutes", "hours"])
+def test_m9_never_for_a_live_application_with_low_tolerance(downtime: str) -> None:
+    """ADR-023 §6 gate: M9 lowers Reliability (one load balancer for all), so never for a live
+    application that can be down for minutes or hours; a day is fine."""
+    nodes = lb_world("web", "api")
+    assert not cards(make_plan(lb_input(nodes, {**LIVE, "downtime": downtime}), CARD), "M9")
+    assert cards(make_plan(lb_input(nodes, {**LIVE, "downtime": "day"}), CARD), "M9")
+
+
+def test_m9_needs_answers_when_unanswered() -> None:
+    blank = {"live": None, "downtime": None, "sensitivity": None}
+    card = one(make_plan(lb_input(lb_world("web", "api"), blank), CARD), "M9")
+    assert (card.status, card.money) == ("needs_answers", None)
+
+
+def test_m9_not_when_a_load_balancer_is_busy() -> None:
+    """Low means at most 1 LCU in the busiest hour: 1 is low, 1.01 is not."""
+    nodes = lb_world("web", "api")
+    ok = {"alb-web": lcu("1"), "alb-api": lcu("0.1")}
+    busy = {"alb-web": lcu("1.01"), "alb-api": lcu("0.1")}
+    assert cards(make_plan(lb_input(nodes, lcus=ok), CARD), "M9")
+    assert not cards(make_plan(lb_input(nodes, lcus=busy), CARD), "M9")
+    # One busy one is enough, whatever the other's read says.
+    assert not cards(make_plan(lb_input(nodes, lcus={"alb-web": lcu("3")}), CARD), "M9")
+
+
+def test_m9_couldnt_check_without_each_load_balancers_lcus() -> None:
+    nodes = lb_world("web", "api")
+    card = one(make_plan(lb_input(nodes, lcus={"alb-web": lcu("0.2")}), CARD), "M9")
+    assert (card.status, card.reason, card.money) == ("couldnt_check", detect.LCU_UNREAD, None)
+    why = "This month's CloudWatch read limit is reached."
+    got = lb_input(nodes, lcus={"alb-web": lcu("0.2")}, lcu_reason=why)
+    assert one(make_plan(got, CARD), "M9").reason == why
+    short = {"alb-web": lcu("0.2"), "alb-api": lcu("0.2", hours=100)}
+    card = one(make_plan(lb_input(nodes, lcus=short), CARD), "M9")
+    assert (card.status, card.reason) == ("couldnt_check", detect.LCU_SHORT)
+
+
+def test_m9_rules_quota_counts_the_removed_default_actions() -> None:
+    """ALB quota: 100 rules a load balancer, default rules not counted. Both listen on 443, so
+    the removed one's default action becomes a rule on the kept listener: 60 + 39 + 1 = 100
+    fits; 60 + 40 + 1 = 101 does not."""
+    fits = lb_world("web", "api", rule_counts=(60, 39))
+    over = lb_world("web", "api", rule_counts=(60, 40))
+    lcus = {"alb-web": lcu("0.9"), "alb-api": lcu("0.1")}
+    card = one(make_plan(lb_input(fits, lcus=lcus), CARD), "M9")
+    assert card.facts["arch.albs_within_quotas"] is True
+    assert not cards(make_plan(lb_input(over, lcus=lcus), CARD), "M9")
+
+
+def test_m9_target_groups_quota() -> None:
+    """100 target groups a load balancer (not adjustable): 60 + 41 is over."""
+    nodes = [*lb_world("web", "api"), *tgroups("web", *(f"w{i}" for i in range(59)))]
+    assert cards(make_plan(lb_input([*nodes, *tgroups("api", "a1")]), CARD), "M9")
+    more = tgroups("api", *(f"a{i}" for i in range(40)))
+    assert not cards(make_plan(lb_input([*nodes, *more]), CARD), "M9")
+
+
+@pytest.mark.parametrize(
+    "calls",
+    [
+        {},
+        {**ELB_READ, "elasticloadbalancing:DescribeRules": {REGION: "denied"}},
+        {**ELB_READ, "elasticloadbalancing:DescribeTargetGroups": {"us-east-1": "ok"}},
+    ],
+)
+def test_m9_unread_quotas_are_couldnt_check_never_a_pass(calls: Mapping[str, Any]) -> None:
+    """Listeners, rules or target groups not read in the Region: the quotas can't be checked,
+    so the card says so and carries no figure."""
+    card = one(make_plan(lb_input(lb_world("web", "api"), calls=calls), CARD), "M9")
+    assert (card.status, card.reason, card.money) == ("couldnt_check", detect.PARTS_UNREAD, None)
+    assert card.facts["arch.albs_within_quotas"] is None and not card.counted
+
+
+def test_m9_groups_by_vpc_and_scheme() -> None:
+    """An internal and an internet-facing ALB, or two VPCs, are never one load balancer."""
+    inner = [
+        replace(x, attrs={**x.attrs, "Scheme": "internal"}) if x.kind == "alb" else x
+        for x in lb_world("api")
+    ]
+    assert not cards(make_plan(lb_input([*lb_world("web"), *inner]), CARD), "M9")
+    other = [replace(x, vpc_id="vpc-2") for x in lb_world("api")]
+    assert not cards(make_plan(lb_input([*lb_world("web"), *other]), CARD), "M9")
+
+
+def test_m9_waits_for_the_other_applications_on_the_load_balancers() -> None:
+    users: dict[str, tuple[Mapping[str, str | None], ...]] = {"alb-web": (QUIET,)}
+    nodes = lb_world("web", "api")
+    assert not cards(make_plan(lb_input(nodes, users={"alb-web": (QUIET, LIVE)}), CARD), "M9")
+    blank = {"live": None, "downtime": None}
+    card = one(make_plan(lb_input(nodes, users={"alb-web": (QUIET, blank)}), CARD), "M9")
+    assert (card.status, card.reason) == ("couldnt_check", detect.LB_OTHERS_UNANSWERED)
+    assert cards(make_plan(lb_input(nodes, users=users), CARD), "M9")
+
+
+def test_m9_after_m10_counts_the_load_balancers_left() -> None:
+    """R2 (M10) removes the idle api ALB first; M9 then has one ALB and nothing to merge, so
+    its hours are never saved twice (M9 has no rule of its own)."""
+    nodes = lb_world("web", "api")
+    recs = (rec("idle", "R2_idle_lb", "api", "16.43", arn=lb_arn("api")),)
+    p = make_plan(lb_input(nodes, recs=recs), CARD)
+    assert one(p, "M10").recommendation_id == "idle" and not cards(p, "M9")
+    moves = load_moves().moves
+    assert not moves["M9"].linked_rules
+    assert {i for i, m in moves.items() if "R2_idle_lb" in m.linked_rules} == {"M10"}
+
+
+def test_m9_asks_for_the_alb_price_when_not_cached() -> None:
+    p = make_plan(lb_input(lb_world("web", "api")), EMPTY)
+    card = one(p, "M9")
+    assert (card.status, card.reason) == ("couldnt_check", detect.NOT_CACHED)
+    assert (prices.alb_hours(), REGION) in p.missing
 
 
 # --- determinism ---------------------------------------------------------------------------------
