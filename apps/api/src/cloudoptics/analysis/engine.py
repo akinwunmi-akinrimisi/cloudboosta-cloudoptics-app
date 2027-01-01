@@ -46,7 +46,7 @@ from cloudoptics.metrics.puller import load_usage
 from cloudoptics.platform.db import get_sessionmaker, scope
 from cloudoptics.platform.ids import uuid7
 from cloudoptics.platform.settings import get_settings
-from cloudoptics.recommendations.verification import verify
+from cloudoptics.recommendations.verification import NEWEST_RUN, verify
 
 CONFIDENCE_WEIGHT = {"high": 1.0, "medium": 0.7, "low": 0.4}
 RISK_WEIGHT = {"low": 1.0, "medium": 0.6, "high": 0.3}
@@ -329,7 +329,12 @@ async def run_analysis(
 
         if R8_RULE not in ctx.settings.disabled_rules:
             scored += [score(c) for c in await r8_candidates(session, ctx.now)]
-        generation = int(time.time() * 1000)
+        # Above the newest run stored, whatever this worker's clock says: a later run always
+        # has the higher generation, which the daily check relies on (review of #269, round 3:
+        # S-r2-1). Runs of one workspace are one at a time: the job's run lock
+        # (analysis.jobs.defer_analysis) on staging and production, which run only queued jobs.
+        newest = (await session.execute(NEWEST_RUN, {"t": tenant_id})).scalar()
+        generation = max(int(time.time() * 1000), (newest or 0) + 1)
         result = await store(session, tenant_id, scored, generation)
         # Rows this run did not produce are checked: fixed, gone or changed elsewhere.
         checked = await verify(

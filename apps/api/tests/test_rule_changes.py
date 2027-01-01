@@ -21,6 +21,9 @@ read as found by a changed rule (review of #269, round 1: S2).
 
 A row the run opens again forgets its earlier mark (``done_at``, the baseline, the
 verification), as a reopen by hand does (review of #269, round 2: S-r1-2).
+
+A run stores above the newest generation stored, whatever the worker's clock, and the daily
+check reads the newest run only for rows whose rule changed (review of #269, round 3: S-r2-1).
 """
 
 import re
@@ -648,6 +651,103 @@ async def test_a_done_row_that_expired_and_opened_again_is_dated_from_its_own_cl
         "JOIN resource s ON s.id = r.resource_ref WHERE r.id = %s",
         r7["id"],
     ) == [("resolved_externally", True)]
+
+
+def statuses(owner_sql, tid: uuid.UUID) -> list[tuple[Any, ...]]:  # type: ignore[no-untyped-def]
+    return owner_sql(
+        "SELECT id, rule_id, status, verification->>'check' FROM recommendation "
+        "WHERE tenant_id = %s ORDER BY id",
+        str(tid),
+    )
+
+
+def clock_ahead(owner_sql, tid: uuid.UUID) -> int:  # type: ignore[no-untyped-def]
+    """The last run as if stored by a worker whose clock ran an hour ahead (a generation is
+    the worker's clock when the run stores): its rows' generation, raised. Returns it."""
+    owner_sql(
+        "UPDATE recommendation SET generation_id = generation_id + 3600000 WHERE tenant_id = %s",
+        str(tid),
+    )
+    [(newest,)] = owner_sql(
+        "SELECT max(generation_id) FROM recommendation WHERE tenant_id = %s", str(tid)
+    )
+    return int(newest)
+
+
+async def test_a_run_stores_above_the_newest_run_whatever_the_workers_clock(
+    client: AsyncClient,
+    login,
+    owner_sql,
+    world,  # noqa: F811
+) -> None:
+    """Review of #269, round 3: S-r2-1 (a). The daily check reads the highest generation as
+    the latest run, and a generation was the worker's clock alone: after a run stored by a
+    worker whose clock ran ahead, the next run stamped a lower one, and every row it found
+    read as no longer found. A run now stores above the newest generation stored."""
+    tid, _, _, r7 = await schedule_world(client, login, owner_sql, world)
+    newest = clock_ahead(owner_sql, tid)
+    await engine.run_analysis(tid, now=datetime.now(UTC))
+    assert owner_sql("SELECT generation_id FROM recommendation WHERE id = %s", r7["id"]) == [
+        (newest + 1,)
+    ]
+
+
+async def test_the_daily_check_leaves_rows_of_unchanged_rules_to_the_run(
+    client: AsyncClient,
+    login,
+    owner_sql,
+    world,  # noqa: F811
+) -> None:
+    """Review of #269, round 3: S-r2-1 (b). The daily check reads the newest run only for
+    rows whose rule changed, to tell "no longer found" from "no run since the deploy"
+    (S-r1-1). A row of an unchanged rule that the latest run did not find is closed by that
+    run's own check, as before round 2, so the daily check leaves every such row alone: a
+    generation it misreads can close, or credit, nothing."""
+    tid, headers, base, _ = await schedule_world(client, login, owner_sql, world)
+    owner_sql(
+        "UPDATE recommendation SET generation_id = generation_id - 1 WHERE tenant_id = %s "
+        "AND id <> (SELECT id FROM recommendation WHERE tenant_id = %s ORDER BY id LIMIT 1)",
+        str(tid),
+        str(tid),
+    )
+    before = statuses(owner_sql, tid)
+    counts = await verify_at(tid, datetime.now(UTC))
+    assert [counts[k] for k in ("verified", "not_verified", "resolved", "expired")] == [0] * 4
+    assert statuses(owner_sql, tid) == before
+    await nothing_counted(client, tid, base, headers)
+
+
+async def test_a_worker_clock_behind_the_last_run_closes_nothing_the_next_run_found(
+    client: AsyncClient,
+    login,
+    owner_sql,
+    world,  # noqa: F811
+) -> None:
+    """Review of #269, round 3: S-r2-1 (the reviewer's probe D). The last run was stored by a
+    worker whose clock ran ahead; the customer deletes one resource; the next run, on a right
+    clock, finds the rest and resolves the deleted one. The daily check then read every row
+    that run found as no longer found: the R7 schedule row verified and credited $5.10 a
+    month (never reopened: a run reopens only expired and resolved rows), and 10 rows
+    resolved "outside Cloudoptics". Now it moves nothing that run found."""
+    tid, headers, base, r7 = await schedule_world(client, login, owner_sql, world)
+    clock_ahead(owner_sql, tid)
+    [(gone, ref)] = owner_sql(
+        "SELECT id, resource_ref FROM recommendation WHERE tenant_id = %s "
+        "AND resource_ref IS NOT NULL AND resource_ref <> "
+        "(SELECT resource_ref FROM recommendation WHERE id = %s) ORDER BY rule_id, id LIMIT 1",
+        str(tid),
+        r7["id"],
+    )
+    owner_sql("UPDATE resource SET deleted_at = now() WHERE id = %s", ref)
+    await engine.run_analysis(tid, now=datetime.now(UTC))
+    assert status_of(owner_sql, gone) == "resolved_externally"
+
+    before = statuses(owner_sql, tid)
+    counts = await verify_at(tid, datetime.now(UTC))
+    assert [counts[k] for k in ("verified", "not_verified", "resolved", "expired")] == [0] * 4
+    assert statuses(owner_sql, tid) == before
+    summary = (await client.get(f"{base}/summary", headers=headers)).json()
+    assert (summary["verifiedCount"], summary["estimatedRealisedUsdMonth"]) == (0, 0)
 
 
 async def test_marked_done_and_the_rule_changed_its_own_check_verifies_it(

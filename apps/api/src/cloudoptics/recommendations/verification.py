@@ -162,7 +162,8 @@ class Item:
     estimate_usd_month: float
     fix: dict[str, Any]
     done_at: datetime | None
-    # The rule no longer finds it (only known straight after an analysis run).
+    # The rule no longer finds it: read straight after an analysis run, and by the daily check
+    # for a row whose rule changed only (``verify``).
     stale: bool
     # The rule is off or the resource is tagged to be ignored: that it is no longer found
     # says nothing about a fix.
@@ -727,6 +728,9 @@ LOAD = text(
 # The workspace's newest analysis run stored: each run stamps every row it finds, whatever
 # its status, with its generation. A run that found nothing leaves an older one, so its rows
 # read as found, as they did before this was read (review of #269, round 2: S-r1-1).
+# Assumes a later run has the higher generation, whatever the worker's clock: a run stores
+# above this (``analysis.engine.run_analysis``), and one workspace's runs are one at a time
+# (round 3: S-r2-1). The daily check reads it for rows whose rule changed only.
 NEWEST_RUN = text("SELECT max(generation_id) FROM recommendation WHERE tenant_id = :t")
 
 
@@ -1226,12 +1230,15 @@ async def verify(
     """Check every open, done and not verified recommendation, then measure realised
     savings. ``generation`` is the analysis run just stored, when called after one: rows
     from older runs are no longer found by their rule. Without one (the daily check), the
-    workspace's newest run stored is read, so a row the latest run did not find reads so here
-    too (review of #269, round 2: S-r1-1). ``bill_ends`` is that run's
+    workspace's newest run stored is read for the rows whose rule changed only, so one the
+    latest run did not find reads so here too (review of #269, round 2: S-r1-1); any other row
+    the latest run did not find was closed by that run's own check (round 3: S-r2-1).
+    ``bill_ends`` is that run's
     ``newest_bill_days`` (AWS), so the bill is read on the rules' own days and the newest
     days are read once per analysis (review of #224, round 4: S-r4-2). Inside a
     tenant-scoped transaction."""
     now = now or datetime.now(UTC)
+    daily = generation is None
     if generation is None:
         generation = (await session.execute(NEWEST_RUN, {"t": tenant_id})).scalar()
     settings = settings or await load_rule_settings(session)
@@ -1241,6 +1248,9 @@ async def verify(
     versions = rule_versions()
     for row in rows:
         item = _item(row, generation, settings, versions, registry.ENGINE_VERSION)
+        if daily and not item.rule_changed:
+            # The run that no longer found it checked it then: nothing here to add.
+            item = replace(item, stale=False)
         if item.rule_id in BILLED_RULES:
             item = await _with_bill(session, item, newest)
         result = check_item(item)
