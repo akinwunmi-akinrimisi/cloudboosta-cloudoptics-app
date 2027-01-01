@@ -36,13 +36,13 @@ workspace's data, where this schema's policies key on the workspace; and it woul
 app role from hiding an outage, since the same role writes every row the alert reads.
 
 Revision ID: 0097
-Revises: 0085
+Revises: 0098
 """
 
 from cloudoptics.platform.migration_sql import run_sql
 
 revision = "0097"
-down_revision = "0085"
+down_revision = "0098"
 branch_labels = None
 depends_on = None
 
