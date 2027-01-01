@@ -202,6 +202,7 @@
   "engine": {
     "function": "cloudoptics.analysis.engine:run_analysis",
     "version": "2026.10.1",
-    "digest": "e6197daa75a36186"
+    "digest": "91761da2d6778fcd",
+    "same_version": "Review of #269, round 2 (S-r1-2): a row the run opens again also forgets done_at, baseline, verification, verified_at, realised_basis and realised_at, as a reopen by hand does. What is found, its key and its status are unchanged."
   }
 }

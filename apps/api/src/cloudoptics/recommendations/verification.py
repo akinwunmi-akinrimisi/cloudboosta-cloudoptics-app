@@ -247,10 +247,13 @@ def check_for(rule_id: str) -> CheckFn:
 def check_item(item: Item) -> Check:
     """The item's check. When its rule changed since it found the item, the check runs as if
     the rule still found it, so only evidence counts (the resource gone, the change seen,
-    the bill): never ``rule_no_longer_applies``. Without evidence, ``RULE_CHANGED`` when the
-    item is open and no longer found (``decide`` expires it), or marked done and its rule has
-    no check of its own, which nothing but a removal can then confirm (``decide`` ends it
-    after ``RULE_CHANGED_FOR``); after a run or in the daily check alike, so its words hold."""
+    the bill): never ``rule_no_longer_applies``. Without evidence, ``RULE_CHANGED`` once the
+    latest run no longer found the item (``stale``): open (``decide`` expires it), or marked
+    done and its rule has no check of its own, which nothing but a removal can then confirm
+    (``decide`` ends it after ``RULE_CHANGED_FOR``). After that run and in the daily check
+    alike, so its words hold. A row the latest run still found was found by the old version,
+    which shows nothing about the new one: it waits for a run under the new version (review
+    of #269, round 2: S-r1-1)."""
     check_fn = check_for(item.rule_id)
     if not item.rule_changed:
         return check_fn(item)
@@ -259,7 +262,7 @@ def check_item(item: Item) -> Check:
         return result
     if item.status in OPEN and item.stale:
         return RULE_CHANGED
-    if item.status in CHECKED and check_fn is default_check:
+    if item.status in CHECKED and item.stale and check_fn is default_check:
         return RULE_CHANGED
     return result
 
@@ -629,10 +632,12 @@ NOT_VERIFIED_SAID = {
     "On-demand Advantage show no charge for the stream.",
 }
 # Marked done, and the changed rule could not confirm it within ``RULE_CHANGED_FOR`` (S1).
+# Plainly: not confirmed after our rule changed, not counted, and never credited later: an
+# expired row is not checked again (review of #269, round 2: n-r1-3).
 DONE_EXPIRED_SAID = {
-    "rule_changed": "Marked done, but Cloudoptics has changed how it checks for this since it "
-    f"found it, and nothing confirmed the change within {RULE_CHANGED_FOR.days} days of it being "
-    "marked done. It was not counted as a saving, and opens again if Cloudoptics finds it again.",
+    "rule_changed": "Marked done, but Cloudoptics changed how it checks for this and could not "
+    f"confirm the change within {RULE_CHANGED_FOR.days} days. It is not counted in your savings "
+    "and will not be credited later. It opens again if Cloudoptics finds it again.",
 }
 
 
@@ -719,6 +724,10 @@ LOAD = text(
     "LEFT JOIN resource s ON s.id = r.resource_ref WHERE r.status = ANY(:statuses) "
     "ORDER BY r.id"
 )
+# The workspace's newest analysis run stored: each run stamps every row it finds, whatever
+# its status, with its generation. A run that found nothing leaves an older one, so its rows
+# read as found, as they did before this was read (review of #269, round 2: S-r1-1).
+NEWEST_RUN = text("SELECT max(generation_id) FROM recommendation WHERE tenant_id = :t")
 
 
 def _item(
@@ -1216,11 +1225,15 @@ async def verify(
 ) -> dict[str, int]:
     """Check every open, done and not verified recommendation, then measure realised
     savings. ``generation`` is the analysis run just stored, when called after one: rows
-    from older runs are no longer found by their rule; ``bill_ends`` is that run's
+    from older runs are no longer found by their rule. Without one (the daily check), the
+    workspace's newest run stored is read, so a row the latest run did not find reads so here
+    too (review of #269, round 2: S-r1-1). ``bill_ends`` is that run's
     ``newest_bill_days`` (AWS), so the bill is read on the rules' own days and the newest
     days are read once per analysis (review of #224, round 4: S-r4-2). Inside a
     tenant-scoped transaction."""
     now = now or datetime.now(UTC)
+    if generation is None:
+        generation = (await session.execute(NEWEST_RUN, {"t": tenant_id})).scalar()
     settings = settings or await load_rule_settings(session)
     rows = (await session.execute(LOAD, {"statuses": [*OPEN, *CHECKED]})).all()
     counts = {"verified": 0, "not_verified": 0, "resolved": 0, "expired": 0}

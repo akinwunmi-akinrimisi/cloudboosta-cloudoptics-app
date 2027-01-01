@@ -206,6 +206,10 @@ def _row(s: Scored, generation: int, versions: dict[str, int] | None = None) -> 
     }
 
 
+# A row found again after it expired or was resolved opens again, and forgets its earlier
+# mark, check and saving, as a reopen by hand does (``recommendations.routes.SET_STATUS``,
+# the same columns: ``test_rule_changes``): a later close is dated, and its saving measured,
+# from its own days (review of #269, round 2: S-r1-2).
 UPSERT = text(
     "INSERT INTO recommendation (id, tenant_id, fingerprint, type, rule_id, rule_version, "
     "rule_config, generation_id, resource_ref, provider, provider_account_id, region_id, "
@@ -234,10 +238,22 @@ UPSERT = text(
     "evidence = EXCLUDED.evidence, fix = EXCLUDED.fix, engine_version = EXCLUDED.engine_version, "
     "last_evaluated_at = now(), status = CASE WHEN recommendation.status IN "
     "('resolved_externally', 'expired') THEN 'new' ELSE recommendation.status END, "
+    "done_at = CASE WHEN recommendation.status IN ('resolved_externally', 'expired') "
+    "THEN NULL ELSE recommendation.done_at END, "
+    "baseline = CASE WHEN recommendation.status IN ('resolved_externally', 'expired') "
+    "THEN NULL ELSE recommendation.baseline END, "
+    "verification = CASE WHEN recommendation.status IN ('resolved_externally', 'expired') "
+    "THEN NULL ELSE recommendation.verification END, "
+    "verified_at = CASE WHEN recommendation.status IN ('resolved_externally', 'expired') "
+    "THEN NULL ELSE recommendation.verified_at END, "
     "changed_at = CASE WHEN recommendation.status IN ('resolved_externally', 'expired') "
     "THEN NULL ELSE recommendation.changed_at END, "
     "realised_savings_usd_month = CASE WHEN recommendation.status IN ('resolved_externally', "
-    "'expired') THEN NULL ELSE recommendation.realised_savings_usd_month END "
+    "'expired') THEN NULL ELSE recommendation.realised_savings_usd_month END, "
+    "realised_basis = CASE WHEN recommendation.status IN ('resolved_externally', 'expired') "
+    "THEN NULL ELSE recommendation.realised_basis END, "
+    "realised_at = CASE WHEN recommendation.status IN ('resolved_externally', 'expired') "
+    "THEN NULL ELSE recommendation.realised_at END "
     "RETURNING id"
 )
 
