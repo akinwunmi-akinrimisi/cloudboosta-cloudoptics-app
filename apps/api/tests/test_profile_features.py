@@ -28,7 +28,10 @@ from cloudoptics.costmap.profile.features import (
     StaticFacts,
     compute,
     demand,
+    demand_parts,
+    exists_from,
     first_hour,
+    parsed,
     zone,
 )
 from cloudoptics.costmap.profile.series import Series, SeriesKey, parse_key
@@ -529,6 +532,142 @@ def test_first_hour_reads_counts_only() -> None:
     )
     assert first_hour([cpu]) is None
     assert first_hour([cpu, req]) == END - timedelta(days=5, hours=1)
+
+
+ALB_NS, SQS_NS = "AWS/ApplicationELB", "AWS/SQS"
+LB_REQ = _key(ALB_NS, "RequestCount", "LoadBalancer=app/a/1", "Sum")
+TG_REQ = _key(ALB_NS, "RequestCount", "LoadBalancer=app/a/1;TargetGroup=targetgroup/t/9", "Sum")
+TG_HEALTHY = "LoadBalancer=app/a/1;TargetGroup=targetgroup/t/9"
+SENT = _key(SQS_NS, "NumberOfMessagesSent", "QueueName=jobs", "Sum")
+ACCOUNT_WIDE = _key("AWS/Lambda", "ConcurrentExecutions", "", "Maximum")
+
+#: (a count, another stored series, whether that series shows the count's resource existed).
+SAME_RESOURCE = [
+    pytest.param(
+        LB_REQ, _key(ALB_NS, "ConsumedLCUs", "LoadBalancer=app/a/1", "Sum"), True, id="lb-lcus"
+    ),
+    pytest.param(
+        LB_REQ, _key(ALB_NS, "HealthyHostCount", TG_HEALTHY, "Average"), True, id="lb-by-its-tg"
+    ),
+    pytest.param(
+        LB_REQ,
+        _key(ALB_NS, "ConsumedLCUs", "AvailabilityZone=eu-west-2a;LoadBalancer=app/a/1", "Sum"),
+        True,
+        id="lb-by-an-az-series",
+    ),
+    pytest.param(
+        LB_REQ,
+        f"444455556666|{R}|{ALB_NS}|ConsumedLCUs|LoadBalancer=app/a/1|Sum",
+        False,
+        id="another-account",
+    ),
+    pytest.param(
+        LB_REQ,
+        f"{A}|eu-west-1|{ALB_NS}|ConsumedLCUs|LoadBalancer=app/a/1|Sum",
+        False,
+        id="another-region",
+    ),
+    pytest.param(
+        LB_REQ,
+        _key("AWS/NetworkELB", "ProcessedBytes", "LoadBalancer=app/a/1", "Sum"),
+        False,
+        id="another-namespace",
+    ),
+    pytest.param(
+        LB_REQ,
+        _key(ALB_NS, "ConsumedLCUs", "LoadBalancerName=app/a/1", "Sum"),
+        False,
+        id="another-dimension-name",
+    ),
+    pytest.param(
+        LB_REQ, _key(ALB_NS, "ConsumedLCUs", "LoadBalancer=app/a/2", "Sum"), False, id="another-lb"
+    ),
+    pytest.param(
+        LB_REQ,
+        _key(ALB_NS, "ConsumedLCUs", "LoadBalancer=app/a/10", "Sum"),
+        False,
+        id="a-value-it-prefixes",
+    ),
+    pytest.param(
+        TG_REQ, _key(ALB_NS, "HealthyHostCount", TG_HEALTHY, "Average"), True, id="tg-healthy-hosts"
+    ),
+    pytest.param(
+        TG_REQ,
+        _key(ALB_NS, "HealthyHostCount", TG_HEALTHY.replace("t/9", "t/8"), "Average"),
+        False,
+        id="another-tg",
+    ),
+    pytest.param(
+        TG_REQ,
+        _key(ALB_NS, "ConsumedLCUs", "LoadBalancer=app/a/1", "Sum"),
+        False,
+        id="tg-not-by-its-lb",
+    ),
+    pytest.param(
+        SENT,
+        _key(SQS_NS, "ApproximateNumberOfMessagesVisible", "QueueName=jobs", "Maximum"),
+        True,
+        id="queue-depth",
+    ),
+    pytest.param(
+        SENT,
+        _key(SQS_NS, "ApproximateNumberOfMessagesVisible", "QueueName=other", "Maximum"),
+        False,
+        id="another-queue",
+    ),
+    pytest.param(
+        ACCOUNT_WIDE,
+        _key("AWS/Lambda", "ConcurrentExecutions", "FunctionName=f", "Maximum"),
+        False,
+        id="no-dimensions-another-series",
+    ),
+    pytest.param(ACCOUNT_WIDE, ACCOUNT_WIDE, True, id="no-dimensions-its-own-series"),
+]
+
+
+@pytest.mark.parametrize(("count", "other", "shows"), SAME_RESOURCE)
+def test_a_count_is_known_from_its_own_resources_series_only(
+    count: str, other: str, shows: bool
+) -> None:
+    """#274 round 1 re-verify R1-N1 and R1-N2: the same-resource rule, one check at a time.
+    Another series shows that a count's resource existed only with the same account, Region
+    and namespace, and every one of the count's dimensions at the same value. Extra dimensions
+    are a part of the resource (a target group of the load balancer, an Availability Zone); the
+    load balancer's series never show a target group. A count with no dimensions names no
+    resource, so only its own series counts."""
+    at = datetime(2026, 1, 1, tzinfo=UTC)
+    assert exists_from(parse_key(count), [(parse_key(other), at)]) == (at if shows else None)
+
+
+def test_two_doors_or_two_queues_each_start_with_their_own_series() -> None:
+    """R1-N1's real case: a workload with an older and a newer load balancer, and one with an
+    older and a newer queue (the old one read all year with nothing sent to it, as a
+    dead-letter queue is). Each door's and queue's counts are known from its own series only,
+    so the newer one's never start at the older one's first point: the same dimension names,
+    other values. The newer queue's demand starts when it does."""
+    n = CPU_DAYS * 24
+    start, born = END - timedelta(hours=n), END - timedelta(days=NEW_DOOR_DAYS)
+    old = _hours(n, 1.0)
+    new = Series(start, 3600, tuple(None if i < n - NEW_DOOR_DAYS * 24 else 1.0 for i in range(n)))
+    doors = {
+        (_key(ALB_NS, "ConsumedLCUs", "LoadBalancer=app/old/1", "Sum"), 3600): old,
+        (_key(ALB_NS, "RequestCount", "LoadBalancer=app/old/1", "Sum"), 3600): old,
+        (_key(ALB_NS, "ConsumedLCUs", "LoadBalancer=app/new/2", "Sum"), 3600): new,
+        (_key(ALB_NS, "RequestCount", "LoadBalancer=app/new/2", "Sum"), 3600): new,
+        (_key(ALB_NS, "ActiveConnectionCount", "LoadBalancer=app/new/2", "Sum"), 3600): new,
+    }
+    queues = {
+        (_key(SQS_NS, "ApproximateNumberOfMessagesVisible", "QueueName=old", "Maximum"), 3600): old,
+        (_key(SQS_NS, "NumberOfMessagesSent", "QueueName=new", "Sum"), 3600): new,
+        (_key(SQS_NS, "ApproximateNumberOfMessagesVisible", "QueueName=new", "Maximum"), 3600): new,
+    }
+    for series in (doors, queues):
+        counts = [p for p in parsed(series, 3600) if p.zero_traffic]
+        assert len(counts) == 3  # every series but the LCUs (not a count)
+        for p in counts:
+            [name] = p.key.dimensions.values()
+            assert p.known_from == (born if "new" in name else start), p.key
+    assert first_hour(demand_parts(parsed(queues, 3600))) == born
 
 
 def test_capacity_weighted_cpu_counts_busy_hours_by_their_capacity() -> None:
