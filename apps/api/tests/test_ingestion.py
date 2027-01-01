@@ -1,16 +1,22 @@
 """Ingestion end to end against PostgreSQL: export folder -> cost_daily -> costs summary."""
 
+import asyncio
 import json
 import secrets
+import uuid
+from dataclasses import replace
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
 from httpx import AsyncClient
 
 from cloudoptics.ingestion import jobs, service
+from cloudoptics.ingestion.aggregate import DailyAggregator
 from cloudoptics.ingestion.source import LocalExportSource
 from cur_fixture import BillingPeriod, generate, write_export
 
+AUG = BillingPeriod(2026, 8)
 SEPT = BillingPeriod(2026, 9)
 FIXTURE_TOTAL = round(sum(generate(SEPT).table["line_item_unblended_cost"].to_pylist()), 2)
 
@@ -323,3 +329,130 @@ async def test_queue_mode_defers_the_ingest(client: AsyncClient, login, owner_sq
         connection,
     )
     assert queued == [("ingestion:cur.ingest",)]
+
+
+# --- CUR-ROBUST ----------------------------------------------------------------------------
+
+
+def runs_of(owner_sql, connection: str) -> list[tuple]:  # type: ignore[no-untyped-def,type-arg]
+    return owner_sql(  # type: ignore[no-any-return]
+        "SELECT status, error_code, error_detail, records, scope FROM sync_run "
+        "WHERE connection_id = %s AND job_type = 'cur.ingest' ORDER BY started_at",
+        connection,
+    )
+
+
+async def test_cur_robust_a_usage_line_with_no_usage_type_loads_in_its_own_rows(
+    client: AsyncClient, login, owner_sql, bucket
+) -> None:
+    """DEP-TRIAGE-2 finding b: one Usage line with a resource ID and no usage type (AWS writes
+    "" when a column does not apply) stopped the whole export with a TypeError, and no run was
+    recorded. It loads now, and its cost counts in the day's totals, in rows of its own."""
+    from test_ingestion_pipeline import NO_USAGE_TYPE, focus_of, with_line
+
+    tenant, connection, headers = await connected(client, login, owner_sql)
+    fixture = generate(SEPT)
+    bill = with_line(fixture.table, **NO_USAGE_TYPE)
+    line = bill.slice(bill.num_rows - 1).to_pylist()[0]
+    resource, day = line["line_item_resource_id"], line["line_item_usage_start_date"].date()
+    write_export(replace(fixture, table=bill), bucket / "cloudoptics")
+    without = DailyAggregator()  # the bill without the line
+    without.update(focus_of(fixture.table))
+
+    result = await ingest(client, tenant, connection, headers)
+    assert (result["status"], result["loaded"]) == ("succeeded", ["2026-09@2026-09-v1"])
+    assert [r[:2] for r in runs_of(owner_sql, connection)] == [("succeeded", None)]
+    assert owner_sql(
+        "SELECT sum(billed_cost_usd) FROM cost_daily WHERE connection_id = %s", connection
+    ) == [(sum(r.billed_cost for r in without.finish()) + Decimal("1.25"),)]
+    assert owner_sql(
+        "SELECT billed_cost_usd, effective_cost_usd FROM cost_daily WHERE connection_id = %s "
+        "AND usage_type IS NULL AND charge_category = 'Usage'",
+        connection,
+    ) == [(Decimal("1.250000"), Decimal("1.250000"))]
+    stored = owner_sql(
+        "SELECT usage_type, effective_cost_usd, usage_quantity FROM cost_resource_daily "
+        "WHERE connection_id = %s AND resource_id = %s AND usage_date = %s ORDER BY usage_type",
+        connection,
+        resource,
+        day,
+    )
+    others = [
+        (r.usage_type, r.effective_cost, r.usage_quantity)
+        for r in without.resource_rows()
+        if (r.resource_id, r.usage_date) == (resource, day)
+    ]
+    assert others  # the resource has another usage type that day: the case that failed
+    assert stored == [("", Decimal("1.250000"), Decimal("2.000000")), *others]
+
+
+async def test_cur_robust_an_unexpected_error_is_recorded_as_a_failed_run(
+    client: AsyncClient, login, owner_sql, bucket, monkeypatch
+) -> None:
+    """An error outside LOAD_ERRORS still records the run: code internal, the error type only
+    (never its message), and the months loaded before it. The job still fails, and the next
+    run loads the month again."""
+    tenant, connection, _ = await connected(client, login, owner_sql)
+    for period in (AUG, SEPT):
+        write_export(generate(period), bucket / "cloudoptics")
+    load_export = service.load_export
+
+    def failing_in_september(source, manifest, *args):  # type: ignore[no-untyped-def]
+        if manifest.billing_period == SEPT.start.date():
+            raise RuntimeError("line 123456789012 of the bill")
+        return load_export(source, manifest, *args)
+
+    monkeypatch.setattr(service, "load_export", failing_in_september)
+    with pytest.raises(RuntimeError):
+        await service.ingest_connection(uuid.UUID(tenant), uuid.UUID(connection))
+    august_rows = generate(AUG).table.num_rows
+    assert runs_of(owner_sql, connection) == [
+        (
+            "partial",
+            "internal",
+            "2026-09@2026-09-v1: RuntimeError",
+            august_rows,
+            {"loaded": ["2026-08@2026-08-v1"], "rejected": []},
+        )
+    ]
+    assert owner_sql(
+        "SELECT billing_period::text, status FROM ingest_batch WHERE connection_id = %s",
+        connection,
+    ) == [("2026-08-01", "succeeded")]
+
+    monkeypatch.setattr(service, "load_export", load_export)
+    again = await service.ingest_connection(uuid.UUID(tenant), uuid.UUID(connection))
+    assert (again.status, again.loaded) == ("succeeded", ["2026-09@2026-09-v1"])
+
+
+async def test_cur_robust_a_load_cut_off_is_recorded_as_a_failed_run(
+    client: AsyncClient, login, owner_sql, bucket, monkeypatch
+) -> None:
+    """The job deadline cancels the load (platform.jobs.deadline_middleware): cancellation is
+    no Exception, and it is recorded too. Nothing of the month is stored."""
+    tenant, connection, _ = await connected(client, login, owner_sql)
+    write_export(generate(SEPT), bucket / "cloudoptics")
+    storing = asyncio.Event()
+
+    async def slow_store(*args, **kwargs):  # type: ignore[no-untyped-def]
+        storing.set()
+        await asyncio.sleep(600)
+
+    monkeypatch.setattr(service, "_store", slow_store)
+    task = asyncio.create_task(service.ingest_connection(uuid.UUID(tenant), uuid.UUID(connection)))
+    await asyncio.wait_for(storing.wait(), 120)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert runs_of(owner_sql, connection) == [
+        (
+            "failed",
+            "internal",
+            "2026-09@2026-09-v1: CancelledError",
+            0,
+            {"loaded": [], "rejected": []},
+        )
+    ]
+    assert owner_sql("SELECT count(*) FROM ingest_batch WHERE connection_id = %s", connection) == [
+        (0,)
+    ]

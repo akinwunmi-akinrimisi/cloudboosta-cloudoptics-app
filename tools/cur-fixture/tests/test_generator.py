@@ -118,6 +118,27 @@ def test_writer_layout_and_manifest(tmp_path: Path) -> None:
     assert expectations.exists()
 
 
+def test_manifest_data_files_are_bucket_keys_on_every_os(tmp_path: Path) -> None:
+    """A data file is listed as the bucket lists it, with "/": a manifest written on Windows
+    listed "cloudoptics-cur2\\data\\...", which does not load on Linux (DEP-TRIAGE-2 d)."""
+    manifest = json.loads(write_export(generate(SEPT), tmp_path).read_text())
+    assert manifest["dataFiles"] == [
+        "cloudoptics-cur2/data/BILLING_PERIOD=2026-09/cloudoptics-cur2-00001.snappy.parquet"
+    ]
+
+
+def test_writer_passes_parquet_options(tmp_path: Path) -> None:
+    def written(root: Path, **options: object) -> pq.FileMetaData:
+        manifest = json.loads(write_export(generate(SEPT), root, **options).read_text())
+        return pq.ParquetFile(root / manifest["dataFiles"][0]).metadata
+
+    plain = written(tmp_path / "plain")
+    assert (plain.num_row_groups, plain.row_group(0).column(0).compression) == (1, "SNAPPY")
+    chosen = written(tmp_path / "chosen", compression="zstd", row_group_size=100)
+    assert chosen.num_row_groups == -(-chosen.num_rows // 100)
+    assert chosen.row_group(0).column(0).compression == "ZSTD"
+
+
 def test_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["generate", "--out", str(tmp_path), "--period", "2026-02"]) == 0
     assert "version 1" in capsys.readouterr().out
