@@ -135,6 +135,9 @@ MAX_DEPTH = 4
 MIN_TEXT = 4
 #: A function's or a class's qualified name (``Dropped.__del__``, ``f.<locals>.g``).
 _QUALNAME = re.compile(r"[A-Za-z_][\w.<>]{0,199}")
+#: Words only: the ``err_msg`` Python gives an unraisable exception ("Exception ignored while
+#: finalizing generator"). Python 3.14 can add an object's repr to it, which is not shown.
+_WORDS = re.compile(r"[A-Za-z][A-Za-z ]{0,199}")
 #: uvicorn's logger for what is not a request line, and its two fixed warnings about an
 #: upgrade request it does not serve (0.58.0, ``_unsupported_upgrade_warning``): the first
 #: whole, the start of the second (it goes on to name pip packages).
@@ -499,10 +502,12 @@ def _handle_error(self: logging.Handler, record: logging.LogRecord) -> None:
 
 def _unraisablehook(unraisable: sys.UnraisableHookArgs) -> None:
     """``sys.unraisablehook``: an exception Python cannot raise (in ``__del__``, a finaliser,
-    a callback). Python prints the object's repr, which can hold its data; this prints the
-    object's qualified name (or its type's) and ``traceback_text``."""
+    a callback). Python prints the object's repr, which can hold its data (a callback's
+    arguments); this prints the object's qualified name (or its type's), Python's message if it
+    is words only, and ``traceback_text``."""
     exc = unraisable.exc_value
-    where = _one_line(unraisable.err_msg or "Exception ignored in")
+    msg = unraisable.err_msg
+    where = msg if isinstance(msg, str) and _WORDS.fullmatch(msg) else "Exception ignored in"
     if unraisable.object is not None:
         name = getattr(unraisable.object, "__qualname__", None)
         if not (isinstance(name, str) and _QUALNAME.fullmatch(name)):

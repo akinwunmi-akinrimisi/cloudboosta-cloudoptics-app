@@ -21,6 +21,7 @@ import base64
 import contextlib
 import copy
 import errno
+import functools
 import gc
 import inspect
 import io
@@ -34,6 +35,7 @@ import sys
 import threading
 import uuid
 import warnings
+import weakref
 from collections.abc import AsyncIterator, Iterator, Mapping
 from pathlib import Path
 from types import SimpleNamespace
@@ -386,22 +388,30 @@ def test_a_handler_s_own_failure_is_printed_without_the_values(monkeypatch, caps
     log = logging.getLogger("cloudoptics.log_hygiene.broken")
     monkeypatch.setattr(log, "propagate", False)  # pytest's own handler raises instead
     log.addHandler(handler)
-    try:
+
+    def broken_call() -> str:
         try:
             raise PlantedError(f"{EMAIL} {TOKEN}")
         except PlantedError:
             log.warning("failed: %s %s", EMAIL)  # one argument for two places
+        return capsys.readouterr().err + stream.getvalue()
+
+    try:
+        said = broken_call()
+        monkeypatch.setattr(logging, "raiseExceptions", False)  # as Python's: nothing printed
+        quiet = broken_call()
     finally:
         log.removeHandler(handler)
-    said = capsys.readouterr().err + stream.getvalue()
     assert not leaked(said), said
     assert "--- Logging error ---" in said and "TypeError" in said and "PlantedError" in said, said
     assert "test_log_hygiene.py" in said, said  # where the call was made
+    assert quiet == "", quiet
 
 
 def test_an_exception_in_a_finaliser_is_printed_without_its_values(monkeypatch, capsys) -> None:  # type: ignore[no-untyped-def]
     """Review round 2, S5: an exception in ``__del__`` or a finaliser goes to
-    ``sys.unraisablehook``; Python's prints the object's repr and the full traceback."""
+    ``sys.unraisablehook``; Python's prints the object's repr (a callback's repr holds its
+    arguments) and the full traceback."""
     from cloudoptics.platform import logs
 
     monkeypatch.setattr(sys, "unraisablehook", sys.__unraisablehook__)
@@ -411,13 +421,34 @@ def test_an_exception_in_a_finaliser_is_printed_without_its_values(monkeypatch, 
         def __del__(self) -> None:
             raise PlantedError(f"{EMAIL} {TOKEN}")
 
+    class Watched:
+        """Its weak reference's callback fails when it goes."""
+
+    def fails(value: str, _ref: object) -> None:
+        raise PlantedError(value)
+
     dropped = Dropped()
     del dropped
+    watched = Watched()
+    watch = weakref.ref(watched, functools.partial(fails, EMAIL))
+    del watched
     gc.collect()
+    # A message naming the object itself, as Python 3.14's do ("... weakref callback %R").
+    sys.unraisablehook(
+        SimpleNamespace(  # type: ignore[arg-type]
+            exc_type=PlantedError,
+            exc_value=PlantedError(TOKEN),
+            exc_traceback=None,
+            err_msg=f"Exception ignored while calling weakref callback {EMAIL!r}",
+            object=None,
+        )
+    )
     said = capsys.readouterr().err
     assert not leaked(said), said
     assert "Exception ignored in: " in said and "Dropped.__del__" in said, said
-    assert "PlantedError" in said, said
+    assert "Exception ignored in: partial" in said, said  # the callback's type, not its repr
+    assert said.splitlines().count("PlantedError") == 3, said  # each one's summary
+    assert watch() is None
 
 
 def test_an_exception_in_a_thread_is_printed_without_its_values(monkeypatch, capsys) -> None:  # type: ignore[no-untyped-def]
