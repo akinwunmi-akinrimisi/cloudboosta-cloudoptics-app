@@ -480,21 +480,27 @@ def ingest_job(tenant: str, connection: str):  # type: ignore[no-untyped-def]
 async def test_cur_robust_a_load_cut_off_by_the_deadline_is_recorded_as_a_failed_run(
     client: AsyncClient, login, owner_sql, bucket, monkeypatch
 ) -> None:
-    """Through the worker's own deadline (platform.jobs.deadline_middleware, cut to 3 s): the
-    cancellation is recorded, and the job fails with the deadline's TimeoutError. Nothing of
-    the month is stored (review #273 N3, the reviewer's probe P3)."""
+    """Through the worker's own deadline (platform.jobs.deadline_middleware): the cancellation
+    is recorded, and the job fails with the deadline's TimeoutError. Nothing of the month is
+    stored (review #273 N3, the reviewer's probe P3). The deadline fires while the month is
+    stored (``Deadline``), not after 3 s that a slow machine may spend before it (review #277
+    N5: this test failed 1 of 12 runs under load)."""
     tenant, connection, _ = await connected(client, login, owner_sql)
     write_export(generate(SEPT), bucket / "cloudoptics")
     storing = asyncio.Event()
+    deadline = Deadline()
 
     async def slow_store(*args, **kwargs):  # type: ignore[no-untyped-def]
         storing.set()
+        deadline.fire()
         await asyncio.sleep(600)
 
     monkeypatch.setattr(service, "_store", slow_store)
-    monkeypatch.setitem(platform_jobs.TASK_TIMEOUTS, "ingestion:cur.ingest", 3)
-    with pytest.raises(TimeoutError, match="ran for more than 3 s"):
-        await platform_jobs.deadline_middleware(ingest_job(tenant, connection), CUR_INGEST, None)
+    monkeypatch.setitem(platform_jobs.TASK_TIMEOUTS, "ingestion:cur.ingest", 3600)
+    with pytest.raises(TimeoutError, match="ran for more than 3600 s"):
+        await platform_jobs.deadline_middleware(
+            deadline.around(ingest_job(tenant, connection)), CUR_INGEST, None
+        )
     assert storing.is_set()  # cut off while storing the month
     assert runs_of(owner_sql, connection) == [
         (
