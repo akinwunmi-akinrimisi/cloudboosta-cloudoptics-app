@@ -41,6 +41,7 @@ from procrastinate.jobs import Status
 from psycopg_pool import PoolTimeout
 
 from cloudoptics.platform.db import _connect_args
+from cloudoptics.platform.logs import OwnWords
 from cloudoptics.platform.settings import Settings, get_settings
 
 log = logging.getLogger(__name__)
@@ -118,6 +119,11 @@ STALLED_MAX_ATTEMPTS = 2
 blueprint = procrastinate.Blueprint()
 
 
+class JobDeadlineError(OwnWords, TimeoutError):
+    """A job ran past its task's deadline. Its message is the task's name and the seconds:
+    logged with its type (docs/11g RB-12 looks for it)."""
+
+
 def task_timeout(task_name: str) -> int:
     return TASK_TIMEOUTS.get(task_name, DEFAULT_TIMEOUT)
 
@@ -131,7 +137,7 @@ async def deadline_middleware(
     try:
         return await asyncio.wait_for(call_next(), timeout=seconds)
     except TimeoutError as exc:
-        raise TimeoutError(f"{name} ran for more than {seconds} s and was stopped") from exc
+        raise JobDeadlineError(f"{name} ran for more than {seconds} s and was stopped") from exc
 
 
 async def recover_stalled_jobs(app: procrastinate.App) -> int:

@@ -4,7 +4,12 @@ no autogenerate metadata. They run as the schema owner (``CLOUDOPTICS_DATABASE_U
 from alembic import context
 from sqlalchemy import create_engine, pool
 
+from cloudoptics.platform import logs
 from cloudoptics.platform.settings import get_settings
+
+# The migrate job's log (a deploy, CI) shows ids and error types only: a failed migration
+# over customer data would print PostgreSQL's DETAIL with the row's values (platform/logs.py).
+logs.install()
 
 url = context.config.get_main_option("sqlalchemy.url") or get_settings().database_url
 

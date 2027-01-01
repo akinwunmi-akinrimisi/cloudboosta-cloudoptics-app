@@ -307,4 +307,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    from cloudoptics.platform import logs
+
+    logs.install()  # a console or CI log: ids and error types only (platform/logs.py)
     raise SystemExit(main())

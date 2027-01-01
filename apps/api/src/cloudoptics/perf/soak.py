@@ -49,6 +49,7 @@ from pathlib import Path
 from typing import Any
 
 from cloudoptics.perf import workload
+from cloudoptics.platform import logs
 
 DRIFT_MAX = 1.25
 BAR_MS = float(workload.runner_bar_ms())
@@ -377,4 +378,5 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    logs.install()  # a console or CI log: ids and error types only (platform/logs.py)
     sys.exit(main())

@@ -78,6 +78,7 @@ from pathlib import Path
 from typing import Any
 
 from cloudoptics.perf import workload
+from cloudoptics.platform import logs
 
 NETWORK_RTT_MS = workload.LAGOS_RTT_MS  # A9: one round trip, Lagos to the London region
 APP_MS_PER_WAVE = workload.APP_MS_PER_WAVE
@@ -1141,4 +1142,5 @@ def cli(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    logs.install()  # a console or CI log: ids and error types only (platform/logs.py)
     sys.exit(cli())

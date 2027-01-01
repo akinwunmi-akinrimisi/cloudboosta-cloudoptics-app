@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import base64
 import contextlib
 import errno
 import inspect
@@ -24,9 +25,11 @@ import io
 import logging
 import re
 import secrets
+import subprocess
 import sys
 import uuid
-from collections.abc import AsyncIterator, Iterator
+import warnings
+from collections.abc import AsyncIterator, Iterator, Mapping
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -35,10 +38,12 @@ import httpx
 import procrastinate
 import pytest
 import structlog
+from conftest import ADMIN_URL, _with_db
 from fastapi import APIRouter
 from fastapi.routing import APIRoute
 from httpx import AsyncClient
 from procrastinate import testing
+from psycopg import sql
 from sqlalchemy import create_engine, pool, text
 from sqlalchemy.exc import DataError, IntegrityError, ProgrammingError
 from test_identity import create_tenant
@@ -54,6 +59,7 @@ MISSING_TABLE = text("SELECT x FROM log_hygiene_no_such_table WHERE x = :e")
 NOT_A_NUMBER = text("SELECT CAST(:e AS integer)")
 ADD_USER = text("INSERT INTO app_user (id, email, auth_subject) VALUES (gen_random_uuid(), :e, :s)")
 FAILING_HIT = text("SELECT CAST(:bucket AS integer) AS hits, :w AS remaining")
+SUMMARY = "IntegrityError (UniqueViolation, SQLSTATE 23505, constraint app_user_email_key)"
 
 
 def leaked(text_: str) -> list[str]:
@@ -129,6 +135,63 @@ def test_the_migrations_engine_hides_bound_parameters() -> None:
     for call in calls:
         hide = [k.value for k in call.keywords if k.arg == "hide_parameters"]
         assert hide and isinstance(hide[0], ast.Constant) and hide[0].value is True
+
+
+#: A migration over customer data that fails: a unique index over a column holding one
+#: address twice. PostgreSQL's DETAIL names the address (review round 1, S2).
+FAILING_MIGRATION = """
+from alembic import op
+
+revision = "0001"
+down_revision = None
+
+
+def upgrade() -> None:
+    op.execute("CREATE TABLE log_hygiene_people (id int, email text)")
+    op.execute("INSERT INTO log_hygiene_people VALUES (1, '{email}'), (2, '{email}')")
+    op.execute("CREATE UNIQUE INDEX log_hygiene_people_email_key ON log_hygiene_people (email)")
+"""
+
+
+def test_the_migrate_job_prints_no_row_values(database, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    """The deploy's migrate job runs ``alembic upgrade head`` (infra/digitalocean/app.yaml), and
+    CI runs it in public logs: a failed migration's traceback goes through ``env.py``, which
+    installs the rules. ``hide_parameters`` hides bound parameters, not PostgreSQL's DETAIL."""
+    scripts = tmp_path / "migrations"
+    (scripts / "versions").mkdir(parents=True)
+    env = (API / "migrations" / "env.py").read_text(encoding="utf-8")
+    (scripts / "env.py").write_text(env, encoding="utf-8")
+    (scripts / "versions" / "0001_people.py").write_text(
+        FAILING_MIGRATION.format(email=EMAIL), encoding="utf-8"
+    )
+    name = f"log_hygiene_{secrets.token_hex(4)}"
+    url = _with_db(ADMIN_URL, name).replace("postgresql://", "postgresql+psycopg://")
+    ini = tmp_path / "alembic.ini"
+    ini.write_text(
+        f"[alembic]\nscript_location = {scripts.as_posix()}\npath_separator = os\n"
+        f"sqlalchemy.url = {url}\n",
+        encoding="utf-8",
+    )
+    import psycopg
+
+    with psycopg.connect(ADMIN_URL, autocommit=True) as admin:
+        admin.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
+        try:
+            done = subprocess.run(  # noqa: S603 - alembic on a throwaway database
+                [sys.executable, "-m", "alembic", "-c", str(ini), "upgrade", "head"],
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False,
+            )
+        finally:
+            admin.execute(
+                sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(name))
+            )
+    said = done.stdout + done.stderr
+    assert done.returncode != 0, said
+    assert not leaked(said), said
+    assert "UniqueViolation (SQLSTATE 23505, constraint log_hygiene_people_email_key)" in said, said
 
 
 # --- 2. the handlers that log a database error log its summary only -----------------------------
@@ -301,6 +364,159 @@ async def test_an_uncaught_exception_is_printed_without_its_values(app, database
     assert "IntegrityError (UniqueViolation, SQLSTATE 23505" in said
 
 
+async def test_text_made_from_an_exception_is_replaced_by_its_summary(
+    app, database, caplog
+) -> None:  # type: ignore[no-untyped-def]
+    """Review round 1, N4: records a library builds itself (``logging.makeLogRecord`` sets the
+    fields after the factory ran, as QueueHandler and socket listeners do), an exception inside
+    a list, and text already made from the exception being handled (``str(exc)``, an f-string,
+    ``%r``): each is logged as the exception's summary."""
+    error = unique_violation(database["owner"])
+    built = logging.makeLogRecord(
+        {
+            "name": "cloudoptics.log_hygiene",
+            "levelno": logging.ERROR,
+            "levelname": "ERROR",
+            "msg": "not saved: %s",
+            "args": (error,),
+            "exc_info": (type(error), error, error.__traceback__),
+        }
+    )
+    lines = [logging.Formatter("%(message)s").format(built)]
+    log = logging.getLogger("cloudoptics.log_hygiene")
+    with caplog.at_level(logging.INFO, logger="cloudoptics.log_hygiene"):
+        log.warning("not saved: %s", [error])
+        try:
+            raise error
+        except IntegrityError as exc:
+            log.warning("not saved: %s", str(exc))
+            log.warning(f"not saved: {exc}")
+            log.warning("not saved: %r", exc)
+    said = "\n".join(lines) + "\n" + formatted(caplog.records)
+    assert not leaked(said), said
+    assert said.count(SUMMARY) >= 6, said  # the built record's line and traceback, and 4 lines
+
+
+async def test_a_warning_or_an_info_with_a_traceback_is_made_safe(app, database, caplog) -> None:  # type: ignore[no-untyped-def]
+    """Review round 1, N5: Procrastinate logs a job to retry at INFO with its traceback, and h11
+    an invalid request at WARNING with ``exc_info``: every level gets the safe traceback."""
+    error = unique_violation(database["owner"])
+    log = logging.getLogger("cloudoptics.log_hygiene")
+    with caplog.at_level(logging.DEBUG, logger="cloudoptics.log_hygiene"):
+        log.info("retrying", exc_info=error)
+        log.warning("refused", exc_info=(type(error), error, error.__traceback__))
+    said = formatted(caplog.records)
+    assert not leaked(said), said
+    # Each record: its traceback (the cause's and its own) ending in the summary.
+    assert said.count(SUMMARY) == 2 and said.count("Traceback (most recent call last)") >= 2
+
+
+class Unreadable(Mapping[str, str]):
+    """Arguments whose reading fails part way: the record cannot be made safe."""
+
+    def __getitem__(self, key: str) -> str:
+        return EMAIL
+
+    def __len__(self) -> int:
+        return 1
+
+    def __iter__(self) -> Iterator[str]:
+        raise RuntimeError(TOKEN)
+
+
+async def test_a_record_that_cannot_be_made_safe_says_so(app, caplog) -> None:  # type: ignore[no-untyped-def]
+    """Review round 1, N5: when making a record safe fails, it keeps nothing of the original
+    and says so, and the caller's log call does not fail."""
+    from cloudoptics.platform.logs import WITHHELD
+
+    log = logging.getLogger("cloudoptics.log_hygiene")
+    with caplog.at_level(logging.WARNING, logger="cloudoptics.log_hygiene"):
+        log.warning("held %(email)s", Unreadable())
+    said = formatted(caplog.records)
+    assert not leaked(said), said
+    assert WITHHELD in said
+
+
+async def test_a_structlog_field_holding_an_exception_is_its_summary(app, database, capsys) -> None:  # type: ignore[no-untyped-def]
+    """Review round 1, N4: an exception inside a field's dict or list, and an event made from
+    the exception being handled."""
+    error = unique_violation(database["owner"])
+    log = structlog.get_logger("log_hygiene")
+    log.warning("log_hygiene.nested", detail={"error": error, "all": [error]})
+    try:
+        raise error
+    except IntegrityError as exc:
+        log.warning(f"log_hygiene.made {exc}")
+    said = capsys.readouterr().out
+    assert not leaked(said), said
+    assert said.count(SUMMARY) >= 3, said
+
+
+async def test_asyncio_s_unretrieved_task_error_shows_its_summary(app, caplog) -> None:  # type: ignore[no-untyped-def]
+    """Review round 1, S3: asyncio logs "Task exception was never retrieved" with the task's
+    repr, which holds ``exception=<repr>`` (CPython ``asyncio/base_futures.py``)."""
+
+    async def fails() -> None:
+        raise ValueError(f"{EMAIL} {TOKEN}")
+
+    loop = asyncio.get_running_loop()
+    task = loop.create_task(fails())
+    while not task.done():
+        await asyncio.sleep(0.01)
+    with caplog.at_level(logging.DEBUG, logger="asyncio"):
+        loop.call_exception_handler(
+            {
+                "message": "Task exception was never retrieved",
+                "exception": task.exception(),
+                "future": task,
+            }
+        )
+    said = formatted(caplog.records)
+    assert not leaked(said), said
+    assert "Task exception was never retrieved" in said and "ValueError" in said
+
+
+async def test_a_worker_s_failed_side_task_shows_its_summary(app, caplog, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    """Review round 1, S3: Procrastinate 3.12.0 formats the exception into the message itself
+    (``worker.py`` "Side task ... failed with exception: {exc}", ``utils.py`` "{name} error:
+    {error!r}"). A real worker whose periodic deferrer fails."""
+    from procrastinate import worker as procrastinate_worker
+
+    async def deferrer(_self: object) -> None:
+        raise ValueError(f"{EMAIL} {TOKEN}")
+
+    monkeypatch.setattr(procrastinate_worker.Worker, "_periodic_deferrer", deferrer)
+    queue = procrastinate.App(connector=testing.InMemoryConnector())
+    async with queue.open_async():
+        with caplog.at_level(logging.DEBUG, logger="procrastinate"):
+            await asyncio.wait_for(
+                queue.run_worker_async(
+                    queues=["log_hygiene"], install_signal_handlers=False, listen_notify=False
+                ),
+                timeout=30,
+            )
+    said = formatted(caplog.records)
+    assert not leaked(said), said
+    assert "Side task deferrer failed with exception: ValueError, stopping worker" in said, said
+    assert "deferrer error: ValueError" in said, said
+
+
+def test_a_warning_is_logged_without_its_text(app, caplog) -> None:  # type: ignore[no-untyped-def]
+    """Review round 1, N3: Python prints a warning's text straight to stderr; a serialisation
+    warning can quote an input. Warnings go to the log (``py.warnings``) as their category and
+    where they were raised."""
+    from cloudoptics.platform import logs
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("always")
+        logs.install()
+        with caplog.at_level(logging.WARNING, logger="py.warnings"):
+            warnings.warn(f"input {EMAIL} not serialised", UserWarning, stacklevel=1)
+    said = formatted(caplog.records)
+    assert not leaked(said), said
+    assert "UserWarning" in said and "test_log_hygiene.py" in said
+
+
 # --- 2 and 6. a real uvicorn server: a failed request and the access log ------------------------
 
 
@@ -318,6 +534,8 @@ def uvicorn_output() -> Iterator[io.StringIO]:
     for name, formatter in (
         ("uvicorn", DefaultFormatter(formats["default"]["fmt"], use_colors=False)),
         ("uvicorn.access", AccessFormatter(formats["access"]["fmt"], use_colors=False)),
+        # the app's own lines (an exception handler that answers the 500 itself logs there)
+        ("", DefaultFormatter(formats["default"]["fmt"], use_colors=False)),
     ):
         handler = logging.StreamHandler(stream)
         handler.setFormatter(formatter)
@@ -373,10 +591,32 @@ async def test_uvicorn_logs_neither_a_failed_request_s_values_nor_any_query(  # 
     assert failed.status_code == 500 and fine.status_code == 200
     said = output.getvalue()
     assert not leaked(said), said
-    assert "Exception in ASGI application" in said
-    assert "IntegrityError (UniqueViolation, SQLSTATE 23505, constraint app_user_email_key)" in said
+    # Whoever logs the failure (uvicorn's "Exception in ASGI application", or an app handler
+    # that answers the 500 itself, as #238 adds) names its type and SQLSTATE.
+    assert "IntegrityError" in said and "SQLSTATE 23505" in said, said
     assert '"GET /v1/log-hygiene/failing?[query hidden] HTTP/1.1" 500' in said
     assert '"GET /healthz?[query hidden] HTTP/1.1" 200' in said
+
+
+def test_the_image_serves_no_websockets(app) -> None:  # type: ignore[no-untyped-def]
+    """Review round 1, N2: uvicorn logs a WebSocket handshake with its query string
+    (``websockets_impl.py``); the app has no WebSocket route, so the image turns them off."""
+    from fastapi.routing import APIWebSocketRoute
+    from starlette.routing import WebSocketRoute
+
+    def routes(found: list[Any]) -> list[Any]:
+        out: list[Any] = []
+        for route in found:
+            out.append(route)
+            if (inner := getattr(route, "original_router", None)) is not None:
+                out += routes(inner.routes)
+        return out
+
+    assert not [r for r in routes(app.routes) if isinstance(r, WebSocketRoute | APIWebSocketRoute)]
+    dockerfile = (API / "Dockerfile").read_text(encoding="utf-8")
+    [command] = re.findall(r"^CMD (\[.*\])$", dockerfile, flags=re.M)
+    argv = ast.literal_eval(command)
+    assert argv[0] == "uvicorn" and argv[argv.index("--ws") + 1] == "none", argv
 
 
 def test_no_api_route_takes_a_secret_or_a_person_s_details_in_its_url(app) -> None:  # type: ignore[no-untyped-def]
@@ -509,6 +749,121 @@ async def test_the_worker_makes_its_logs_safe_before_it_runs_a_job(monkeypatch) 
     assert seen["hook"] is not sys.__excepthook__
 
 
+def test_each_console_tool_makes_its_logs_safe() -> None:
+    """Review round 1, N8: ``python -m cloudoptics.connectors.reencrypt`` runs in the worker
+    console on production data (RB-20); the perf tools run in public CI."""
+    found = []
+    for path in sorted(SRC.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        runs = any(isinstance(n, ast.If) and "__main__" in ast.unparse(n.test) for n in tree.body)
+        installs = any(
+            isinstance(n, ast.Call) and ast.unparse(n.func) == "logs.install"
+            for n in ast.walk(tree)
+        )
+        if runs and not installs:
+            found.append(str(path.relative_to(SRC)))
+    assert not found, found
+
+
+# --- 7. what an operator acts on stays in the log (review round 1, S1) --------------------------
+
+
+def refused_settings() -> Any:
+    """Staging settings with no broker role: the API and the worker refuse to start."""
+    from cloudoptics.platform.settings import Settings
+
+    return Settings(
+        environment="staging",  # type: ignore[arg-type]
+        auth_mode="oidc",
+        jobs_mode="queue",
+        local_data_key=base64.b64encode(secrets.token_bytes(32)).decode(),
+    )
+
+
+async def test_a_refused_start_up_names_the_setting_to_fix(monkeypatch, capsys) -> None:  # type: ignore[no-untyped-def]
+    """A deploy that fails its health check says which setting to fix (RB-18); the refusal
+    holds setting names only (``Settings.require_aws_connection_settings``)."""
+    from cloudoptics import worker
+
+    monkeypatch.setattr(worker, "get_settings", refused_settings)
+    with pytest.raises(RuntimeError) as caught:
+        await worker.main()
+    sys.excepthook(caught.type, caught.value, caught.tb)  # what the process prints as it ends
+    said = capsys.readouterr().err
+    assert "refusing to start in staging: CLOUDOPTICS_CLOUDOPTICS_PRINCIPAL_ARN is not set" in said
+
+
+async def run_jobs(queue: procrastinate.App, caplog: pytest.LogCaptureFixture) -> str:
+    """``queue``'s jobs run once by a real worker with the platform's deadline middleware, and
+    what Procrastinate logged, as a handler writes it."""
+    from cloudoptics.platform.jobs import deadline_middleware
+
+    with caplog.at_level(logging.DEBUG, logger="procrastinate"):
+        await queue.run_worker_async(
+            wait=False,
+            queues=["log_hygiene"],
+            install_signal_handlers=False,
+            worker_middleware=[deadline_middleware],
+        )
+    return formatted(caplog.records)
+
+
+async def test_a_failed_job_names_aws_s_error_code_and_operation(app, caplog) -> None:  # type: ignore[no-untyped-def]
+    """RB-20 and RB-28 act on AWS's code (``InvalidCiphertextException`` from KMS,
+    ``ExpiredToken``); AWS's message can name a customer's account and role, so it stays out."""
+    from botocore.exceptions import ClientError
+
+    queue = procrastinate.App(connector=testing.InMemoryConnector())
+
+    @queue.task(name="log_hygiene.decrypt", queue="log_hygiene")
+    async def decrypt() -> None:
+        message = f"arn:aws:iam::210987654321:role/{EMAIL} {TOKEN}"
+        error = {"Code": "InvalidCiphertextException", "Message": message}
+        raise ClientError({"Error": error}, "Decrypt")  # type: ignore[arg-type]
+
+    async with queue.open_async():
+        await decrypt.defer_async()
+        said = await run_jobs(queue, caplog)
+    assert not leaked(said) and "210987654321" not in said, said
+    assert "ClientError (InvalidCiphertextException, Decrypt)" in said, said
+
+
+async def test_a_job_past_its_deadline_names_the_task_and_the_seconds(
+    app, caplog, monkeypatch
+) -> None:  # type: ignore[no-untyped-def]
+    """RB-12 looks for ``<task> ran for more than <n> s and was stopped``."""
+    from cloudoptics.platform import jobs as platform_jobs
+
+    monkeypatch.setattr(platform_jobs, "TASK_TIMEOUTS", {"log_hygiene.slow": 0.05})
+    queue = procrastinate.App(connector=testing.InMemoryConnector())
+
+    @queue.task(name="log_hygiene.slow", queue="log_hygiene")
+    async def slow() -> None:
+        await asyncio.sleep(60)  # the deadline stops it long before
+
+    async with queue.open_async():
+        await slow.defer_async()
+        said = await run_jobs(queue, caplog)
+    assert "JobDeadlineError: log_hygiene.slow ran for more than 0.05 s and was stopped" in said, (
+        said
+    )
+
+
+def test_a_job_line_shows_ids_periods_and_short_numbers_only() -> None:
+    """Review round 1, N1: besides ids, a job line shows a period or a date, a list of ids and
+    a short number given as text; any other value stays hidden (read it by the job's id)."""
+    from cloudoptics.platform.logs import safe_call_string
+
+    one, two = str(uuid.uuid4()), str(uuid.uuid4())
+    shown = {"period": "2026-12", "day": "2026-12-31", "ids": [one, two], "attempt": "3"}
+    hidden = {"email": EMAIL, "tag": "abc", "long": "1234567", "mixed": [one, TOKEN], "map": {}}
+    job = {"task_name": "log_hygiene.mixed", "id": 7, "task_kwargs": {**shown, **hidden}}
+    assert safe_call_string(job) == (
+        f"log_hygiene.mixed[7](period='2026-12', day='2026-12-31', ids=['{one}', '{two}'], "
+        "attempt='3', email=[hidden], tag=[hidden], long=[hidden], mixed=[hidden], map=[hidden])"
+    )
+
+
 # --- the summary itself -------------------------------------------------------------------------
 
 
@@ -539,6 +894,52 @@ def test_the_summary_names_only_the_class_sqlstate_and_constraint() -> None:
     assert error_summary(statement) == "DataError (ValueError)"
 
 
+def test_aws_s_error_code_and_operation_are_named_when_they_have_aws_s_shape() -> None:
+    """Review round 1, S1: the code and the operation are AWS's fixed vocabulary; the message
+    can hold a customer's account and role names."""
+    from botocore.exceptions import ClientError
+
+    from cloudoptics.platform.logs import error_summary
+
+    def client_error(code: str, operation: str = "Decrypt") -> ClientError:
+        answer = {"Error": {"Code": code, "Message": f"{EMAIL} {TOKEN}"}}
+        return ClientError(answer, operation)  # type: ignore[arg-type]
+
+    assert error_summary(client_error("ExpiredToken", "AssumeRole")) == (
+        "ClientError (ExpiredToken, AssumeRole)"
+    )
+    assert error_summary(client_error("404", "HeadObject")) == "ClientError (404, HeadObject)"
+    assert error_summary(client_error("Client.UnauthorizedOperation")) == (
+        "ClientError (Client.UnauthorizedOperation, Decrypt)"
+    )
+    # Not AWS's shape: an account id, a value with spaces, an operation that is not a name.
+    assert error_summary(client_error("210987654321")) == "ClientError (Decrypt)"
+    assert error_summary(client_error(f"Denied {TOKEN}")) == "ClientError (Decrypt)"
+    assert error_summary(client_error("ExpiredToken", f"Decrypt {EMAIL}")) == (
+        "ClientError (ExpiredToken)"
+    )
+    assert error_summary(ClientError({}, "Decrypt")) == "ClientError (Decrypt)"
+
+
+def test_a_driver_error_raised_without_sqlalchemy_is_summarised(database) -> None:  # type: ignore[no-untyped-def]
+    """Review round 1, N5: psycopg used directly (the console tools, the runbook snippets)."""
+    import psycopg
+
+    from cloudoptics.platform.logs import error_summary
+
+    add = "INSERT INTO app_user (id, email, auth_subject) VALUES (gen_random_uuid(), %s, %s)"
+    url = database["owner"].replace("postgresql+psycopg://", "postgresql://")
+    with psycopg.connect(url) as conn:
+        conn.execute(add, (EMAIL, f"{TOKEN}-1"))
+        with pytest.raises(psycopg.errors.UniqueViolation) as caught:
+            conn.execute(add, (EMAIL, f"{TOKEN}-2"))
+        conn.rollback()
+    assert EMAIL in str(caught.value)
+    assert error_summary(caught.value) == (
+        "UniqueViolation (SQLSTATE 23505, constraint app_user_email_key)"
+    )
+
+
 #: The exceptions whose message is logged (``logs.OwnWords``), with why it is safe.
 OWN_WORDS = {
     "RolesAnywhereError": "our words, an HTTP status and AWS's error message about our own "
@@ -547,14 +948,19 @@ OWN_WORDS = {
     "SignatureError": "fixed reasons (billing/signatures.py); RB-26 quotes them",
     "ProviderError": "our words, an HTTP status and a type name (identity/auth.py)",
     "ProviderCredentialError": "ProviderError's: our words and an HTTP status",
+    "TokenRefusedError": "four fixed reasons a token is refused (identity/auth.py)",
+    "StartupRefusedError": "setting names, the environment and our broker role's name "
+    "(platform/settings.py); RB-18 acts on them",
+    "JobDeadlineError": "a task name and seconds (platform/jobs.py); RB-12 quotes it",
 }
 
 
 def test_only_the_listed_exceptions_have_their_message_logged(app) -> None:  # type: ignore[no-untyped-def]
     from cloudoptics.billing.signatures import SignatureError
     from cloudoptics.connectors.rolesanywhere import RolesAnywhereError
+    from cloudoptics.identity.auth import TokenRefusedError
     from cloudoptics.platform.jobs import get_job_app
-    from cloudoptics.platform.logs import OwnWords, error_summary, reason_text
+    from cloudoptics.platform.logs import MAX_MESSAGE, OwnWords, error_summary, reason_text
 
     get_job_app()  # with create_app (``app``), every module that defines one is imported
 
@@ -569,9 +975,15 @@ def test_only_the_listed_exceptions_have_their_message_logged(app) -> None:  # t
     assert said == "RolesAnywhereError: CreateSession failed: HTTP 403 Untrusted"
     assert reason_text(SignatureError("no signature\nmatches")) == "no signature matches"
     assert reason_text(ValueError(EMAIL)) == "ValueError"
+    # At most MAX_MESSAGE characters of our own words (review round 1, N5).
+    long = error_summary(RolesAnywhereError("x" * (MAX_MESSAGE + 100)))
+    assert long == "RolesAnywhereError: " + "x" * MAX_MESSAGE
+    # Review round 1, N6: each of our own reasons a token is refused stays distinct.
+    said = error_summary(TokenRefusedError("user not found in WorkOS"))
+    assert said == "TokenRefusedError: user not found in WorkOS"
 
 
-# --- the source scan: database errors are logged through the summary ----------------------------
+# --- the source scan: no handler logs an error's text; database errors through the summary --
 
 #: Exception types a database error can be caught as.
 DB_CATCHES = re.compile(
@@ -590,31 +1002,48 @@ def _caught(handler: ast.ExceptHandler) -> list[str]:
     return [ast.unparse(n) for n in nodes]
 
 
-def _raw(node: ast.AST, name: str) -> bool:
-    """``node`` hands the exception's text to the log line."""
+def _gives(node: ast.AST, name: str, *, bare: bool) -> bool:
+    """``node`` hands the log line text made from the exception ``name`` (``str(exc)``,
+    ``repr``, an f-string, ``%`` or ``.format``, one of its raw attributes) or, with ``bare``,
+    the exception itself."""
     if isinstance(node, ast.Name):
-        return node.id == name
+        return bare and node.id == name
     if isinstance(node, ast.Attribute):
-        return node.attr in RAW_ATTRIBUTES and _raw(node.value, name)
-    if isinstance(node, ast.Call) and getattr(node.func, "id", None) in {"str", "repr", "format"}:
-        return any(_raw(a, name) for a in node.args)
+        return node.attr in RAW_ATTRIBUTES and _gives(node.value, name, bare=True)
+    if isinstance(node, ast.Subscript):
+        return _gives(node.value, name, bare=bare)
+    if isinstance(node, ast.Call):
+        func = node.func
+        text = getattr(func, "id", None) in {"str", "repr", "format"} or (
+            isinstance(func, ast.Attribute) and func.attr == "format"
+        )
+        given = [*node.args, *(k.value for k in node.keywords)]
+        return text and any(_gives(a, name, bare=True) for a in given)
     if isinstance(node, ast.JoinedStr):
-        return any(_raw(v.value, name) for v in node.values if isinstance(v, ast.FormattedValue))
+        return any(
+            _gives(v.value, name, bare=True)
+            for v in node.values
+            if isinstance(v, ast.FormattedValue)
+        )
     if isinstance(node, ast.BinOp):  # "%s" % exc
-        return _raw(node.left, name) or _raw(node.right, name)
-    if isinstance(node, ast.Tuple):
-        return any(_raw(e, name) for e in node.elts)
+        return _gives(node.left, name, bare=True) or _gives(node.right, name, bare=True)
+    if isinstance(node, ast.Tuple | ast.List | ast.Set):
+        return any(_gives(e, name, bare=bare) for e in node.elts)
+    if isinstance(node, ast.Dict):
+        return any(_gives(v, name, bare=bare) for v in node.values)
     return False
 
 
 def unsafe_log_calls(source: str) -> list[int]:
-    """Lines where a handler that can catch a database error logs its text or traceback."""
+    """Lines where a log call in an exception handler is handed text made from the exception
+    (any handler: the record factory cannot tell that text from any other), or where a handler
+    that can catch a database error logs the exception itself or its traceback (its line must
+    be safe without the factory too)."""
     found = []
     for handler in ast.walk(ast.parse(source)):
         if not isinstance(handler, ast.ExceptHandler):
             continue
-        if not any(DB_CATCHES.match(t) for t in _caught(handler)):
-            continue
+        database = any(DB_CATCHES.match(t) for t in _caught(handler))
         for node in ast.walk(handler):
             if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
                 continue
@@ -629,7 +1058,10 @@ def unsafe_log_calls(source: str) -> list[int]:
                 for k in node.keywords
             )
             given = [*node.args, *(k.value for k in node.keywords)]
-            if traceback or (handler.name and any(_raw(a, handler.name) for a in given)):
+            name = handler.name
+            text = bool(name) and any(_gives(a, name, bare=False) for a in given)
+            bare = bool(name) and any(_gives(a, name, bare=True) for a in given)
+            if text or (database and (traceback or bare)):
                 found.append(node.lineno)
     return found
 
@@ -646,8 +1078,15 @@ def test_the_source_scan_finds_each_unsafe_form() -> None:
         "    log.warning('g %s', exc.orig)\n"
         "except Exception as err:\n"
         "    logger.error('h %s', repr(err))\n"
+        "except ValueError as bad:\n"
+        "    log.warning('i %s', str(bad))\n"
+        "    log.warning(f'j {bad}')\n"
+        "    log.warning('k %s' % bad)\n"
+        "    log.warning('l {}'.format(bad))\n"
+        "    log.warning('m', reason=bad.args[0])\n"
+        "    log.warning('n %s', [str(bad)])\n"
     )
-    assert unsafe_log_calls(bad) == [4, 5, 6, 7, 8, 9, 10, 12]
+    assert unsafe_log_calls(bad) == [4, 5, 6, 7, 8, 9, 10, 12, 14, 15, 16, 17, 18, 19]
     good = (
         "try:\n    pass\nexcept SQLAlchemyError as exc:\n"
         "    log.warning('a %s', error_summary(exc))\n"
@@ -655,16 +1094,20 @@ def test_the_source_scan_finds_each_unsafe_form() -> None:
         "    log.warning('c', exc_info=False)\n"
         "except SignatureError as exc:\n"
         "    log.warning('d %s', exc)\n"
+        "    log.warning('e', exc_info=exc)\n"
+        "    log.exception('f')\n"
+        "    log.warning('g %s', reason_text(exc))\n"
     )
     assert unsafe_log_calls(good) == []
 
 
-def test_no_handler_logs_a_database_error_s_text_or_traceback() -> None:
+def test_no_handler_logs_an_error_s_text_or_a_database_error_s_traceback() -> None:
     found = [
         f"{path.relative_to(SRC.parent)}:{line}"
         for path in sorted(SRC.rglob("*.py"))
         for line in unsafe_log_calls(path.read_text(encoding="utf-8"))
     ]
-    assert not found, "log error_summary(exc) (cloudoptics.platform.logs) instead:\n" + "\n".join(
-        found
+    assert not found, (
+        "log the exception, or error_summary(exc) in a handler that can catch a database error "
+        "(cloudoptics.platform.logs), not text made from it:\n" + "\n".join(found)
     )

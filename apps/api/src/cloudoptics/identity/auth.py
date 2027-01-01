@@ -70,6 +70,11 @@ class ProviderError(OwnWords, Exception):
     message is our words, an HTTP status and a type name: logged with its type."""
 
 
+class TokenRefusedError(OwnWords, jwt.InvalidTokenError):
+    """A token we refuse for one of our own fixed reasons (the raises below): the reason is
+    logged with the type, so each stays distinct from PyJWT's own refusals."""
+
+
 class ProviderCredentialError(ProviderError):
     """The identity provider refused our own credential (401/403): a configuration fault,
     nothing to wait out."""
@@ -101,7 +106,7 @@ def amr_has_mfa(payload: dict[str, Any]) -> bool:
 def _claims(payload: dict[str, Any], *, verified: bool | None = None) -> Claims:
     email = payload.get("email")
     if not payload.get("sub") or not email:
-        raise jwt.InvalidTokenError("token must carry sub and email")
+        raise TokenRefusedError("token must carry sub and email")
     return Claims(
         subject=str(payload["sub"]),
         email=str(email),
@@ -210,13 +215,13 @@ class WorkOSVerifier:
             raise jwt.InvalidIssuerError(f"unexpected issuer {iss!r}")
         # Required: without the claim, any token from the same WorkOS environment would pass.
         if payload.get("client_id") != self.client_id:
-            raise jwt.InvalidTokenError("token was issued to another client")
+            raise TokenRefusedError("token was issued to another client")
         return payload
 
     async def _profile(self, user_id: str) -> tuple[str, str | None, bool]:
         if user_id not in self._profiles:
             if not self.api_key:
-                raise jwt.InvalidTokenError("token has no email and no WorkOS API key is set")
+                raise TokenRefusedError("token has no email and no WorkOS API key is set")
             client = self.http or httpx.AsyncClient(timeout=10)
             try:
                 res = await client.get(
@@ -227,7 +232,7 @@ class WorkOSVerifier:
                 if self.http is None:
                     await client.aclose()
             if res.status_code == 404:
-                raise jwt.InvalidTokenError("user not found in WorkOS")
+                raise TokenRefusedError("user not found in WorkOS")
             if res.status_code != 200:
                 # 401/403 here means the API key is wrong for this client's environment.
                 raise ProviderError(f"WorkOS user lookup returned {res.status_code}")
