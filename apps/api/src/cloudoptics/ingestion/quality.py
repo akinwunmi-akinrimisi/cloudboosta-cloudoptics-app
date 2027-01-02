@@ -174,7 +174,18 @@ class QualityChecks:
         else:
             checks.append(Check("schema", "ok", "All required columns are present."))
 
-        if manifest_rows is not None and manifest_rows != self.rows:
+        if manifest_rows is None:
+            # No row count in the manifest (AWS gives it in ``additionalInfo.rowCount``): the
+            # delivery could not be checked, which is not the same as complete (review #277).
+            checks.append(
+                Check(
+                    "completeness",
+                    "warning",
+                    f"Read {self.rows} rows; the manifest gives no row count, so whether rows "
+                    "are missing could not be checked.",
+                )
+            )
+        elif manifest_rows != self.rows:
             checks.append(
                 Check(
                     "completeness",

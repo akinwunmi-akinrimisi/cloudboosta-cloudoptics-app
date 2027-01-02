@@ -2,10 +2,15 @@
 connection's provider plug-in (ADR-018); a provider without the capability is skipped.
 
 After a mapping change the poll also queues, per AWS connection, an automatic reload of the
-months loaded under the older mapping (``ingestion/reload.py``, MAP-RELOAD)."""
+months loaded under the older mapping (``ingestion/reload.py``, MAP-RELOAD).
+
+A load or a reload that is stopped (the database, the job's deadline) after it stored some
+months still queues their follow-ups, then fails (CUR-CONTINUE): its retry, or the next run,
+skips those months, so nothing else would reconcile them (review #273, P5)."""
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
 from datetime import date
@@ -18,6 +23,7 @@ from cloudoptics.ingestion.reload import parse_month
 from cloudoptics.ingestion.service import INGESTABLE
 from cloudoptics.platform.db import get_sessionmaker, scheduler_scope
 from cloudoptics.platform.jobs import defer_once
+from cloudoptics.platform.logs import error_summary
 from cloudoptics.providers import capability_for
 from cloudoptics.providers.base import ReloadOutcome
 
@@ -30,6 +36,9 @@ INGEST_TASK = "ingestion:cur.ingest"
 SNAPSHOT_TASK = "ingestion:ce.snapshot"
 RECONCILE_TASK = "ingestion:cost.reconcile"
 RELOAD_TASK = "ingestion:cur.reload"
+#: How long queuing the follow-ups of a stopped run may take, in seconds. After the deadline
+#: nothing else bounds it (as ``service.RECORD_S``); ``TimeoutError`` is an Exception, logged.
+FOLLOW_UPS_S = 30
 
 
 async def defer_ingest(app: procrastinate.App, tenant_id: str, connection_id: str) -> None:
@@ -119,14 +128,54 @@ async def _after_new_bills(
         await defer_analysis(app, tenant_id)
 
 
+def _stopped(outcome: object) -> BaseException | None:
+    """What stopped a run, when the plug-in hands it back (AWS: ``IngestResult.stopped``,
+    ``ReloadResult.stopped``); the others raise it themselves."""
+    stopped = getattr(outcome, "stopped", None)
+    return stopped if isinstance(stopped, BaseException) else None
+
+
+async def _follow_up(
+    job: str,
+    tenant_id: str,
+    connection_id: str,
+    periods: list[date],
+    stopped: BaseException | None,
+    *,
+    analysis: bool = False,
+) -> None:
+    """Queue what follows the months a run stored, then raise what stopped the run, if it was
+    stopped: the job fails and its retry runs, and those months are still checked, though the
+    retry skips them (CUR-CONTINUE). Once stopped, queuing has a limit of its own and its
+    failure is logged (ids and the error's type), so the original error is the one the job
+    reports."""
+    if stopped is None:
+        if periods:
+            await _after_new_bills(tenant_id, connection_id, periods, analysis=analysis)
+        return
+    if periods:
+        try:
+            async with asyncio.timeout(FOLLOW_UPS_S):  # works in a cancelled task (3.11+)
+                await _after_new_bills(tenant_id, connection_id, periods, analysis=analysis)
+        except Exception as exc:
+            log.warning(
+                "%s: the follow-ups of %s were not queued (%s)",
+                job,
+                connection_id,
+                error_summary(exc),
+            )
+    raise stopped
+
+
 @blueprint.task(name="cur.ingest", queue="ingestion", retry=2)
 async def ingest(tenant_id: str, connection_id: str) -> str:
     source = await capability_for(tenant_id, connection_id, "billing_source")
     if source is None:
         return UNSUPPORTED
     result = await source.ingest(uuid.UUID(tenant_id), uuid.UUID(connection_id))
-    if result.loaded_periods:
-        await _after_new_bills(tenant_id, connection_id, result.loaded_periods)
+    await _follow_up(
+        "cur.ingest", tenant_id, connection_id, result.loaded_periods, _stopped(result)
+    )
     return result.status
 
 
@@ -138,7 +187,7 @@ async def reload(tenant_id: str, connection_id: str, period: str, reason: str = 
     verification need the new rows)."""
     result: ReloadOutcome
     if reason == bills.MAPPING_CHANGE:
-        result = await bills.reload_connection(
+        result = await bills.run_reload(
             uuid.UUID(tenant_id), uuid.UUID(connection_id), reason=bills.MAPPING_CHANGE
         )
     else:
@@ -150,8 +199,9 @@ async def reload(tenant_id: str, connection_id: str, period: str, reason: str = 
             uuid.UUID(connection_id),
             parse_month(period) if period else None,
         )
-    if result.reloaded:
-        await _after_new_bills(tenant_id, connection_id, result.reloaded, analysis=True)
+    await _follow_up(
+        "cur.reload", tenant_id, connection_id, result.reloaded, _stopped(result), analysis=True
+    )
     return result.status
 
 

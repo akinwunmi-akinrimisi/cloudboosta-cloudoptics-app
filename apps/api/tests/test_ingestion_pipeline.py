@@ -127,6 +127,31 @@ def test_clean_fixture_passes_quality_checks() -> None:
     assert {c.id for c in checks} >= {"schema", "completeness", "nulls", "duplicates"}
 
 
+def test_a_manifest_without_a_row_count_is_not_called_complete(tmp_path: Path) -> None:
+    """Completeness is checked against the manifest's ``additionalInfo.rowCount``. Without one
+    it could not be checked: a warning that says so (the data loads), never "ok" (review #277,
+    shape 14). The fixture writes AWS's documented shape, so a full delivery is "ok"."""
+    manifest_path = write_export(generate(SEPT), tmp_path)
+    key = manifest_path.relative_to(tmp_path).as_posix()
+    source = LocalExportSource(tmp_path)
+    counted = parse_manifest(key, manifest_path.read_text(), bucket=None, prefix="")
+    rows = generate(SEPT).table.num_rows
+    assert counted.num_rows == rows
+
+    def completeness(manifest: Manifest) -> tuple[str, str]:
+        loaded = load_export(source, manifest)
+        assert loaded.ok
+        [check] = [c for c in loaded.checks if c.id == "completeness"]
+        return check.status, check.message
+
+    assert completeness(counted) == ("ok", f"{rows} rows read.")
+    assert completeness(replace(counted, num_rows=None)) == (
+        "warning",
+        f"Read {rows} rows; the manifest gives no row count, so whether rows are missing "
+        "could not be checked.",
+    )
+
+
 def _day_totals(rows: list[DailyCost]) -> dict[date, tuple[Decimal, ...]]:
     totals: dict[date, tuple[Decimal, ...]] = {}
     for r in rows:
@@ -241,13 +266,17 @@ def test_manifest_parsing() -> None:
         {
             "executionId": "abc",
             "dataFiles": ["s3://bkt/cur/exp/data/BILLING_PERIOD=2026-10/exp-00001.snappy.parquet"],
-            "numRows": 10,
+            "additionalInfo": {"rowCount": 10},
         }
     )
     m = parse_manifest(key, body, bucket="bkt", prefix="cur")
     assert m.billing_period.isoformat() == "2026-10-01"
     assert m.data_keys == ("cur/exp/data/BILLING_PERIOD=2026-10/exp-00001.snappy.parquet",)
     assert m.num_rows == 10
+    # The row count is where AWS documents it (``additionalInfo.rowCount``); a top-level
+    # ``numRows``, which our own fixture once wrote, is no row count (review #277).
+    undocumented = json.dumps({"executionId": "abc", "dataFiles": [], "numRows": 10})
+    assert parse_manifest(key, undocumented, bucket="bkt", prefix="cur").num_rows is None
     with pytest.raises(ManifestError, match="outside"):
         parse_manifest(key, body, bucket="other", prefix="cur")
     with pytest.raises(ManifestError):

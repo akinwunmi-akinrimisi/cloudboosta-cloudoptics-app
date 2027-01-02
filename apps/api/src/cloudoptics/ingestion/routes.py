@@ -492,6 +492,10 @@ async def reload_bills(
             reload.ReloadResult,
             await source.billing_source.reload(access.tenant_id, connection_id, period),
         )
+        if (stopped := getattr(result, "stopped", None)) is not None:
+            # AWS hands back what stopped the run (for the job's follow-ups): raised as before.
+            # Inline jobs are for local runs only (settings refuse them in staging/production).
+            raise stopped
         if result.reloaded:
             await reload.after_reload_inline(access.tenant_id, connection_id, result.reloaded)
         periods = [p.as_json() for p in result.periods]

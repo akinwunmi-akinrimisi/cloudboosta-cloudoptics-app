@@ -25,6 +25,7 @@ resource ID. Our CUR fixture generator writes that shape too since FIXTURE-SP (#
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import io
 import json
@@ -41,7 +42,15 @@ import pytest
 from botocore.exceptions import ClientError
 from httpx import AsyncClient
 from sqlalchemy import text
-from test_ingestion import connected
+from test_ingestion import (
+    A_STOP,
+    OVER_A_LIMIT,
+    Deadline,
+    connected,
+    raised_by_the_server,
+    run_with,
+    with_a_resource_id_too_long_to_index,
+)
 
 from cloudoptics.ingestion import focus, jobs, pipeline, reload, service
 from cloudoptics.ingestion.aggregate import DailyAggregator
@@ -112,7 +121,7 @@ class MemoryBucket:
         manifest = {
             "executionId": f"{period.label}-{version}",
             "dataFiles": [rel],
-            "numRows": table.num_rows,
+            "additionalInfo": {"rowCount": table.num_rows},
         }
         key = f"{PREFIX}/{EXPORT}/metadata/{part}/{EXPORT}-Manifest.json"
         self.objects[key] = json.dumps(manifest).encode()
@@ -561,7 +570,7 @@ async def test_a_month_that_failed_is_tried_again_a_day_later_three_times(
     # The delivery now lacks a row: it fails the completeness check every time it is read.
     manifest = next(k for k in s3.objects if k.endswith("Manifest.json"))
     body = json.loads(s3.objects[manifest])
-    body["numRows"] += 1
+    body["additionalInfo"]["rowCount"] += 1
     s3.objects[manifest] = json.dumps(body).encode()
     for attempt in range(1, reload.MAX_TRIES + 1):
         assert await stale(tenant, conn) == months(SEPT), attempt
@@ -1045,7 +1054,7 @@ async def test_tries_left_counts_the_failed_months_only(
     s3.put(SEPT, generate(SEPT).table, version="v9")
     manifest = next(k for k in s3.objects if k.endswith("Manifest.json"))
     body = json.loads(s3.objects[manifest])
-    body["numRows"] += 1
+    body["additionalInfo"]["rowCount"] += 1
     s3.objects[manifest] = json.dumps(body).encode()
     assert await jobs.reload(tenant, conn, "2026-09") == "failed"
     assert (await reload_status(client, tenant, conn, headers))["triesLeft"] is None
@@ -1156,7 +1165,7 @@ async def test_a_run_cut_off_tries_only_the_month_it_was_reading(
 
     def cut_off_in_august(source: Any, manifest: Any, *args: Any, **kwargs: Any) -> Any:
         if manifest.billing_period == AUG.start.date():
-            raise RuntimeError("cut off")  # not a load error: the run stops here
+            raise asyncio.CancelledError("cut off")  # the job deadline: the run stops here
         return real(source, manifest, *args, **kwargs)
 
     monkeypatch.setattr(reload, "load_export", cut_off_in_august)
@@ -1166,7 +1175,7 @@ async def test_a_run_cut_off_tries_only_the_month_it_was_reading(
         if await reload.queue_mapping_reload(t, c):
             try:
                 seen.append(await jobs.reload(tenant, conn, "", reason=reload.MAPPING_CHANGE))
-            except RuntimeError:
+            except asyncio.CancelledError:
                 seen.append("cut off")
 
     await poll()
@@ -1212,12 +1221,12 @@ async def test_tries_left_of_a_run_cut_off_are_the_month_it_was_reading(
 
     def cut_off_in_august(source: Any, manifest: Any, *args: Any, **kwargs: Any) -> Any:
         if manifest.billing_period == AUG.start.date():
-            raise RuntimeError("cut off")
+            raise asyncio.CancelledError("cut off")
         return real(source, manifest, *args, **kwargs)
 
     monkeypatch.setattr(reload, "load_export", cut_off_in_august)
     assert await reload.queue_mapping_reload(uuid.UUID(tenant), uuid.UUID(conn))
-    with pytest.raises(RuntimeError):
+    with pytest.raises(asyncio.CancelledError):
         await jobs.reload(tenant, conn, "", reason=reload.MAPPING_CHANGE)
     earlier(owner_sql, conn, hours=3)  # still shown running past STALE_AFTER: cut off
     [(scope_row,)] = owner_sql(
@@ -1335,12 +1344,13 @@ async def test_every_month_reports_a_new_month_whose_manifest_could_not_be_read(
 
 def cut_off_in(period: BillingPeriod) -> Any:
     """``load_export`` stopped while it reads ``period`` (a worker crash, the job deadline):
-    an error that is not a load error, so the run's row stays ``running``."""
+    a cancellation, which stops the run (since CUR-CONTINUE an error of our code is the month's
+    alone), so the run's row stays ``running``."""
     real = reload.load_export
 
     def load(source: Any, manifest: Any, *args: Any, **kwargs: Any) -> Any:
         if manifest.billing_period == period.start.date():
-            raise RuntimeError("worker gone")
+            raise asyncio.CancelledError("worker gone")
         return real(source, manifest, *args, **kwargs)
 
     return load
@@ -1360,7 +1370,7 @@ async def test_a_rerun_after_a_crash_says_the_month_waits_not_that_nothing_was_l
     real = reload.load_export
     monkeypatch.setattr(reload, "load_export", cut_off_in(AUG))
     assert await reload.queue_mapping_reload(uuid.UUID(tenant), uuid.UUID(conn))
-    with pytest.raises(RuntimeError):
+    with pytest.raises(asyncio.CancelledError):
         await jobs.reload(tenant, conn, "", reason=reload.MAPPING_CHANGE)
     monkeypatch.setattr(reload, "load_export", real)
     # The same job again: its queued row was taken over by the crashed run already.
@@ -1399,7 +1409,7 @@ async def test_a_cut_off_automatic_run_never_asks_the_admin_to_try_again(
     t, c = uuid.UUID(tenant), uuid.UUID(conn)
     monkeypatch.setattr(reload, "load_export", cut_off_in(AUG))
     assert await reload.queue_mapping_reload(t, c)
-    with pytest.raises(RuntimeError):
+    with pytest.raises(asyncio.CancelledError):
         await jobs.reload(tenant, conn, "", reason=reload.MAPPING_CHANGE)
     earlier(owner_sql, conn, hours=3)  # past STALE_AFTER, still shown running
     status = await reload_status(client, tenant, conn, headers)
@@ -1449,7 +1459,7 @@ async def test_an_unreadable_manifest_in_a_run_cut_off_is_a_try(
     monkeypatch.setattr(s3, "read_text", slow_for_september)
     monkeypatch.setattr(reload, "load_export", cut_off_in(AUG))
     assert await reload.queue_mapping_reload(uuid.UUID(tenant), uuid.UUID(conn))
-    with pytest.raises(RuntimeError):
+    with pytest.raises(asyncio.CancelledError):
         await jobs.reload(tenant, conn, "", reason=reload.MAPPING_CHANGE)
     [(attempted,)] = owner_sql(
         "SELECT scope->'attempted' FROM sync_run WHERE connection_id = %s "
@@ -1461,3 +1471,270 @@ async def test_an_unreadable_manifest_in_a_run_cut_off_is_a_try(
     assert await stale(tenant, conn) == []
     earlier(owner_sql, conn, hours=23)
     assert await stale(tenant, conn) == months(AUG, SEPT)
+
+
+# --- CUR-CONTINUE: the two shapes of review #273's F1, on both reload paths -----------------
+
+#: Planted in each error below: no recorded detail may carry it.
+EMAIL = "ops.lead@example.com"
+BOTH_PATHS = pytest.mark.parametrize(
+    "reason", ["", reload.MAPPING_CHANGE], ids=["admin reload", "mapping change"]
+)
+
+
+def reloaded_follow_ups(*periods: BillingPeriod) -> list[tuple[str, str | None]]:
+    """What a reload queues after the months it stored (the map is off: no cost run)."""
+    return [
+        *((jobs.RECONCILE_TASK, f"{p.start.date()}") for p in periods),
+        ("budgets", None),
+        ("anomalies", None),
+        ("analysis", None),
+    ]
+
+
+def periods_of(owner_sql: Sql, conn: str) -> list[dict[str, Any]]:
+    [(periods,)] = owner_sql(
+        "SELECT scope->'periods' FROM sync_run WHERE connection_id = %s "
+        "AND job_type = 'cur.reload'",
+        conn,
+    )
+    return periods  # type: ignore[no-any-return]
+
+
+@BOTH_PATHS
+async def test_cur_continue_p6_a_month_our_code_cannot_read_no_longer_stops_the_reload(
+    client: AsyncClient, login, owner_sql, s3, monkeypatch, deferred, reason
+) -> None:  # type: ignore[no-untyped-def]
+    """An error in our own computation on August (every time) is August's failure alone:
+    September is reloaded and its follow-ups queued, and the job ends (a retry would meet the
+    same error). Before, the run stopped at August, the month read first, every time."""
+    tenant, conn, _ = await connected(client, login, owner_sql)
+    for period in (AUG, SEPT):
+        s3.put(period, generate(period).table)
+    await load_under_cur2_focus_1(tenant, conn, monkeypatch)
+    real = reload.load_export
+
+    def august_fails(source: Any, manifest: Any, *args: Any, **kwargs: Any) -> Any:
+        if manifest.billing_period == AUG.start.date():
+            raise ValueError(f"a bill line of {EMAIL} we cannot read")
+        return real(source, manifest, *args, **kwargs)
+
+    monkeypatch.setattr(reload, "load_export", august_fails)
+    deferred.clear()
+    assert await jobs.reload(tenant, conn, "", reason=reason) == "partial"
+    assert periods_of(owner_sql, conn) == [
+        {"period": "2026-08", "outcome": "failed", "version": "2026-08-v1",
+         "detail": "internal: ValueError"},
+        {"period": "2026-09", "outcome": "reloaded", "version": "2026-09-v1", "detail": None},
+    ]  # fmt: skip
+    assert follow_ups(deferred) == reloaded_follow_ups(SEPT)
+    assert (state(owner_sql, conn, AUG)["mapping"], state(owner_sql, conn)["mapping"]) == (
+        OLD,
+        NEW,
+    )
+    if reason:  # August was tried: it waits a day, like any month that failed
+        earlier(owner_sql, conn, hours=2)
+        assert await stale(tenant, conn) == []
+        earlier(owner_sql, conn, hours=24)
+        assert await stale(tenant, conn) == months(AUG)
+
+
+def database_error_on(
+    period: BillingPeriod, sql: str = A_STOP, params: dict[str, Any] | None = None
+) -> Any:
+    """``_store`` that meets a real database error on ``period`` (by default one that stops
+    the run, ``test_ingestion.A_STOP``)."""
+    real = service._store
+
+    async def store(session: Any, tenant_id: Any, conn: Any, loaded: Any, **kwargs: Any) -> Any:
+        if loaded.manifest.billing_period == period.start.date():
+            await session.execute(text(sql), params or {})
+        return await real(session, tenant_id, conn, loaded, **kwargs)
+
+    return store
+
+
+@BOTH_PATHS
+@pytest.mark.parametrize(
+    ("sql", "params", "summary"),
+    [
+        (
+            "SELECT CAST(:v AS integer)",
+            {"v": EMAIL},
+            "DataError (InvalidTextRepresentation, SQLSTATE 22P02)",
+        ),
+        (raised_by_the_server("23514"), None, "IntegrityError (CheckViolation, SQLSTATE 23514)"),
+    ],
+    ids=["a value the column type refuses", "a CHECK"],
+)
+async def test_cur_continue_s1_a_database_error_from_a_month_s_values_is_that_month_s(
+    client: AsyncClient, login, owner_sql, s3, monkeypatch, deferred, reason, sql, params, summary
+) -> None:  # type: ignore[no-untyped-def]
+    """Review #277 S1 on both reload paths: a database error that August's own values cause is
+    August's failure alone (``internal``, its class and SQLSTATE); September is reloaded and
+    its follow-ups queued, and the job ends."""
+    tenant, conn, _ = await connected(client, login, owner_sql)
+    for period in (AUG, SEPT):
+        s3.put(period, generate(period).table)
+    await load_under_cur2_focus_1(tenant, conn, monkeypatch)
+    monkeypatch.setattr(service, "_store", database_error_on(AUG, sql, params))
+    deferred.clear()
+    assert await jobs.reload(tenant, conn, "", reason=reason) == "partial"
+    assert periods_of(owner_sql, conn) == [
+        {"period": "2026-08", "outcome": "failed", "version": "2026-08-v1",
+         "detail": f"internal: {summary}"},
+        {"period": "2026-09", "outcome": "reloaded", "version": "2026-09-v1", "detail": None},
+    ]  # fmt: skip
+    assert follow_ups(deferred) == reloaded_follow_ups(SEPT)
+    assert (state(owner_sql, conn, AUG)["mapping"], state(owner_sql, conn)["mapping"]) == (
+        OLD,
+        NEW,
+    )
+
+
+@BOTH_PATHS
+async def test_cur_continue_r1n1_a_value_over_a_database_limit_is_that_month_s(
+    client: AsyncClient, login, owner_sql, s3, monkeypatch, deferred, reason
+) -> None:  # type: ignore[no-untyped-def]
+    """Review #277 R1-N1 on both reload paths: August's bill, read again with a resource id too
+    long for any index entry (SQLSTATE class 54), is August's failure alone; September is
+    reloaded and its follow-ups queued, and the job ends."""
+    tenant, conn, _ = await connected(client, login, owner_sql)
+    for period in (AUG, SEPT):
+        s3.put(period, generate(period).table)
+    await load_under_cur2_focus_1(tenant, conn, monkeypatch)
+    s3.put(AUG, with_a_resource_id_too_long_to_index(generate(AUG).table))
+    deferred.clear()
+    assert await jobs.reload(tenant, conn, "", reason=reason) == "partial"
+    assert periods_of(owner_sql, conn) == [
+        {"period": "2026-08", "outcome": "failed", "version": "2026-08-v1",
+         "detail": f"internal: {OVER_A_LIMIT}"},
+        {"period": "2026-09", "outcome": "reloaded", "version": "2026-09-v1", "detail": None},
+    ]  # fmt: skip
+    assert follow_ups(deferred) == reloaded_follow_ups(SEPT)
+    assert (state(owner_sql, conn, AUG)["mapping"], state(owner_sql, conn)["mapping"]) == (
+        OLD,
+        NEW,
+    )
+
+
+@BOTH_PATHS
+async def test_cur_continue_a_manifest_our_code_cannot_read_is_recorded_as_ours(
+    client: AsyncClient, login, owner_sql, s3, monkeypatch, deferred, reason
+) -> None:  # type: ignore[no-untyped-def]
+    """Review #277 N4 (mutant J): a month whose manifest our parser trips over is failed with
+    ``internal: <type>`` (RB-01 step 4 tells staff to look for it), not the bare type a bucket
+    error gets; the other months are reloaded."""
+    tenant, conn, _ = await connected(client, login, owner_sql)
+    for period in (AUG, SEPT):
+        s3.put(period, generate(period).table)
+    await load_under_cur2_focus_1(tenant, conn, monkeypatch)
+    august = next(k for k in s3.objects if "BILLING_PERIOD=2026-08/" in k and "Manifest" in k)
+    s3.objects[august] = json.dumps([EMAIL]).encode()
+    deferred.clear()
+    assert await jobs.reload(tenant, conn, "", reason=reason) == "partial"
+    assert periods_of(owner_sql, conn) == [
+        {"period": "2026-08", "outcome": "failed", "version": None,
+         "detail": "Could not read the export's manifest (internal: AttributeError)"},
+        {"period": "2026-09", "outcome": "reloaded", "version": "2026-09-v1", "detail": None},
+    ]  # fmt: skip
+    assert follow_ups(deferred) == reloaded_follow_ups(SEPT)
+
+
+@BOTH_PATHS
+@pytest.mark.parametrize("stop", ["the database", "the deadline"])
+async def test_cur_continue_s2_months_reloaded_before_the_run_record_fails_get_their_follow_ups(
+    client: AsyncClient, login, owner_sql, s3, monkeypatch, deferred, reason, stop
+) -> None:  # type: ignore[no-untyped-def]
+    """Review #277 S2 (the reviewer's probe rv5): both months are reloaded, then recording the
+    run's outcome meets the database, or the worker's deadline lands there. The job queues
+    both months' follow-ups, then fails: ``cur.reload`` has no retry, and a second reload
+    would find them unchanged."""
+    from types import SimpleNamespace
+
+    from sqlalchemy.exc import OperationalError
+
+    tenant, conn, _ = await connected(client, login, owner_sql)
+    for period in (AUG, SEPT):
+        s3.put(period, generate(period).table)
+    await load_under_cur2_focus_1(tenant, conn, monkeypatch)
+    real_finish = reload._finish_run
+    deadline = Deadline()
+
+    async def finish(maker: Any, tenant_id: Any, run_id: Any, result: Any) -> None:
+        if result.periods and stop == "the database":
+            raise OperationalError("UPDATE sync_run", {}, Exception("server closed"))
+        if result.periods:
+            deadline.fire()
+            await asyncio.sleep(600)
+        await real_finish(maker, tenant_id, run_id, result)
+
+    monkeypatch.setattr(reload, "_finish_run", finish)
+    deferred.clear()
+    if stop == "the database":
+        with pytest.raises(OperationalError):
+            await jobs.reload(tenant, conn, "", reason=reason)
+    else:
+        job = SimpleNamespace(job=SimpleNamespace(task_name="ingestion:cur.reload", id=None))
+        await run_with(deadline, lambda: jobs.reload(tenant, conn, "", reason=reason), job)
+    assert (state(owner_sql, conn, AUG)["mapping"], state(owner_sql, conn)["mapping"]) == (
+        NEW,
+        NEW,
+    )
+    assert follow_ups(deferred) == reloaded_follow_ups(AUG, SEPT)
+
+
+@BOTH_PATHS
+async def test_cur_continue_p5_months_reloaded_before_a_database_error_get_their_follow_ups(
+    client: AsyncClient, login, owner_sql, s3, monkeypatch, deferred, reason
+) -> None:  # type: ignore[no-untyped-def]
+    """August is reloaded, then September meets a database error. The job still fails (the
+    database), but August's follow-ups are queued first: its figures changed, and nothing
+    else would reconcile them. The run's row is left as a cut-off run leaves it."""
+    from sqlalchemy.exc import DBAPIError
+
+    tenant, conn, _ = await connected(client, login, owner_sql)
+    for period in (AUG, SEPT):
+        s3.put(period, generate(period).table)
+    await load_under_cur2_focus_1(tenant, conn, monkeypatch)
+    monkeypatch.setattr(service, "_store", database_error_on(SEPT))
+    deferred.clear()
+    with pytest.raises(DBAPIError):
+        await jobs.reload(tenant, conn, "", reason=reason)
+    assert follow_ups(deferred) == reloaded_follow_ups(AUG)
+    assert (state(owner_sql, conn, AUG)["mapping"], state(owner_sql, conn)["mapping"]) == (
+        NEW,
+        OLD,
+    )
+    assert [row[0] for row in tried(owner_sql, conn)] == ["running"]
+
+
+async def test_cur_continue_p5_months_reloaded_before_the_deadline_get_their_follow_ups(
+    client: AsyncClient, login, owner_sql, s3, monkeypatch, deferred
+) -> None:  # type: ignore[no-untyped-def]
+    """The same through the worker's deadline, landing while September is stored (``Deadline``,
+    so always there): the job queues August's follow-ups and fails with the deadline."""
+    from types import SimpleNamespace
+
+    tenant, conn, _ = await connected(client, login, owner_sql)
+    for period in (AUG, SEPT):
+        s3.put(period, generate(period).table)
+    await load_under_cur2_focus_1(tenant, conn, monkeypatch)
+    real = service._store
+    deadline = Deadline()
+
+    async def september_forever(
+        session: Any, tenant_id: Any, c: Any, loaded: Any, **kw: Any
+    ) -> Any:
+        if loaded.manifest.billing_period == SEPT.start.date():
+            deadline.fire()
+            await asyncio.sleep(600)
+        return await real(session, tenant_id, c, loaded, **kw)
+
+    monkeypatch.setattr(service, "_store", september_forever)
+    # The job's id as the worker gives it (the middleware reads it since #272: review M1).
+    job = SimpleNamespace(job=SimpleNamespace(task_name="ingestion:cur.reload", id=None))
+    deferred.clear()
+    await run_with(deadline, lambda: jobs.reload(tenant, conn, ""), job)
+    assert follow_ups(deferred) == reloaded_follow_ups(AUG)
+    assert state(owner_sql, conn, AUG)["mapping"] == NEW

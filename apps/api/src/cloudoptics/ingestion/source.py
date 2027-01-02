@@ -7,7 +7,13 @@ BCM Data Exports layout under the export prefix::
     <prefix>/<export>/metadata/BILLING_PERIOD=YYYY-MM/<export>-Manifest.json
 
 The manifest lists the data files of one delivery and carries the ``executionId`` that
-identifies the version; ingestion keys on it (docs/11b §2.2).
+identifies the version; ingestion keys on it (docs/11b §2.2). Its row count is
+``additionalInfo.rowCount`` (AWS Data Exports, "Data Exports manifest file reference",
+https://docs.aws.amazon.com/cur/latest/userguide/dataexports-manifest.html, read 1 Jan 2027:
+"The number of line items in the result of the export's query"; the top-level fields are
+``executionId``, ``exportArn``, ``columns``, ``dataFiles``, ``additionalOutputFiles`` and
+``additionalInfo``). A manifest without it leaves the completeness check unable to check, never
+"ok" (``quality.QualityChecks.finish``).
 
 The customer writes the bucket, so what is read from it is bounded: the manifest's size and
 number of data files, each download's bytes (``ExportTooLargeError``), and the ``executionId``,
@@ -106,7 +112,8 @@ def parse_manifest(key: str, body: str, *, bucket: str | None, prefix: str) -> M
             keys.append(ref_key)
         else:
             keys.append(_join(prefix, ref))
-    rows = doc.get("numRows")
+    info = doc.get("additionalInfo")
+    rows = info.get("rowCount") if isinstance(info, dict) else None
     return Manifest(
         key=key,
         billing_period=period,

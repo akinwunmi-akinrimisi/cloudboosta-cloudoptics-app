@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 from httpx import AsyncClient
 from sqlalchemy import text
-from test_ingestion import SEPT, bucket, connected, ingest, summary  # noqa: F401 - fixture
+from test_ingestion import A_STOP, SEPT, bucket, connected, ingest, summary  # noqa: F401 - fixture
 from test_reconcile import FakeCostExplorer, aws  # noqa: F401 - fixture
 
 from cloudoptics.ingestion import jobs, reload, service
@@ -166,7 +166,7 @@ async def test_unchanged_not_in_bucket_and_failed(
     ]
     # A reload that failed without reading a bill does not count towards the hourly limit.
     manifest = json.loads(manifest_path.read_text())
-    manifest["numRows"] += 1  # the delivery is missing rows: it fails the checks
+    manifest["additionalInfo"]["rowCount"] += 1  # the delivery is missing rows: fails the checks
     manifest_path.write_text(json.dumps(manifest))
     good = (await summary(client, tenant, headers, "2026-09-30"))["monthToDate"]
     body = await reload_bills(client, tenant, connection, headers, "2026-09")
@@ -473,3 +473,25 @@ async def test_the_wait_is_given_in_utc_whatever_the_session_zone(
     stated = lifts.replace(second=0, microsecond=0) + (timedelta(minutes=1) if up else timedelta())
     said = r.json()["title"]
     assert said == f"A reload of this connection is running. Try again after {stated:%H:%M} UTC."
+
+
+async def test_cur_continue_an_inline_reload_stopped_by_the_database_still_fails(
+    client: AsyncClient, login, owner_sql, bucket, ce, monkeypatch
+) -> None:
+    """The AWS plug-in hands back what stopped a reload (for the job's follow-ups); the inline
+    route raises it as before, never answering as if the reload had finished."""
+    from sqlalchemy.exc import DBAPIError
+
+    tenant, connection, headers = await connected(client, login, owner_sql)
+    write_export(generate(SEPT), bucket / "cloudoptics")
+    await ingest(client, tenant, connection, headers)
+    write_export(generate(SEPT, restate=True), bucket / "cloudoptics")
+    real = service._store
+
+    async def database_error(session, *args, **kwargs):  # type: ignore[no-untyped-def]
+        await session.execute(text(A_STOP))  # one that stops the run (not the values')
+        return await real(session, *args, **kwargs)
+
+    monkeypatch.setattr(service, "_store", database_error)
+    with pytest.raises(DBAPIError):
+        await client.post(f"/v1/tenants/{tenant}/connections/{connection}/reload", headers=headers)
