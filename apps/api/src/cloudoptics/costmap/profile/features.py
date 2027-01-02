@@ -13,6 +13,15 @@ first seen). Before it the hour is unknown: a load balancer, queue or Container 
 newer than the compute has no point before it existed (YEAR-DEMAND). For every other metric
 (utilisation, latency) a missing point is "couldn't check", never a zero.
 
+**What the map adds** (``Known``; empty for an old snapshot, which reads exactly as before).
+Where AWS gives a resource's creation time (a queue's, an ECS service's, a REST API's), its
+series start at the first whole hour after it: CloudWatch continues a same-name predecessor's
+series, and those hours are unknown, never zero (DEMAND-RECREATE); a Container Insights count
+is known only from its own first point after it (``_known_from``). Where the map shows a load
+balancer forwards only to one target group, its own ``RequestCount`` is that group's demand
+before the group's first request (DEMAND-TG-SWAP, ``demand_parts``); the calibration never
+reads it (``demand_parts(stand_in=False)``).
+
 **Windows.** All end on the last whole hour the stored tier-H series reach (at most ``now``).
 The workload is first seen at its first point of any series; a workload whose only series are
 zero-traffic counts without a point (never invoked) is seen from the start of their window.
@@ -69,7 +78,7 @@ import itertools
 import math
 import statistics
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -166,6 +175,11 @@ class Features:
     #: Why ``cpu_capacity_weighted`` is ``None``: ``cpu``, ``capacity_history`` or ``history``
     #: (#172 review round 2 I-3). ``None`` with no value: a profile from before the field.
     cpu_weighted_missing: str | None = None
+    #: Why the profile job fitted no calibration, where it is not short traffic (CALIB-REASON,
+    #: ``calibrate.calibration_with_reason``): ``container_insights_off``,
+    #: ``container_insights_new`` or ``capacity_history``. ``None``: fitted, refused for short
+    #: traffic or an unknown size, or a profile from before the field.
+    calibration_missing: str | None = None
     headroom_p95: float | None = None
     floor_util: float | None = None
     queue_age_max_s: float | None = None
@@ -223,13 +237,42 @@ def _counts(key: Key) -> bool:
 class Parsed:
     key: Key
     series: Series
-    #: A count's resource is known to exist from here (``exists_from``); ``None`` for a metric
-    #: that is not a count, or when no stored series of the resource has a point.
+    #: A count's resource is known to exist from here (``exists_from``, or its creation time
+    #: from the map); ``None`` for a metric that is not a count, or when nothing shows it.
     known_from: datetime | None = None
+    #: A load balancer's ``RequestCount`` the map shows goes to one target group only
+    #: (``Known.sole``): that group's ``TargetGroup`` dimension.
+    sole: str | None = None
+    #: The series counts only before this hour: a load balancer standing in for its one target
+    #: group before the group's first request (``demand_parts``).
+    until: datetime | None = None
 
     @property
     def zero_traffic(self) -> bool:
         return _counts(self.key)
+
+
+@dataclass(frozen=True)
+class Known:
+    """What the map adds to the stored series (ADR-024 §2.4). Empty, as for a snapshot from
+    before it or a caller without the map, every rule reads as before.
+
+    ``born``: a series' metric key to the time its own resource was created, where AWS gives
+    one (``plan.born_of``: an SQS queue's ``CreatedTimestamp``, an ECS service's ``createdAt``,
+    a REST API's ``createdDate``; Lambda gives none). "CloudWatch treats each unique combination
+    of dimensions as a separate metric", so a queue, service or API deleted and made again
+    under the same name continues the old one's series: its hours before the first whole hour
+    after the creation are unknown, never zero and never the old one's (DEMAND-RECREATE).
+
+    ``sole``: a load balancer's ``LoadBalancer`` dimension to the ``TargetGroup`` dimension of
+    the one target group its listeners and rules forward to, as the map shows them in full
+    (``plan.sole_groups``, DEMAND-TG-SWAP)."""
+
+    born: Mapping[str, datetime] = field(default_factory=dict)
+    sole: Mapping[str, str] = field(default_factory=dict)
+
+
+NOTHING = Known()
 
 
 def _of_resource(count: Key, other: Key) -> bool:
@@ -266,17 +309,66 @@ def exists_from(count: Key, firsts: Sequence[tuple[Key, datetime]]) -> datetime 
     return min(seen) if seen else None
 
 
-def parsed(series: Mapping[SeriesKey, Series], period: int) -> list[Parsed]:
+def _whole_hour_after(at: datetime) -> datetime:
+    """The first whole hour at or after ``at`` (as the plan's reads start, ``plan._Builder``)."""
+    floor = _floor(at, HOUR)
+    return floor if floor == at.astimezone(UTC) else floor + timedelta(seconds=HOUR)
+
+
+def _known_from(key: Key, cut: datetime | None, seen: datetime | None) -> datetime | None:
+    """When a count is known to exist: from its resource's creation (``cut``, the first whole
+    hour after it) where the map has it, else from the first point of its resource's series
+    (``seen``, ``exists_from``). A Container Insights count is known only from the later of the
+    two: "Metrics do not appear before Container Insights has been set up completely"
+    (CloudWatch User Guide, Amazon ECS Container Insights metrics, read 1 Jan 2027), and it is
+    turned on for the cluster, not with the service, so a service's creation says nothing of
+    it. Before its first point its hours are unknown, never zero tasks (review round 1 E1)."""
+    if cut is None:
+        return seen
+    if key.namespace == ECS_CI:
+        return None if seen is None else max(cut, seen)
+    return cut
+
+
+def _since(s: Series, cut: datetime) -> Series:
+    """``s`` from ``cut`` on; a series that ends before ``cut`` keeps no point (and its end)."""
+    if cut <= s.start:
+        return s
+    skip = math.ceil((cut - s.start).total_seconds() / s.period_s)
+    if skip >= len(s.values):
+        return Series(s.end, s.period_s, ())
+    return Series(s.start + timedelta(seconds=skip * s.period_s), s.period_s, s.values[skip:])
+
+
+def parsed(
+    series: Mapping[SeriesKey, Series], period: int, known: Known | None = None
+) -> list[Parsed]:
     """The stored series of ``period``, each count with the hour its resource is known from
     (over the stored series of every period: a minute series' resource is known from its
-    hourly series too)."""
-    keys = {k: parse_key(k) for k, _ in series}
-    firsts = [(keys[k], t) for (k, _), s in series.items() if (t := _first_point(s)) is not None]
-    return [
-        Parsed(keys[k], s, exists_from(keys[k], firsts) if _counts(keys[k]) else None)
-        for (k, p), s in sorted(series.items(), key=lambda kv: kv[0])
-        if p == period
-    ]
+    hourly series too).
+
+    With ``known`` (``Known``): a series whose resource's creation time the map has starts at
+    the first whole hour after it, and a count of it is known from there (DEMAND-RECREATE),
+    except a Container Insights count (``_known_from``); a load balancer's ``RequestCount``
+    carries the one target group the map shows it serves."""
+    known = known or NOTHING
+    cuts = {k: _whole_hour_after(t) for k, t in known.born.items()}
+    kept = {sk: _since(s, cuts[sk[0]]) if sk[0] in cuts else s for sk, s in series.items()}
+    keys = {k: parse_key(k) for k, _ in kept}
+    firsts = [(keys[k], t) for (k, _), s in kept.items() if (t := _first_point(s)) is not None]
+    out = []
+    for (k, p), s in sorted(kept.items(), key=lambda kv: kv[0]):
+        if p != period:
+            continue
+        key = keys[k]
+        since = None
+        if _counts(key):
+            since = _known_from(key, cuts.get(k), exists_from(key, firsts))
+        sole = None
+        if key.namespace == ALB and key.metric == "RequestCount" and not _has_tg(key):
+            sole = known.sole.get(key.dimensions.get("LoadBalancer", ""))
+        out.append(Parsed(key, s, since, sole))
+    return out
 
 
 def pick(
@@ -331,8 +423,10 @@ def _first_point(s: Series) -> datetime | None:
     return None
 
 
-def frame(series: Mapping[SeriesKey, Series], *, now: datetime, tz: str) -> Frame | None:
-    hourly = parsed(series, HOUR)
+def frame(
+    series: Mapping[SeriesKey, Series], *, now: datetime, tz: str, known: Known | None = None
+) -> Frame | None:
+    hourly = parsed(series, HOUR, known)
     if not hourly:
         return None
     end = min(_floor(now, HOUR), max(p.series.end for p in hourly))
@@ -351,12 +445,15 @@ def frame(series: Mapping[SeriesKey, Series], *, now: datetime, tz: str) -> Fram
 
 def on_grid(p: Parsed, start: datetime, n: int, period: int, first_seen: datetime) -> Values:
     """The series' points on ``n`` periods from ``start``; zero-traffic gaps inside the series'
-    window, from first seen, are 0."""
+    window, from first seen, are 0. A stand-in (``Parsed.until``) has nothing from its end."""
     s = p.series
     out: Values = []
     zero_from = max(first_seen, s.start)
     for i in range(n):
         t = start + timedelta(seconds=i * period)
+        if p.until is not None and t >= p.until:
+            out.append(None)
+            continue
         j = int((t - s.start).total_seconds() // period)
         v = s.values[j] if 0 <= j < len(s.values) else None
         if v is None and p.zero_traffic and zero_from <= t < s.end:
@@ -380,13 +477,14 @@ def first_hour(items: Sequence[Parsed]) -> datetime | None:
     (an older and a newer target group: the older one's), on the hour; ``None`` when no count
     among them is known. Only counts: a missing point of any other metric is never a zero.
 
-    No collector stores when a load balancer, target group, queue or function was created, so a
-    series is read a year back and stored from the read's start, with no point before the
-    resource existed (``cw_reader.read_call``). A count's hours before this one are unknown,
-    never zero (ADR-024 §2.4, §4.5.1; #261 review S2, YEAR-DEMAND). The one rule every reader of
-    a count shares: ``hourly`` (the profile's features and calibration, judge (c)'s window), the
-    minutes (``_minutes``), the report's demand series (``demand``) and the back-test's year
-    (``deploy_jobs.year_demand``)."""
+    No collector stores when a load balancer, target group or function was created, so a series
+    is read a year back and stored from the read's start, with no point before the resource
+    existed (``cw_reader.read_call``); a queue's, ECS service's or REST API's creation time,
+    where the map has it, is its count's ``known_from`` (``parsed``). A count's hours before it
+    are unknown, never zero (ADR-024 §2.4, §4.5.1; #261 review S2, YEAR-DEMAND). The one rule
+    every reader of a count shares: ``hourly`` (the profile's features and calibration, judge
+    (c)'s window), the minutes (``_minutes``), the report's demand series (``demand``) and the
+    back-test's year (``deploy_jobs.year_demand``)."""
     seen = [p.known_from for p in items if p.zero_traffic and p.known_from is not None]
     return _floor(min(seen), HOUR) if seen else None
 
@@ -398,21 +496,81 @@ def hourly(items: Sequence[Parsed], f: Frame, how: Callable[[list[float]], float
     so a load balancer, queue or Container Insights series newer than the workload's first seen
     never reads as months of zero. With no point at all, from the workload's first seen (a door
     with no request in the whole read and nothing else of it stored, a function never
-    invoked)."""
+    invoked), except a Container Insights count (``_zero_from``)."""
     since = f.first_seen
     if (first := first_hour(items)) is not None:
         since = max(since, first)
-    return combine([on_grid(p, f.start, f.hours, HOUR, since) for p in items], how)
+    return combine(
+        [on_grid(p, f.start, f.hours, HOUR, _zero_from(p, since, f.end)) for p in items], how
+    )
+
+
+def _zero_from(p: Parsed, since: datetime, end: datetime) -> datetime:
+    """Where ``p``'s gaps read zero (``hourly``): from ``since``; a Container Insights count
+    with no point of its own never (``end``). It is known only from its own first point
+    (``_known_from``): "Metrics do not appear before Container Insights has been set up
+    completely" (CloudWatch User Guide, read 1 Jan 2027), so a series read with no point is
+    unknown, never zero running tasks (review round 1 E1; a line fitted on such zeros had
+    a = b = 0)."""
+    if p.key.namespace == ECS_CI and p.known_from is None:
+        return end
+    return since
 
 
 def _has_tg(key: Key) -> bool:
     return "TargetGroup" in key.dimensions
 
 
-def demand_parts(items: Sequence[Parsed]) -> list[Parsed]:
-    """The demand series r(t): the front-door count, else SQS messages sent, else invocations."""
+def _first_request(p: Parsed) -> datetime | None:
+    """The start of the series' first period with a request (a point above zero), or ``None``."""
+    s = p.series
+    for i, v in enumerate(s.values):
+        if v is not None and v > 0:
+            return s.start + timedelta(seconds=i * s.period_s)
+    return None
+
+
+def _stand_ins(items: Sequence[Parsed], groups: Sequence[Parsed]) -> list[Parsed]:
+    """DEMAND-TG-SWAP: a load balancer's own ``RequestCount`` for the periods before its one
+    target group's first request (``until``). Only where the map shows it forwards to that
+    group alone (``Parsed.sole``) and the group is the only one of its groups read; two groups,
+    a group the map doesn't name, or a layout not read in full stay unknown. ALB
+    ``RequestCount`` is "only incremented for requests where the load balancer node was able to
+    choose a target", at the ``LoadBalancer`` and the ``LoadBalancer, TargetGroup`` dimensions
+    (ALB CloudWatch metrics, read 1 Jan 2027), so then the two count the same requests.
+
+    It ends at the group's first request, not where the group is known to exist: a group's
+    ``HealthyHostCount`` is "Reported if there are registered targets", so a blue/green group
+    exists from its registration, and until the listener switches to it the load balancer's
+    requests are the old group's, the same app's. The group's quiet periods from its
+    registration to its first request read zero and add nothing (review round 1 T1)."""
+    out: list[Parsed] = []
+    for lb in pick(items, ALB, "RequestCount", ("Sum",), lambda k: not _has_tg(k)):
+        mine = [g for g in groups if _of_resource(lb.key, g.key)]
+        if lb.sole is None or len(mine) != 1:
+            continue
+        [group] = mine
+        until = _first_request(group)
+        if group.key.dimensions.get("TargetGroup") != lb.sole or until is None:
+            continue
+        out.append(replace(lb, until=until))
+    return out
+
+
+def demand_parts(items: Sequence[Parsed], *, stand_in: bool = True) -> list[Parsed]:
+    """The demand series r(t): the front-door count, else SQS messages sent, else invocations.
+    A target group's count comes with its load balancer's before the group's first request
+    where the map shows the load balancer serves only that group (``_stand_ins``).
+
+    ``stand_in=False`` for the calibration (review round 1 T2): the map shows today's layout
+    only, so the load balancer's requests before the group's can hold another app's group it
+    served then. Too many requests make the features and the back-test's year busier, which
+    makes a move look dearer (the conservative side), but they make the CPU per request too low
+    (the unsafe side for sizing), so the line is fitted on the group's own hours only."""
+    groups = pick(items, ALB, "RequestCount", ("Sum",), _has_tg)
+    if groups:
+        return groups + (_stand_ins(items, groups) if stand_in else [])
     for found in (
-        pick(items, ALB, "RequestCount", ("Sum",), _has_tg),
         pick(items, ALB, "RequestCount", ("Sum",), lambda k: not _has_tg(k)),
         pick(items, APIGW, "Count", ("Sum", "SampleCount")),
         pick(items, CF, "Requests", ("Sum",)),
@@ -430,6 +588,7 @@ def demand(
     *,
     period: int = HOUR,
     now: datetime | None = None,
+    known: Known | None = None,
 ) -> Series | None:
     """Hourly (or, with ``period=60``, per-minute) demand of the workload, on one grid.
 
@@ -443,8 +602,8 @@ def demand(
     (``deploy_jobs``); the profile's own features read ``hourly`` on the workload's frame, with
     the same rule (YEAR-DEMAND)."""
     del workload  # the series are already the workload's own (``queries_for([w])``)
-    f = frame(series, now=now or datetime.now(UTC), tz="UTC")
-    parts = demand_parts(parsed(series, period))
+    f = frame(series, now=now or datetime.now(UTC), tz="UTC", known=known)
+    parts = demand_parts(parsed(series, period, known))
     if f is None or not parts:
         return None
     first = first_hour(parts)
@@ -644,13 +803,15 @@ def compute(
     *,
     now: datetime,
     tz: str,
+    known: Known | None = None,
 ) -> Features:
-    """The §2.4 features of one workload from its own stored series."""
+    """The §2.4 features of one workload from its own stored series (and what the map adds to
+    them, ``Known``)."""
     del static  # joined by the job into the evidence pack; no feature depends on it yet
-    f = frame(series, now=now, tz=tz)
+    f = frame(series, now=now, tz=tz, known=known)
     if f is None:
         return Features(couldnt_check=("history",))
-    items = parsed(series, HOUR)
+    items = parsed(series, HOUR, known)
     lo = f.recent()
     month_lo = max(f.hours - MONTH_DAYS * 24, 0)
     r_parts = demand_parts(items)
@@ -731,7 +892,7 @@ def compute(
             sum(a / 60 for a, _ in conns), sum(n / HOUR for _, n in conns)
         )
 
-    minutes, f_date = _minutes(parsed(series, MINUTE), f)
+    minutes, f_date = _minutes(parsed(series, MINUTE, known), f)
     if minutes:
         out.update(_minute_features(minutes))
     elif r_parts:

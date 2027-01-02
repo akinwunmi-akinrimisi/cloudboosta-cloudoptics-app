@@ -139,6 +139,7 @@ from cloudoptics.costmap.profile.calibrate import Calibration, calibration_for
 from cloudoptics.costmap.profile.features import (
     Features,
     Frame,
+    Known,
     StaticFacts,
     cpu_parts,
     demand,
@@ -862,6 +863,9 @@ class _Read:
     deploy: DeployFacts | None = None
     #: The application's workloads stored over the profiling limit (fix round 1, 7).
     over_limit: tuple[str, ...] = ()
+    #: The Regions whose load balancer layout the snapshot read in full
+    #: (``profile_jobs.elb_read``; DEMAND-TG-SWAP review round 1 N1).
+    elb_read: frozenset[str] = frozenset()
     #: What the report carries over from the previous ready report and the daily drift check
     #: (plan Task 37, ``rank.Boundary``).
     boundary: Boundary = NO_BOUNDARY
@@ -1208,6 +1212,7 @@ async def _read_application(
     ]
     lines: dict[str, list[PricedLine]] = {}
     series: dict[str, Series | None] = {}
+    read_elb = await profile_jobs.elb_read(db, snapshot)
     for w in workloads:
         lines[w.workload_id] = await priced_lines(
             db,
@@ -1218,12 +1223,10 @@ async def _read_application(
             start=period.start,
             through=period.through,
         )
-        keys = [
-            q.metric_key
-            for q in profile_jobs.plan_queries([w], nodes, now=now, tiers=frozenset({"H"}))
-        ]
-        stored = await profile_jobs._stored(db, connection_id, keys)
-        series[w.workload_id] = demand(w, stored, now=now)
+        qs = profile_jobs.plan_queries([w], nodes, now=now, tiers=frozenset({"H"}))
+        stored = await profile_jobs._stored(db, connection_id, [q.metric_key for q in qs])
+        known = profile_jobs.map_facts(w, nodes, qs, read_elb)
+        series[w.workload_id] = demand(w, stored, now=now, known=known)
     return _Read(
         connection_id=connection_id,
         snapshot_id=snapshot,
@@ -1249,6 +1252,7 @@ async def _read_application(
         running=running,
         deploy=facts,
         over_limit=over_limit,
+        elb_read=read_elb,
         # The report's UTC day (N1), as the drift check's: a crossed item's window counts only
         # while it was stepped at most MAX_GAP_DAYS before it.
         boundary=drift.boundary(
@@ -2682,13 +2686,16 @@ class SeriesFacts:
 WINDOW_MIN_SHARE = 0.5
 
 
-def series_facts(stored: Mapping[SeriesKey, Series], now: datetime) -> SeriesFacts:
+def series_facts(
+    stored: Mapping[SeriesKey, Series], now: datetime, known: Known | None = None
+) -> SeriesFacts:
     """Our side of the ``sampling`` and ``lookback`` checks, over the 28 days before ``now``'s
-    hour (``judges.OUR_WINDOW_DAYS``; Compute Optimizer's default window is the last 14)."""
+    hour (``judges.OUR_WINDOW_DAYS``; Compute Optimizer's default window is the last 14).
+    ``known``: what the map adds to the series (``features.Known``)."""
     end = datetime.fromtimestamp(int(now.timestamp()) // HOUR_S * HOUR_S, UTC)
     lo = end - timedelta(days=OUR_WINDOW_DAYS)
     frame = Frame(lo, end, lo, ZoneInfo("UTC"))
-    items = parsed(stored, HOUR_S)
+    items = parsed(stored, HOUR_S, known)
     cpu: dict[str, float] = {}
     for p in cpu_parts(items):
         values = [v for v in hourly([p], frame, how=max) if v is not None]
@@ -2774,7 +2781,7 @@ def year_months(now: datetime) -> tuple[datetime, tuple[int, ...]]:
 
 
 def year_demand(
-    stored: Mapping[Any, Series], start: datetime, hours: int
+    stored: Mapping[Any, Series], start: datetime, hours: int, known: Known | None = None
 ) -> list[float | None] | None:
     """The hourly demand over ``hours`` from ``start``, or None when it doesn't reach back to
     ``start`` on a real point, or the stored series don't reach on to the end (missing history
@@ -2789,8 +2796,11 @@ def year_demand(
     read from the year's start is read as quiet until its first request (review round 1 S2).
     A door with no point and nothing else of it stored in the whole year is "not enough
     history" too (N1): nothing shows it was there. An older and a newer target group start at
-    the older; quiet hours inside the series stay zero."""
-    parts = demand_parts(parsed(stored, HOUR_S))
+    the older; quiet hours inside the series stay zero. With ``known`` (``features.Known``), a
+    load balancer the map shows serves only the door's target group reads for the group before
+    the group's first point (DEMAND-TG-SWAP), and a queue, service or API created during the
+    year is not enough history (DEMAND-RECREATE)."""
+    parts = demand_parts(parsed(stored, HOUR_S, known))
     first = first_hour(parts)
     end = start + timedelta(hours=hours)
     if first is None or first > start or max(p.series.end for p in parts) < end:
@@ -2843,6 +2853,9 @@ class _BacktestInput:
     #: Months 10-12: the workload's instances and functions with no mapped bill line whose own
     #: id was billed that month (round 4 N8).
     unmapped_billed: dict[int, frozenset[str]] = field(default_factory=dict)
+    #: What the map adds to ``stored`` (``features.Known``: creation times, a load balancer
+    #: serving one target group); empty reads the series as before.
+    known: Known = field(default_factory=Known)
 
 
 def month_bounds(start: datetime, months: Sequence[int]) -> list[datetime]:
@@ -2869,14 +2882,12 @@ async def _backtest_read(
     """The workload's stored series and its bill lines of months 7-12, in the caller's scoped
     transaction (which holds the group lock)."""
     w = ctx.workload
-    keys = [
-        q.metric_key
-        for q in profile_jobs.plan_queries([w], read.nodes, now=now, tiers=frozenset({"H"}))
-    ]
+    qs = profile_jobs.plan_queries([w], read.nodes, now=now, tiers=frozenset({"H"}))
     # Every workload's series are read: judge (c)'s facts come from them too (#180 review I3).
-    stored = await profile_jobs._stored(db, read.connection_id, keys)
+    stored = await profile_jobs._stored(db, read.connection_id, [q.metric_key for q in qs])
+    known = profile_jobs.map_facts(w, read.nodes, qs, read.elb_read)
     if not _modelled(ctx):
-        return _BacktestInput(ctx, stored, {})
+        return _BacktestInput(ctx, stored, {}, known=known)
     mapped = {
         r.node_id: r.kind
         for r in await db.execute(
@@ -2975,6 +2986,7 @@ async def _backtest_read(
         ),
         no_arn=no_arn,
         unmapped_billed=unmapped_billed,
+        known=known,
     )
 
 
@@ -3159,14 +3171,14 @@ def _backtest_compute(
         return {**head, "status": "not_modelled"}
     assert isinstance(present, OptionConfig)  # _modelled
     option = ctx.catalogue.options[present.option_id]
-    series_h = year_demand(inp.stored, start, sum(months))
+    series_h = year_demand(inp.stored, start, sum(months), inp.known)
     if series_h is None:
         return {**head, "status": "not_enough_history"}
     bounds = month_bounds(start, months)
     # The model is the present as the report would have seen it at the end of month 9: its
     # calibration fitted from the stored series up to that hour only.
     calib = (
-        calibration_for(w, inp.stored, ctx.static, now=bounds[9])
+        calibration_for(w, inp.stored, ctx.static, now=bounds[9], known=inp.known)
         if needs_calibration(present)
         else None
     )
@@ -3301,7 +3313,7 @@ async def _backtest_group(
         ]
     for i in inputs:
         if facts is not None:
-            facts[i.ctx.workload.workload_id] = series_facts(i.stored, now)
+            facts[i.ctx.workload.workload_id] = series_facts(i.stored, now, i.known)
     for i in inputs:
         if deadline is not None and _clock() >= deadline:
             wid = i.ctx.workload.workload_id

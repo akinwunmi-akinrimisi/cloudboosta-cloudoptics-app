@@ -5,7 +5,12 @@ Takes ready clients under the keys ``rds``, ``elasticache``, ``dynamodb``, ``sqs
 Only list and describe calls run, each keeping the allow-listed fields below:
 
 - RDS never keeps the master user name, database name, endpoint, secret or parameter values.
-- SQS asks ``GetQueueAttributes`` for ``QueueArn`` and ``RedrivePolicy`` only, never ``All``.
+- SQS asks ``GetQueueAttributes`` for ``QueueArn``, ``RedrivePolicy`` and ``CreatedTimestamp``
+  only, never ``All``.
+- The creation time of a queue (``CreatedTimestamp``, epoch seconds as a string) and of a REST
+  API (``createdDate``) is kept from the calls already made, so a queue or API deleted and made
+  again under the same name (CloudWatch continues the old one's series) reads as unknown before
+  it was made (DEMAND-RECREATE, ADR-024 §2.4).
 - SNS lists topics only; ``ListSubscriptions*`` returns endpoints (ADR-023 Q2, denied).
 - API Gateway uses ``GetRestApis``, ``GetVpcLinks`` and ``GetApis`` only, never ``/apikeys``.
 """
@@ -381,11 +386,11 @@ def _sqs(sqs: Any, out: Collected, account_id: str, region: str) -> None:
             "sqs:GetQueueAttributes",
             sqs.get_queue_attributes,
             QueueUrl=url,
-            AttributeNames=["QueueArn", "RedrivePolicy"],
+            AttributeNames=["QueueArn", "RedrivePolicy", "CreatedTimestamp"],
         )
         got = (resp or {}).get("Attributes") or {}
         arn = got.get("QueueArn") or f"arn:{partition_for(region)}:sqs:{region}:{account_id}:{name}"
-        attrs = keep(got, ("QueueArn",))
+        attrs = keep(got, ("QueueArn", "CreatedTimestamp"))
         redrive = _redrive(got.get("RedrivePolicy"))
         if redrive:
             attrs["RedrivePolicy"] = redrive
@@ -412,6 +417,7 @@ def _apigateway(client: Any, out: Collected, account_id: str, region: str) -> No
     ):
         cfg = api.get("endpointConfiguration") or {}
         attrs = {"endpointConfiguration": keep(cfg, ("types", "vpcEndpointIds"))}
+        attrs.update(keep(api, ("createdDate",)))
         out.nodes.append(
             _record(
                 account_id,

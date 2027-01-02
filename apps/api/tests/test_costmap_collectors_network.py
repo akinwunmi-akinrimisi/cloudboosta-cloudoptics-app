@@ -471,6 +471,9 @@ def test_ecs_service_keeps_load_balancers_and_network_config() -> None:
         and svc.tags == {"project": "shop"}
     )
     assert svc.attrs == {
+        # DEMAND-RECREATE: "createdAt: The Unix timestamp for the time when the service was
+        # created" (ECS API Reference, Service, read 1 Jan 2027), in the same DescribeServices.
+        "createdAt": "2026-06-15T09:30:00Z",
         "launchType": "FARGATE",
         "desiredCount": 2,
         "status": "ACTIVE",
@@ -648,6 +651,7 @@ EXPECTED_ATTRS: dict[str, set[str]] = {
     "listener_rule": {"Priority", "IsDefault", "ListenerArn", "Conditions", "Actions"},
     "target_group": {"TargetType", "Protocol", "Port", "LoadBalancerArns", "Targets"},
     "ecs_service": {
+        "createdAt",
         "launchType",
         "desiredCount",
         "status",

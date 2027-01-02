@@ -198,6 +198,36 @@ REPLATFORM_COULDNT_CHECK: Mapping[str, str] = MappingProxyType(
         "task_size": VETO_FIX["snapshot"],
         "capacity_history": REASON_TEXT["capacity_history"],
         "history": REASON_TEXT["not_enough_history"],
+        # CALIB-REASON: the calibration counts an ECS service's running tasks from Container
+        # Insights. "To turn on or off Container Insights, expand Monitoring, and then turn on
+        # Use Container Insights" (Amazon ECS Developer Guide, Updating an Amazon ECS cluster,
+        # https://docs.aws.amazon.com/AmazonECS/latest/developerguide/update-cluster-v2.html);
+        # "you aren't billed for the RunningTaskCount metric ... Other metrics collected by
+        # CloudWatch Container Insights are charged as custom metrics"
+        # (https://docs.aws.amazon.com/AmazonECS/latest/developerguide/cloudwatch-container-insights.html);
+        # both read 1 Jan 2027. The line needs 72 hours (``calibrate.MIN_POINTS``).
+        "container_insights_off": (
+            "Container Insights is off for this service's ECS cluster, so we can't see how many "
+            "tasks ran each hour, and can't work out how much CPU each request takes. To fix "
+            "it, turn it on: in the ECS console, open Clusters, choose the cluster, choose "
+            "Update cluster, expand Monitoring and turn on Use Container Insights. AWS charges "
+            "for most Container Insights metrics. We read it from the next daily run, and this "
+            "clears once it has 72 hours of readings."
+        ),
+        "container_insights_new": (
+            "Container Insights was turned on for this service's ECS cluster less than 72 "
+            "hours ago, so we don't yet have enough hours of running tasks to work out how much "
+            "CPU each request takes. It is read every day, and this clears once it has 72 hours "
+            "of readings."
+        ),
+        # Review round 1 E2: the service itself started (or was made again under the same name)
+        # less than 72 hours ago, whatever its cluster's Container Insights.
+        "service_new": (
+            "This ECS service started less than 72 hours ago (or was made again under the same "
+            "name), so we don't yet have enough hours of it to work out how much CPU each "
+            "request takes. It is read every day, and this clears once the service has run for "
+            "72 hours."
+        ),
         "cpu": (
             "CloudWatch had no CPU readings for these servers in the last 28 days. CPU is read "
             "every day, so this clears once the servers have run with CPU readings."

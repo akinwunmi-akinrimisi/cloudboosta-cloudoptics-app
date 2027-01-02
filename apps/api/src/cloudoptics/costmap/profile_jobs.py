@@ -45,7 +45,7 @@ import json
 import logging
 import uuid
 from collections import defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -69,10 +69,10 @@ from cloudoptics.costmap.options.schema import PriceRef
 from cloudoptics.costmap.profile import plan
 from cloudoptics.costmap.profile.calibrate import (
     Calibration,
-    calibration_for,
+    calibration_with_reason,
     weighted_cpu_with_reason,
 )
-from cloudoptics.costmap.profile.features import Features, StaticFacts, compute, zone
+from cloudoptics.costmap.profile.features import Features, Known, StaticFacts, compute, zone
 from cloudoptics.costmap.profile.series import Series, SeriesKey
 from cloudoptics.inventory.scanner import USABLE
 from cloudoptics.platform.db import get_sessionmaker, scope
@@ -178,6 +178,8 @@ TRIM_PROFILES = text(
     "WHERE p.id = r.id AND p.connection_id = :c AND r.n > :keep"
 )
 ANSWER_ZONES = text("SELECT group_id, busiest_tz FROM map_group_answer WHERE group_id = ANY(:g)")
+#: What the snapshot's collection read, per call and Region (``plan.elb_read_regions``).
+SNAPSHOT_COVERAGE = text("SELECT coverage FROM map_snapshot WHERE id = :s")
 LATEST_CALIBRATIONS = text(
     "SELECT DISTINCT ON (workload_id) workload_id, calibration, computed_at FROM map_profile "
     "WHERE connection_id = :c ORDER BY workload_id, computed_at DESC, id DESC"
@@ -511,6 +513,50 @@ async def _rates(
         if not isinstance(got, CouldntPrice):
             out[region] = got.usd
     return out
+
+
+async def elb_read(session: AsyncSession, snapshot: uuid.UUID) -> frozenset[str]:
+    """The Regions whose load balancer layout the snapshot read in full (review round 1 N1):
+    ``plan.elb_read_regions`` of its coverage, in the caller's scoped transaction."""
+    coverage = (await session.execute(SNAPSHOT_COVERAGE, {"s": snapshot})).scalar_one_or_none()
+    return plan.elb_read_regions(coverage if isinstance(coverage, Mapping) else None)
+
+
+def map_facts(
+    w: Workload,
+    nodes: Mapping[str, MapNodeRecord],
+    qs: Sequence[plan.MetricQuery],
+    elb_read: Collection[str],
+) -> Known:
+    """What the map adds to the workload's stored series (``features.Known``): each planned
+    series' own resource's creation time (DEMAND-RECREATE) and its load balancers that forward
+    to one target group only, where the snapshot read their layout in full (``elb_read``,
+    DEMAND-TG-SWAP). A snapshot from before either was kept gives nothing, and the series read
+    as before."""
+    return Known(born=plan.born_of(qs), sole=plan.sole_groups([w], nodes, read=elb_read))
+
+
+def profile_of(
+    w: Workload,
+    series: Mapping[SeriesKey, Series],
+    static: StaticFacts,
+    *,
+    now: datetime,
+    tz: str,
+    known: Known | None = None,
+) -> tuple[Features, Calibration | None]:
+    """A workload's stored profile: its features, with the capacity-weighted CPU and why the
+    calibration is missing where the capacity count is the cause (CALIB-REASON), and the
+    calibration."""
+    features = compute(w, series, static, now=now, tz=tz, known=known)
+    weighted, missing = weighted_cpu_with_reason(w, series, now=now, known=known)
+    features = replace(features, cpu_capacity_weighted=weighted, cpu_weighted_missing=missing)
+    if missing == "capacity_history" and w.kind == "asg":
+        # The profile screen names the fix: group metrics collection (#172 round 2 I-3).
+        couldnt = tuple(sorted({*features.couldnt_check, "capacity_history"}))
+        features = replace(features, couldnt_check=couldnt)
+    calibration, why = calibration_with_reason(w, series, static, now=now, known=known)
+    return replace(features, calibration_missing=why), calibration
 
 
 def _features_json(f: Features) -> dict[str, Any]:
@@ -916,6 +962,7 @@ async def _write(
         for r in await db.execute(TIER_DATES, {"c": connection_id})
     }
     per_metric = None if total_usd is None or not metrics else total_usd / metrics
+    read_elb = await elb_read(db, snapshot)
     zones = {
         r.group_id: zone(r.busiest_tz)
         for r in await db.execute(ANSWER_ZONES, {"g": sorted({w.group_id for w in profiled})})
@@ -924,19 +971,17 @@ async def _write(
         if as_of is not None and w.workload_id not in as_of:
             continue
         now = at if as_of is None else as_of[w.workload_id]
-        keys = [
-            q.metric_key for q in plan_queries([w], nodes, now=now, tiers=frozenset({"H", "F"}))
-        ]
-        series = await _stored(db, connection_id, keys)
+        qs = plan_queries([w], nodes, now=now, tiers=frozenset({"H", "F"}))
+        series = await _stored(db, connection_id, [q.metric_key for q in qs])
         static = _static(w, nodes)
-        features = compute(w, series, static, now=now, tz=zones.get(w.group_id, "UTC"))
-        weighted, missing = weighted_cpu_with_reason(w, series, now=now)
-        features = replace(features, cpu_capacity_weighted=weighted, cpu_weighted_missing=missing)
-        if missing == "capacity_history" and w.kind == "asg":
-            # The profile screen names the fix: group metrics collection (#172 round 2 I-3).
-            couldnt = tuple(sorted({*features.couldnt_check, "capacity_history"}))
-            features = replace(features, couldnt_check=couldnt)
-        calibration: Calibration | None = calibration_for(w, series, static, now=now)
+        features, calibration = profile_of(
+            w,
+            series,
+            static,
+            now=now,
+            tz=zones.get(w.group_id, "UTC"),
+            known=map_facts(w, nodes, qs, read_elb),
+        )
         read_dates = dict(previous.get(w.workload_id, {}))
         tiers = run.tiers.get(w.workload_id, frozenset())
         for tier in sorted(tiers):

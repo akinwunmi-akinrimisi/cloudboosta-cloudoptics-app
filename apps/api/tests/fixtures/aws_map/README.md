@@ -31,7 +31,13 @@ certificates, an HTTP header condition value, task definition, SSH key, node rol
 RDS master user name, database name, endpoint and secret ARN, cache endpoints, an API policy and
 CORS settings, extra queue attributes)
 are present on purpose, so the tests prove they do not reach `attrs`. Timestamp fields are left
-out; they are optional in every model and the collectors never read them.
+out (they are optional in every model), except the three creation times the collectors keep
+(DEMAND-RECREATE, read 1 Jan 2027; botocore 1.45.11 models): `CreatedTimestamp` in
+`sqs_get_queue_attributes*.json` (an attribute map value, so a string of epoch seconds, as in the
+GetQueueAttributes sample `"CreatedTimestamp": "1676665337"`), `createdDate` of the first item in
+`apigateway_get_rest_apis.json` (`RestApi.createdDate`, a timestamp) and `createdAt` in
+`ecs_describe_services.json` (`Service.createdAt`, a timestamp), given as ISO strings, which
+Stubber's validation accepts for a timestamp; boto3 itself returns them as `datetime`.
 
 ## Account-wide collectors (Task 6)
 
