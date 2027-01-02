@@ -214,13 +214,21 @@ def test_no_sole_group_unless_the_collection_read_every_load_balancer_call() -> 
     w, nodes = _layout()
     assert plan.sole_groups([w], nodes, read=frozenset()) == {}
     assert plan.sole_groups([w], nodes, read=frozenset({"us-east-1"})) == {}
-    ok = {"calls": {a: {R: "ok", "us-east-1": "ok"} for a in plan.ELB_READS}}
+    # The four calls the collector records for the layout (collectors/compute.py), written out
+    # here so that dropping one from the plan's list cannot pass unseen.
+    layout = (
+        "elasticloadbalancing:DescribeLoadBalancers",
+        "elasticloadbalancing:DescribeListeners",
+        "elasticloadbalancing:DescribeRules",
+        "elasticloadbalancing:DescribeTargetGroups",
+    )
+    ok = {"calls": {a: {R: "ok", "us-east-1": "ok"} for a in layout}}
     assert plan.elb_read_regions(ok) == {R, "us-east-1"}
-    for action in plan.ELB_READS:
+    for action in layout:
         for verdict in ("throttled", "denied", "error", "not_called"):
-            calls = {a: {R: verdict if a == action else "ok"} for a in plan.ELB_READS}
+            calls = {a: {R: verdict if a == action else "ok"} for a in layout}
             assert plan.elb_read_regions({"calls": calls}) == frozenset(), (action, verdict)
-        missing = {a: {R: "ok"} for a in plan.ELB_READS if a != action}
+        missing = {a: {R: "ok"} for a in layout if a != action}
         assert plan.elb_read_regions({"calls": missing}) == frozenset(), action
     assert plan.elb_read_regions({}) == frozenset()
     # The job's own path: the map's facts carry no stand-in without the read.
