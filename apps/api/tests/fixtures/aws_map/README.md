@@ -13,7 +13,7 @@ other service references named below; all read 15 Dec 2026.
 
 | Files | Service model | API Reference |
 |---|---|---|
-| `ec2_describe_*` (16 files; `ec2_describe_instances_page1/2` are two pages joined by `NextToken`) | ec2 2016-11-15 | EC2 API Reference: `DescribeAvailabilityZones`, `DescribeVpcs`, `DescribeSubnets`, `DescribeRouteTables`, `DescribeInternetGateways`, `DescribeEgressOnlyInternetGateways`, `DescribeNatGateways`, `DescribeVpcEndpoints`, `DescribeVpcPeeringConnections`, `DescribeTransitGatewayAttachments`, `DescribeSecurityGroups`, `DescribeSecurityGroupRules`, `DescribeNetworkInterfaces`, `DescribeInstances`, `DescribeVolumes`, `DescribeAddresses` |
+| `ec2_describe_*` (19 files; `ec2_describe_instances_page1/2` are two pages joined by `NextToken`; `ec2_describe_nat_gateways_regional.json`: see the last section) | ec2 2016-11-15 | EC2 API Reference: `DescribeAvailabilityZones`, `DescribeVpcs`, `DescribeSubnets`, `DescribeRouteTables`, `DescribeInternetGateways`, `DescribeEgressOnlyInternetGateways`, `DescribeNatGateways`, `DescribeVpcEndpoints`, `DescribeVpcPeeringConnections`, `DescribeTransitGatewayAttachments`, `DescribeSecurityGroups`, `DescribeSecurityGroupRules`, `DescribeNetworkInterfaces`, `DescribeInstances`, `DescribeVolumes`, `DescribeAddresses` |
 | `elbv2_describe_*` | elbv2 2015-12-01 | Elastic Load Balancing API Reference v2: `DescribeLoadBalancers`, `DescribeListeners`, `DescribeRules`, `DescribeTargetGroups`, `DescribeTargetHealth`, `DescribeTags` |
 | `ecs_*` | ecs 2014-11-13 | Amazon ECS API Reference: `ListClusters`, `DescribeClusters`, `ListServices`, `DescribeServices` |
 | `eks_*` | eks 2017-11-01 | Amazon EKS API Reference: `ListClusters`, `DescribeCluster`, `ListNodegroups`, `DescribeNodegroup` |
@@ -124,3 +124,18 @@ against botocore 1.45.3 `compute-optimizer/2019-11-01`). Values are made up (acc
 | `get_auto_scaling_group_recommendations.json` | https://docs.aws.amazon.com/compute-optimizer/latest/APIReference/API_GetAutoScalingGroupRecommendations.html |
 | `get_ecs_service_recommendations.json` | https://docs.aws.amazon.com/compute-optimizer/latest/APIReference/API_GetECSServiceRecommendations.html |
 | `get_lambda_function_recommendations.json` (a 3,008 MB function: `Unavailable`, `Inconclusive`) | https://docs.aws.amazon.com/compute-optimizer/latest/APIReference/API_GetLambdaFunctionRecommendations.html; https://docs.aws.amazon.com/compute-optimizer/latest/ug/requirements.html |
+
+## Regional NAT gateways (5b-MOVES PR A2)
+
+`ec2_describe_nat_gateways_regional.json` is one regional NAT gateway as `DescribeNatGateways`
+returns it, validated by `Stubber` against botocore 1.45.11 `ec2/2016-11-15` (its `NatGateway`
+has `AvailabilityMode`, `AutoProvisionZones`, `AutoScalingIps` and `RouteTableId`; its
+`NatGatewayAddress` has `AvailabilityZone`): no `SubnetId` ("You do not need to specify any
+subnets when you choose regional availability"), `AvailabilityMode` `regional`, automatic zone
+coverage, a route table of its own, and one address in each of two zones. The zonal file now
+carries `"AvailabilityMode": "zonal"`. Pages read 1 Jan 2027:
+https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_NatGateway.html,
+https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_NatGatewayAddress.html,
+https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DescribeNatGateways.html and
+https://docs.aws.amazon.com/vpc/latest/userguide/nat-gateways-regional.html. The values are made
+up; owner test T14 (ADR-023) compares the shape with a real regional NAT gateway.

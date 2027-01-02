@@ -41,6 +41,16 @@ class LambdaUse:
 
 
 @dataclass(frozen=True)
+class LcuRead:
+    """An ALB's stored hourly ``ConsumedLCUs`` or ``RequestCount`` (Sum) over the last
+    ``lcus.DAYS`` days (M9): the busiest hour, None when no hour has a point, and how many hours
+    have one."""
+
+    peak: Decimal | None
+    hours: int
+
+
+@dataclass(frozen=True)
 class ArchInput:
     """One application on its costed snapshot.
 
@@ -48,8 +58,14 @@ class ArchInput:
     gateway endpoints of its VPCs). ``shares``: the application's share of each node it uses
     (``map_membership``); a node absent here is not the application's. ``cost``: each node's
     bill over the period by usage group (``map_cost``, the whole node). ``users``: for a NAT
-    gateway, the answers of every application using it. ``answers``: this application's
-    (``live``, ``downtime``, ``sensitivity``; None when unanswered)."""
+    gateway or an ALB, the answers of every application using it. ``answers``: this
+    application's (``live``, ``downtime``, ``sensitivity``; None when unanswered). ``lcus``: each
+    ALB's ``ConsumedLCUs`` read (M9) and ``requests`` each of its request metrics
+    (``lcus.REQUEST_METRICS``) by name; a series absent from either wasn't read, and
+    ``lcu_reasons`` says why by node id (the route's, from the connection's CloudWatch state
+    and the read's job). ``calls``: the snapshot's verdict of each
+    describe call by Region (``coverage`` ``calls``: ``ok``, ``denied``, ...), so a list that
+    wasn't read is never read as empty."""
 
     nodes: tuple[MapNodeRecord, ...]
     shares: Mapping[str, Decimal]
@@ -59,14 +75,19 @@ class ArchInput:
     users: Mapping[str, tuple[Mapping[str, str | None], ...]] = field(default_factory=dict)
     recs: tuple[Rec, ...] = ()
     lambda_use: Mapping[str, LambdaUse] = field(default_factory=dict)
+    lcus: Mapping[str, LcuRead] = field(default_factory=dict)
+    requests: Mapping[str, Mapping[str, LcuRead]] = field(default_factory=dict)
+    lcu_reasons: Mapping[str, str] = field(default_factory=dict)
+    calls: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
 class Money:
-    """A month (730 hours) of saving or of added cost, in USD."""
+    """A month (730 hours) of saving or of added cost, in USD. ``low`` None: up to ``high``, the
+    low end being under a cent (M9, PR #279 review n-r1-5)."""
 
     direction: Direction
-    low: Decimal
+    low: Decimal | None
     high: Decimal
     basis: Basis
 

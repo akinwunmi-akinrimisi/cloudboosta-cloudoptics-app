@@ -15,7 +15,8 @@ of AmazonRDS 18 Dec, AmazonElastiCache 24 Dec and AWSDataTransfer 16 Dec 2026, r
 - data transfer between Availability Zones: ``transferType`` "IntraRegion", usage type
   ``DataTransfer-Regional-Bytes``, charged "for both inbound and outbound traffic"
   (https://docs.aws.amazon.com/cur/latest/userguide/cur-data-transfers-charges.html, read
-  25 Dec 2026). The NAT gateway and Lambda references are the option catalogue's own.
+  25 Dec 2026). The NAT gateway, ALB hour and Lambda references are the option catalogue's
+  own.
 
 ``graviton_twins``: the Graviton classes of the same size, newest first; the move prices each
 and keeps the cheapest (in eu-west-2 cache.r7g.large costs more than cache.r5.large).
@@ -67,6 +68,21 @@ def nat_hours() -> PriceRef:
 
 def nat_bytes() -> PriceRef:
     return _component("nat_gateway", "nat_gb_processed")
+
+
+def alb_hours() -> PriceRef:
+    """An Application Load Balancer hour (M9): the option catalogue's own reference
+    (``options/alb.yaml``, ``AWSELB`` ``LoadBalancerUsage``; eu-west-2 SKU 6AP766DZF74JPTE2,
+    "$0.02646 per Application LoadBalancer-hour (or partial hour)")."""
+    return _component("alb", "alb_hours")
+
+
+def alb_lcu_hours() -> PriceRef:
+    """An Application Load Balancer capacity unit hour (M9's added rule evaluations): the option
+    catalogue's own reference (``options/alb.yaml``, ``AWSELB`` ``LCUUsage``; eu-west-2 SKU
+    D4JRRS3AFPHRV7RF, "$0.0084 per used Application load balancer capacity unit-hour (or
+    partial hour)")."""
+    return _component("alb", "lcu_hours")
 
 
 def inter_az() -> PriceRef:

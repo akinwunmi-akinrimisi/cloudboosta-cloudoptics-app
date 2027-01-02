@@ -807,6 +807,8 @@ Built from `map_snapshot.coverage` and the cost join, on every map and report:
   | T10 | EC2 MaxResults 1000 for DescribeInstances and 500 for DescribeVolumes accepted (no InvalidParameterValue) |
   | T11 | Update the `cloudoptics-access` stack in place to 2.2.0 with `IncludeSplitCostAllocationData=true`: the update completes without replacing `CurExport` (same export ARN) and `GetExport` shows `INCLUDE_SPLIT_COST_ALLOCATION_DATA = TRUE`; back to `false` works too. Only then is `CLOUDOPTICS_COSTMAP_SPLIT_OFFER` turned on. |
   | T12 | With split data on (ECS on EC2, a NAT gateway with the optional policy): the `line_item_resource_id` form of ECS task split rows and Fargate task lines; that `aws:ecs:serviceName` reaches `resource_tags`; the NAT allocated-row resource id at `eni` granularity. |
+  | T13 | M9: for one ALB over a week, the hourly `Sum` of CloudWatch `ConsumedLCUs` against the bill's `LCUUsage` hours for the same hours. The docs don't settle that they are equal (the move reads them so; `ReservedLCUs`, its sibling, is documented that way: "the one-hour total for ReservedLCUs is 6,000, and the one-minute total is 100"). A wrong reading only hides load balancers: were the per-minute points rates, the hourly `Sum` would be 60 times the LCU-hours and fewer ALBs would read as low, never a busy one as low. |
+  | T14 | A regional NAT gateway in a real VPC: `DescribeNatGateways` returns `AvailabilityMode` `regional`, `AutoProvisionZones` and no `SubnetId`, and the private subnets' routes name its id (A2 reads it so from the API reference). |
 
 ## 13. Stages (PR-sized)
 
@@ -1082,6 +1084,156 @@ choices the ADR left open. M9 needs CloudWatch (`ConsumedLCUs`) and comes in PR 
   move. M1 adds a free *gateway* endpoint; it is not the 4c rule R15, which removes idle
   *interface* endpoints.
 
+## Amendments for S5 moves A2 (1 Jan 2027)
+
+5b-MOVES PR A2 builds M9 and reads regional NAT gateways, behind the same `CLOUDOPTICS_COSTMAP_MOVES`
+setting (still off). The route's `deferred` list is now empty and the order is §10.3's whole list:
+M11, M12, M6, M10, M7, M9, M8, M2, M3, M4, M5, M1.
+
+- **M9, as built.** The application's serving ALBs in one account, Region, VPC, scheme (an
+  internal and an internet-facing one never merge) and IP address type (`IpAddressType`, kept by
+  the collector: a dualstack ALB merged into an ipv4 one would drop its IPv6 clients; ALBs of a
+  map built before the type was kept are grouped apart and the card says "couldn't check:
+  rebuild the map to check this", review n-r1-9), two or more, after M10
+  removed the idle ones. The move is found when each is *low*, the merged one fits the ALB
+  quotas, every application on those ALBs tolerates it (as M7: not live, or down a day or
+  longer; the system "Shared" group is not an application), and the saving outlasts the rule
+  evaluations the merge can add (below). Kept: the busiest, named on the card. Saving: (n − 1) ×
+  the ALB hour (Price List `AWSELB` `LoadBalancerUsage`, `options/alb.yaml`'s reference) × 730,
+  confidence medium.
+- **Capacity units after the merge (PR #279 review S1).** Each hour is charged on its busiest
+  dimension ("You are charged only on the dimension with the highest usage"), so for new
+  connections, active connections and bytes the merged ALB's capacity units are at most the
+  sum of theirs. Rule evaluations are not: "Rule evaluations = Request rate * (Number of rules
+  processed - 10 free rules)", 1,000 a second to an LCU, and "If you have 10 or fewer rules
+  configured, the rule evaluations dimension is ignored" (the default rule is not counted, per
+  the `RuleEvaluations` metric). Only a listener that two or more ALBs share grows (a listener
+  moved to a port the kept one lacks keeps its rules and its requests). So: with at most 10
+  non-default rules on every shared listener, nothing is added and the saving is exact (the card
+  says no *shared* listener passes 10, review n-r1-2). With more, the most it can add is the
+  ALBs' requests at their busiest hours (below) together, a second, times (the largest shared
+  listener's rules − 10), as if every rule were processed for every request (the pricing page's
+  own simplification), ÷ 1,000 capacity units an hour, × 730 × the Price List's LCU-hour
+  (`LCUUsage`). That is taken off the low end (the high end stays the hours saved); when it
+  reaches the hours saved the move is not proposed (`arch.alb_merge_saves` false); when it
+  leaves less than a cent the card says "up to" the hours saved, never "0.00 to" (`lowUsd` null,
+  review n-r1-5); and when a request series is not read the card says "couldn't check" with why
+  and is not counted. A step asks for the kept ALB's own host at the lowest priority
+  number ("Rules are evaluated in priority order, from the lowest value to the highest value.
+  The default rule is evaluated last.").
+- **Requests: every one counted at least once (review n-r1-1, the ALB CloudWatch metrics page
+  read 1 Jan 2027).** `RequestCount` "is only incremented for requests where the load balancer
+  node was able to choose a target", and is "Reported if there are registered targets". A
+  request the load balancer answers itself is in another metric: `HTTP_Fixed_Response_Count`
+  ("fixed-response actions that were successful"), `HTTP_Redirect_Count` ("redirect actions that
+  were successful") or an answer code that originates from the load balancer
+  (`HTTPCode_ELB_3XX_Count`, `_4XX_`, `_5XX_`: an authenticate action's sign-in redirect, a 503
+  from a target group with no target). Each ALB's busiest hour of each of the six (`Sum`,
+  one-hour periods, dimension `LoadBalancer`) is added up. A request in two of them (a redirect
+  is in `HTTP_Redirect_Count` and `HTTPCode_ELB_3XX_Count`) counts twice, so the bound may be
+  high, never low. The page: "If there are no requests flowing through the load balancer or no
+  data for a metric, the metric is not reported", and the load balancer's five are reported when
+  "There is a nonzero value". So an hour of a fresh series with no point had none: zero is the
+  docs', not a guess. A series not stored fresh is never read as zero: "couldn't check". The
+  review named the fixed-response and redirect counts; the three `HTTPCode_ELB_*` ones cover
+  the requests neither counts.
+- **Not compared, named on the card and in the steps (review S3).** The web ACL (AWS WAF: "You
+  can associate each AWS resource with only one protection pack (web ACL)", so the moved hosts
+  come under the kept one's, or none), mutual TLS (2 listeners in verify mode a load balancer,
+  not adjustable), the load balancer attributes (idle timeout, client keep-alive, desync
+  mitigation, invalid header handling, access logs, deletion protection), certificates (25 an
+  ALB) and security groups. The Security pillar says what changes (score 0, as §6's table, once
+  they are brought in line). The removed ALBs' public IPv4 charges are not counted.
+- **Low.** The busiest hour over the last 14 days is at most 1 LCU (25 new connections a second,
+  3,000 active connections a minute, 1 GB an hour for EC2, container or IP targets, or 1,000 rule
+  evaluations a second: the LCU "measures the dimensions on which the Application Load Balancer
+  processes your traffic (averaged over an hour)"). One busy ALB rules the move out. Fewer than
+  7 days of points, or none read, is "couldn't check" with the reason, never "low".
+- **Where the series come from.** The series the workload profile stores already
+  (`profile/plan.py` `_alb`: `AWS/ApplicationELB` `ConsumedLCUs` and `RequestCount`, `Sum`,
+  one-hour periods, dimension `LoadBalancer`, the same series keys), so an ALB the profile covers
+  is never read twice; the load balancer's own five are read by the job only. The job makes the
+  route's plan (`arch_routes.planned`) and reads only the series a card shown waits for (review
+  n-r1-7): `ConsumedLCUs` of the ALBs whose card waits for it, and the six request metrics only
+  of the ALBs of a group whose shared listener passes 10 rules, never of a group M10 dissolves.
+  It reads those of the application's first 200 ALBs of its M9 groups by node id that don't
+  reach within 2 days, 14 days of hours in one `GetMetricData` query each, through `cw_reader`
+  with the resource role: each
+  call is reserved against the connection's month read limit (`map_cw_budget`) and the
+  workspace's daily metrics budget first, and priced from the rate card. It never creates or
+  raises a limit: a new month carries the last accepted limit over, as the profile job does,
+  and without one it reads nothing. A refused month pauses the month as the profile does; a
+  refused day waits for 00:05 UTC the next day with the same try (a wait uses up no try, review
+  n-r1-6). Any error but cancellation is a failed try (review n-r1-4: an AWS error, our broker's
+  renewal still in progress, a database error, or the read running past 4 minutes, where it
+  stops itself a minute inside the worker's 5-minute deadline): it is logged with its class and
+  AWS's code only (`logs.error_summary`) and asked again after 15 minutes, an hour and four
+  hours. After the last try fails, it is tried once more a day later. After that one fails too,
+  the next round starts 7 days later. Each of these waits under the application's queueing lock,
+  so views don't start the tries again meanwhile. A HEAD of the route queues nothing
+  (`platform/head.py`, as for the prices) and says the same.
+- **When it is queued, and what the card says (review S2, N6, N7).** The route queues the read
+  after its commit only for ALBs a card shown still waits for (`ArchPlan.reads`, after the moves
+  kept before: a group M10 dissolves asks for nothing), and only when no job of the application
+  waits or runs (a running one is looked up too: Procrastinate's queueing lock "allows a single
+  job in `todo` status" only). Each ALB without a series says why, from the connection's state,
+  today's metrics against the daily budget (`aws_api_usage`) and the application's job
+  (`procrastinate_jobs`, by its run and queueing locks; no migration): the CloudWatch charge not
+  accepted; this month's limit reached; no resource role in its account; past the job's first
+  200 ("not read"); being read now (a job running or due); today's budget used up, read after
+  00:05 UTC tomorrow; the last read failed, tried again at about a time; every try so far
+  failed (their count), tried once more at about a time (a day later); or every try failed
+  (5 tries, the last on a day), tried again at about a time a week later. None of them promises
+  minutes. The job says why it waits (its `wait` argument: the day's budget, a back-off, the
+  held try or the week's rest), and the card is worked out from that, never from today's budget
+  (review n-r1-3): a budget wait is never called a failure, after midnight or a raised budget
+  too. During the week's rest a view starts the read at once only when the customer changed
+  something the code already sees (review n-r1-6; no new signal): this month's accepted limit
+  raised above the one the rest job recorded, or the stack's version other than the one it
+  recorded. The route then drops the week's job (Procrastinate's `procrastinate_cancel_job_v1`,
+  deleting a job still waiting) and queues the read after its commit. The charge's acceptance
+  is no such signal: the read runs only after it, and it is set once.
+- **Quotas.** From the inventory the map keeps (`listener`, `listener_rule`, `target_group`
+  nodes): the merged ALB holds every ALB's non-default rules, plus one rule for each listener of
+  a removed ALB on a port the kept one listens on already (its default action becomes a rule);
+  a listener on another port stays a listener. At most 100 rules ("Rules per Application Load
+  Balancer (excluding default rules)"), 100 target groups (not adjustable), 50 listeners and
+  1,000 targets ("Targets per Application Load Balancer"; review N1), the targets counted per
+  target group from `DescribeTargetHealth` as the collector keeps them. A Lambda function's
+  target group has no VPC, so the route loads it by the ARN a listener's or rule's action names.
+  When `DescribeListeners`, `DescribeRules` or `DescribeTargetGroups` was not read in the Region
+  (the snapshot's coverage), or a target group's targets weren't, the quota check is unknown:
+  the card says "couldn't check" and names it, never a pass. A quota over is a no whatever
+  wasn't read.
+- **No rule twin.** M9 has no analysis rule. `R2_idle_lb` is M10's, and M10 runs first: an ALB
+  it removes is not counted again by M9, so the ALB's hours are never saved twice.
+- **Regional NAT gateways.** The collector keeps `AvailabilityMode` (`zonal` or `regional`) and
+  `AutoProvisionZones` ("For regional NAT gateways only: Indicates whether AWS automatically
+  manages AZ coverage"). A regional one has no subnet. M7 folds zonal public NAT gateways only:
+  a regional one is never counted or removed, and a NAT gateway whose mode can't be told (no
+  mode and no subnet) makes M7 "couldn't check". M11 proposes nothing for subnets routed to a
+  regional NAT gateway in automatic mode, which "associates EIPs in all AZs where your VPC has
+  subnets"; in manual mode it says "couldn't check" (which zones it serves is not read). A
+  regional one in automatic mode in the VPC serves the other zones, so M11 is then a route change
+  with no money. A NAT gateway elsewhere in the VPC whose mode can't be told makes M11 "couldn't
+  check" where it would add a gateway, as M7 (review N2): it may be a regional one serving them.
+- **Private NAT gateways (#233 nit).** A subnet routed to a private NAT gateway has no way to
+  the internet: M1, M7 and M11 no longer read it as the subnet's internet route.
+- **Versions.** `arch_version` moves (m9.yaml, the new facts, COST06-BP04 in
+  `arch_wa_ids.yaml`). S5b's `options_version` and `moves_version` keep main's values; a test
+  edits m9.yaml and checks only `arch_version` changes.
+- **Real-account tests.** T6 (NAT CloudWatch namespace) stays an owner test: M9 reads no NAT
+  metric. T13 (`ConsumedLCUs` against the bill's LCU hours) and T14 (a regional NAT gateway's
+  describe shape) are added. T13 stays the owner's (review N4): the metrics page says only "You
+  pay for the number of LCUs that you use per hour" and "Statistics: All"; the reading follows
+  `ReservedLCUs`, documented per minute with its hourly total as the hour's LCUs, and an error
+  would only hide load balancers, never show a busy one.
+- **Not built.** A regional NAT gateway in manual mode: the zones it serves (its addresses'
+  `AvailabilityZone`) are not kept, so M11 says "couldn't check". The diagram draws no edge from
+  a regional NAT gateway to the internet gateway (it has no subnet; AWS gives it its own route
+  table). M9 does not suggest merging an ALB into one of another application. It compares no
+  web ACL, mutual TLS mode, attribute, certificate or security group (named instead).
+
 ## Amendment: dates are UTC days (31 Dec 2026)
 
 - A rate card's age (`options/rates.py`, Price List and Spot), the price date of a profile
@@ -1256,6 +1408,31 @@ All accessed 15 Dec 2026.
 - Idle load balancer: R2 (and M10) call a load balancer idle when it is active with no healthy targets; Trusted Advisor calls one idle on no back-end instances or under 100 requests a day for 7 days, and checks Classic Load Balancers only. The ALB health check page says a target group with only unhealthy targets still gets requests (fail-open), so M10's steps check `RequestCount` before deleting.
 - Inter-AZ transfer: the CUR guide charges `DataTransfer-Regional-Bytes` "for both inbound and outbound traffic", while the Price List lists the `xAZ-In`/`xAZ-Out` rows at 0.00. M7's × 2 follows the CUR guide and is stated on the card as an assumption until a real bill (T7/T9) shows the NAT traffic's lines.
 - ElastiCache Graviton: the supported node types page lists `cache.m7g`, `m6g`, `r7g`, `r6g` and `t4g` in its tables but names only T4g in a sentence; the features page's Graviton sentence is about R6gd data tiering, which M4 does not offer. M4 cites the node types page.
+
+**S5 moves A2 (read 1 Jan 2027; 5b-MOVES PR A2)**
+- Elastic Load Balancing pricing (LCU dimensions "averaged over an hour", "The first 10 processed rules are free", "You are charged only on the dimension with the highest usage", "Each partial Application Load Balancer hour used is billed as a full hour."): https://aws.amazon.com/elasticloadbalancing/pricing/
+- ALB CloudWatch metrics (`ConsumedLCUs`: "The number of load balancer capacity units (LCU) used by your load balancer. You pay for the number of LCUs that you use per hour.", always reported, 60-second intervals, dimension `LoadBalancer`): https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-cloudwatch-metrics.html
+- ALB quotas (rules per ALB excluding default rules 100; target groups per ALB 100, not adjustable; listeners per ALB 50; load balancers per target group 1): https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-limits.html
+- Well-Architected COST06-BP04 "Consider using shared resources" (risk Medium; "You reserve dedicated resources for critical workloads and share resources for less critical ones."): https://docs.aws.amazon.com/wellarchitected/latest/framework/cost06-bp04.html
+- Regional NAT gateways (automatic and manual mode; no subnet; "Regional NAT gateways do not support private NAT"): https://docs.aws.amazon.com/vpc/latest/userguide/nat-gateways-regional.html
+- EC2 API `NatGateway` (`availabilityMode`, `autoProvisionZones`, `autoScalingIps`, `routeTableId`) and `NatGatewayAddress` (`availabilityZone`); `DescribeNatGateways`: https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_NatGateway.html , https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_NatGatewayAddress.html , https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DescribeNatGateways.html
+- Amazon VPC pricing (a regional NAT gateway is charged for each hour it is configured in each Availability Zone): https://aws.amazon.com/vpc/pricing/
+- NAT gateways, public and private connectivity (a private NAT gateway's traffic routed to an internet gateway is dropped): https://docs.aws.amazon.com/vpc/latest/userguide/vpc-nat-gateway.html
+
+**S5 moves A2, review round 1 (read 1 Jan 2027; PR #279)**
+- Elastic Load Balancing pricing, rule evaluations ("The first 10 processed rules are free (Rule evaluations = Request rate * (Number of rules processed - 10 free rules)"; "1,000 rule evaluations per second"; "If you have 10 or fewer rules configured, the rule evaluations dimension is ignored in LCU computation"; "For simplicity, assume that all configured rules are processed for a request"): https://aws.amazon.com/elasticloadbalancing/pricing/
+- ALB CloudWatch metrics (`RequestCount` "only incremented for requests where the load balancer node was able to choose a target", "Reported if there are registered targets"; `RuleEvaluations` "The default rule is not counted"; `ReservedLCUs` "if 500 LCUs are reserved for an hour, the per-minute metric will be 8.33 LCUs"): https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-cloudwatch-metrics.html
+- Monitor LCU reservation ("the one-hour total for `ReservedLCUs` is 6,000, and the one-minute total is 100"): https://docs.aws.amazon.com/elasticloadbalancing/latest/application/monitor-capacity-unit-reservation.html
+- Listener rules ("Rules are evaluated in priority order, from the lowest value to the highest value. The default rule is evaluated last."): https://docs.aws.amazon.com/elasticloadbalancing/latest/application/listener-rules.html
+- ALB quotas, again ("Targets per Application Load Balancer" 1,000, adjustable; "Number of listeners using mTLS in verify mode, per load balancer." 2, not adjustable): https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-limits.html
+- AWS WAF associations ("You can associate each AWS resource with only one protection pack (web ACL)."): https://docs.aws.amazon.com/waf/latest/developerguide/web-acl-associating-aws-resource.html
+- ELB API `LoadBalancer` (`IpAddressType`: `ipv4`, `dualstack`, `dualstack-without-public-ipv4`): https://docs.aws.amazon.com/elasticloadbalancing/latest/APIReference/API_LoadBalancer.html
+- ALB attributes (connection idle timeout, HTTP client keepalive duration, deletion protection, desync mitigation mode, host header preservation): https://docs.aws.amazon.com/elasticloadbalancing/latest/application/edit-load-balancer-attributes.html
+- Procrastinate queueing locks ("`queueing_lock` allows a single job in `todo` status. Meanwhile, it allows multiple jobs to be in `doing` status.") and locks (`mutex`: a job scheduled for later steps aside): https://procrastinate.readthedocs.io/en/stable/howto/advanced/queueing_locks.html , https://procrastinate.readthedocs.io/en/stable/howto/advanced/locks.html
+
+**S5 moves A2, review round 2 (read 1 Jan 2027; PR #279)**
+- ALB CloudWatch metrics, the requests a load balancer answers itself (`HTTP_Fixed_Response_Count` "The number of fixed-response actions that were successful"; `HTTP_Redirect_Count` "The number of redirect actions that were successful"; `HTTPCode_ELB_5XX_Count` "The number of HTTP 5XX server error codes that originate from the load balancer", and its 3XX and 4XX twins; each "Reporting criteria: There is a nonzero value", statistic `Sum`, dimension `LoadBalancer`; "If there are no requests flowing through the load balancer or no data for a metric, the metric is not reported"): https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-cloudwatch-metrics.html
+- Procrastinate, cancel a job ("We can cancel a job that has not yet been processed by a worker."; "A cancelled job can also be deleted from the database.", `cancel_job_by_id(..., delete_job=True)`); the installed 3.12's `procrastinate_cancel_job_v1(job_id, abort, delete_job)` (`procrastinate/sql/schema.sql`) deletes a job only while it is `todo`: https://procrastinate.readthedocs.io/en/stable/howto/advanced/cancellation.html
 
 **Dates (read 31 Dec 2026; amendment above)**
 - PostgreSQL 16, Date/Time Types §8.5.1.3 (a `timestamptz` is output in the current `TimeZone`): https://www.postgresql.org/docs/16/datatype-datetime.html

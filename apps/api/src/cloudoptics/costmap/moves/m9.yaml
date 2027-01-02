@@ -1,0 +1,164 @@
+# Move M9 (ADR-023 §6; 5b-MOVES PR A2). Written from the ADR and live reads of 1 Jan 2027.
+# No money here: `saving` names the formula; the ALB hourly price comes from the Price List at run
+# time (S42). "Low" is the busiest hour at most 1 LCU over 14 days (arch/lcus.py says why).
+id: M9
+title: One Application Load Balancer instead of several quiet ones
+kind: architecture
+detect: arch.alb_count >= 2 and arch.albs_one_ip_type and arch.albs_low_lcu and arch.albs_within_quotas
+  and arch.alb_users_tolerant and arch.alb_merge_saves
+requires:
+- answers.live
+- answers.downtime
+conflicts_with: []
+target_options: []
+saving: The load balancers removed (all but one) times the Application Load Balancer hourly price
+  times the hours in a month. Where more than 10 rules share one listener after the merge, the low
+  end takes off the most the added rule evaluations can cost (every request of the load balancers'
+  busiest hours a second, whether sent to a target or answered by the load balancer, times the
+  rules past the first 10, 1,000 a second to a capacity unit, at the capacity unit hourly price),
+  and the move is not proposed when that reaches the saving.
+pillars:
+- pillar: operational_excellence
+  score: -1
+  reason: One load balancer's listeners and rules now serve several applications; changes to it
+    touch them all.
+- pillar: security
+  score: 0
+  reason: One web ACL (AWS WAF), one set of security groups and one set of load balancer settings
+    then guard every application behind it. Level only once the kept load balancer's are brought in
+    line with each one merged into it; otherwise the moved hosts lose their own web ACL.
+- pillar: reliability
+  score: -1
+  reason: One load balancer for all is a shared blast radius; a bad rule change or a quota reached
+    affects every application behind it.
+- pillar: performance_efficiency
+  score: 0
+  reason: No change for this pillar at these low capacity units.
+- pillar: cost_optimisation
+  score: 1
+  reason: The removed load balancers' hourly charges stop.
+- pillar: sustainability
+  score: 1
+  reason: Fewer always-on load balancers.
+wa_bp:
+- COST06-BP04
+sources:
+- key: alb_hourly
+  url: https://aws.amazon.com/elasticloadbalancing/pricing/
+  retrieved: 2027-01-01
+  quote: Each partial Application Load Balancer hour used is billed as a full hour.
+- key: lcu_highest
+  url: https://aws.amazon.com/elasticloadbalancing/pricing/
+  retrieved: 2027-01-01
+  quote: You are charged only on the dimension with the highest usage.
+- key: lcu_rules_free
+  url: https://aws.amazon.com/elasticloadbalancing/pricing/
+  retrieved: 2027-01-01
+  quote: The first 10 processed rules are free
+- key: consumed_lcus
+  url: https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-cloudwatch-metrics.html
+  retrieved: 2027-01-01
+  quote: The number of load balancer capacity units (LCU) used by your load balancer. You pay for
+    the number of LCUs that you use per hour.
+- key: lcu_rule_evaluations
+  url: https://aws.amazon.com/elasticloadbalancing/pricing/
+  retrieved: 2027-01-01
+  quote: The first 10 processed rules are free (Rule evaluations = Request rate * (Number of rules
+    processed - 10 free rules)
+- key: lcu_few_rules
+  url: https://aws.amazon.com/elasticloadbalancing/pricing/
+  retrieved: 2027-01-01
+  quote: If you have 10 or fewer rules configured, the rule evaluations dimension is ignored in LCU
+    computation.
+- key: request_count
+  url: https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-cloudwatch-metrics.html
+  retrieved: 2027-01-01
+  quote: This metric is only incremented for requests where the load balancer node was able to
+    choose a target.
+- key: lb_answers
+  url: https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-cloudwatch-metrics.html
+  retrieved: 2027-01-01
+  quote: The number of HTTP 5XX server error codes that originate from the load balancer.
+- key: not_reported
+  url: https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-cloudwatch-metrics.html
+  retrieved: 2027-01-01
+  quote: If there are no requests flowing through the load balancer or no data for a metric, the
+    metric is not reported.
+- key: rule_order
+  url: https://docs.aws.amazon.com/elasticloadbalancing/latest/application/listener-rules.html
+  retrieved: 2027-01-01
+  quote: Rules are evaluated in priority order, from the lowest value to the highest value. The default
+    rule is evaluated last.
+- key: rules_quota
+  url: https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-limits.html
+  retrieved: 2027-01-01
+  quote: Rules per Application Load Balancer (excluding default rules)
+- key: target_groups_quota
+  url: https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-limits.html
+  retrieved: 2027-01-01
+  quote: Target Groups per Application Load Balancer
+- key: targets_quota
+  url: https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-limits.html
+  retrieved: 2027-01-01
+  quote: Targets per Application Load Balancer
+- key: mtls_verify_quota
+  url: https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-limits.html
+  retrieved: 2027-01-01
+  quote: Number of listeners using mTLS in verify mode, per load balancer.
+- key: one_web_acl
+  url: https://docs.aws.amazon.com/waf/latest/developerguide/web-acl-associating-aws-resource.html
+  retrieved: 2027-01-01
+  quote: You can associate each AWS resource with only one protection pack (web ACL).
+- key: ip_address_type
+  url: https://docs.aws.amazon.com/elasticloadbalancing/latest/APIReference/API_LoadBalancer.html
+  retrieved: 2027-01-01
+  quote: The type of IP addresses used for public or private connections by the subnets attached to
+    your load balancer.
+- key: shared_resources
+  url: https://docs.aws.amazon.com/wellarchitected/latest/framework/cost06-bp04.html
+  retrieved: 2027-01-01
+  quote: You reserve dedicated resources for critical workloads and share resources for less critical
+    ones.
+confidence_rules:
+- cap: medium
+  when: 'True'
+steps:
+- Keep the load balancer with the busiest hour, in the same VPC and with the same scheme and IP address
+  type.
+- 'Compare what the card does not and bring the kept load balancer in line first: the web ACL (AWS
+  WAF), mutual TLS, the load balancer attributes (idle timeout, client keep-alive, desync mitigation,
+  access logs), certificates and security groups.'
+- On its listener for each port, add a host- or path-based rule for each other load balancer's
+  default action and rules, forwarding to their target groups; add a listener for a port it
+  doesn't have yet, with the certificates that listener needs.
+- Give the kept load balancer's own host a host-header rule at the lowest priority number, then the
+  busiest hosts' rules. A listener evaluates rules from the lowest number up, the default rule last,
+  and rule evaluations are charged by the rules processed for each request past the first 10, so the
+  requests matched by the first rules cost the least.
+- Move the other load balancers' DNS records (aliases) to the kept one and watch its errors and
+  capacity units for a day.
+- Delete the other load balancers once nothing reaches them.
+iac:
+- format: cloudformation
+  kinds:
+  - alb
+  template: |
+    ApiRuleOnSharedListener:
+      Type: AWS::ElasticLoadBalancingV2::ListenerRule
+      Properties:
+        ListenerArn: !Ref KeptHttpsListener
+        Priority: 10
+        Conditions:
+          - Field: host-header
+            HostHeaderConfig:
+              Values:
+                - api.example.com
+        Actions:
+          - Type: forward
+            TargetGroupArn: !Ref ApiTargetGroup
+rollback: Create the removed load balancer again with its listeners and rules, point its target
+  groups and DNS records back at it, then remove the added rules from the kept one.
+safe_without_answers: 'no'
+changes_network: true
+claims: []
+verified_at: 2027-01-01

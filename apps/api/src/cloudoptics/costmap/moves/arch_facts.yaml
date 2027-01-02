@@ -10,7 +10,13 @@ facts:
     graviton_class: {type: bool, source: "M4: an x86 class in the m, r or t family, which has Graviton classes of the same size"}
     graviton_cheaper: {type: bool, source: "M4: one of those Graviton classes has a lower on-demand price in the Region (Price List)"}
     x86_gb_seconds: {type: number, source: "M5: x86 GB-seconds of the function on the bill over the cost period (usage type Lambda-GB-Second)"}
-    nat_count: {type: number, source: "M7: public NAT gateways in the VPC (ConnectivityType, public by default), after the moves kept before (ec2:DescribeNatGateways)"}
+    nat_count: {type: number, source: "M7: zonal public NAT gateways in the VPC (ConnectivityType, public by default; AvailabilityMode zonal, or a subnet when the mode wasn't read; a regional one is no zone's), after the moves kept before (ec2:DescribeNatGateways)"}
     all_users_tolerant: {type: bool, source: "M7: every application using those NAT gateways (the system Shared group is not one) answered not live, or down time of a day or longer"}
-    azs_on_one_nat: {type: number, source: "M11: Availability Zones of the application's subnets routed to one NAT gateway"}
+    azs_on_one_nat: {type: number, source: "M11: Availability Zones of the application's subnets routed to one zonal public NAT gateway (a regional one in automatic mode serves each zone that has subnets)"}
+    alb_count: {type: number, source: "M9: the application's serving ALBs in one VPC with one scheme and one IP address type (elasticloadbalancing:DescribeLoadBalancers), after the moves kept before"}
+    albs_one_ip_type: {type: bool, source: "M9: each ALB's IP address type was read (IpAddressType, kept since PR #279; a map built before it is unknown until it is built again)"}
+    albs_low_lcu: {type: bool, source: "M9: each of them used at most 1 LCU in its busiest hour over the last 14 days, with at least 7 days of hours read (CloudWatch AWS/ApplicationELB ConsumedLCUs, Sum, 1-hour periods)"}
+    albs_within_quotas: {type: bool, source: "M9: merged into the busiest, at most 100 rules (default rules not counted), 100 target groups, 50 listeners and 1,000 targets counted per target group (DescribeListeners, DescribeRules, DescribeTargetGroups, DescribeTargetHealth)"}
+    alb_users_tolerant: {type: bool, source: "M9: every application using those ALBs (the system Shared group is not one) answered not live, or down time of a day or longer"}
+    alb_merge_saves: {type: bool, source: "M9: the ALB hours saved exceed the most the merge's added rule evaluations can cost (more than 10 rules on a listener two ALBs share: requests a second in the busiest hours, CloudWatch RequestCount, HTTP_Fixed_Response_Count, HTTP_Redirect_Count and HTTPCode_ELB_3XX/4XX/5XX_Count, Sum, 1-hour periods, times the rules past 10, 1,000 a second to an LCU, at the Price List's LCU-hour price)"}
     multi_az: {type: bool, source: "M12: rds_instance MultiAZ (rds:DescribeDBInstances), or set by a move kept before"}

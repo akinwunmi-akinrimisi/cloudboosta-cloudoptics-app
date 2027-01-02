@@ -108,9 +108,9 @@ __all__ = [
 ]
 
 #: ADR-023 §10.3's conflict order of the resilience and cost moves. The architecture planner
-#: (``costmap/arch/plan.py``) runs the moves built in S5 (#233: M1-M8, M10-M12) in this order,
-#: without M9, which waits for PR A2 (``arch.plan.ORDER``); this planner records it in each plan's
-#: method (``conflict_order``).
+#: (``costmap/arch/plan.py``) runs the moves M1-M12 in this order (#233 built all but M9, PR A2
+#: built M9; ``arch.plan.ORDER``); this planner records it in each plan's method
+#: (``conflict_order``).
 CONFLICT_ORDER = ("M11", "M12", "M6", "M10", "M7", "M9", "M8", "M2", "M3", "M4", "M5", "M1")
 #: An approval holds while the saving's P50 moves by at most this share of the approved P50 ...
 REGATE_SAVING_SHIFT = Decimal("0.25")

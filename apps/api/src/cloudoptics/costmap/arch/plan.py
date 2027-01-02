@@ -8,17 +8,20 @@ guess), and keeps a recommendation's change in the world for the moves after it.
 
 **Answer gates** (ADR-023 §6; brief 5b-MOVES):
 
-- a move that lowers reliability (M7) is never shown for a live application that can be down for
-  minutes or hours;
+- a move that lowers reliability (M7, M9) is never shown for a live application that can be down
+  for minutes or hours;
 - a move that adds cost for resilience (M11, M12) is shown only for a live application, and
   asks for the answers while "live" is unanswered (unknown is not a no; #233 review minor 4);
-- a move not safe without answers (M3, M4, M5, M7, M11, M12) shows "needs your answers" until
-  the questions it names are answered;
+- a move not safe without answers (M3, M4, M5, M7, M9, M11, M12) shows "needs your answers"
+  until the questions it names are answered;
 - a move that changes network paths carries a Security note when the data is personal or
   payment or health data.
 
-M9 (consolidate ALBs, ADR-023 §10) is deferred to PR A2: it is the one move that needs
-CloudWatch (each ALB's ``ConsumedLCUs``), through ``cw_reader`` within ``map_cw_budget``.
+M9 (consolidate ALBs, PR A2) is the one move that reads CloudWatch: each ALB's stored
+``ConsumedLCUs``, and its request metrics where a merge adds paid rule evaluations
+(``arch.lcus``), read by ``costmap.arch_lcus`` through ``cw_reader`` within the connection's
+``map_cw_budget`` when the workload profile doesn't hold them already; ``ArchPlan.reads`` names
+the series a card shown waits for, and the job reads those only.
 
 Deterministic: the same input gives the same bytes (``plan_bytes``), whatever its order.
 """
@@ -45,8 +48,8 @@ from cloudoptics.costmap.options.schema import PriceRef
 
 __all__ = ["ORDER", "ArchPlan", "Card", "blocked", "gate", "make_plan", "plan_bytes"]
 
-#: M9 waits for PR A2 (CloudWatch).
-DEFERRED = ("M9",)
+#: Moves of the conflict order not built yet: none since PR A2 built M9.
+DEFERRED: tuple[str, ...] = ()
 ORDER: tuple[str, ...] = tuple(m for m in CONFLICT_ORDER if m not in DEFERRED)
 LOW_TOLERANCE = detect.LOW_TOLERANCE
 SENSITIVE = ("personal", "payment_or_health")
@@ -73,6 +76,10 @@ class ArchPlan:
     order: tuple[str, ...]
     #: The architecture moves' own version (``MoveCatalogue.arch_version``), never S5b's.
     arch_version: str
+    #: (ALB node id, ``lcus.SERIES`` kind) for each CloudWatch series a card shown waits for
+    #: (M9, after the moves kept before): the route queues their read and the job reads only
+    #: those, never one for an ALB no move still wants (PR #279 review n-r1-7).
+    reads: tuple[tuple[str, str], ...] = ()
 
 
 def _score(move: Move, pillar: str) -> int:
@@ -138,6 +145,7 @@ def make_plan(
     out: list[Card] = []
     shown: list[tuple[str, frozenset[str]]] = []
     counted_recs: set[str] = set()
+    reads: set[tuple[str, str]] = set()
     for move_id in ORDER:
         move = catalogue.moves[move_id]
         verdict = gate(move, inp.answers)
@@ -193,6 +201,7 @@ def make_plan(
                 )
             )
             shown.append((move_id, cand.keys))
+            reads.update(cand.reads)
             if rec is not None:
                 ctx.world.used_recs.add(rec.id)
             # The change is what we recommend even when only its price is unknown; a move
@@ -205,12 +214,13 @@ def make_plan(
     missing = sorted(ctx.pricer.missing.items())
     return ArchPlan(
         cards=tuple(out),
-        saves_low=sum((m.low for m in saves), zero),
+        saves_low=sum((m.low or zero for m in saves), zero),
         saves_high=sum((m.high for m in saves), zero),
         costs_more=sum((m.high for m in more), zero),
         missing=tuple(v for _, v in missing),
         order=ORDER,
         arch_version=catalogue.arch_version,
+        reads=tuple(sorted(reads)),
     )
 
 

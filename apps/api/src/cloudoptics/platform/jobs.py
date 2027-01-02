@@ -102,6 +102,9 @@ TASK_TIMEOUTS: dict[str, int] = {
     "costmap:costmap.drift": 10 * 60,
     # 5b-MOVES: at most 40 refs from our account, paced at 5 a second (arch_jobs.MAX_REFS).
     "costmap:costmap.arch_prices": 5 * 60,
+    # 5b-MOVES A2: one application's ALBs (at most arch_jobs.MAX_ALBS), one GetMetricData call
+    # per account and Region at 3 a second (cw_reader), between short transactions.
+    "costmap:costmap.arch_lcus": 5 * 60,
     # 4b-JIRA (ADR-033): at most one token renewal and one or two Atlassian calls, each with a
     # 10 s deadline, between two short transactions.
     "integrations:jira.create_issue": 2 * 60,

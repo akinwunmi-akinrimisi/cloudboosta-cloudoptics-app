@@ -22,8 +22,8 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from decimal import Decimal
 
-from cloudoptics.costmap.arch import prices
-from cloudoptics.costmap.arch.model import ArchInput, Confidence, Money, PriceUsed, Rec
+from cloudoptics.costmap.arch import lcus, prices
+from cloudoptics.costmap.arch.model import ArchInput, Confidence, LcuRead, Money, PriceUsed, Rec
 from cloudoptics.costmap.graph_routes import RouteTables
 from cloudoptics.costmap.model import MapNodeRecord
 from cloudoptics.costmap.moves.schema import Move
@@ -62,6 +62,125 @@ EKS_SUBNETS_UNREAD = (
     "The subnets of this application's EKS node groups weren't read, so the NAT gateways its "
     "traffic leaves through couldn't be checked."
 )
+NAT_MODE_UNREAD = (
+    "Whether a NAT gateway in this VPC is zonal or regional wasn't read, so its gateways per "
+    "zone couldn't be counted."
+)
+REGIONAL_ZONES = (
+    "This regional NAT gateway's zones are managed by hand; which zones it serves isn't read."
+)
+#: M9's reasons.
+LB_OTHERS_UNANSWERED = (
+    "Other applications on these load balancers haven't answered whether they're live and how "
+    "long they can be down."
+)
+LCU_UNREAD = "These load balancers' CloudWatch metrics weren't read."
+#: Why they weren't, by load balancer (the route's ``arch_jobs.lcu_state``, from the
+#: connection's CloudWatch state, the workspace's daily budget and why the read's job waits).
+LCU_READING = (
+    "These load balancers' CloudWatch metrics are being read now; this page shows the move "
+    "once they are."
+)
+LCU_WAIT_DAY = (
+    "Today's CloudWatch read budget for this workspace is used up, so these load balancers' "
+    "metrics are read after {when}."
+)
+LCU_RETRY = (
+    "The last read of these load balancers' CloudWatch metrics failed; it is tried again at "
+    "about {when}."
+)
+LCU_FAILED = (
+    "Reading these load balancers' CloudWatch metrics failed on every try so far ({tries} "
+    "tries); it is tried once more at about {when}."
+)
+LCU_GAVE_UP = (
+    "Reading these load balancers' CloudWatch metrics failed on every try ({tries} tries, the "
+    "last on {day}). It is tried again automatically at about {when}, or on the next visit "
+    "after this connection's CloudWatch limit is raised or its stack is updated."
+)
+LCU_TOO_MANY = (
+    "CloudWatch metrics are read for an application's first {limit} load balancers; one of "
+    "these is past them, so it wasn't read."
+)
+LCU_NOT_ACCEPTED = (
+    "These load balancers' metrics are read from CloudWatch only after an admin accepts the "
+    "CloudWatch charge for this connection."
+)
+LCU_MONTH_LIMIT = (
+    "This month's CloudWatch read limit for this connection is reached, so these load "
+    "balancers' metrics weren't read."
+)
+LCU_NO_ROLE = (
+    "These load balancers' metrics are read with the resource role, which isn't set up in "
+    "their account."
+)
+LCU_SHORT = (
+    "CloudWatch holds fewer than 7 days of capacity units (ConsumedLCUs) for one of these load "
+    "balancers."
+)
+REQUESTS_UNREAD = (
+    "More than 10 rules would share one listener, so the rule evaluations the merge adds are "
+    "bounded from each load balancer's requests (RequestCount, fixed responses, redirects and "
+    "the load balancer's own 3XX, 4XX and 5XX answers), which weren't all read."
+)
+IP_TYPE_UNREAD = (
+    "The map was built before it kept each load balancer's IP address type (ipv4 or "
+    "dualstack), and only load balancers of one type can merge: rebuild the map to check this."
+)
+PARTS_UNREAD = (
+    "The listeners, rules or target groups of these load balancers weren't all read, so the "
+    "load balancer quotas (100 rules and 100 target groups) couldn't be checked."
+)
+TARGETS_UNREAD = (
+    "The targets registered with one of these load balancers' target groups weren't read, so "
+    "the quota of 1,000 targets a load balancer couldn't be checked."
+)
+RULES_FREE = (
+    "No listener that two load balancers share ends up with more than 10 rules, so rule "
+    "evaluations add nothing: a listener moved to a port the kept one lacks keeps its own "
+    "rules and requests, and the first 10 rules a request processes are free."
+)
+RULES_PAID = (
+    "Up to {rules} rules share one listener. A listener evaluates rules in priority order, the "
+    "default one last; rule evaluations are requests a second times the rules processed past "
+    "the first 10, 1,000 a second to a capacity unit. With every rule processed for the "
+    "requests of the load balancers' busiest hours together ({requests} an hour), that is at "
+    "most {units} capacity units an hour more, {usd} a month at the Price List's capacity unit "
+    "price, taken off the low end. The requests are each load balancer's busiest hour of "
+    "requests sent to a target, fixed responses, redirects and the 3XX, 4XX and 5XX answers "
+    "of the load balancer itself, added up; a request in two of them counts twice, so this is "
+    "the most the merge can add."
+)
+NOT_COMPARED = (
+    "Not compared: the web ACL (AWS WAF; a load balancer has one, so the moved hosts come "
+    "under the kept one's, or none), mutual TLS (2 listeners a load balancer in verify mode), "
+    "the load balancer attributes (idle timeout, client keep-alive, desync mitigation, invalid "
+    "header handling, access logs, deletion protection), certificates (25 a load balancer) and "
+    "security groups: compare them before you merge. The removed load balancers' public IPv4 "
+    "addresses stop being charged too; that isn't counted."
+)
+#: The describe calls M9's quota check reads, as the snapshot's coverage names them.
+ALB_CALLS = (
+    "elasticloadbalancing:DescribeListeners",
+    "elasticloadbalancing:DescribeRules",
+    "elasticloadbalancing:DescribeTargetGroups",
+)
+#: ALB quotas ("Quotas for your Application Load Balancers", read 1 Jan 2027): "Rules per
+#: Application Load Balancer (excluding default rules)" 100, "Target Groups per Application
+#: Load Balancer" 100 (not adjustable), "Listeners per Application Load Balancer" 50 and
+#: "Targets per Application Load Balancer" 1,000.
+MAX_RULES = 100
+MAX_TARGET_GROUPS = 100
+MAX_LISTENERS = 50
+MAX_TARGETS = 1000
+#: ELB pricing (read 1 Jan 2027): "The first 10 processed rules are free (Rule evaluations =
+#: Request rate * (Number of rules processed - 10 free rules)"; "1,000 rule evaluations per
+#: second" make a capacity unit; "If you have 10 or fewer rules configured, the rule
+#: evaluations dimension is ignored in LCU computation". The ALB metrics page: RuleEvaluations
+#: "The default rule is not counted."
+FREE_RULES = 10
+EVALUATIONS_PER_LCU = Decimal(1000)
+SECONDS_AN_HOUR = Decimal(3600)
 
 
 def q(amount: Decimal) -> Decimal:
@@ -105,6 +224,9 @@ class Candidate:
     free: bool = False
     #: The node kinds whose IaC templates the card shows; none: its subject's kinds.
     iac: tuple[str, ...] = ()
+    #: (ALB, ``lcus.SERIES`` kind) for each CloudWatch series the card waits for (M9): the
+    #: route queues their read and the job reads them.
+    reads: tuple[tuple[str, str], ...] = ()
 
 
 class Ctx:
@@ -333,7 +455,12 @@ def m1(ctx: Ctx) -> list[Candidate]:
     for sn in ctx.app_subnets():
         table, _ = ctx.tables.for_subnet(sn)
         first = ctx.routed_nat(sn)
-        if table is not None and first is not None and ctx.nat_now(first) is not None:
+        if (
+            table is not None
+            and first is not None
+            and internet_nat(first)
+            and ctx.nat_now(first) is not None
+        ):
             by_vpc.setdefault(_vpc(sn), {})[table.node_id] = (table, first)
     out: list[Candidate] = []
     for vpc, tables in sorted(by_vpc.items()):
@@ -516,12 +643,38 @@ def _all(values: Iterable[bool | None]) -> bool | None:
     return None if None in seen else True
 
 
+def internet_nat(nat: MapNodeRecord) -> bool:
+    """A public NAT gateway (AWS's ``ConnectivityType``, public by default). A private one's
+    traffic routed to the internet gateway is dropped ("the internet gateway drops the
+    traffic", vpc-nat-gateway.html): it is no way to the internet (#233 nit c)."""
+    return str(nat.attrs.get("ConnectivityType") or "public") == "public"
+
+
+def nat_mode(nat: MapNodeRecord) -> str | None:
+    """``zonal`` or ``regional`` (EC2 ``availabilityMode``, read 1 Jan 2027: "Indicates whether
+    this is a zonal (single-AZ) or regional (multi-AZ) NAT gateway"). A snapshot collected
+    before the mode was kept: one in a subnet is zonal (a regional one has none: "You do not
+    need to specify any subnets when you choose regional availability"); None when neither was
+    read."""
+    mode = nat.attrs.get("AvailabilityMode")
+    if mode in ("zonal", "regional"):
+        return str(mode)
+    return "zonal" if nat.subnet_id else None
+
+
+def _auto_zones(nat: MapNodeRecord) -> bool:
+    """A regional NAT gateway in automatic mode: "the NAT gateway associates EIPs in all AZs
+    where your VPC has subnets" (``autoProvisionZones`` enabled)."""
+    return nat.attrs.get("AutoProvisionZones") == "enabled"
+
+
 def _routed(ctx: Ctx) -> dict[str, list[MapNodeRecord]]:
-    """NAT gateway node id (after the kept moves) -> the application's subnets routed to it."""
+    """Public NAT gateway node id (after the kept moves) -> the application's subnets routed to
+    it. A subnet routed to a private one has no way to the internet to change."""
     out: dict[str, list[MapNodeRecord]] = {}
     for sn in ctx.app_subnets():
         nat = ctx.nat_now(ctx.routed_nat(sn))
-        if nat is not None:
+        if nat is not None and internet_nat(nat):
             out.setdefault(nat.node_id, []).append(sn)
     return out
 
@@ -542,13 +695,17 @@ def _public_nats(ctx: Ctx, vpc: str) -> list[MapNodeRecord]:
 
 
 def m7(ctx: Ctx) -> list[Candidate]:
+    """The VPC's zonal public NAT gateways into one. A regional one is no one zone's gateway
+    (it "automatically expands across Availability Zones"), so it is never folded or counted."""
     out: list[Candidate] = []
     p = ctx.pricer
     for vpc in sorted({_vpc(ctx.by_id[i]) for i in _routed(ctx)}):
-        nats = _public_nats(ctx, vpc)
+        found = _public_nats(ctx, vpc)
+        modes = [nat_mode(x) for x in found]
+        nats = [x for x, mode in zip(found, modes, strict=True) if mode == "zonal"]
         users = [ctx.inp.answers, *(a for x in nats for a in ctx.inp.users.get(x.node_id, ()))]
         facts: dict[str, object] = {
-            "arch.nat_count": len(nats),
+            "arch.nat_count": None if None in modes else len(nats),
             "arch.all_users_tolerant": _all(_tolerant(a) for a in users),
         }
 
@@ -559,6 +716,9 @@ def m7(ctx: Ctx) -> list[Candidate]:
         gone = tuple(x.node_id for x in ordered[1:])
         cand = Candidate(gone, frozenset({vpc, *(x.node_id for x in nats)}), facts)
         out.append(cand)
+        if None in modes:
+            cand.reason = NAT_MODE_UNREAD
+            continue
         if len(nats) < 2:
             continue
         if facts["arch.all_users_tolerant"] is None:  # this one's own answers gate the move
@@ -616,24 +776,45 @@ def m11(ctx: Ctx) -> list[Candidate]:
     for nat_id, subnets in sorted(_routed(ctx).items()):
         nat = ctx.by_id[nat_id]
         azs = sorted({str(s.az) for s in subnets if s.az})
-        cand = Candidate(
-            (nat_id,), frozenset({_vpc(nat), nat_id}), {"arch.azs_on_one_nat": len(azs)}
-        )
+        mode = nat_mode(nat)
+        if mode == "regional" and _auto_zones(nat):
+            continue  # it serves each zone that has subnets already: nothing to add (A2)
+        count = len(azs) if mode == "zonal" or len(azs) < 2 else None
+        cand = Candidate((nat_id,), frozenset({_vpc(nat), nat_id}), {"arch.azs_on_one_nat": count})
         out.append(cand)
+        if count is None:
+            cand.reason = REGIONAL_ZONES if mode == "regional" else NAT_MODE_UNREAD
+            continue
         if len(azs) < 2:
             continue
         here = _nat_az(ctx, nat)
         if here is None:
             cand.reason = NAT_ZONE_UNREAD
             continue
-        others = {_nat_az(ctx, x) for x in _public_nats(ctx, _vpc(nat))}
-        lacking = [z for z in azs if z != here and z not in others]
+        nats = _public_nats(ctx, _vpc(nat))
+        regional = [x for x in nats if nat_mode(x) == "regional" and _auto_zones(x)]
+        others = {_nat_az(ctx, x) for x in nats if nat_mode(x) == "zonal"}
+        lacking = [] if regional else [z for z in azs if z != here and z not in others]
+        if lacking and any(nat_mode(x) is None for x in nats):
+            # A gateway whose mode wasn't read may be a regional one serving these zones
+            # already (PR #279 review N2): as M7, couldn't check, never a new gateway.
+            cand.reason = NAT_MODE_UNREAD
+            continue
         if not lacking:
             cand.free = True
+            where = ", ".join(z for z in azs if z != here)
             cand.assumptions = (
-                f"A NAT gateway already runs in {', '.join(z for z in azs if z != here)}: point "
-                "each zone's default route at the one in the same zone; no NAT gateway is "
-                "added, so the bill does not grow.",
+                (
+                    f"A regional NAT gateway in this VPC already serves {where}: point those "
+                    "zones' default routes at it; no NAT gateway is added, so the bill does "
+                    "not grow."
+                )
+                if regional
+                else (
+                    f"A NAT gateway already runs in {where}: point each zone's default route "
+                    "at the one in the same zone; no NAT gateway is added, so the bill does "
+                    "not grow."
+                ),
             )
             continue
         hourly = ctx.pricer.rate(prices.nat_hours(), str(nat.region))
@@ -648,6 +829,259 @@ def m11(ctx: Ctx) -> list[Candidate]:
             "processing is charged per GB whichever gateway carries it.",
         )
     return out + _unseen(ctx, ("arch.azs_on_one_nat",))
+
+
+# --- M9 consolidate ALBs --------------------------------------------------------------------------
+
+
+@dataclass
+class _Lb:
+    """One ALB's parts as the inventory keeps them (``collectors/compute.py``): the rules other
+    than the default one on each listener, by its port (an ALB has one listener a port; the
+    listener's ARN when no port was read), and the target groups it forwards to."""
+
+    listeners: dict[object, int] = field(default_factory=dict)
+    groups: set[str] = field(default_factory=set)
+
+
+def _arn(x: MapNodeRecord) -> str:
+    return x.arn or x.native_id
+
+
+def _lb_parts(ctx: Ctx, albs: list[MapNodeRecord]) -> dict[str, _Lb]:
+    """Node id -> parts. A target group belongs to one load balancer ("Load balancers per
+    target group: 1"), named by its ``LoadBalancerArns`` or by a listener's or rule's action."""
+    by_arn = {_arn(x): x.node_id for x in albs}
+    out = {x.node_id: _Lb() for x in albs}
+    owner: dict[str, tuple[str, object]] = {}
+    for x in ctx.nodes:
+        if x.kind == "listener" and x.attrs.get("LoadBalancerArn") in by_arn:
+            lb = by_arn[str(x.attrs["LoadBalancerArn"])]
+            port = x.attrs.get("Port") or _arn(x)
+            owner[_arn(x)] = (lb, port)
+            out[lb].listeners.setdefault(port, 0)
+    for x in ctx.nodes:
+        lb_id = None
+        if x.kind == "listener":
+            lb_id = owner[_arn(x)][0] if _arn(x) in owner else None
+        elif x.kind == "listener_rule":
+            found = owner.get(str(x.attrs.get("ListenerArn") or ""))
+            if found is not None:
+                lb_id, port = found
+                if x.attrs.get("IsDefault") is not True:
+                    out[lb_id].listeners[port] += 1
+        elif x.kind == "target_group":
+            for arn in x.attrs.get("LoadBalancerArns") or []:
+                if arn in by_arn:
+                    out[by_arn[arn]].groups.add(_arn(x))
+        if lb_id is not None:
+            for action in x.attrs.get("Actions") or []:
+                out[lb_id].groups.update(str(a) for a in action.get("TargetGroupArns") or [])
+    return out
+
+
+def _merged(parts: list[_Lb]) -> dict[object, tuple[int, int]]:
+    """Port -> (load balancers listening on it, rules other than the default one after the
+    merge). A listener on a port another already listens on joins that listener, so its default
+    action becomes one more rule (default rules are not counted, the rules that replace them
+    are); on another port it moves as it is."""
+    out: dict[object, tuple[int, int]] = {}
+    for lb in parts:
+        for port, rules in lb.listeners.items():
+            n, r = out.get(port, (0, 0))
+            out[port] = (n + 1, r + rules + (1 if n else 0))
+    return out
+
+
+def _targets(ctx: Ctx, groups: set[str]) -> int | None:
+    """The targets registered with these target groups (``DescribeTargetHealth``, kept as the
+    target group's ``Targets``), counted per target group; None when one wasn't read."""
+    by_arn = {_arn(x): x for x in ctx.nodes if x.kind == "target_group"}
+    total = 0
+    for arn in groups:
+        tg = by_arn.get(arn)
+        found = tg.attrs.get("Targets") if tg is not None else None
+        if not isinstance(found, list):
+            return None
+        total += len(found)
+    return total
+
+
+def _within_quotas(ctx: Ctx, parts: list[_Lb]) -> tuple[bool | None, str | None]:
+    """The kept ALB with every other one's listeners, rules, target groups and targets, against
+    the ALB quotas; a quota over is a no whatever wasn't read, else a target group whose targets
+    weren't read is UNKNOWN (and why)."""
+    merged = _merged(parts)
+    rules = sum(r for _, r in merged.values())
+    groups = set().union(*(lb.groups for lb in parts))
+    targets = _targets(ctx, groups)
+    if (
+        rules > MAX_RULES
+        or len(groups) > MAX_TARGET_GROUPS
+        or len(merged) > MAX_LISTENERS
+        or (targets is not None and targets > MAX_TARGETS)
+    ):
+        return False, None
+    return (True, None) if targets is not None else (None, TARGETS_UNREAD)
+
+
+def _parts_read(ctx: Ctx, region: str, parts: list[_Lb]) -> bool:
+    """Whether the Region's listeners, rules and target groups were all read (the snapshot's
+    coverage): a list that wasn't is never read as empty. ``DescribeRules`` runs once per
+    listener, so with no listener it has no verdict."""
+    calls = ctx.inp.calls
+    verdict = {c: (calls.get(c) or {}).get(region) for c in ALB_CALLS}
+    listeners, rules, groups = (verdict[c] for c in ALB_CALLS)
+    no_listener = not any(lb.listeners for lb in parts)
+    return (
+        listeners == "ok" and groups == "ok" and (rules == "ok" or (rules is None and no_listener))
+    )
+
+
+def _low(reads: list[LcuRead | None]) -> bool | None:
+    """Every ALB's busiest hour at most ``lcus.LOW`` over enough hours. One busy ALB is a no,
+    whatever the others' reads; an unread or short one is UNKNOWN."""
+    if any(r is not None and r.peak is not None and r.peak > lcus.LOW for r in reads):
+        return False
+    if all(r is not None and r.hours >= lcus.MIN_HOURS for r in reads):
+        return True
+    return None
+
+
+def _why_unread(ctx: Ctx, ids: Iterable[str]) -> str:
+    """Why these ALBs' CloudWatch series aren't there (the route's reasons), once each."""
+    said = [ctx.inp.lcu_reasons.get(i) for i in ids]
+    return " ".join(dict.fromkeys(x for x in said if x)) or LCU_UNREAD
+
+
+def _remove_all(gone: tuple[str, ...]) -> Callable[[World], None]:
+    return lambda w: w.removed.update(gone)
+
+
+def _name(x: MapNodeRecord) -> str:
+    """The ALB's name, never its ARN (the ``LoadBalancer`` dimension is ``app/<name>/<id>``)."""
+    parts = lcus.dimension(x).split("/")
+    return x.name or (parts[1] if len(parts) == 3 else "the busiest one")
+
+
+def m9(ctx: Ctx) -> list[Candidate]:
+    """Two or more ALBs of the application in one VPC, with one scheme and one IP address type,
+    each with low capacity units and together within the ALB quotas: keep the busiest and move
+    the others' listeners, rules and target groups to it. Saves (n - 1) ALB hours, less the most
+    the rule evaluations it adds can cost (PR #279 review S1): where more than 10 rules share one
+    listener, requests a second times the rules past the first 10, 1,000 a second to a capacity
+    unit, at the busiest hours of the load balancers' requests. M9 has no analysis rule: M10
+    (R2, idle) runs first and removes an idle ALB, so its hours are never saved twice."""
+    out: list[Candidate] = []
+    for (_, region, _, scheme, ip), albs in lcus.groups(ctx.mine({"alb"})).items():
+        ids = tuple(x.node_id for x in albs)
+        parts = _lb_parts(ctx, albs)
+        reads = [ctx.inp.lcus.get(i) for i in ids]
+        users = [ctx.inp.answers, *(a for i in ids for a in ctx.inp.users.get(i, ()))]
+
+        def busiest(i: str) -> tuple[Decimal, str]:
+            got = ctx.inp.lcus.get(i)
+            return (-(got.peak if got is not None and got.peak is not None else Decimal(0)), i)
+
+        kept, *rest = sorted(ids, key=busiest)
+        order = [parts[kept], *(parts[i] for i in rest)]
+        within, quota_why = (
+            _within_quotas(ctx, order)
+            if _parts_read(ctx, region, list(parts.values()))
+            else (None, PARTS_UNREAD)
+        )
+        facts: dict[str, object] = {
+            "arch.alb_count": len(albs),
+            "arch.albs_one_ip_type": True if ip else None,
+            "arch.albs_low_lcu": _low(reads),
+            "arch.albs_within_quotas": within,
+            "arch.alb_users_tolerant": _all(_tolerant(a) for a in users),
+            "arch.alb_merge_saves": None,
+        }
+        cand = Candidate(
+            ids,
+            frozenset({"albs|" + "|".join((_vpc(albs[0]), scheme, ip)), *ids}),
+            facts,
+            iac=("alb",),
+        )
+        out.append(cand)
+        if not ip:
+            cand.reason = IP_TYPE_UNREAD  # nothing is read for them until the map is rebuilt
+            continue
+        why = []
+        if facts["arch.alb_users_tolerant"] is None:
+            why.append(LB_OTHERS_UNANSWERED)
+        if facts["arch.albs_low_lcu"] is None:
+            unread = [i for i, r in zip(ids, reads, strict=True) if r is None]
+            why.append(_why_unread(ctx, unread) if unread else LCU_SHORT)
+            cand.reads = tuple((i, lcus.CAPACITY) for i in unread)
+        if within is None and quota_why:
+            why.append(quota_why)
+        if why:
+            cand.reason = " ".join(why)
+            continue
+        p = ctx.pricer
+        hourly = p.rate(prices.alb_hours(), region)
+        if not isinstance(hourly, Rate):
+            cand.reason = NOT_LISTED if p.known_absent(hourly) else NOT_CACHED
+            continue
+        gross = len(rest) * hourly.usd * HOURS
+        shared = max((r for n, r in _merged(order).values() if n > 1), default=0)
+        extra = max(shared - FREE_RULES, 0)
+        used = [prices.used("Application Load Balancer hour", hourly)]
+        added = Decimal(0)
+        rule_note = RULES_FREE
+        if extra:
+            reqs = {i: ctx.inp.requests.get(i, {}) for i in ids}
+            unread = [i for i in ids if any(m not in reqs[i] for m in lcus.REQUEST_METRICS)]
+            if unread:
+                cand.reason = f"{REQUESTS_UNREAD} {_why_unread(ctx, unread)}"
+                cand.reads = tuple((i, lcus.LOAD) for i in unread)
+                continue
+            lcu = p.rate(prices.alb_lcu_hours(), region)
+            if not isinstance(lcu, Rate):
+                cand.reason = NOT_LISTED if p.known_absent(lcu) else NOT_CACHED
+                continue
+            # Each metric's busiest hour, added up: at least any hour's requests (a fresh series
+            # with no point had none, ``arch.lcus``).
+            per_hour = sum(
+                (reqs[i][m].peak or Decimal(0) for i in ids for m in lcus.REQUEST_METRICS),
+                Decimal(0),
+            )
+            units = per_hour * extra / (SECONDS_AN_HOUR * EVALUATIONS_PER_LCU)
+            added = units * HOURS * lcu.usd
+            used.append(prices.used("Application Load Balancer capacity unit hour", lcu))
+            rule_note = RULES_PAID.format(
+                rules=shared,
+                requests=f"{per_hour:,.0f}",
+                units=f"{units:.2f}",
+                usd=q(added),
+            )
+        net = gross - added
+        facts["arch.alb_merge_saves"] = net > 0
+        if net <= 0:
+            continue  # the rule evaluations may cost more than the hours saved: not proposed
+        # Under a cent: "up to" the hours saved, never "0.00 to" (review n-r1-5).
+        cand.money = Money("saves", q(net) if q(net) > 0 else None, q(gross), "price_list")
+        cand.prices = tuple(used)
+        cand.assumptions = (
+            f"Kept: {_name(ctx.by_id[kept])}, the load balancer with the busiest hour. The "
+            "others' listeners and rules move to it (a listener on a port it already has "
+            "becomes host- or path-based rules) and their target groups follow. Within the "
+            "quotas of 100 rules, 100 target groups, 50 listeners and 1,000 targets a load "
+            "balancer (targets counted per target group).",
+            "Each one's busiest hour over the last 14 days used at most 1 capacity unit (LCU: 25 "
+            "new connections a second, 3,000 active connections a minute, 1 GB an hour or 1,000 "
+            "rule evaluations a second). Each hour is charged on its busiest dimension, so for "
+            "connections and bytes the merged load balancer's capacity units are at most the "
+            "sum of theirs.",
+            rule_note,
+            "CloudWatch's hourly ConsumedLCUs is read as that hour's capacity units; to be "
+            "checked on a real bill.",
+            NOT_COMPARED,
+        )
+        cand.apply = _remove_all(tuple(rest))
+    return out
 
 
 # --- M12 Multi-AZ ---------------------------------------------------------------------------------
@@ -723,6 +1157,7 @@ FORMULAS: Mapping[str, Callable[[Ctx], list[Candidate]]] = {
     "M4": m4,
     "M5": m5,
     "M7": m7,
+    "M9": m9,
     "M11": m11,
     "M12": m12,
 }

@@ -13,24 +13,40 @@ bill figures to a month; the application's memberships with a share above 0 (a s
 "possible" use the allocation did not count: not the application's; #233 review B1); the
 network of their VPCs
 (subnets, route tables, NAT gateways, gateway endpoints); each node's bill by usage group
-(``map_cost``); the answers of every application using those NAT gateways (the system "Shared"
-group is none: it never answers; review I2); the open, primary
+(``map_cost``); the answers of every application using those NAT gateways or M9's load
+balancers (the system "Shared" group is none: it never answers; review I2); the open, primary
 recommendations of the linked analysis rules (M2, M3, M6, M8, M10) in the application's accounts;
 each function's x86 duration lines (``deploy_jobs.priced_lines``); and our cached Price List
 (``price_source.load_rate_card``). The planner (``arch.plan``) is pure. References the cache
 cannot answer are queued for ``costmap.arch_prices`` once the request commits (``arch_jobs``).
 
+M9 (5b-MOVES PR A2) reads, for an application with two or more ALBs in one VPC, scheme and
+IP address type, their listeners, rules and target groups (a Lambda function's too, by the ARN
+an action names), whether the snapshot read those lists in the Region (its coverage), and each
+ALB's hourly ``ConsumedLCUs`` and request metrics as stored (``map_metric_series``: the
+profile's series, or ``costmap.arch_lcus``'s). The plan names the series a card shown waits for
+(``ArchPlan.reads``; ``planned``, which the job uses too, so it reads those only). Each ALB
+without them says why (``arch_jobs.lcu_state``: not accepted, the month's limit, no resource
+role, past the job's first 200, being read now, waiting for tomorrow's budget, tried again
+later, failed on every try so far, or failed on every try and tried again in a week); when no
+job waits or runs, the read is queued once the request commits. A read that failed on every try
+and waits a week is started again at once when the connection's accepted limit is raised or
+its stack is updated since (that week's job is dropped first, Procrastinate's
+``procrastinate_cancel_job_v1``). The route itself never calls CloudWatch.
+
 Money is USD in ``…Usd`` and the reader's currency at today's rate in ``…Shown``, converted and
 rounded here, never on the web (CUR AC7, as ``deploy_routes._shown``); a total shown is the sum
 of the counted cards as shown, so the cards add up to it in every currency. Labels are names or
-short ids, never ARNs. M9 is deferred to PR A2 (``deferred``). Past ``MAX_NODES`` members or
-network nodes the moves cover the first ones and ``notes`` says so, never silently.
+short ids, never ARNs. No move is deferred now (``deferred``, kept for the web's type). Past
+``MAX_NODES`` members or network nodes the moves cover the first ones and ``notes`` says so, never
+silently; past them the load balancers' parts are not counted, so M9 says it couldn't check.
 """
 
 from __future__ import annotations
 
 import uuid
 from collections.abc import Iterable
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Literal
@@ -48,7 +64,7 @@ from cloudoptics.costmap import (
     price_source,
 )
 from cloudoptics.costmap import deploy_views as dv
-from cloudoptics.costmap.arch import detect
+from cloudoptics.costmap.arch import detect, lcus
 from cloudoptics.costmap.arch import plan as arch_plan
 from cloudoptics.costmap.arch.model import (
     ArchInput,
@@ -64,7 +80,8 @@ from cloudoptics.costmap.deploy_routes import DeployNotAvailableError
 from cloudoptics.costmap.model import MapNodeRecord
 from cloudoptics.costmap.moves.catalogue import load_moves, render_iac
 from cloudoptics.costmap.moves.schema import Move
-from cloudoptics.costmap.options.rates import bare_usage_type
+from cloudoptics.costmap.options.rates import RateCard, bare_usage_type
+from cloudoptics.costmap.profile.series import Series
 from cloudoptics.fx import view as fx_view
 from cloudoptics.fx.shown import ShownMoney, decimal_text
 from cloudoptics.identity.deps import Session, ViewerAccess
@@ -87,9 +104,15 @@ router = APIRouter(
 MAX_NODES = 5000
 MEMBERS_CUT = "We couldn't see all members of this application: the moves cover the first {n}."
 NETWORK_CUT = "We couldn't see all of the network around it: the moves cover the first {n} parts."
+LB_PARTS_CUT = (
+    "We couldn't see all of the load balancers' listeners, rules and target groups (over {n}), "
+    "so their quotas weren't checked."
+)
 #: ``analysis.engine.OPEN``: a dismissed, snoozed or done recommendation is not a move.
 OPEN = ["new", "assigned", "in_progress"]
 NETWORK_KINDS = ["subnet", "route_table", "nat_gateway", "vpce_gateway"]
+#: The parts of M9's load balancers (``collectors/compute.py``; each carries its VPC).
+LB_PART_KINDS = ["listener", "listener_rule", "target_group"]
 #: Lambda's x86 duration usage type as ``bare_usage_type`` gives it: no Region prefix, lower
 #: case (``EUW2-Lambda-GB-Second``; arm64's ends ``-ARM``).
 X86_DURATION = "lambda-gb-second"
@@ -132,14 +155,23 @@ COSTS = text(
     "WHERE snapshot_id = :s AND bucket = 'node' AND node_id = ANY(:ids) "
     "GROUP BY node_id, usage_type_group ORDER BY node_id, usage_type_group"
 )
-# Every application (not rejected, not merged away) using one of the NAT gateways, with its
-# answers (null when unanswered). The system "Shared" group (signal 'shared') is no application
-# and never answers, so it is not one (#233 review I2).
-NAT_USERS = text(
+# Every application (not rejected, not merged away) using one of the NAT gateways or M9's load
+# balancers, with its answers (null when unanswered). The system "Shared" group (signal
+# 'shared') is no application and never answers, so it is not one (#233 review I2).
+USERS = text(
     "SELECT m.node_id, a.live, a.downtime FROM map_membership m "
     "JOIN map_group g ON g.id = m.group_id LEFT JOIN map_group_answer a ON a.group_id = g.id "
     "WHERE m.snapshot_id = :s AND m.node_id = ANY(:ids) AND g.status <> 'rejected' "
     "AND g.signal <> 'shared' AND g.merged_into IS NULL ORDER BY m.node_id, m.group_id"
+)
+# Which describe calls the snapshot read in each Region (M9's quota check).
+COVERAGE = text("SELECT coverage FROM map_snapshot WHERE id = :s")
+# Target groups an M9 load balancer's listener or rule forwards to that the VPC read didn't
+# load: a Lambda function's has no VPC (PR #279 review N1: its targets count too).
+TARGET_GROUPS = text(
+    "SELECT node_id, kind, arn, native_id, account_id, region, az, vpc_id, subnet_id, name, "
+    "tags, cfn_stack, attrs FROM map_node WHERE snapshot_id = :s AND kind = 'target_group' "
+    "AND native_id = ANY(:arns) ORDER BY node_id LIMIT :limit"
 )
 RECS = text(
     "SELECT r.id, r.rule_id, r.provider_account_id AS account_id, r.region_id, r.resource_id, "
@@ -156,10 +188,12 @@ RECS = text(
 
 class ArchMoney(ApiModel):
     """A month (730 hours) of saving, or of the cost resilience adds. ``lowUsd`` and ``highUsd``
-    differ when a share is not known (M1: none to all of the NAT gateway's processing)."""
+    differ when a share is not known (M1: none to all of the NAT gateway's processing).
+    ``lowUsd`` null: up to ``highUsd``, the low end being under a cent (M9 where the added rule
+    evaluations can cost nearly all of it)."""
 
     direction: Literal["saves", "costs_more"]
-    low_usd: Decimal
+    low_usd: Decimal | None
     low_shown: ShownMoney | None = None
     high_usd: Decimal
     high_shown: ShownMoney | None = None
@@ -230,7 +264,7 @@ class ArchMovesView(ApiModel):
     period_days: int | None
     #: Prices we don't have yet are being fetched: read again later.
     prices_pending: bool
-    #: What the moves could not cover (``MEMBERS_CUT``, ``NETWORK_CUT``).
+    #: What the moves could not cover (``MEMBERS_CUT``, ``NETWORK_CUT``, ``LB_PARTS_CUT``).
     notes: list[str]
     cards: list[ArchCard]
     totals: ArchTotals
@@ -248,7 +282,10 @@ async def _inputs(
     tenant_id: uuid.UUID,
     group: Any,
     costed: Any,
-) -> tuple[ArchInput, list[str]]:
+    now: datetime,
+) -> tuple[ArchInput, list[str], list[MapNodeRecord], dict[str, Series]]:
+    """The planner's input (no ``lcu_reasons`` yet), the notes, M9's ALBs and their series as
+    stored."""
     s = costed.id
     cap = MAX_NODES
     notes: list[str] = []
@@ -271,14 +308,18 @@ async def _inputs(
             notes.append(NETWORK_CUT.format(n=f"{cap:,}"))
         for r in network:
             nodes.setdefault(r.node_id, build._record(r))
+    albs = arch_jobs.m9_albs(nodes[i] for i in sorted(shares) if i in nodes)
+    calls = await _lb_parts(session, s, albs, nodes, notes)
     ids = sorted(nodes)
     cost: dict[str, dict[str, Decimal]] = {}
     for r in await session.execute(COSTS, {"s": s, "ids": ids}):
         cost.setdefault(r.node_id, {})[r.usage_type_group] = Decimal(str(r.cost))
-    nats = sorted(i for i, x in nodes.items() if x.kind == "nat_gateway")
+    nats = {i for i, x in nodes.items() if x.kind == "nat_gateway"}
+    used = sorted(nats | {x.node_id for x in albs})
     users: dict[str, list[dict[str, str | None]]] = {}
-    for r in await session.execute(NAT_USERS, {"s": s, "ids": nats}) if nats else []:
+    for r in await session.execute(USERS, {"s": s, "ids": used}) if used else []:
         users.setdefault(r.node_id, []).append({"live": r.live, "downtime": r.downtime})
+    stored = await arch_jobs.stored_lcus(session, group.connection_id, albs)
     rules = sorted({rule for m in load_moves().moves.values() for rule in m.linked_rules})
     accounts = sorted({x.account_id for i, x in nodes.items() if i in shares})
     recs = tuple(
@@ -318,8 +359,91 @@ async def _inputs(
         users={k: tuple(v) for k, v in users.items()},
         recs=recs,
         lambda_use=lambda_use(lines),
+        lcus=lcus.reads(albs, stored, now),
+        requests=lcus.request_reads(albs, stored, now),
+        calls=calls,
     )
-    return inp, notes
+    return inp, notes, albs, stored
+
+
+@dataclass(frozen=True)
+class Planned:
+    """The application's plan, with what it was made from. The route and ``costmap.arch_lcus``
+    both make it here, so the job reads exactly the series a card shown waits for."""
+
+    inp: ArchInput
+    notes: list[str]
+    plan: arch_plan.ArchPlan
+    card: RateCard
+    misses: frozenset[tuple[str, str, str]]
+    #: The application's M9 ALBs, by node id (the job reads the first ``MAX_ALBS``).
+    albs: list[MapNodeRecord]
+    stored: dict[str, Series]
+
+    def wanted(self, now: datetime) -> list[tuple[MapNodeRecord, str]]:
+        return arch_jobs.wanted(self.plan.reads, self.albs, self.stored, now)
+
+    def again(self, reasons: dict[str, str]) -> arch_plan.ArchPlan:
+        """The plan with why each ALB's series aren't there (the same cards and reads)."""
+        if not reasons:
+            return self.plan
+        inp = replace(self.inp, lcu_reasons=reasons)
+        return arch_plan.make_plan(inp, self.card, self.misses)
+
+
+async def planned(
+    session: AsyncSession, tenant_id: uuid.UUID, group: Any, costed: Any, now: datetime
+) -> Planned:
+    inp, notes, albs, stored = await _inputs(session, tenant_id, group, costed, now)
+    regions = sorted({x.region for x in inp.nodes if x.region})
+    card = await price_source.load_rate_card(session, regions, now.date())
+    retry_after = now - timedelta(days=price_source.MISS_RETRY_DAYS)
+    misses = frozenset(
+        k
+        for k, m in (await price_source.load_misses(session, regions)).items()
+        if m.looked_at > retry_after
+    )
+    plan = arch_plan.make_plan(inp, card, misses)
+    return Planned(inp, notes, plan, card, misses, albs, stored)
+
+
+async def _lb_parts(
+    session: AsyncSession,
+    s: uuid.UUID,
+    albs: list[MapNodeRecord],
+    nodes: dict[str, MapNodeRecord],
+    notes: list[str],
+) -> dict[str, dict[str, str]]:
+    """Add the listeners, rules and target groups in M9's VPCs to ``nodes``; returns how the
+    snapshot read each of their describe calls by Region. Past ``MAX_NODES`` they are cut and
+    no verdict is returned, so M9 says the quotas couldn't be checked (never a pass)."""
+    if not albs:
+        return {}
+    vpcs = sorted({str(x.vpc_id) for x in albs})
+    params = {"s": s, "kinds": LB_PART_KINDS, "vpcs": vpcs, "limit": MAX_NODES + 1}
+    parts = list(await session.execute(NETWORK, params))
+    if len(parts) > MAX_NODES:
+        notes.append(LB_PARTS_CUT.format(n=f"{MAX_NODES:,}"))
+        return {}
+    for r in parts:
+        nodes.setdefault(r.node_id, build._record(r))
+    have = {x.arn or x.native_id for x in nodes.values() if x.kind == "target_group"}
+    named = {
+        str(arn)
+        for x in nodes.values()
+        if x.kind in ("listener", "listener_rule")
+        for action in x.attrs.get("Actions") or []
+        for arn in action.get("TargetGroupArns") or []
+    } - have
+    if named:
+        params = {"s": s, "arns": sorted(named), "limit": MAX_NODES}
+        for r in await session.execute(TARGET_GROUPS, params):
+            nodes.setdefault(r.node_id, build._record(r))
+    coverage = (await session.execute(COVERAGE, {"s": s})).scalar_one_or_none()
+    read = coverage.get("calls") if isinstance(coverage, dict) else None
+    if not isinstance(read, dict):
+        return {}
+    return {c: dict(read.get(c) or {}) for c in detect.ALB_CALLS}
 
 
 def _days(start: date, through: date) -> int:
@@ -393,7 +517,8 @@ async def architecture_moves(
 ) -> ArchMovesView:
     """The architecture moves of the application, in the conflict order, with what each saves
     or adds and why (advice only: nothing here changes AWS). A GET asks for the prices it is
-    missing; a HEAD does not (``platform/head.py``), and says the same."""
+    missing and for M9's capacity units; a HEAD does not (``platform/head.py``), and says the
+    same."""
     t = access.tenant_id
     group = await group_routes._group(session, t, group_id)
     costed = await cost_routes._costed(session, group.connection_id)
@@ -412,17 +537,18 @@ async def architecture_moves(
         totals=ArchTotals(saves_low_usd=zero, saves_high_usd=zero, costs_more_usd=zero),
     )
     if costed is not None and costed.start is not None:
-        inp, view.notes = await _inputs(session, t, group, costed)
-        regions = sorted({x.region for x in inp.nodes if x.region})
         now = datetime.now(UTC)
-        card = await price_source.load_rate_card(session, regions, now.date())
-        retry_after = now - timedelta(days=price_source.MISS_RETRY_DAYS)
-        misses = {
-            k
-            for k, m in (await price_source.load_misses(session, regions)).items()
-            if m.looked_at > retry_after
-        }
-        plan = arch_plan.make_plan(inp, card, frozenset(misses))
+        got = await planned(session, t, group, costed, now)
+        lcu = await arch_jobs.lcu_state(
+            session,
+            t,
+            group.connection_id,
+            group.id,
+            got.wanted(now),
+            frozenset(x.node_id for x in got.albs[arch_jobs.MAX_ALBS :]),
+            now,
+        )
+        inp, view.notes, plan = got.inp, got.notes, got.again(lcu.reasons)
         nodes = {x.node_id: x for x in inp.nodes}
         view.snapshot_id = costed.id
         view.state = "ready"
@@ -436,6 +562,11 @@ async def architecture_moves(
         )
         if not is_head(request):
             arch_jobs.prices_after_commit(session, t, plan.missing)
+            # Only series a card shown waits for (``got.wanted``): never a group M10 removed.
+            if lcu.queue:
+                if lcu.drop is not None:  # the week's wait, when the customer changed something
+                    await session.execute(arch_jobs.DROP_JOB, {"id": lcu.drop})
+                arch_jobs.lcus_after_commit(session, t, group.connection_id, group.id, lcu.at)
     shower = await fx_view.reader_shower(session, t, access.user.id, [], datetime.now(UTC).date())
     dv.show_ranges(view, shower)
     _add_up(view)
@@ -444,7 +575,8 @@ async def architecture_moves(
 
 def _add_up(view: ArchMovesView) -> None:
     """Each total shown is the sum of the counted cards as shown, so the cards the reader sees
-    add up to the total they see, in any currency (#233 review nit)."""
+    add up to the total they see, in any currency (#233 review nit). A card "up to" its high end
+    (``lowUsd`` null) adds nothing to the low total, as in ``plan.saves_low``."""
     t = view.totals
     for total, part, direction in (
         ("saves_low_shown", "low_shown", "saves"),
@@ -455,7 +587,10 @@ def _add_up(view: ArchMovesView) -> None:
         parts = [
             getattr(c.money, part)
             for c in view.cards
-            if c.counted and c.money is not None and c.money.direction == direction
+            if c.counted
+            and c.money is not None
+            and c.money.direction == direction
+            and (part != "low_shown" or c.money.low_usd is not None)
         ]
         if shown is None or not parts or any(x is None for x in parts):
             continue
