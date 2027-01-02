@@ -87,8 +87,9 @@ def outcome(i: Item, now: datetime = NOW) -> tuple[str | None, str]:
 
 
 def test_an_open_item_the_changed_rule_no_longer_finds_expires() -> None:
-    """Every kind of rule: without a check of its own (R7, a future one), from the bill alone
-    (R6b, R8), with a check that only a deletion passes (R1, R2), or its own (R3)."""
+    """Every kind of rule: without a check of its own (a future one), with a check that only
+    a deletion passes (R1, R2), its own (R3; R7 reads its tag), or from the bill or the
+    commitments alone (R6b, R8; OWN-CHECKS)."""
     for rule in ("R99_future", "R7_schedule_ec2", "R2_idle_lb", "R1_unattached_ebs", "R3_gp2_gp3"):
         stale = item(rule, status="new", stale=True, config={"volumeType": "gp2"})
         assert outcome(changed(stale)) == ("expired", "rule_changed"), rule
@@ -150,7 +151,9 @@ def test_an_item_marked_done_whose_rule_changed_is_verified_only_from_evidence()
     # check after a deploy): the last scan shows no change, and that is all it says (review
     # of #269, round 2: S-r1-1).
     assert outcome(changed(plain, stale=False)) == ("not_verified", "unchanged")
-    bill_only = replace(item("R6b_extended_support", done_at=DONE_AT, stale=True, missing=True),
+    # Known from the bill alone, without a check of its own (R6b and R8 check theirs since
+    # OWN-CHECKS: test_own_checks.py).
+    bill_only = replace(item("R99_future", done_at=DONE_AT, stale=True, missing=True),
                         bill_only=True)  # fmt: skip
     assert outcome(bill_only) == ("verified", "rule_no_longer_applies")
     assert outcome(changed(bill_only)) == ("not_verified", "rule_changed")
@@ -173,19 +176,19 @@ def test_an_item_marked_done_whose_rule_changed_is_verified_only_from_evidence()
 
 
 def test_marked_done_and_the_changed_rule_cannot_confirm_it_it_expires_after_10_days() -> None:
-    """Review of #269, round 1: S1. R6b and R8 have no check of their own and no resource to
-    watch, so once their rule changed nothing can confirm a row marked done (R7 and the other
-    clouds' rules: only its removal). It was stuck in ``not_verified``, told "verified as soon
-    as a scan sees it". It now says the rule cannot confirm it, and expires 10 days after it was
-    marked done: never credited, reopened if the rule finds it again. A rule with a check of its
-    own (R3) or a bill check (R10) keeps waiting for it, as any unconfirmed fix."""
+    """Review of #269, round 1: S1. A rule without a check of its own and no resource to
+    watch (then R6b and R8; here a future rule known from the bill alone) cannot confirm a row
+    marked done once it changed (the other clouds' rules: only its removal). It was stuck in
+    ``not_verified``, told "verified as soon as a scan sees it". It now says the rule cannot
+    confirm it, and expires 10 days after it was marked done: never credited, reopened if the
+    rule finds it again. A rule with a check of its own (R3, and R6b, R7, R8 since OWN-CHECKS)
+    or a bill check (R10) keeps waiting for it, as any unconfirmed fix."""
     ends = verification.RULE_CHANGED_FOR
     assert ends == timedelta(days=10)
     cases = {
-        "R6b_extended_support": {"missing": True},
-        "R8_savings_plan": {"missing": True},
-        "R7_schedule_ec2": {},
+        "R99_future": {"missing": True},
         "GCP1_idle_vm": {},
+        "DO4_idle_droplet": {},
     }
     for rule, kwargs in cases.items():
         for status in ("done", "not_verified"):
@@ -215,8 +218,17 @@ def test_marked_done_and_the_changed_rule_cannot_confirm_it_it_expires_after_10_
     nat = replace(_nat({"NatGateway-Hours": 24.0}, status="not_verified"),
                   done_at=NOW - timedelta(days=30))  # fmt: skip
     assert outcome(nat) == (None, "unchanged")
+    # R6b, R7 and R8 check the fix themselves (OWN-CHECKS): the bill, the tag, the purchase.
+    for rule, kwargs, code in (
+        ("R6b_extended_support", {"missing": True}, "unchanged"),
+        ("R8_savings_plan", {"missing": True}, "commitments_not_read"),
+        ("R7_schedule_ec2", {}, "not_scanned_since"),
+    ):
+        own = changed(item(rule, status="not_verified", done_at=NOW - ends, stale=True, **kwargs),
+                      bill_only="missing" in kwargs)  # fmt: skip
+        assert outcome(own) == (None, code), rule
     # The words: no promise a scan will verify it.
-    nv = changed(item("R8_savings_plan", done_at=DONE_AT, stale=True, missing=True),
+    nv = changed(item("R99_future", done_at=DONE_AT, stale=True, missing=True),
                  bill_only=True)  # fmt: skip
     note = verification._note(nv, verification.RULE_CHANGED, "not_verified")
     assert note == verification.NOT_VERIFIED_SAID["rule_changed"] == NOT_VERIFIED_NOTE
@@ -233,6 +245,7 @@ def _row(rule_id: str, version: int, engine_version: str | None = None) -> types
         sid=uuid.uuid4(), resource_type="ec2_instance", state="running", config={}, tags={},
         arn=None, state_since=seen, last_seen_at=seen, deleted_at=None,
         engine_version=engine_version or registry.ENGINE_VERSION,
+        first_detected_at=seen - timedelta(days=1), settings_fingerprint=None,
     )  # fmt: skip
 
 
@@ -341,6 +354,14 @@ async def nothing_counted(client: AsyncClient, tid: uuid.UUID, base: str, header
     assert (period.done_count, period.verified_count, period.realised_usd_month) == (0, 0, 0)
 
 
+@pytest.fixture
+def r7_without_its_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    """R7 as a rule without a check of its own, as the other clouds' rules are (their scans
+    are not in this test world). R7 reads its schedule tag itself since OWN-CHECKS
+    (test_own_checks.py)."""
+    monkeypatch.delitem(verification.CHECKS, "R7_schedule_ec2")
+
+
 async def schedule_world(client: AsyncClient, login, owner_sql, world):  # type: ignore[no-untyped-def]  # noqa: F811
     """A scanned account with a staging server R7 schedules (``test_schedule_rule``)."""
     tenant, connection, _, headers = await setup(client, login, owner_sql)
@@ -368,9 +389,9 @@ async def test_a_rule_fix_expires_the_open_items_it_no_longer_finds(
     world,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """R7 has no check of its own: before, the row was verified and credited its estimate.
-    It expires now, nothing is counted, and it opens again when the rule finds it again,
-    stamped with the rule's new version."""
+    """Before, the row was verified and credited its estimate (R7 had no check of its own;
+    now no scan since the row opened shows its tag). It expires now, nothing is counted, and
+    it opens again when the rule finds it again, stamped with the rule's new version."""
     tid, headers, base, r7 = await schedule_world(client, login, owner_sql, world)
     assert row(owner_sql, r7["id"]) == ("new", None, None, 1)
 
@@ -425,6 +446,7 @@ async def test_marked_done_and_the_rule_changed_only_evidence_verifies_it(
     owner_sql,
     world,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
+    r7_without_its_check: None,
 ) -> None:
     """Marked done four days ago; the fixed rule no longer finds the server: not verified
     (before: verified, the rule's absence read as the fix). Then the server is deleted in
@@ -460,6 +482,7 @@ async def test_marked_done_and_the_changed_rule_cannot_confirm_it_it_expires(
     owner_sql,
     world,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
+    r7_without_its_check: None,
 ) -> None:
     """Review of #269, round 1: S1. Marked done, and the fixed rule no longer finds it: not
     verified, then expired 10 days after it was marked done, on the job's own path; nothing
@@ -496,9 +519,9 @@ async def test_an_engine_change_is_a_rule_change_for_every_rule(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Review of #269, round 1: S2. A change to the shared path (here the resources the engine
-    reads) under a new ``ENGINE_VERSION``: R7, which has no check of its own, no longer finds
-    the server. Before, the row was verified and credited its estimate at an unchanged rule
-    version. It expires now; rows still found carry the new engine version."""
+    reads) under a new ``ENGINE_VERSION``: R7 no longer finds the server, and no scan since
+    the row opened shows its tag. Before, the row was verified and credited its estimate at an
+    unchanged rule version. It expires now; rows still found carry the new engine version."""
     tid, headers, base, r7 = await schedule_world(client, login, owner_sql, world)
     assert owner_sql("SELECT engine_version FROM recommendation WHERE id = %s", r7["id"]) == [
         (registry.ENGINE_VERSION,)
@@ -527,7 +550,9 @@ async def done_days_ago(  # type: ignore[no-untyped-def]
     r = await client.patch(f"{base}/{rec_id}", json={"status": "done"}, headers=headers)
     assert r.status_code == 200, r.text
     owner_sql(
-        "UPDATE recommendation SET done_at = now() - %s * interval '1 day' WHERE id = %s",
+        "UPDATE recommendation SET done_at = now() - %s * interval '1 day', "
+        "first_detected_at = now() - (%s + 1) * interval '1 day' WHERE id = %s",
+        days,
         days,
         rec_id,
     )
@@ -563,9 +588,10 @@ async def test_after_a_version_bump_the_daily_check_waits_for_a_run(
     kind: str,
 ) -> None:
     """Review of #269, round 2: S-r1-1 (the reviewer's probe A). Marked done 11 days ago, and
-    R7 (no check of its own) still finds the server. A deploy bumps R7's version or
-    ``ENGINE_VERSION``, and the daily check (06:23 UTC) runs before the next analysis run:
-    every row still carries the old version, so each reads as found by a changed rule. Before,
+    R7 still finds the server (untagged: its own check sees no change). A deploy bumps R7's
+    version or ``ENGINE_VERSION``, and the daily check (06:23 UTC) runs before the next
+    analysis run: every row still carries the old version, so each reads as found by a changed
+    rule. Before,
     the row expired at once, told nothing confirmed the change, and the run then opened it
     again as new: the customer's mark was lost. Only a run shows what the new version no
     longer finds, so the row stays not verified, as the last scan shows, and the run stamps it
@@ -619,6 +645,7 @@ async def test_a_done_row_that_expired_and_opened_again_is_dated_from_its_own_cl
     owner_sql,
     world,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
+    r7_without_its_check: None,
 ) -> None:
     """Review of #269, round 2: S-r1-2 (the reviewer's probe B). Marked done 11 days ago (21
     Dec); the fixed rule no longer finds the server, so the row expires; the rule finds it
@@ -773,7 +800,7 @@ async def held_at_store(
     waited = False
     started: list[asyncio.Task[Any]] = []
 
-    async def store(session, tenant_id, scored, generation):  # type: ignore[no-untyped-def]
+    async def store(session, tenant_id, scored, generation, **kw):  # type: ignore[no-untyped-def]
         nonlocal waited
         generations.append(generation)
         if not started:
@@ -785,7 +812,7 @@ async def held_at_store(
                     waited = True
                     break
                 await asyncio.sleep(0.05)
-        return await real(session, tenant_id, scored, generation)
+        return await real(session, tenant_id, scored, generation, **kw)
 
     monkeypatch.setattr(engine, "store", store)
     await engine.run_analysis(tid, now=datetime.now(UTC))

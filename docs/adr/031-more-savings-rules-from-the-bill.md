@@ -1127,6 +1127,12 @@ Decision:
    clicks would leave the row stuck (defect shape 9, a stay rule with no exit). Own evidence
    for these rules is a follow-up (OWN-CHECKS: a bill check for R6b, the schedule tag for R7,
    a purchased plan for R8), after which a bump no longer strands a real fix.
+   **Amended 1 Jan 2027 (OWN-CHECKS):** R6b, R7 and R8 now have checks of their own (section
+   "Own checks and the workspace's settings"), so a row of theirs marked done under a changed
+   rule waits, `not_verified`, for its check to see the fix and is credited then, with words
+   that say so; it no longer ends `expired` at 10 days. The 10-day end and the
+   `DONE_EXPIRED_SAID` words now apply to the rules still without one: the GCP, Azure and
+   DigitalOcean rules.
 5. A CI guard (`apps/api/tests/test_rule_versions.py`) fails with "bump the rule version" when
    the code that decides what a rule finds changes under the same version.
    `apps/api/tests/data/rule_digests.json` keeps each rule's version and a digest of that
@@ -1205,6 +1211,12 @@ Decision:
    of its own for each of those rules, so silence is never credited) and SETTINGS-VERSION
    (docs/11b §3.5 plans a settings version stored with each recommendation; it is not built;
    a settings fingerprint per row, compared as the rule version is, would close it).
+   **Amended 1 Jan 2027:** both follow-ups are built (next section). R6b, R7 and R8 are no
+   longer credited for silence: each is verified only from its own evidence. A change to a
+   setting a rule reads is read as a rule change. Still not covered: the GCP, Azure and
+   DigitalOcean rules, whose rows a rule stops finding at an unchanged version and unchanged
+   settings (a metrics gap, say) are still `verified` and credited; and R1 to R6, which go
+   `resolved_externally`, credited only from the bills.
 
 Sources for this section, all read 31 Dec 2026:
 
@@ -1232,6 +1244,117 @@ Sources for this section, all read 31 Dec 2026:
   Optimization Hub proportionally reduces the estimated savings for Savings Plans
   recommendations based on the costs of idle EC2 instances that can be stopped":
   https://docs.aws.amazon.com/cost-management/latest/userguide/coh-cost-efficiency.html
+
+## Own checks and the workspace's settings (OWN-CHECKS, SETTINGS-FINGERPRINT, 1 Jan 2027)
+
+Two gaps decision 8 left: R6b, R7 and R8 had no check of their own, so the rule no longer
+finding a row was read as the customer's fix and credited; and the workspace's own setting
+change (a narrower non-production pattern, a higher idle threshold) withdrew rows the same
+way, at unchanged rule versions. Each check returns verified, not yet, or couldn't check,
+stores its evidence in the row's `verification` as the other checks do (`check`, `outcome`,
+`checkedAt`, `estimateUsdMonth`), and an unread fact is "couldn't check", never a stop.
+
+1. **R6b, from the bill.** A bill check as for R10 and the others (`bill_check`): no Extended
+   Support line for the row's database or cluster on both of the account's two newest
+   complete bill days (`newest_bill_days`, `complete_day`), both known (the account billed
+   something in the Region that day), and none on the newest day, still filling. A line
+   counts whatever its quantity. Lines are read from the row's own service (AmazonRDS, or
+   AmazonEKS for a cluster: `BILLED_SERVICE` may now be read from the row) and matched on
+   "extendedsupport" without case, as the rule finds them. AWS: the RDS charge "automatically
+   stops" once the database is upgraded to a version in standard support or deleted; an EKS
+   cluster rolled back onto extended support has "extended support charges resume". A
+   partial newest day never counts as a stopped day. Open and no longer found while still
+   billed: `expired`, as the other bill rules.
+2. **R7, from the scan.** The fix is the tag the scheduler stack acts on: the exact key
+   `cloudoptics:schedule` (EC2 and RDS tag keys are case-sensitive, and the stack reads this
+   key only), with a value the stack reads, parsed as the stack parses it
+   (`infra/cloudformation/scheduler/scheduler.py`; a test compares the two minute by minute
+   over a week). Only a scan taken after the row opened (`first_detected_at`) counts: the
+   scan the rule found it in, or an older one, is "couldn't check" (`not_scanned_since`),
+   whatever it shows. A value the stack cannot read, or one that never stops the resource, is
+   `schedule_tag_unreadable`. Credited the share of the week the schedule stops it
+   (`cost_now` times that share, in `Decimal`, rounded once), at most the row's estimate.
+   Another tool's `Schedule` tag or another case of the key: not this fix (`unchanged`).
+   Open and no longer found without the tag: `resolved_externally`, as R1 to R6 (credited
+   only from the bills).
+3. **R8, from the commitments we read.** The fix: an active (`state`) Compute or EC2
+   Instance Savings Plan, or EC2 Reserved Instance, that started after the row opened, listed
+   by the newest read of the payer's commitments that did not fail (`sync_run`
+   `commitments.refresh`; a plan no longer listed, returned or retired, is not read as held).
+   A SageMaker or Database plan, an RDS reservation, a queued plan or one held from before do
+   not count. Credited the row's estimate times the hourly commitment bought (a plan's
+   `commitment`; a reservation's hourly charges plus its upfront fee over its term at 730
+   hours a month) over the one advised, at most 1. Without such a purchase: if the newest read
+   listed every account and Region (`error_code` NULL) and started after the row opened,
+   `no_commitment_bought`; otherwise `commitments_not_read`. Open and no longer offered
+   (`COMMITMENT_RULES`): `expired` with either, never credited, reopened if offered again
+   (defect shape 41: an offer that vanished is not a purchase). The bill's Savings Plan and RI
+   lines were considered: the stored daily rows (`cost_daily`, `cost_resource_daily`) keep
+   the covered usage and fees (`commitment_kind`) but no plan ARN or start date, so they
+   cannot tell a plan bought after the row from one held before; the commitments table can.
+4. **The settings fingerprint.** Each row stores `settings_fingerprint` (migration 0100,
+   nullable text, no backfill; row level security and grants are the table's): a digest of
+   only the settings its rule reads, as the rule reads them (`verification.RULE_READS`:
+   idle threshold and days for R4, R5 and the idle rules of the other clouds; for R7 those,
+   the non-production pattern and tag keys, and whether its R4 rule is off; the ignore tag
+   for the bill rules, which read it on the bill's tags). A test keeps `RULE_READS` equal to
+   what the rule digest guard sees each rule read, so a rule that starts reading a setting
+   fails CI until it is listed. The run stamps it each time the rule stores the row. A row
+   whose fingerprint differs from the settings now is read as a rule change
+   (`Item.settings_changed`, decision 3 and 4): evidence only; open, no longer found and no
+   evidence → `expired` with check `settings_changed` and its own words; marked done under a
+   rule without a check of its own → `not_verified`, then `expired` 10 days after it was
+   marked done; a run that finds it again reopens it (the same upsert as decision 4). The
+   daily check reads the newest run for these rows too, so a row the latest run still found
+   waits for a run under the new settings. Whether a rule is off and the ignore tag on a
+   scanned resource stay `suppressed`, as before. A rule reading no setting has no
+   fingerprint (R8 nets the open R4-R7 rows, not settings, and checks the purchase itself).
+   Schedule hours and the time zone set R7's tag value and saving, not what it finds, so a
+   change to them is not a settings change. A row stored before the column (NULL) is decided
+   exactly as before: no expiry on deploy; the next run that finds it stamps it.
+5. **Words.** New check codes have words in `SAID`, and the web's `check-words.json` stays
+   equal to them. A fix a check can still see is told it is credited once the check sees it
+   (`NOT_VERIFIED_SAID`: `schedule_tag_unreadable`, `no_commitment_bought`,
+   `commitments_not_read`); one nothing can confirm is told it will not be
+   (`DONE_EXPIRED_SAID["settings_changed"]`; review of #269, round 2: n-r1-3). The app's JS
+   grew by 279 bytes gzipped (306,630 to 306,909 of the 307,200-byte budget, not raised).
+6. **Versions.** No rule's code changed, so no rule version moved. The engine entry of the
+   digest guard was recorded at the same `ENGINE_VERSION` with the reason in the file: the run
+   stores one more column; what is found, its key and its status are unchanged.
+
+Left out: a Savings Plan the refresh does not list (one held in a member account, which
+Cloudoptics sees only through Cost Explorer, without a start date) does not count; after a partial purchase
+the next step of the ladder is not advised as a new row while the verified row stands (one row
+per payer); `first_detected_at` is kept when a row reopens, so a purchase between the first
+opening and a reopen still counts.
+
+Sources for this section, all read 1 Jan 2027:
+
+- Amazon RDS User Guide, "Amazon RDS Extended Support charges" ("automatically stops" when
+  you upgrade to a version in standard support or delete the database):
+  https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/extended-support-charges.html
+- Amazon EKS User Guide, Kubernetes versions on extended support ("If you roll back from a
+  version under standard support to a version under extended support, extended support
+  charges resume for that cluster"):
+  https://docs.aws.amazon.com/eks/latest/userguide/kubernetes-versions-extended.html
+- AWS Data Exports, CUR 2.0 line item columns (`SavingsPlanCoveredUsage`, `DiscountedUsage`,
+  `RIFee`, `SavingsPlanRecurringFee`): https://docs.aws.amazon.com/cur/latest/userguide/table-dictionary-cur2-line-item.html
+- AWS Data Exports, Savings Plans in the CUR: https://docs.aws.amazon.com/cur/latest/userguide/cur-sp.html
+- Savings Plans API Reference, SavingsPlan (`state`: payment-pending, payment-failed, active,
+  retired, queued, queued-deleted, pending-return, returned; `savingsPlanType`: Compute,
+  EC2Instance, SageMaker, Database; `start`; `commitment`, hourly):
+  https://docs.aws.amazon.com/savingsplans/latest/APIReference/API_SavingsPlan.html
+- Amazon EC2 API Reference, ReservedInstances (`state`, `start`, `fixedPrice`,
+  `usagePrice`): https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ReservedInstances.html
+- Savings Plans User Guide, "How Savings Plans apply to your AWS usage" (active plans apply
+  automatically; Reserved Instances first):
+  https://docs.aws.amazon.com/savingsplans/latest/userguide/sp-applying.html
+- Amazon EC2 User Guide, "Tag your Amazon EC2 resources" ("Tag keys and values are
+  case-sensitive"): https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/Using_Tags.html
+- Amazon RDS User Guide, "Tagging Amazon RDS resources" ("Tag keys are case-sensitive"; the
+  value's characters exclude ";"): https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_Tagging.html
+- PostgreSQL 16, ALTER TABLE ("If no DEFAULT is specified, NULL is used. In neither case is a
+  rewrite of the table required"): https://www.postgresql.org/docs/16/sql-altertable.html
 
 ## Consequences
 

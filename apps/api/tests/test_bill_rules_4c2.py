@@ -1470,7 +1470,8 @@ def test_the_bill_shows_whether_each_fix_was_made() -> None:
     it shows it, the row expires (and opens again if the rule finds it again)."""
     assert {
         "R10_idle_nat", "R15_idle_vpc_endpoint", "R3b_rds_piops_gp3", "R14_s3_ia_reads",
-        "R14_s3_int_frequent", *NEW_RULES} == verification.BILLED_RULES  # fmt: skip
+        "R14_s3_int_frequent", "R6b_extended_support",  # R6b: OWN-CHECKS
+        *NEW_RULES} == verification.BILLED_RULES  # fmt: skip
     cases: dict[str, tuple[str, list[dict[str, float]], list[dict[str, float]]]] = {
         IO1: ("ebs_gp3_billed",
               [{"EBS:VolumeUsage.gp3": 16.0}],

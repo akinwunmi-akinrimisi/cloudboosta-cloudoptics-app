@@ -735,7 +735,9 @@ async def test_advisory_nets_open_savings_and_shows_fx_stress(
     assert "7 days" in detail["fix"]["checklist"][2]
     assert "other_savings_netted" in detail["confidenceNotes"]
 
-    # Turned off, it goes away.
+    # Turned off, it goes away: no plan was bought since, so it expires, not counted, and
+    # opens again if turned on and advised again (OWN-CHECKS: R8 checks the purchase itself;
+    # before, resolved outside Cloudoptics).
     r = await client.put(
         f"/v1/tenants/{tid}/rule-settings",
         json={"disabledRules": ["R8_savings_plan"]},
@@ -747,7 +749,7 @@ async def test_advisory_nets_open_savings_and_shows_fx_stress(
         "SELECT status FROM recommendation WHERE tenant_id = %s AND rule_id = 'R8_savings_plan'",
         tid,
     )
-    assert status == [("resolved_externally",)]
+    assert status == [("expired",)]
 
 
 async def test_advisory_states_and_usd_tenants(

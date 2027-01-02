@@ -46,7 +46,12 @@ from cloudoptics.metrics.puller import load_usage
 from cloudoptics.platform.db import get_sessionmaker, scope
 from cloudoptics.platform.ids import uuid7
 from cloudoptics.platform.settings import get_settings
-from cloudoptics.recommendations.verification import NEWEST_RUN, lock_workspace, verify
+from cloudoptics.recommendations.verification import (
+    NEWEST_RUN,
+    lock_workspace,
+    settings_fingerprint,
+    verify,
+)
 
 CONFIDENCE_WEIGHT = {"high": 1.0, "medium": 0.7, "low": 0.4}
 RISK_WEIGHT = {"low": 1.0, "medium": 0.6, "high": 0.3}
@@ -165,9 +170,17 @@ class UnregisteredRuleError(LookupError):
     """A candidate carries a rule ID the registry does not know: it has no version."""
 
 
-def _row(s: Scored, generation: int, versions: dict[str, int] | None = None) -> dict[str, Any]:
+def _row(
+    s: Scored,
+    generation: int,
+    versions: dict[str, int] | None = None,
+    *,
+    settings: RuleSettings | None = None,
+) -> dict[str, Any]:
     """The stored row; its ``rule_version`` is the registry's, the version of the rule that
-    found it this run (verification reads it: ``recommendations.verification``)."""
+    found it this run, and its ``settings_fingerprint`` that of the workspace settings the
+    rule read to find it (``settings``; none given, none stored). Verification reads both
+    (``recommendations.verification``)."""
     c = s.candidate
     versions = rule_versions() if versions is None else versions
     if c.rule_id not in versions:
@@ -177,6 +190,9 @@ def _row(s: Scored, generation: int, versions: dict[str, int] | None = None) -> 
         "type": c.type,
         "rule_id": c.rule_id,
         "rule_version": versions[c.rule_id],
+        "settings_fingerprint": (
+            None if settings is None else settings_fingerprint(c.rule_id, settings)
+        ),
         "rule_config": json.dumps(c.rule_config),
         "generation": generation,
         "resource_ref": (
@@ -209,7 +225,8 @@ def _row(s: Scored, generation: int, versions: dict[str, int] | None = None) -> 
 # A row found again after it expired or was resolved opens again, and forgets its earlier
 # mark, check and saving, as a reopen by hand does (``recommendations.routes.SET_STATUS``,
 # the same columns: ``test_rule_changes``): a later close is dated, and its saving measured,
-# from its own days (review of #269, round 2: S-r1-2).
+# from its own days (review of #269, round 2: S-r1-2). Each row found is stamped with the
+# fingerprint of the settings it was found under (SETTINGS-FINGERPRINT).
 UPSERT = text(
     "INSERT INTO recommendation (id, tenant_id, fingerprint, type, rule_id, rule_version, "
     "rule_config, generation_id, resource_ref, provider, provider_account_id, region_id, "
@@ -217,12 +234,13 @@ UPSERT = text(
     "current_config, recommended_config, cost_now_usd_month, cost_after_usd_month, "
     "savings_basis, effort, reversibility, restart_required, risk_score, risk_level, "
     "risk_factors, confidence, confidence_notes, priority_score, evidence, fix, "
-    "engine_version) VALUES (:id, :t, :fingerprint, :type, :rule_id, :rule_version, "
+    "engine_version, settings_fingerprint) VALUES (:id, :t, :fingerprint, :type, :rule_id, "
+    ":rule_version, "
     "CAST(:rule_config AS jsonb), :generation, :resource_ref, :provider, :account_id, :region_id, "
     ":resource_id, :title, CAST(:current_config AS jsonb), CAST(:recommended_config AS jsonb), "
     ":cost_now, :cost_after, :basis, :effort, :reversibility, :restart, :risk_score, "
     ":risk_level, CAST(:risk_factors AS jsonb), :confidence, CAST(:confidence_notes AS jsonb), "
-    ":priority, CAST(:evidence AS jsonb), CAST(:fix AS jsonb), :engine) "
+    ":priority, CAST(:evidence AS jsonb), CAST(:fix AS jsonb), :engine, :settings_fingerprint) "
     "ON CONFLICT (tenant_id, fingerprint) DO UPDATE SET type = EXCLUDED.type, "
     "rule_version = EXCLUDED.rule_version, rule_config = EXCLUDED.rule_config, "
     "generation_id = EXCLUDED.generation_id, resource_ref = EXCLUDED.resource_ref, "
@@ -236,6 +254,7 @@ UPSERT = text(
     "risk_factors = EXCLUDED.risk_factors, confidence = EXCLUDED.confidence, "
     "confidence_notes = EXCLUDED.confidence_notes, priority_score = EXCLUDED.priority_score, "
     "evidence = EXCLUDED.evidence, fix = EXCLUDED.fix, engine_version = EXCLUDED.engine_version, "
+    "settings_fingerprint = EXCLUDED.settings_fingerprint, "
     "last_evaluated_at = now(), status = CASE WHEN recommendation.status IN "
     "('resolved_externally', 'expired') THEN 'new' ELSE recommendation.status END, "
     "done_at = CASE WHEN recommendation.status IN ('resolved_externally', 'expired') "
@@ -259,13 +278,19 @@ UPSERT = text(
 
 
 async def store(
-    session: AsyncSession, tenant_id: uuid.UUID, scored: list[Scored], generation: int
+    session: AsyncSession,
+    tenant_id: uuid.UUID,
+    scored: list[Scored],
+    generation: int,
+    *,
+    settings: RuleSettings,
 ) -> dict[str, int]:
+    """Store the rows found, under ``settings``: the workspace settings the run read."""
     ids: dict[str, uuid.UUID] = {}
     versions = rule_versions()
     for s in scored:
         params = {
-            **_row(s, generation, versions),
+            **_row(s, generation, versions, settings=settings),
             "id": uuid7(),
             "t": tenant_id,
             "engine": registry.ENGINE_VERSION,
@@ -339,7 +364,7 @@ async def run_analysis(
         # has read it and not yet committed.
         newest = (await session.execute(NEWEST_RUN, {"t": tenant_id})).scalar()
         generation = max(int(time.time() * 1000), (newest or 0) + 1)
-        result = await store(session, tenant_id, scored, generation)
+        result = await store(session, tenant_id, scored, generation, settings=ctx.settings)
         # Rows this run did not produce are checked: fixed, gone or changed elsewhere.
         checked = await verify(
             session,

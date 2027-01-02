@@ -1291,10 +1291,13 @@ def test_the_bill_shows_whether_the_charge_stopped() -> None:
     assert outcome(billed_item(PIOPS, {"RDS:GP3-Storage": 6.7, "RDS:IO2-PIOPS": 1})) == EXPIRED
     assert outcome(billed_item(PIOPS, {})) == EXPIRED  # deleted, not moved to gp3
     assert outcome(billed_item(PIOPS, {"RDS:PIOPS-Storage": 6.7})) == EXPIRED
-    # Rules without a bill check keep the default check (R6b: no longer found counts).
-    assert "R6b_extended_support" not in verification.CHECKS
-    assert outcome(billed_item("R6b_extended_support", {})) == (
-        "implemented", "rule_no_longer_applies", "verified")  # fmt: skip
+    # R6b reads its bill too (OWN-CHECKS; before, no longer found counted): the Extended
+    # Support charge stopped on both complete days, or not.
+    es = "R6b_extended_support"
+    assert es in verification.BILLED_RULES
+    assert outcome(billed_item(es, {})) == ("implemented", "extended_support_not_billed",
+                                            "verified")  # fmt: skip
+    assert outcome(billed_item(es, {"ExtendedSupport:Yr1-Yr2:MySQL5.7": 24})) == EXPIRED
 
 
 def test_the_bill_shows_whether_the_bucket_moved() -> None:
