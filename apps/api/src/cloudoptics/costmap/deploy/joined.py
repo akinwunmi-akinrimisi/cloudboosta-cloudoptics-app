@@ -44,8 +44,17 @@ This module turns what the report job read into the ones nothing else writes:
   absent when a summed line lacks it (never a partial sum, X9);
 - ``bill.qty:<driver>``: Σ usage quantity of the lines each driver of the workload's option
   names (``gate.billed_quantities``), absent when a line can't be told apart (fail closed);
-- ``bill.extended_support_hours`` (EKS), ``bill.aurora_io_optimized`` and ``bill.io_share``
-  (Aurora) from those drivers.
+- ``bill.extended_support_hours`` (EKS), ``bill.aurora_io_optimized`` and ``bill.aurora_mixed``
+  (Aurora) from those drivers;
+- ``bill.io_share`` (Aurora Standard): the I/O lines' list cost over the list cost of the lines
+  the storage switch reprices (instance hours and ACU capacity, storage, I/O); unknown when one
+  of them has no list cost. Not over the cluster's whole Aurora bill (review #280 S1): backup,
+  Backtrack, replicated write I/O, snapshot export and Extended Support have one price under
+  both configurations (AmazonRDS bulk offer, eu-west-2, 20261218175724), so they cannot change
+  the saving and would only hide it behind M23's 25% screen, which chooses what to price
+  (ADR-024, "screening only"). AWS: "To find out whether it lowers costs for your workload,
+  compare your instance, storage, and I/O costs under both configurations" (Amazon Aurora
+  storage, read 1 Jan 2027).
 
 **History** (``history_of``): the hours the Monte Carlo draws pick whole local days from, with
 their local hour and weekday, and the UTC hour of the week of the drawn month's hour 0 (local
@@ -383,7 +392,7 @@ def bill_facts(
         "io_optimized",
     }:
         # Review #262 B1: lines the switch reprices that no term counts (another instance
-        # class, Serverless capacity) count in the cluster's spend, and M23 can't price them.
+        # class, Serverless capacity) make the cluster mixed: M23 can't price them.
         repriced = {u: c for u, c in billed.unnamed.items() if _repriced(u)}
         classes = {*billed.usage_types.get("instance_hours", ())}
         classes |= {u for u in repriced if u.startswith("instanceusage")}
@@ -394,6 +403,9 @@ def bill_facts(
         elif storage == {"standard"}:
             out["aurora_io_optimized"] = False
             out["aurora_mixed"] = mixed
+            # The share is of the lines the switch reprices (module doc; review #280 S1). A
+            # line without its whole list cost is None here (``gate.billed_quantities``), so
+            # the share is unknown, never worked out on part of them (X9).
             costs = [*billed.list_usd.values(), *repriced.values()]
             io = billed.list_usd.get("io_requests", Decimal(0))
             if io is not None and all(c is not None for c in costs):

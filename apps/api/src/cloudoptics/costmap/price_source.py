@@ -17,10 +17,35 @@ public bulk file for eu-west-2, version 20261216201215, read 25 Dec 2026). Place
 (``$variant`` …) are left out of the call, so one fetch caches every variant and the rate card
 picks one. ``usagetype__bare`` is sent as ``CONTAINS`` and checked exactly by the rate card.
 
-**Pacing.** "Some Price List Query API and Price List Bulk API operations are throttled by using a
-token bucket scheme to maintain service availability." GetProducts: bucket 10, refill 5 a second,
-per account and Region (https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/billing-limits.html,
-read 20 Dec 2026). ``TokenBucket`` keeps us under it.
+**Pacing** (PRICE-QUOTA, review #262 RN3 and #280, 1 Jan 2027). "Some Price List Query API and
+Price List Bulk API operations are throttled by using a token bucket scheme to maintain service
+availability. These quotas are per AWS account on a per Region basis." GetProducts: bucket 10,
+refill 5 a second (https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/billing-limits.html,
+read 1 Jan 2027). Every call goes to us-east-1, so every process that calls it (the API, each
+worker, a deploy's old and new worker side by side) shares one bucket: ``SharedBucket``, one
+row of ``aws_price_quota`` (migration 0095), paced a tenth under AWS's (9, refilled at 4.5 a
+second, ``PACED_BURST``, ``PACED_RATE``) so calls that leave on time but reach AWS bunched
+still fit. Each call first books the next start time the bucket allows, in one atomic
+statement (the generic cell rate algorithm: the row holds when the bucket is next empty at the
+sustained rate, ``next_at``), on a connection held for that statement and its commit only
+(a few milliseconds against a GetProducts round trip of a tenth of a second or more), waiting
+at most ``QUOTA_LOCK_TIMEOUT_S`` for the row's lock, then sleeps with no connection held and
+calls. The wait is worked out on the database's clock alone (one clock for every process).
+Bookings are served in the order they are made, so N jobs that keep calling share the 4.5 a
+second in turn: a switch that widens 400 refs while N - 1 other price jobs keep calling takes
+about 89 x N s (400 x N / 4.5; at least 87 s alone, at the pace of one round trip a call if
+that is slower). A worker runs 2 jobs at once (``worker_concurrency``), so N is 2 (about 178 s)
+and 4 while a deploy runs two workers (about 356 s: past ``costmap.arch_prices``' 5 minutes,
+which then writes nothing for that group; the old version stays, and the next price job that
+fetches the group switches it). botocore retries a throttle itself (standard mode, its
+default: 3 attempts; the boto3 retries guide, read 1 Jan 2027); one that outlasts the retries
+fails its (service, Region) for the run as before, and is logged with its ``error_summary``
+(``costmap.prices.fetch_failed``, ``costmap.prices.widen_failed``). A booking that fails (the
+database unreachable, the table missing, the row held past the lock timeout) paces the job
+with its own ``TokenBucket`` for ``QUOTA_RETRY_S``, then the row is tried again; the job logs
+``costmap.prices.quota_unshared`` once each time it starts pacing alone. That bucket holds one
+call (4.5 a second, no burst), so jobs that fall back together send one call each at once, not
+9 each.
 
 **All or nothing.** ``refresh_prices`` fetches every ref of one (service, Region) before writing
 any of it, then writes the group in one transaction. A fetch in a new Price List version is
@@ -130,14 +155,15 @@ from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, 
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
-from typing import Any
+from typing import Any, Protocol
 
 import structlog
 from botocore.exceptions import BotoCoreError, ClientError
 from pydantic import ValidationError
 from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from cloudoptics.costmap.options.rates import (
     SPOT_SERVICE,
@@ -148,11 +174,33 @@ from cloudoptics.costmap.options.rates import (
     rows_from_price_list,
 )
 from cloudoptics.costmap.options.schema import PLACEHOLDERS, PriceRef
+from cloudoptics.platform.db import get_engine
+from cloudoptics.platform.logs import error_summary
 
 #: The Price List Query API endpoint Region.
 PRICING_REGION = "us-east-1"
+#: AWS's GetProducts quota: "Token bucket size" 10, "Refill rate per second" 5 (AWS Billing and
+#: Cost Management quotas, read 1 Jan 2027).
 GET_PRODUCTS_RATE = 5.0
 GET_PRODUCTS_BURST = 10
+#: What the app paces itself to: a tenth under AWS's bucket (review #280 N1), so calls that
+#: leave on time but reach AWS bunched (one slower TLS handshake, one slower page) still fit.
+PACED_RATE = GET_PRODUCTS_RATE * 0.9
+PACED_BURST = GET_PRODUCTS_BURST - 1
+#: How long a booking waits for the quota row's lock before it gives up and paces alone
+#: (review #280 S2; PostgreSQL 16 ``lock_timeout``). A booking holds the row for one statement
+#: and its commit, a few milliseconds: a row held this long is a stall, not a queue.
+QUOTA_LOCK_TIMEOUT_S = 2
+#: After a failed booking a job paces alone this long, then tries the shared row again
+#: (review #280 N3): one try a minute, so a stalled row or a busy pool costs a job at most one
+#: lock timeout (or pool timeout) a minute, not one a call.
+QUOTA_RETRY_S = 60.0
+#: ``aws_price_quota``'s row for GetProducts in its one Region (module doc, pacing).
+GET_PRODUCTS_QUOTA = f"pricing:GetProducts:{PRICING_REGION}"
+#: A reservation further ahead than this is no queue of our own jobs (each holds one at a time;
+#: 60 s is 300 of them at 5 a second): the database clock moved back, so the bucket starts
+#: again from now instead of making every price job wait for the clock to catch up.
+QUOTA_AHEAD_S = 60.0
 PAGE_SIZE = 100
 #: How far back the first Spot fetch for a Region reads: the 30-day window plus the point in force
 #: at its start.
@@ -173,10 +221,12 @@ MAX_WIDEN_ROUNDS = 3
 #: At most this many refs widened by one write of one price group (service, Region), across its
 #: rounds (module doc, bounded widening; review #262 N3, RN2). It is per group, not per job: a
 #: job whose refs switch several groups can widen this many in each. The widen fetches one ref
-#: at a time, so N refs take about N x max(0.2 s, one GetProducts round trip), no less than the
-#: bucket's (N - 10) / 5 s: at least about 78 s for 400 (an estimate; no widen was timed). The
-#: smallest caller deadline is ``costmap.arch_prices``' 5 minutes, whose own fetch is at most 40
-#: refs (6 s); the others have 15 or 30. A job cut off by its deadline writes nothing for that
+#: at a time, so N refs take about N x max(0.22 s, one GetProducts round trip), no less than the
+#: bucket's (N - 9) / 4.5 s: at least about 87 s for 400 (an estimate; no widen was timed), and
+#: about 89 s more for each other price job calling at the same time, since the bucket is the
+#: account's (module doc, pacing; PRICE-QUOTA). The smallest caller deadline is
+#: ``costmap.arch_prices``' 5 minutes, whose own fetch is at most 40 refs (7 s); the others
+#: have 15 or 30. A job cut off by its deadline writes nothing for that
 #: group, so the old version stays for every caller. ADR-024 puts a busy group at pilot scale
 #: at about 300 listed refs: a cap of 100 would leave about 200 of them reading "price not
 #: cached yet" after each EC2 switch.
@@ -224,6 +274,113 @@ class TokenBucket:
         self._tokens -= 1
 
 
+class Bucket(Protocol):
+    """What paces ``get_products``: ``take`` returns when the next call may start."""
+
+    async def take(self) -> None: ...
+
+
+#: Reserve the next start ``aws_price_quota`` allows for one quota (module doc, pacing). The row
+#: holds when the bucket is next empty at the sustained rate (the generic cell rate algorithm's
+#: theoretical arrival time): each call moves it one interval (1 / rate) on from itself or from
+#: now, whichever is later, and may start once it is at most ``window`` (burst / rate) ahead of
+#: now, so a full bucket lets ``burst`` calls go at once and then one each interval. One
+#: statement on the database's clock (``clock_timestamp``, read after any wait for the row's
+#: lock): a second caller waits for the first to commit and then "proceeds with its operation
+#: using the updated version of the row" (PostgreSQL 16, 13.2.1, read 1 Jan 2027). A row more than
+#: ``ahead`` seconds on is the clock having moved back, and starts again from now.
+TAKE_QUOTA = text(
+    "INSERT INTO aws_price_quota AS q (quota, next_at)"
+    " VALUES (:quota, clock_timestamp() + make_interval(secs => :interval))"
+    " ON CONFLICT (quota) DO UPDATE SET next_at = CASE"
+    " WHEN q.next_at > clock_timestamp() + make_interval(secs => :ahead) THEN clock_timestamp()"
+    " ELSE greatest(q.next_at, clock_timestamp()) END + make_interval(secs => :interval)"
+    " RETURNING greatest(0, extract(epoch FROM q.next_at - clock_timestamp()) - :window)::float8"
+    " AS wait"
+)
+
+
+#: The booking's own lock timeout (``QUOTA_LOCK_TIMEOUT_S``), for its transaction only:
+#: ``set_config`` with ``is_local`` true ("the new value will only apply during the current
+#: transaction", PostgreSQL 16 §9.27.1) is ``SET LOCAL`` ("The effects of SET LOCAL last only
+#: till the end of the current transaction", PostgreSQL 16, SET), so the connection goes back to
+#: the pool with none. A booking that waits longer for the row's lock fails with
+#: ``lock_not_available`` (55P03): "Abort any statement that waits longer than the specified
+#: amount of time while attempting to acquire a lock" (PostgreSQL 16, lock_timeout).
+QUOTA_LOCK_TIMEOUT = text("SELECT set_config('lock_timeout', :timeout, true)")
+
+
+class SharedBucket:
+    """The account's GetProducts bucket, shared by every process through ``aws_price_quota``
+    (module doc, pacing; review #262 RN3), paced a tenth under AWS's (``PACED_BURST``,
+    ``PACED_RATE``). ``take`` books the next start on the row, on a connection of the main pool
+    held for that one statement and its commit (waiting at most ``QUOTA_LOCK_TIMEOUT_S`` for the
+    row's lock), then sleeps with none held. The caller must hold no connection of that pool
+    itself (``refresh_prices`` fetches with no transaction open).
+
+    A booking that fails (the database unreachable, the table missing, the pool busy for its
+    whole timeout, the row held past the lock timeout) paces that call with the job's own
+    ``TokenBucket``, and the calls after it for ``QUOTA_RETRY_S``; then the row is tried again
+    (review #280 N3). ``costmap.prices.quota_unshared`` is logged once each time the job starts
+    pacing alone, not at every failed try.
+
+    The job's own bucket holds one call: ``rate`` a second with no burst (review #280 NR2). A
+    row held past the lock timeout times out every job's booking at about the same moment, so
+    jobs fall back together; with the whole burst each, N jobs sent N x 9 calls at once. Now each
+    spell starts with one token, and an idle gap inside a spell does not fill the bucket either.
+    N jobs alone still send N x 4.5 a second, more than AWS's 5 once N is 2: the accepted
+    fail-open, bounded by the spell (one minute, then the row again), botocore's retries and the
+    group failing for the run."""
+
+    def __init__(
+        self,
+        engine: AsyncEngine | None = None,
+        *,
+        quota: str = GET_PRODUCTS_QUOTA,
+        rate: float = PACED_RATE,
+        burst: int = PACED_BURST,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._engine = engine
+        self.quota = quota
+        self.rate = rate
+        self.burst = burst
+        self._sleep = sleep
+        self._clock = clock
+        #: The job's own bucket while it paces alone: one call, no burst (class doc, NR2).
+        self._local = TokenBucket(rate, 1, clock=clock, sleep=sleep)
+        #: While pacing alone: when to try the row again (``None`` while shared).
+        self._retry_at: float | None = None
+
+    async def take(self) -> None:
+        if self._retry_at is None or self._clock() >= self._retry_at:
+            try:
+                wait = await self._reserve()
+            except (SQLAlchemyError, OSError) as exc:
+                if self._retry_at is None:
+                    log.warning("costmap.prices.quota_unshared", error=error_summary(exc))
+                self._retry_at = self._clock() + QUOTA_RETRY_S
+            else:
+                self._retry_at = None
+                if wait > 0:
+                    await self._sleep(wait)
+                return
+        await self._local.take()
+
+    async def _reserve(self) -> float:
+        """Seconds to wait before the booked call may start (0 when the bucket has room)."""
+        params = {
+            "quota": self.quota,
+            "interval": 1 / self.rate,
+            "window": self.burst / self.rate,
+            "ahead": QUOTA_AHEAD_S,
+        }
+        async with (self._engine or get_engine()).begin() as conn:
+            await conn.execute(QUOTA_LOCK_TIMEOUT, {"timeout": f"{QUOTA_LOCK_TIMEOUT_S}s"})
+            return float((await conn.execute(TAKE_QUOTA, params)).scalar_one())
+
+
 def fetched_filters(ref: PriceRef) -> dict[str, str]:
     """The filters a fetch of ``ref`` applies (``api_filters`` without the Region): what a
     cached row must match to be one this fetch would return."""
@@ -265,7 +422,7 @@ def api_filters(ref: PriceRef, region: str) -> list[dict[str, str]]:
     return filters
 
 
-async def get_products(client: Any, ref: PriceRef, region: str, bucket: TokenBucket) -> list[str]:
+async def get_products(client: Any, ref: PriceRef, region: str, bucket: Bucket) -> list[str]:
     """Every ``PriceList`` string for a ref in a Region, page by page (paced by ``bucket``)."""
     docs: list[str] = []
     token: str | None = None
@@ -292,9 +449,9 @@ async def get_products(client: Any, ref: PriceRef, region: str, bucket: TokenBuc
 
 
 def default_fetch() -> Fetch:
-    """``get_products`` with our session and one shared bucket."""
+    """``get_products`` with our session, paced by the account's bucket (``SharedBucket``)."""
     client = ours_session().client("pricing", region_name=PRICING_REGION)
-    bucket = TokenBucket()
+    bucket = SharedBucket()
 
     async def fetch(ref: PriceRef, region: str) -> list[str]:
         return await get_products(client, ref, region, bucket)
@@ -553,6 +710,14 @@ async def _write_group(
         try:
             await _widen(fetch, region, need, fetched_at, got)
         except FETCH_ERRORS as exc:
+            # A throttle that outlasted botocore's retries, AWS unreachable: the switch is
+            # refused, the old version stays, and the next run tries again (PRICE-QUOTA).
+            log.warning(
+                "costmap.prices.widen_failed",
+                service=service,
+                region=region,
+                error=error_summary(exc),
+            )
             return _error_code(exc)
         widened.update(need)
     # Our own writers kept recording refs under the current version (review #239 N2): not AWS
@@ -658,6 +823,12 @@ async def refresh_prices(
             await _fetch_refs(fetch, region, members, fetched_at, got)
         except FETCH_ERRORS as exc:
             # One bad answer fails this (service, Region) only; the run goes on.
+            log.warning(
+                "costmap.prices.fetch_failed",
+                service=service,
+                region=region,
+                error=error_summary(exc),
+            )
             result.failed.append((service, region, _error_code(exc)))
             continue
         failure = await _write_group(db, fetch, service, region, members, got, fetched_at)

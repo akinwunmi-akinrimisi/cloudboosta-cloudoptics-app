@@ -1089,6 +1089,22 @@ MESSAGES = [
         "costmap/price_source.py",
         "costmap.prices.stale_version",
     ),
+    # RB-28: the account's shared GetProducts bucket (PRICE-QUOTA).
+    (
+        "`costmap.prices.fetch_failed service=… region=… error=<type>`",
+        "costmap/price_source.py",
+        "costmap.prices.fetch_failed",
+    ),
+    (
+        "`costmap.prices.widen_failed service=… region=… error=<type>`",
+        "costmap/price_source.py",
+        "costmap.prices.widen_failed",
+    ),
+    (
+        "`costmap.prices.quota_unshared error=<type>`",
+        "costmap/price_source.py",
+        "costmap.prices.quota_unshared",
+    ),
     ("`group_busy`", "costmap/price_source.py", "group_busy"),
     ("`stale_version`", "costmap/price_source.py", "stale_version"),
     ("(`partial_version`)", "costmap/price_source.py", "partial_version"),
@@ -1244,7 +1260,8 @@ def test_each_log_key_quoted_is_the_codes(quoted: str, module: str, code: str) -
 
 
 def test_every_structured_log_line_quoted_is_key_checked() -> None:
-    assert len(LOG_LINES) == 14
+    # 14, and PRICE-QUOTA's fetch_failed, widen_failed and quota_unshared.
+    assert len(LOG_LINES) == 17
 
 
 def test_procrastinates_failure_line_is_as_quoted() -> None:
@@ -1376,7 +1393,10 @@ def thresholds() -> list[tuple[str, str]]:
         ),
         ("RB-28", f"last verified more than {catalogue.FRESH_DAYS} days ago"),
         ("RB-28", f"again after {backoff} if the fetch fails"),
-        ("RB-28", f"the moves after their {backoff}"),
+        (
+            "RB-28",
+            f"The moves job's own retries after {backoff} are for a fetch that could not run",
+        ),
         ("RB-28", f"tries again by itself after {backoff}"),
         ("RB-28", f"is not asked for again for {cooldown}"),
         ("RB-28", f"the region planner {cooldown} after the failed ask"),

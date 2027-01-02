@@ -310,9 +310,9 @@ TUNE_REASON: Mapping[str, str] = MappingProxyType(
         "price_stale": "prices are out of date; we'll try again",
         # Review #262 B1: M23 prices the switch for one instance class's hours only.
         "aurora_mixed": (
-            "This cluster's bill shows more than one instance size, or Aurora Serverless "
-            "capacity, and we can only work out the storage switch for one instance size so "
-            "far, so we don't show an amount."
+            "This cluster was billed for more than one instance size, or for Aurora "
+            "Serverless capacity, and we can only work out the storage switch for one instance "
+            "size so far, so we don't show an amount."
         ),
         # Review #262 RN1: AWS charges no I/O on I/O-Optimized storage.
         "aurora_io_not_billed": (
