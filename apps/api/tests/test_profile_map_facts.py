@@ -574,6 +574,13 @@ def test_container_insights_is_known_from_its_own_first_point_not_the_service() 
         # On for 48 hours: the 72-hour words, not a line fitted on zero tasks.
         got = cal.calibration_with_reason(w, _ecs(48), STATIC, now=NOW, known=known)
         assert got == (None, cal.CI_NEW)
+        # Read but no point yet (the series stored with nothing in it): unknown, never zero
+        # tasks from the creation on, so the words say it is off, as with no map.
+        [tasks] = [p for p in parsed(_ecs(0), 3600, known) if p.key.metric.startswith("Run")]
+        assert tasks.known_from is None
+        got = cal.calibration_with_reason(w, _ecs(0), STATIC, now=NOW, known=known)
+        assert got == cal.calibration_with_reason(w, _ecs(0), STATIC, now=NOW)
+        assert got == (None, cal.CI_OFF)
     # A service made again 48 hours ago keeps its cut: no count before its creation.
     fresh = END - timedelta(hours=48)
     known = Known(born={ECS_CPU: fresh, TASKS: fresh})

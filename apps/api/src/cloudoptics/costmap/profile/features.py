@@ -496,11 +496,25 @@ def hourly(items: Sequence[Parsed], f: Frame, how: Callable[[list[float]], float
     so a load balancer, queue or Container Insights series newer than the workload's first seen
     never reads as months of zero. With no point at all, from the workload's first seen (a door
     with no request in the whole read and nothing else of it stored, a function never
-    invoked)."""
+    invoked), except a Container Insights count (``_zero_from``)."""
     since = f.first_seen
     if (first := first_hour(items)) is not None:
         since = max(since, first)
-    return combine([on_grid(p, f.start, f.hours, HOUR, since) for p in items], how)
+    return combine(
+        [on_grid(p, f.start, f.hours, HOUR, _zero_from(p, since, f.end)) for p in items], how
+    )
+
+
+def _zero_from(p: Parsed, since: datetime, end: datetime) -> datetime:
+    """Where ``p``'s gaps read zero (``hourly``): from ``since``; a Container Insights count
+    with no point of its own never (``end``). It is known only from its own first point
+    (``_known_from``): "Metrics do not appear before Container Insights has been set up
+    completely" (CloudWatch User Guide, read 1 Jan 2027), so a series read with no point is
+    unknown, never zero running tasks (review round 1 E1; a line fitted on such zeros had
+    a = b = 0)."""
+    if p.key.namespace == ECS_CI and p.known_from is None:
+        return end
+    return since
 
 
 def _has_tg(key: Key) -> bool:
