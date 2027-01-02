@@ -43,7 +43,9 @@ fails its (service, Region) for the run as before, and is logged with its ``erro
 (``costmap.prices.fetch_failed``, ``costmap.prices.widen_failed``). A booking that fails (the
 database unreachable, the table missing, the row held past the lock timeout) paces the job
 with its own ``TokenBucket`` for ``QUOTA_RETRY_S``, then the row is tried again; the job logs
-``costmap.prices.quota_unshared`` once each time it starts pacing alone.
+``costmap.prices.quota_unshared`` once each time it starts pacing alone. That bucket holds one
+call (4.5 a second, no burst), so jobs that fall back together send one call each at once, not
+9 each.
 
 **All or nothing.** ``refresh_prices`` fetches every ref of one (service, Region) before writing
 any of it, then writes the group in one transaction. A fetch in a new Price List version is
@@ -320,7 +322,15 @@ class SharedBucket:
     whole timeout, the row held past the lock timeout) paces that call with the job's own
     ``TokenBucket``, and the calls after it for ``QUOTA_RETRY_S``; then the row is tried again
     (review #280 N3). ``costmap.prices.quota_unshared`` is logged once each time the job starts
-    pacing alone, not at every failed try."""
+    pacing alone, not at every failed try.
+
+    The job's own bucket holds one call: ``rate`` a second with no burst (review #280 NR2). A
+    row held past the lock timeout times out every job's booking at about the same moment, so
+    jobs fall back together; with the whole burst each, N jobs sent N x 9 calls at once. Now each
+    spell starts with one token, and an idle gap inside a spell does not fill the bucket either.
+    N jobs alone still send N x 4.5 a second, more than AWS's 5 once N is 2: the accepted
+    fail-open, bounded by the spell (one minute, then the row again), botocore's retries and the
+    group failing for the run."""
 
     def __init__(
         self,
@@ -338,7 +348,8 @@ class SharedBucket:
         self.burst = burst
         self._sleep = sleep
         self._clock = clock
-        self._local = TokenBucket(rate, burst, clock=clock, sleep=sleep)
+        #: The job's own bucket while it paces alone: one call, no burst (class doc, NR2).
+        self._local = TokenBucket(rate, 1, clock=clock, sleep=sleep)
         #: While pacing alone: when to try the row again (``None`` while shared).
         self._retry_at: float | None = None
 

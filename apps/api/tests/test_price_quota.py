@@ -18,6 +18,7 @@ bucket when, for any two calls i <= j, the calls from i to j number at most
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 import os
 import subprocess
@@ -336,10 +337,10 @@ def test_0095_round_trip_as_a_plain_owner() -> None:
 
 @pytest.mark.timing
 async def test_without_the_database_a_job_paces_itself_and_says_so(app) -> None:  # type: ignore[no-untyped-def]
-    """The database unreachable (or the table missing): the job paces itself (9 at once, then
-    4.5 a second) and logs once, with the error's summary only (``error_summary``, #270), that
-    its calls are not shared with other jobs. It does not try the database again for every
-    call (each try could take the connect timeout)."""
+    """The database unreachable (or the table missing): the job paces itself (one call, then
+    4.5 a second, no burst: review #280 NR2) and logs once, with the error's summary only
+    (``error_summary``, #270), that its calls are not shared with other jobs. It does not try
+    the database again for every call (each try could take the connect timeout)."""
     from sqlalchemy.ext.asyncio import create_async_engine
 
     dead = create_async_engine(
@@ -347,14 +348,16 @@ async def test_without_the_database_a_job_paces_itself_and_says_so(app) -> None:
         connect_args={"connect_timeout": 2},
     )
     waits: list[float] = []
+    now = [0.0]
 
-    async def sleep(seconds: float) -> None:
+    async def sleep(seconds: float) -> None:  # the clock moves as a real sleep would move it
         waits.append(seconds)
+        now[0] += seconds
 
-    bucket = price_source.SharedBucket(engine=dead, sleep=sleep)
+    bucket = price_source.SharedBucket(engine=dead, sleep=sleep, clock=lambda: now[0])
     try:
         with capture_logs() as logs:
-            for _ in range(PACED_BURST + 1):
+            for _ in range(3):
                 await bucket.take()
     finally:
         await dead.dispose()
@@ -362,7 +365,7 @@ async def test_without_the_database_a_job_paces_itself_and_says_so(app) -> None:
     assert len(unshared) == 1, logs
     assert unshared[0]["error"].startswith("OperationalError"), unshared
     assert "nobody" not in json.dumps(logs, default=str)
-    assert len(waits) == 1 and waits[0] == pytest.approx(1 / PACED_RATE, abs=0.05)
+    assert waits == [pytest.approx(1 / PACED_RATE, abs=0.05)] * 2, waits
 
 
 class _Engine:
@@ -432,6 +435,71 @@ async def test_after_a_failed_booking_the_job_tries_the_shared_row_again_after_a
         assert engine.tries == 5
     unshared = [e for e in logs if e["event"] == "costmap.prices.quota_unshared"]
     assert [e["error"] for e in unshared] == ["ConnectionResetError"] * 2, logs
+
+
+async def test_a_job_pacing_alone_never_sends_two_calls_at_once() -> None:
+    """Review #280 NR2: the job's own bucket holds one call, so each spell alone starts with one
+    token, and an idle gap inside a spell (which lasts at least ``QUOTA_RETRY_S``) does not fill
+    it either. Before, it held the whole burst and started each spell full, so every job that
+    fell back sent 9 calls at once."""
+    engine = _Engine(ConnectionResetError())
+    now = [0.0]
+    spells: list[list[float]] = []
+
+    async def sleep(seconds: float) -> None:
+        now[0] += seconds
+
+    bucket = price_source.SharedBucket(engine, sleep=sleep, clock=lambda: now[0])  # type: ignore[arg-type]
+
+    async def calls(n: int) -> None:
+        sent: list[float] = []
+        for _ in range(n):
+            await bucket.take()
+            sent.append(now[0])
+        spells.append(sent)
+
+    await calls(5)  # a spell alone starts
+    now[0] += 30
+    await calls(5)  # idle for half the spell, then calls again
+    engine.error = None
+    now[0] += price_source.QUOTA_RETRY_S
+    await bucket.take()  # shared again
+    engine.error = ConnectionResetError()
+    now[0] += 30
+    await calls(5)  # a new spell alone
+    assert engine.tries == 3  # the first spell's start, shared again, the second's start
+    interval = 1 / PACED_RATE
+    for sent in spells:
+        gaps = [b - a for a, b in itertools.pairwise(sent)]
+        assert all(g >= interval - 1e-9 for g in gaps), (gaps, spells)
+
+
+async def test_two_jobs_falling_back_together_start_inside_the_accounts_bucket() -> None:
+    """Review #280 NR2 (probe PQ7): a row held past the lock timeout times out every job's
+    booking at about the same moment, so jobs fall back together. Two of them, each starting its
+    spell with one token, send 10 calls in the first second (one each at once, then one each
+    1 / 4.5 s), inside AWS's 10 + 5; with a full bucket each they sent 26. Sustained, two jobs
+    alone still send 9 a second against AWS's 5: the accepted fail-open (RB-28), bounded by the
+    minute's spell, botocore's retries and the group failing for the run."""
+    now = [0.0]
+    sent: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        now[0] += seconds
+
+    jobs = [
+        price_source.SharedBucket(
+            _Engine(ConnectionResetError()), sleep=sleep, clock=lambda: now[0]
+        )  # type: ignore[arg-type]
+        for _ in range(2)
+    ]
+    while now[0] <= 1.0:
+        for job in jobs:
+            await job.take()
+            sent.append(now[0])
+    first_second = sum(1 for t in sent if t <= 1.0)
+    assert first_second <= BURST + RATE, (first_second, sent)
+    assert first_second == 2 + 2 * int(PACED_RATE), sent
 
 
 @pytest.mark.timing
@@ -506,11 +574,13 @@ async def test_the_wait_holds_no_connection_and_no_row_lock(  # type: ignore[no-
             other.close()
 
     bucket = price_source.SharedBucket(sleep=sleep)
-    for _ in range(PACED_BURST + 10):  # the burst at once, then waits (each check takes time)
+    # Counted as the reviewer's PQ5r counts: until two waits are seen. Each check opens a
+    # connection, which takes real time, so fewer than 12 - PACED_BURST bookings wait.
+    takes = 0
+    while len(seen) < 2 and takes < 40:
         await bucket.take()
-        if len(seen) == 2:
-            break
-    assert len(seen) == 2, seen
+        takes += 1
+    assert len(seen) == 2, (takes, seen)
     assert all(n == 0 for _, n in seen), seen
 
 

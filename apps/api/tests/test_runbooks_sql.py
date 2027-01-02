@@ -1393,7 +1393,10 @@ def thresholds() -> list[tuple[str, str]]:
         ),
         ("RB-28", f"last verified more than {catalogue.FRESH_DAYS} days ago"),
         ("RB-28", f"again after {backoff} if the fetch fails"),
-        ("RB-28", f"the moves after their {backoff}"),
+        (
+            "RB-28",
+            f"The moves job's own retries after {backoff} are for a fetch that could not run",
+        ),
         ("RB-28", f"tries again by itself after {backoff}"),
         ("RB-28", f"is not asked for again for {cooldown}"),
         ("RB-28", f"the region planner {cooldown} after the failed ask"),
