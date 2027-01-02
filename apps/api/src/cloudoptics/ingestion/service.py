@@ -26,15 +26,21 @@ Python 3.13 asyncio: ``CancelledError`` "must be re-raised" in almost all situat
 ``asyncio.timeout()`` turns the cancellation into ``TimeoutError`` outside its block
 (https://docs.python.org/3.13/library/asyncio-exceptions.html, asyncio-task.html).
 Procrastinate's documentation, ``howto/advanced/retry``: "jobs will be retried on any type of
-exceptions". PostgreSQL 16 documentation, Appendix A "PostgreSQL Error Codes": "the first two
-characters of an error code denote a class of errors"; class 22 is "Data Exception" and 23
-"Integrity Constraint Violation". psycopg 3 documentation, "errors": ``sqlstate`` is "The code
+exceptions". PostgreSQL 16 documentation, Appendix A "PostgreSQL Error Codes" (read 1 and 2 Jan
+2027): "the first two characters of an error code denote a class of errors"; class 22 is "Data
+Exception", 23 "Integrity Constraint Violation" and 54 "Program Limit Exceeded" (54000
+``program_limit_exceeded``, 54001 ``statement_too_complex``, 54011 ``too_many_columns``, 54023
+``too_many_arguments``); 25006 ``read_only_sql_transaction`` is in class 25 "Invalid
+Transaction State". psycopg 3 documentation, "errors": ``sqlstate`` is "The code
 of the error, if received from the server" (``None`` for an error raised client-side); class 22
 maps to ``DataError``, 23 to ``IntegrityError``, and 08, 40, 53 and 57 to ``OperationalError``.
-Boto3 guide, "Retries" (https://docs.aws.amazon.com/boto3/latest/guide/retries.html): the
-standard and adaptive modes retry the transient errors ``ConnectionError`` and
+Boto3 guide, "Retries" (https://docs.aws.amazon.com/boto3/latest/guide/retries.html, read 2 Jan
+2027): the standard and adaptive modes retry the transient errors ``ConnectionError`` and
 ``HTTPClientError`` (botocore's ``ConnectTimeoutError`` and ``ReadTimeoutError`` are of these)
-before they reach us.
+for a request; the page says nothing of reading a response's body. A time limit while
+``S3ExportSource.download`` streams a data file's body is raised by botocore's
+``StreamingBody.read`` itself (botocore 1.45.11), outside those retries: that version is
+skipped as the bucket's (``load_failed``) and waits for the next poll (review #277 R1-N3).
 """
 
 from __future__ import annotations
@@ -87,12 +93,17 @@ INTERNAL = "internal"
 #: The database (SQLAlchemy wraps the driver's errors; psycopg's own are listed too).
 DATABASE_ERRORS: tuple[type[Exception], ...] = (SQLAlchemyError, psycopg.Error)
 #: The SQLSTATE classes of a database error that the values sent cause (PostgreSQL Appendix A):
-#: 22 "Data Exception" (a value the column's type refuses or cannot hold) and 23 "Integrity
-#: Constraint Violation" (a CHECK, NOT NULL, unique or foreign key).
-VALUE_CLASSES = frozenset({"22", "23"})
+#: 22 "Data Exception" (a value the column's type refuses or cannot hold), 23 "Integrity
+#: Constraint Violation" (a CHECK, NOT NULL, unique or foreign key) and 54 "Program Limit
+#: Exceeded" (a value over one of the server's limits, such as a resource id too long for an
+#: index entry; review #277 R1-N1). The other class-54 codes come from a statement's shape, which
+#: is our SQL: every version would then be skipped, as with any error of our own code. Class 25
+#: (a read-only database after a failover) and the rest are the database's: they stop the run.
+VALUE_CLASSES = frozenset({"22", "23", "54"})
 #: What stops the run while a version is read (in a worker thread, no database): the database.
 #: A time limit reading S3 is the bucket's, as a manifest's is (``LOAD_ERRORS``: botocore's
-#: timeouts are ``OSError`` and ``BotoCoreError``, retried by the client first; review #277 N3).
+#: timeouts are ``OSError`` and ``BotoCoreError``). The client retries a request's time limits,
+#: not one while a data file's body streams (review #277 N3 and R1-N3).
 #: A cancellation (the job's deadline reaches the run as one) is no ``Exception``: it always stops.
 STOPS_A_LOAD: tuple[type[Exception], ...] = DATABASE_ERRORS
 # How long recording a failed run may take, in seconds. After the deadline has cancelled the
@@ -197,7 +208,7 @@ def is_absent(exc: Exception) -> bool:
 
 def from_its_values(exc: BaseException) -> bool:
     """A database error that the values of the version being stored caused (review #277 S1):
-    the server's SQLSTATE class 22 or 23 (``VALUE_CLASSES``), or the driver refusing a value
+    the server's SQLSTATE class 22, 23 or 54 (``VALUE_CLASSES``), or the driver refusing a value
     before it is sent (psycopg: no ``sqlstate``; a ``DataError``, such as a NUL in a text, or a
     ``ProgrammingError``, such as a type it cannot adapt). The same values fail the same way
     at every poll, so it is that version's error, as our own code's would be."""

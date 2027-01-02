@@ -42,7 +42,15 @@ import pytest
 from botocore.exceptions import ClientError
 from httpx import AsyncClient
 from sqlalchemy import text
-from test_ingestion import A_STOP, Deadline, connected, raised_by_the_server, run_with
+from test_ingestion import (
+    A_STOP,
+    OVER_A_LIMIT,
+    Deadline,
+    connected,
+    raised_by_the_server,
+    run_with,
+    with_a_resource_id_too_long_to_index,
+)
 
 from cloudoptics.ingestion import focus, jobs, pipeline, reload, service
 from cloudoptics.ingestion.aggregate import DailyAggregator
@@ -1575,6 +1583,32 @@ async def test_cur_continue_s1_a_database_error_from_a_month_s_values_is_that_mo
     assert periods_of(owner_sql, conn) == [
         {"period": "2026-08", "outcome": "failed", "version": "2026-08-v1",
          "detail": f"internal: {summary}"},
+        {"period": "2026-09", "outcome": "reloaded", "version": "2026-09-v1", "detail": None},
+    ]  # fmt: skip
+    assert follow_ups(deferred) == reloaded_follow_ups(SEPT)
+    assert (state(owner_sql, conn, AUG)["mapping"], state(owner_sql, conn)["mapping"]) == (
+        OLD,
+        NEW,
+    )
+
+
+@BOTH_PATHS
+async def test_cur_continue_r1n1_a_value_over_a_database_limit_is_that_month_s(
+    client: AsyncClient, login, owner_sql, s3, monkeypatch, deferred, reason
+) -> None:  # type: ignore[no-untyped-def]
+    """Review #277 R1-N1 on both reload paths: August's bill, read again with a resource id too
+    long for any index entry (SQLSTATE class 54), is August's failure alone; September is
+    reloaded and its follow-ups queued, and the job ends."""
+    tenant, conn, _ = await connected(client, login, owner_sql)
+    for period in (AUG, SEPT):
+        s3.put(period, generate(period).table)
+    await load_under_cur2_focus_1(tenant, conn, monkeypatch)
+    s3.put(AUG, with_a_resource_id_too_long_to_index(generate(AUG).table))
+    deferred.clear()
+    assert await jobs.reload(tenant, conn, "", reason=reason) == "partial"
+    assert periods_of(owner_sql, conn) == [
+        {"period": "2026-08", "outcome": "failed", "version": "2026-08-v1",
+         "detail": f"internal: {OVER_A_LIMIT}"},
         {"period": "2026-09", "outcome": "reloaded", "version": "2026-09-v1", "detail": None},
     ]  # fmt: skip
     assert follow_ups(deferred) == reloaded_follow_ups(SEPT)

@@ -3,7 +3,9 @@
 import asyncio
 import json
 import logging
+import random
 import secrets
+import string
 import threading
 import time
 import uuid
@@ -14,6 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import psycopg
+import pyarrow as pa
 import pytest
 from httpx import AsyncClient
 from sqlalchemy import text
@@ -948,8 +951,8 @@ async def test_cur_continue_s3_time_limits_are_the_bucket_s_for_manifests_and_da
 async def test_cur_continue_s1_a_database_error_from_a_version_s_values_is_that_version_s(
     client: AsyncClient, login, owner_sql, bucket, monkeypatch, follow_ups, sql, params, summary
 ) -> None:
-    """Review #277 S1: a database error that August's own values cause (SQLSTATE class 22 or
-    23, or the driver refusing a value before it is sent) fails the same way at every poll,
+    """Review #277 S1: a database error that August's own values cause (SQLSTATE class 22, 23
+    or 54, or the driver refusing a value before it is sent) fails the same way at every poll,
     so it is August's error: recorded ``internal`` by its class and SQLSTATE, August's
     transaction rolled back, and September loads on a clean session. The job does not fail."""
     tenant, connection, _ = await connected(client, login, owner_sql)
@@ -965,6 +968,52 @@ async def test_cur_continue_s1_a_database_error_from_a_version_s_values_is_that_
     assert (status, code, detail) == ("partial", "internal", f"2026-08@2026-08-v1: {summary}")
     assert scope["loaded"] == ["2026-09@2026-09-v1"]
     # The next poll tries August again, and it is skipped again: nothing else changes.
+    assert await jobs.ingest(tenant, connection) == "failed"
+    assert owner_sql(stored, connection) == [("2026-09-01",)]
+
+
+#: How PostgreSQL refuses a resource id too long for an index entry (SQLSTATE class 54).
+OVER_A_LIMIT = (
+    "OperationalError (ProgramLimitExceeded, SQLSTATE 54000, "
+    "constraint cost_resource_daily_resource_idx)"
+)
+
+
+def with_a_resource_id_too_long_to_index(table: pa.Table) -> pa.Table:
+    """``table`` with one row's ``line_item_resource_id`` 6,000 characters long and
+    incompressible (seeded random letters and digits), so that no btree index entry can hold
+    it (the reviewer's probe rv6 of review #277)."""
+    i = table.schema.get_field_index("line_item_resource_id")
+    values = table.column(i).to_pylist()
+    row = next(n for n, v in enumerate(values) if v)
+    rng = random.Random(54)  # noqa: S311 - the same test data every run, not security
+    letters = rng.choices(string.ascii_letters + string.digits, k=6000)
+    values[row] = "i-" + "".join(letters)
+    return table.set_column(i, table.schema.field(i), pa.array(values, type=table.column(i).type))
+
+
+async def test_cur_continue_r1n1_a_value_over_a_database_limit_is_that_version_s(
+    client: AsyncClient, login, owner_sql, bucket, follow_ups
+) -> None:
+    """Review #277 R1-N1 (the reviewer's probe rv6): August's bill has a resource id too long
+    for any index entry, which PostgreSQL refuses with SQLSTATE class 54 "Program Limit
+    Exceeded". The same value fails at every poll, so it is August's error: recorded
+    ``internal`` with its SQLSTATE, and September loads. Before, every poll stopped there."""
+    tenant, connection, _ = await connected(client, login, owner_sql)
+    august = generate(AUG)
+    write_export(
+        replace(august, table=with_a_resource_id_too_long_to_index(august.table)),
+        bucket / "cloudoptics",
+    )
+    write_export(generate(SEPT), bucket / "cloudoptics")
+
+    assert await jobs.ingest(tenant, connection) == "partial"
+    assert follow_ups == [[month(SEPT)]]
+    stored = "SELECT billing_period::text FROM ingest_batch WHERE connection_id = %s"
+    assert owner_sql(stored, connection) == [("2026-09-01",)]
+    [(status, code, detail, _, scope)] = runs_of(owner_sql, connection)
+    assert (status, code, detail) == ("partial", "internal", f"2026-08@2026-08-v1: {OVER_A_LIMIT}")
+    assert scope["loaded"] == ["2026-09@2026-09-v1"]
     assert await jobs.ingest(tenant, connection) == "failed"
     assert owner_sql(stored, connection) == [("2026-09-01",)]
 
@@ -1007,7 +1056,7 @@ async def test_cur_continue_s3_rb12_s_weekly_query_finds_a_skipped_version(
 
 @pytest.mark.parametrize(
     "sqlstate",
-    ["40001", "40P01", "55P03", "57014", "57P01", "53200", "08006", "42P01"],
+    ["40001", "40P01", "55P03", "57014", "57P01", "53200", "08006", "42P01", "25006"],
     ids=[
         "serialization failure",
         "deadlock",
@@ -1017,12 +1066,13 @@ async def test_cur_continue_s3_rb12_s_weekly_query_finds_a_skipped_version(
         "out of memory",
         "the connection failing",
         "a table missing (our schema)",
+        "a read-only database after a failover",
     ],
 )
 async def test_cur_continue_s1_every_other_database_error_still_stops_the_run(
     client: AsyncClient, login, owner_sql, bucket, monkeypatch, follow_ups, sqlstate
 ) -> None:
-    """A database error outside classes 22 and 23 is the database's, not September's values':
+    """A database error outside classes 22, 23 and 54 is the database's, not September's values':
     it stops the run, after August's follow-ups are queued, and the job fails so its retry
     runs."""
     tenant, connection, _ = await connected(client, login, owner_sql)
