@@ -366,7 +366,7 @@ async def test_r7_tagged_after_it_was_found_is_verified_by_the_run(
     assert result["verified"] == 1
     status, check, estimate, savings = checked(owner_sql, r7["id"])
     assert (status, check) == ("verified", "schedule_tag_added")
-    assert estimate == pytest.approx(savings, abs=0.01)
+    assert float(estimate) == pytest.approx(float(savings), abs=0.01)
     events = (await client.get(f"{base}/{r7['id']}/events", headers=headers)).json()
     assert events[-1]["body"] == (
         "Cloudoptics found the change was made without being marked done. "
@@ -441,7 +441,7 @@ async def test_r7_marked_done_is_verified_once_a_scan_shows_the_tag(
     await verify_at(tid, datetime.now(UTC))
     status, check, estimate, savings = checked(owner_sql, r7["id"])
     assert (status, check) == ("verified", "schedule_tag_added")
-    assert estimate == pytest.approx(savings, abs=0.01)
+    assert float(estimate) == pytest.approx(float(savings), abs=0.01)
 
 
 # R6b on the stored bill: an RDS database in Extended Support in eu-west-1, and an EKS cluster
